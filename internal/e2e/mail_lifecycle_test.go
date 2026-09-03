@@ -1,0 +1,279 @@
+package e2e
+
+import (
+	"bufio"
+	"context"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/mr-karan/filemonk/internal/repository"
+	"github.com/mr-karan/filemonk/internal/service"
+	"github.com/mr-karan/filemonk/internal/testutil"
+)
+
+// newMailFixture builds a MailService pointed at a port nothing is listening
+// on, so the worker fails fast and predictably. These tests are about the
+// queue's lifetime, not about delivery.
+func newMailFixture(t *testing.T, env *testutil.TestEnv, tlsMode string) (*service.MailService, *repository.SMTPRepository) {
+	t.Helper()
+
+	repo := repository.NewSMTPRepository(env.DB)
+	if err := repo.Save(context.Background(), &repository.SMTPConfig{
+		Host: "127.0.0.1", Port: 1, FromAddress: "filemonk@example.test",
+		FromName: "FileMonk", TLSMode: tlsMode,
+	}); err != nil {
+		t.Fatalf("could not save a relay: %v", err)
+	}
+
+	keys, err := service.NewEncryptionKeyring("0000000000000000000000000000000000000000000=", "")
+	if err != nil {
+		t.Fatalf("could not build a keyring: %v", err)
+	}
+
+	return service.NewMailService(repo, keys, "https://files.example.test",
+		slog.New(slog.NewTextHandler(io.Discard, nil))), repo
+}
+
+// TestMailQueueSurvivesShutdownUnderLoad covers Close racing enqueue.
+//
+// A password reset answers the caller and then does its work in a detached
+// goroutine, so a message can be handed to the queue at any moment — including
+// after shutdown has begun. Closing the channel while that is in flight sends
+// on a closed channel, which panics the process during the one operation that
+// is supposed to be orderly.
+//
+// Run with -race, this also pins the fields Close and enqueue share.
+func TestMailQueueSurvivesShutdownUnderLoad(t *testing.T) {
+	env := testutil.NewTestEnv(t)
+	defer env.Close()
+
+	mail, _ := newMailFixture(t, env, repository.TLSNone)
+
+	var wg sync.WaitGroup
+	for i := range 50 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			mail.SendInvite(context.Background(), "invited@example.test",
+				"https://files.example.test/invite#token")
+			_ = i
+		}()
+	}
+
+	// Shutdown arrives in the middle of that.
+	mail.Close()
+	wg.Wait()
+
+	// Closing twice is what happens when shutdown is triggered from two
+	// places; it must not panic either.
+	mail.Close()
+
+	// And a message arriving after the door is shut is dropped, not fatal.
+	mail.SendInvite(context.Background(), "late@example.test",
+		"https://files.example.test/invite#token")
+}
+
+// TestUnknownTLSModeRefusesToSend covers the sender failing closed.
+//
+// The column is constrained and the handler validates, so reaching this state
+// means the row was written by something other than this application. The
+// wrong response is to treat an unrecognised mode as "no TLS" and put the
+// relay password and a reset token on the wire in the clear.
+func TestUnknownTLSModeRefusesToSend(t *testing.T) {
+	env := testutil.NewTestEnv(t)
+	defer env.Close()
+
+	mail, _ := newMailFixture(t, env, repository.TLSNone)
+	defer mail.Close()
+
+	// Past the CHECK constraint, the way a hand-edited row or a restored dump
+	// from a future version would be.
+	if _, err := env.DB.Pool.Exec(context.Background(),
+		`ALTER TABLE smtp_config DROP CONSTRAINT IF EXISTS smtp_config_tls_mode_check`); err != nil {
+		t.Fatalf("could not drop the constraint: %v", err)
+	}
+	if _, err := env.DB.Pool.Exec(context.Background(),
+		`UPDATE smtp_config SET tls_mode = 'plaintext-please'`); err != nil {
+		t.Fatalf("could not write the bad mode: %v", err)
+	}
+	mail.Invalidate()
+
+	err := mail.SendTest(context.Background(), "admin@example.test")
+	if err == nil {
+		t.Fatal("an unrecognised TLS mode was accepted — the message would go out in the clear")
+	}
+	if !strings.Contains(err.Error(), "unrecognised TLS mode") {
+		t.Fatalf("failed for the wrong reason, so this proves nothing: %v", err)
+	}
+}
+
+// smtpSink is a relay that accepts one message and hands back what it received.
+// Enough SMTP to be talked to, and nothing more.
+func smtpSink(t *testing.T) (addr string, received <-chan string) {
+	t.Helper()
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("could not listen: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+
+	out := make(chan string, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		br := bufio.NewReader(conn)
+		say := func(s string) { _, _ = fmt.Fprint(conn, s+"\r\n") }
+
+		say("220 sink ESMTP")
+		var body strings.Builder
+		for {
+			line, err := br.ReadString('\n')
+			if err != nil {
+				return
+			}
+			cmd := strings.ToUpper(strings.TrimSpace(line))
+			switch {
+			case strings.HasPrefix(cmd, "EHLO"):
+				say("250-sink")
+				say("250 8BITMIME")
+			case cmd == "DATA":
+				say("354 go ahead")
+				for {
+					l, err := br.ReadString('\n')
+					if err != nil {
+						return
+					}
+					if strings.TrimSpace(l) == "." {
+						break
+					}
+					body.WriteString(l)
+				}
+				say("250 queued")
+				out <- body.String()
+			case cmd == "QUIT":
+				say("221 bye")
+				return
+			default:
+				say("250 ok")
+			}
+		}
+	}()
+
+	return ln.Addr().String(), out
+}
+
+// TestTestMessageReachesTheRelay covers the send path end to end.
+//
+// Everything else about mail is tested by how it fails. This is the one that
+// asserts a message actually arrives, and that what arrives has the headers
+// buildMessage is supposed to put on it — the sender, the recipient and a
+// subject, in a message the relay accepted rather than one it hung up on.
+func TestTestMessageReachesTheRelay(t *testing.T) {
+	env := testutil.NewTestEnv(t)
+	defer env.Close()
+
+	addr, received := smtpSink(t)
+	host, portStr, err := net.SplitHostPort(addr)
+	if err != nil {
+		t.Fatalf("could not split the sink address: %v", err)
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil {
+		t.Fatalf("could not parse the sink port: %v", err)
+	}
+
+	repo := repository.NewSMTPRepository(env.DB)
+	// No username, so no authentication, and tls_mode none because the sink
+	// speaks plain SMTP — the encrypted paths are covered by the sender
+	// refusing an unrecognised mode and by verification having no override.
+	if err := repo.Save(context.Background(), &repository.SMTPConfig{
+		Host: host, Port: port, FromAddress: "filemonk@example.test",
+		FromName: "FileMonk", TLSMode: repository.TLSNone,
+	}); err != nil {
+		t.Fatalf("could not save a relay: %v", err)
+	}
+
+	keys, err := service.NewEncryptionKeyring("0000000000000000000000000000000000000000000=", "")
+	if err != nil {
+		t.Fatalf("could not build a keyring: %v", err)
+	}
+	mail := service.NewMailService(repo, keys, "https://files.example.test",
+		slog.New(slog.NewTextHandler(io.Discard, nil)))
+	defer mail.Close()
+
+	if err := mail.SendTest(context.Background(), "boss@example.test"); err != nil {
+		t.Fatalf("the test message did not go out: %v", err)
+	}
+
+	select {
+	case msg := <-received:
+		// Addresses are quoted and bracketed by buildMessage, which is what
+		// keeps a display name containing a comma or a colon from being read
+		// as more addresses than it is.
+		for _, want := range []string{
+			`From: "FileMonk" <filemonk@example.test>`,
+			"To: <boss@example.test>",
+			"Subject: FileMonk test message",
+			"MIME-Version: 1.0",
+		} {
+			if !strings.Contains(msg, want) {
+				t.Errorf("the delivered message is missing %q:\n%s", want, msg)
+			}
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("nothing reached the relay")
+	}
+}
+
+// TestTestMessageGoesToAdminsOnly covers who a test message may be sent to.
+//
+// The UI offers a dropdown, and a dropdown is a suggestion. Without the check
+// behind it this endpoint sends instance-branded mail, from the instance's own
+// relay and sender address, to any address an administrator can type — a phish
+// with a real envelope, and a way to use the relay's reputation.
+//
+// The list the dropdown is built from and the list the check consults are the
+// same query, so the two cannot drift.
+func TestTestMessageGoesToAdminsOnly(t *testing.T) {
+	env := testutil.NewTestEnv(t)
+	defer env.Close()
+
+	admin := env.CreateUser("boss@test.com", "Boss", true)
+	env.CreateUser("staff@test.com", "Staff", false)
+	token := env.GetToken(admin)
+
+	// Only the administrator is offered.
+	rr := env.Request(http.MethodGet, "/api/v1/admin/settings/smtp/recipients", nil, token)
+	env.AssertStatus(rr, http.StatusOK)
+	body := rr.Body.String()
+	if !strings.Contains(body, "boss@test.com") {
+		t.Errorf("the administrator is not offered as a recipient: %s", body)
+	}
+	if strings.Contains(body, "staff@test.com") {
+		t.Errorf("a non-administrator is offered as a recipient: %s", body)
+	}
+
+	// And naming somebody else is refused, whatever the dropdown showed.
+	for _, to := range []string{"staff@test.com", "outsider@elsewhere.test"} {
+		rr := env.Request(http.MethodPost, "/api/v1/admin/settings/smtp/test",
+			map[string]any{"to": to}, token)
+		if rr.Code != http.StatusBadRequest {
+			t.Errorf("a test message to %s was not refused: %d %s", to, rr.Code, rr.Body.String())
+		}
+		if !strings.Contains(rr.Body.String(), "administrator") {
+			t.Errorf("refused %s for the wrong reason: %s", to, rr.Body.String())
+		}
+	}
+}

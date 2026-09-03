@@ -1,0 +1,71 @@
+{{ define "page-settings-sharing" }}
+{{ template "header" . }}
+
+<section x-data="settingsForm({
+		settings: {{ ToJSON .Settings }},
+		fields: ['share_links_enabled', 'share_require_password', 'share_allow_upload_links',
+		         'share_default_expiry_days', 'share_max_expiry_days']
+	})">
+	{{ template "settings-header" . }}
+
+	<div class="settings">
+	<form class="settings" @submit.prevent="save">
+		<article class="card settings-section">
+			<header>
+				<h2 class="card-title">{{ Icon "share-2" }} Share links</h2>
+				<p class="section-hint">What a link that works without signing in may do.</p>
+			</header>
+
+			<label data-field>
+				<input type="checkbox" role="switch" x-model="form.share_links_enabled" data-cy="share-enabled" />
+				Allow public share links
+				<small data-hint>When off, nobody can create links that work without signing in.</small>
+			</label>
+
+			<div :class="form.share_links_enabled ? '' : 'dimmed'">
+				<label data-field>
+					<input type="checkbox" role="switch" x-model="form.share_require_password"
+						:disabled="!form.share_links_enabled" data-cy="share-require-password" />
+					Require a password on every link
+				</label>
+
+				<label data-field>
+					<input type="checkbox" role="switch" x-model="form.share_allow_upload_links"
+						:disabled="!form.share_links_enabled" data-cy="share-allow-upload" />
+					Allow file-drop links
+					<small data-hint>Lets a link accept uploads from anyone who has it.</small>
+				</label>
+
+				<div class="form-row">
+					<label data-field>
+						Default expiry
+						<div class="hstack gap-2">
+							<input type="number" x-model.number="form.share_default_expiry_days" min="0"
+								:disabled="!form.share_links_enabled" style="max-width: 6rem;" />
+							<span class="text-light">days</span>
+						</div>
+						<small data-hint>Preselected in the share dialog. 0 means never.</small>
+					</label>
+
+					<label data-field>
+						Maximum expiry
+						<div class="hstack gap-2">
+							<input type="number" x-model.number="form.share_max_expiry_days" min="0"
+								:disabled="!form.share_links_enabled" style="max-width: 6rem;" />
+							<span class="text-light">days</span>
+						</div>
+						<small data-hint>Caps how far out a link can be set. 0 means no cap.</small>
+					</label>
+				</div>
+			</div>
+		</article>
+
+		{{ template "settings-savebar" . }}
+	</form>
+	</div>
+</section>
+
+<script type="module" src="/static/js/views/settings.js?v={{ AssetVersion }}" defer></script>
+
+{{ template "footer" . }}
+{{ end }}

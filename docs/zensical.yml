@@ -1,0 +1,74 @@
+site_name: FileMonk
+site_description: Self-hosted file sharing with real sharing semantics, resumable uploads and an audit trail.
+site_url: https://mr-karan.github.io/filemonk/
+repo_url: https://github.com/mr-karan/filemonk
+repo_name: mr-karan/filemonk
+
+docs_dir: content
+site_dir: site
+
+theme:
+  name: zensical
+  features:
+    - navigation.sections
+    - navigation.top
+    - content.code.copy
+    - toc.follow
+  palette:
+    - media: "(prefers-color-scheme)"
+      toggle:
+        icon: material/brightness-auto
+        name: Switch to light mode
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      toggle:
+        icon: material/brightness-4
+        name: Switch to system preference
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - def_list
+  - footnotes
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.details
+  - pymdownx.highlight
+  - pymdownx.inlinehilite
+  - pymdownx.snippets:
+      # Pages can include repo-level docs (deploying.md) so the site never
+      # drifts from the file linked around the repository. Paths resolve
+      # against the project root, not the content directory.
+      base_path: .
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+  - pymdownx.tabbed:
+      alternate_style: true
+
+nav:
+  - Overview: index.md
+  - Roadmap: roadmap.md
+  - Getting Started: getting-started.md
+  - Architecture: architecture.md
+  - Configuration: configuration.md
+  - Deployment: deployment.md
+  - Features:
+      - Sharing: features/sharing.md
+      - Roles & Teams: features/rbac.md
+      - Storage & Retention: features/storage.md
+      - Uploads: features/uploads.md
+  - API:
+      - REST: api/overview.md
+      - WebDAV: api/webdav.md
+  - Operations:
+      - Backups & Restore Drills: operations/backups.md
+      - Monitoring: operations/monitoring.md

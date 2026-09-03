@@ -1,0 +1,121 @@
+{{ define "page-admin-jobs" }}
+{{ template "header" . }}
+
+<section x-data="jobsView">
+	<header class="page-header">
+		<div>
+			<h1 class="page-title">Background jobs <span>({{ len .Jobs }})</span></h1>
+			<p class="page-subtitle">Scheduled maintenance: expiring files, token cleanup and run-history pruning.</p>
+		</div>
+		<div class="page-actions">
+			<button type="button" class="outline" @click="window.location.reload()" aria-label="Refresh jobs">
+				{{ Icon "refresh-cw" }} Refresh
+			</button>
+		</div>
+	</header>
+
+	{{ template "admin-nav" . }}
+
+	{{ if .Jobs }}
+		<div class="card page-content has-table" x-data="table({ sort: 'name' })">
+			<table>
+				<thead>
+					<tr>
+						<th><button type="button" data-sort="name" @click="sortBy('name')">Job</button></th>
+						<th><button type="button" data-sort="state" @click="sortBy('state')">State</button></th>
+						<th class="hide-sm"><button type="button" data-sort="schedule" @click="sortBy('schedule')">Schedule</button></th>
+						<th class="hide-md"><button type="button" data-sort="lastrun" @click="sortBy('lastrun')">Last run</button></th>
+						<th class="hide-md"><button type="button" data-sort="nextrun" @click="sortBy('nextrun')">Next run</button></th>
+						<th class="hide-sm align-right"><button type="button" data-sort="runs" @click="sortBy('runs')">Runs</button></th>
+						<th class="actions"><span class="sr-only">Actions</span></th>
+					</tr>
+				</thead>
+				<tbody>
+					{{ range .Jobs }}
+						<tr data-cy="job-row"
+							data-search="{{ .ID }} {{ .Description }}"
+							data-name="{{ .ID }}"
+							data-state="{{ if not .Enabled }}disabled{{ else if eq .Status "running" }}running{{ else if .LastError }}failing{{ else }}healthy{{ end }}"
+							data-schedule="{{ .Schedule }}"
+							data-lastrun="{{ SortDate .LastRunAt }}"
+							data-nextrun="{{ SortDate .NextRunAt }}"
+							data-runs="{{ .RunCount }}">
+							<td>
+								<div class="entry">
+									<span class="entry-icon">{{ Icon "activity" }}</span>
+									<div>
+										<div class="entry-name mono">{{ .ID }}</div>
+										<div class="entry-meta">{{ .Description }}</div>
+									</div>
+								</div>
+							</td>
+							<td>
+								{{ if not .Enabled }}
+									<span class="badge" data-variant="secondary">Disabled</span>
+								{{ else if eq .Status "running" }}
+									<span class="badge" data-variant="warning">{{ Icon "loader-circle" }} Running</span>
+								{{ else if .LastError }}
+									<span class="badge" data-variant="danger" title="{{ .LastError }}">{{ Icon "alert-triangle" }} Failing</span>
+								{{ else }}
+									<span class="badge" data-variant="success">{{ Icon "check" }} Healthy</span>
+								{{ end }}
+							</td>
+							<td class="hide-sm">
+								{{/* DescribeCronSchedule falls back to the raw expression for
+								     patterns it can't phrase; don't print it twice. */}}
+								{{ if eq .ScheduleHuman .Schedule }}
+									<div class="mono">{{ .Schedule }}</div>
+								{{ else }}
+									<div>{{ .ScheduleHuman }}</div>
+									<div class="entry-meta mono">{{ .Schedule }}</div>
+								{{ end }}
+							</td>
+							<td class="hide-md num" title="{{ NiceDateTime .LastRunAt }}">
+								{{ if .LastRunAt }}{{ TimeAgo .LastRunAt }}{{ else }}Never{{ end }}
+							</td>
+							<td class="hide-md num" title="{{ NiceDateTime .NextRunAt }}">
+								{{ if .NextRunAt }}{{ NiceDateTime .NextRunAt }}{{ else }}—{{ end }}
+							</td>
+							<td class="hide-sm align-right num">
+								{{ .RunCount }}{{ if gt .FailCount 0 }} <span style="color: var(--danger);">/ {{ .FailCount }} failed</span>{{ end }}
+							</td>
+							<td class="actions">
+								<div class="row-actions">
+									<button type="button" class="ghost small" @click="runNow({{ ToJSON .ID }})"
+										:disabled="isLoading('jobs')" data-cy="btn-run-now">
+										{{ Icon "refresh-cw" }} Run now
+									</button>
+								</div>
+							</td>
+						</tr>
+
+						{{/* A failing job shows its error inline — that's the whole
+						     reason an operator opens this page. */}}
+						{{ with .LastError }}
+							<tr>
+								<td colspan="7" style="padding-top: 0;">
+									<div role="alert" data-variant="error" class="mono" style="font-size: var(--text-8); overflow-wrap: anywhere;">
+										{{ . }}
+									</div>
+								</td>
+							</tr>
+						{{ end }}
+					{{ end }}
+				</tbody>
+			</table>
+		</div>
+	{{ else }}
+		<div class="card">
+			<div class="empty">
+				{{ Icon "activity" }}
+				<h2>No jobs registered</h2>
+				<p>Background jobs are registered at startup. If this is empty, none were configured.</p>
+			</div>
+		</div>
+	{{ end }}
+</section>
+
+<script type="module" src="/static/js/views/jobs.js?v={{ AssetVersion }}" defer></script>
+
+{{ template "footer" . }}
+{{ end }}

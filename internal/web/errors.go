@@ -1,0 +1,89 @@
+package web
+
+import (
+	"errors"
+	"io/fs"
+	"net/http"
+
+	"github.com/mr-karan/filemonk/ui"
+)
+
+// Sentinel errors returned by the page helpers, mapped to status codes by
+// handleError.
+var (
+	errUnauthorized = errors.New("unauthorized")
+	errForbidden    = errors.New("forbidden")
+	errNotFound     = errors.New("not found")
+)
+
+// errorView is the data for the shared error page.
+type errorView struct {
+	View
+	Status  int
+	Heading string
+	Detail  string
+}
+
+// errorPage renders a full-page error.
+func (s *Server) errorPage(w http.ResponseWriter, r *http.Request, status int, heading, detail string) {
+	data := errorView{
+		View:    NewView(heading, "", nil),
+		Status:  status,
+		Heading: heading,
+		Detail:  detail,
+	}
+
+	if err := s.renderer.HTML(w, status, "page-error", data); err != nil {
+		s.logger.Error("failed to render error page", "error", err)
+		http.Error(w, heading, status)
+	}
+}
+
+// handleError turns an error from a page helper into the right response:
+// a redirect for an expired session, an error page otherwise.
+func (s *Server) handleError(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case errors.Is(err, errUnauthorized):
+		http.Redirect(w, r, "/login", http.StatusSeeOther)
+	case errors.Is(err, errNotFound):
+		s.errorPage(w, r, http.StatusNotFound, "Not found",
+			"That page doesn't exist, or you don't have access to it.")
+	case errors.Is(err, errForbidden):
+		s.errorPage(w, r, http.StatusForbidden, "Not allowed",
+			"You don't have permission to view this.")
+	default:
+		s.logger.Error("page failed", "path", r.URL.Path, "error", err)
+		s.errorPage(w, r, http.StatusInternalServerError, "Something went wrong",
+			"The page couldn't be loaded. Try again, and check the server logs if it persists.")
+	}
+}
+
+// NotFoundPage handles unmatched routes.
+func (s *Server) NotFoundPage(w http.ResponseWriter, r *http.Request) {
+	s.errorPage(w, r, http.StatusNotFound, "Not found",
+		"That page doesn't exist. Check the address, or head back to your projects.")
+}
+
+// staticHandler serves ui/dist. Fingerprinted asset URLs carry ?v=, so
+// content can be cached hard in embedded builds; development builds must not
+// cache, since dist/ is rebuilt in place.
+func (s *Server) staticHandler() http.Handler {
+	dist, err := fs.Sub(ui.FS, "dist")
+	if err != nil {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Error(w, "static assets unavailable", http.StatusInternalServerError)
+		})
+	}
+
+	files := http.FileServer(http.FS(dist))
+
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if ui.Embedded {
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		} else {
+			w.Header().Set("Cache-Control", "no-store")
+		}
+
+		files.ServeHTTP(w, r)
+	})
+}

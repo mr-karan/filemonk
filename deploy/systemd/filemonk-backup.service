@@ -1,0 +1,35 @@
+# Take a backup. Paired with filemonk-backup.timer.
+#
+# Install:
+#   sudo cp deploy/systemd/filemonk-backup.* /etc/systemd/system/
+#   sudo systemctl enable --now filemonk-backup.timer
+#
+# Adjust WorkingDirectory, User and the destination for your deployment.
+# scripts/backup.sh shells into this compose project's `db` and `minio-init`
+# services by name; on any other topology those are the two calls to replace.
+[Unit]
+Description=FileMonk backup
+Documentation=file:///opt/filemonk/docs/deploying.md
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+User=filemonk
+WorkingDirectory=/opt/filemonk
+
+# Dated, so a bad backup does not overwrite the last good one. Nothing here
+# prunes old backups: deciding how many to keep is a retention policy, and one
+# invented by a unit file is one nobody chose. Add a prune step or a
+# tmpfiles.d rule with the number you actually want.
+ExecStart=/bin/bash -c '/opt/filemonk/scripts/backup.sh /var/backups/filemonk/$(date -u +%%Y-%%m-%%dT%%H-%%M-%%SZ)'
+
+# A backup that fails silently is worse than none. Route failures somewhere a
+# person sees — this is the hook for it.
+# OnFailure=notify-admin@%n.service
+
+Nice=10
+IOSchedulingClass=idle
+
+[Install]
+WantedBy=multi-user.target

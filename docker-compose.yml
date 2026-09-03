@@ -1,0 +1,156 @@
+services:
+  api:
+    build: .
+    ports:
+      - "8080:8080"
+    environment:
+      # Names must match the config keys, with "__" marking nesting. The set
+      # these replaced (FILEMONK_DB_HOST and friends) resolved to keys that do
+      # not exist, so every one of them was silently ignored and the container
+      # ran on defaults.
+      - FILEMONK_SERVER__BASE_URL=http://localhost:8080
+      - FILEMONK_DATABASE__URL=postgres://filemonk:devpassword@db:5432/filemonk?sslmode=disable
+      - FILEMONK_DATABASE__AUTO_MIGRATE=true
+      - FILEMONK_AUTH__JWT_SECRET=dev-only-jwt-secret-do-not-use-outside-localhost
+      # Encrypts credentials entered through the settings UI. A fixed value
+      # here because this is a development stack; generate a real one with
+      # `openssl rand -base64 32` and keep its backups away from the database's.
+      - FILEMONK_SETTINGS__ENCRYPTION_KEY=ZGV2LW9ubHkta2V5LW5vdC1mb3ItcHJvZHVjdGlvbiE=
+      # S3 by default here, deliberately: the local backend is what runs on a
+      # developer's machine, so nothing exercised the S3 path until something
+      # in this file did.
+      - FILEMONK_STORAGE__DEFAULT_BACKEND=s3
+      - FILEMONK_STORAGE__S3__ENDPOINT=http://minio:9000
+      # Where a browser reaches MinIO. Presigned URLs are signed against this,
+      # because "minio" is a name only this network can resolve — a URL built
+      # against it is dead the moment it reaches a browser.
+      - FILEMONK_STORAGE__S3__PUBLIC_ENDPOINT=http://localhost:9000
+      - FILEMONK_STORAGE__S3__BUCKET=filemonk
+      - FILEMONK_STORAGE__S3__ACCESS_KEY_ID=filemonk
+      - FILEMONK_STORAGE__S3__SECRET_ACCESS_KEY=devpassword
+      - FILEMONK_STORAGE__S3__REGION=us-east-1
+      # MinIO addresses buckets by path, not by subdomain.
+      - FILEMONK_STORAGE__S3__FORCE_PATH_STYLE=true
+      # The local backend is registered even when S3 is the default, so it
+      # needs a writable directory regardless. The image runs as a non-root
+      # user and the working directory is not writable.
+      - FILEMONK_STORAGE__LOCAL__ROOT_DIR=/var/lib/filemonk/files
+    volumes:
+      - filemonk_data:/var/lib/filemonk/files
+    depends_on:
+      db:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+      seed:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8080/health/ready >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    networks:
+      - filemonk
+    restart: unless-stopped
+
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: filemonk
+      POSTGRES_USER: filemonk
+      POSTGRES_PASSWORD: devpassword
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    networks:
+      - filemonk
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U filemonk -d filemonk"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  # S3-compatible storage. This slot previously held RustFS, which nothing
+  # referenced, nothing started, and no configuration pointed at — so the S3
+  # code path had never run against a real store.
+  minio:
+    image: minio/minio:latest
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: filemonk
+      MINIO_ROOT_PASSWORD: devpassword
+    volumes:
+      - minio_data:/data
+    ports:
+      # 9000 is the S3 API, 9001 the browser console.
+      - "9000:9000"
+      - "9001:9001"
+    networks:
+      - filemonk
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  # Creates the bucket once, then exits. Without it the server starts, fails
+  # its bucket check and stops, which is correct but a poor first run.
+  minio-init:
+    image: minio/mc:latest
+    depends_on:
+      minio:
+        condition: service_healthy
+    entrypoint: >
+      /bin/sh -c "
+      mc alias set local http://minio:9000 filemonk devpassword &&
+      mc mb --ignore-existing local/filemonk &&
+      echo 'bucket ready'
+      "
+    networks:
+      - filemonk
+
+  # Runs migrations and creates the first administrator, then exits. A fresh
+  # instance has no users and no registration endpoint, so without this the
+  # stack comes up with no way to sign in.
+  seed:
+    build: .
+    environment:
+      - FILEMONK_DATABASE__URL=postgres://filemonk:devpassword@db:5432/filemonk?sslmode=disable
+      - FILEMONK_DATABASE__AUTO_MIGRATE=true
+      - FILEMONK_SERVER__BASE_URL=http://localhost:8080
+      - FILEMONK_AUTH__JWT_SECRET=dev-only-jwt-secret-do-not-use-outside-localhost
+      # Encrypts credentials entered through the settings UI. A fixed value
+      # here because this is a development stack; generate a real one with
+      # `openssl rand -base64 32` and keep its backups away from the database's.
+      - FILEMONK_SETTINGS__ENCRYPTION_KEY=ZGV2LW9ubHkta2V5LW5vdC1mb3ItcHJvZHVjdGlvbiE=
+      - FILEMONK_STORAGE__DEFAULT_BACKEND=s3
+      - FILEMONK_STORAGE__S3__ENDPOINT=http://minio:9000
+      - FILEMONK_STORAGE__S3__BUCKET=filemonk
+      - FILEMONK_STORAGE__S3__ACCESS_KEY_ID=filemonk
+      - FILEMONK_STORAGE__S3__SECRET_ACCESS_KEY=devpassword
+      - FILEMONK_STORAGE__S3__FORCE_PATH_STYLE=true
+      - FILEMONK_STORAGE__LOCAL__ROOT_DIR=/var/lib/filemonk/files
+      - FILEMONK_ADMIN_PASSWORD=devpass123
+    command: ["-create-admin", "admin@example.com", "-admin-name", "Admin"]
+    volumes:
+      - filemonk_data:/var/lib/filemonk/files
+    depends_on:
+      db:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+    networks:
+      - filemonk
+
+volumes:
+  postgres_data:
+  minio_data:
+  filemonk_data:
+
+networks:
+  filemonk:
+    driver: bridge

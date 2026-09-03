@@ -1,0 +1,4 @@
+This is a sample text file for E2E testing in FileMonk.
+
+FileMonk is a self-hosted file sharing application.
+This file is used to test upload functionality.

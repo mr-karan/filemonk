@@ -1,0 +1,460 @@
+---
+title: REST API
+---
+
+# REST API
+
+FileMonk serves a JSON API, WebDAV and the web UI from one binary. This page
+documents the JSON API: how to authenticate, what responses look like, and
+every route under `/api/v1`. Details that matter, such as which role may call
+what and which status a failure returns, come from the route table in
+`cmd/server/main.go`. WebDAV is documented separately
+([WebDAV](webdav.md)); resumable uploads in [Uploads](../features/uploads.md).
+
+---
+
+## 1. Base URL and versioning
+
+All endpoints live under a single prefix:
+
+```
+http://localhost:8080/api/v1/projects
+```
+
+The host is whatever `server.base_url` says in production; anything listening
+on the port works in development. The `v1` prefix is the whole versioning
+story: no content negotiation, no other version. A `v2` would be mounted
+alongside, not instead. Bodies are JSON unless the endpoint says otherwise
+(`multipart` on the share-upload paths, `application/offset+octet-stream` for
+TUS chunks). Routes match with and without a trailing slash: `/api/v1/projects`
+and `/api/v1/projects/` are the same call.
+
+---
+
+## 2. Authentication
+
+Three ways to be a caller; they differ in how the token was obtained, not in
+what it can do once presented.
+
+### Password login (JWT pair)
+
+```
+POST /api/v1/auth/login
+{"email": "you@example.com", "password": "..."}
+```
+
+Returns an access token and a refresh token:
+
+```json
+{
+  "data": {
+    "access_token": "eyJ...",
+    "refresh_token": "eyJ...",
+    "expires_in": 900,
+    "user": { "id": "...", "email": "you@example.com", "name": "...", "is_admin": false }
+  }
+}
+```
+
+The access token is a JWT with a short life, 15 minutes by default
+(`auth.access_token_expiry`). The refresh token is opaque, stored server-side,
+and lives for 7 days by default (`auth.refresh_token_expiry`). A wrong email
+or password is one answer, `401 invalid email or password`, whether the
+account exists or not.
+
+Send it on every call:
+
+```bash
+Authorization: Bearer <access_token>
+```
+
+When it expires, spend the refresh token. The token itself is not rotated,
+only the access token is reissued:
+
+```
+POST /api/v1/auth/refresh
+{"refresh_token": "..."}
+```
+
+`POST /api/v1/auth/logout` with the refresh token revokes it server-side and
+returns `204`. Access tokens cannot be revoked early; they are simply short.
+
+### Personal access tokens (PATs)
+
+For scripts, CI and anything that outlives a 15-minute token:
+
+```
+POST /api/v1/tokens
+{"name": "backup script", "expires_at": "2027-01-01T00:00:00Z"}
+```
+
+`expires_at` is optional RFC3339; without it the token does not expire. The
+response shows the token exactly once, and only its hash is stored:
+
+```json
+{
+  "data": {
+    "token": "fm_pat_XXXXXXXX...",
+    "pat": { "id": "...", "name": "backup script", ... }
+  }
+}
+```
+
+Every PAT starts with `fm_pat_`. Use it as a Bearer token exactly like a JWT.
+The server tries the JWT first, then falls back to a PAT lookup, so one
+`Authorization` header serves both. `GET /api/v1/tokens` lists yours
+(paginated), `DELETE /api/v1/tokens/{id}` revokes one and returns `204`.
+Revocation is immediate; expiry is checked on every use.
+
+For machine access that should not belong to an employee's login, create a
+service account (`POST /api/v1/service-accounts`, instance admin only)
+and mint PATs for it (`POST /api/v1/service-accounts/{id}/tokens`). The
+tokens are ordinary `fm_pat_` tokens. The account is not a person, so it has
+no password and no invite.
+
+### Session cookie (the web UI)
+
+Signing in through the browser sets two cookies instead: `fm_session` (the
+JWT, short-lived) and `fm_refresh`. They are `HttpOnly` and `SameSite=Lax`, so
+the UI's JavaScript calls `/api/v1` with no token at all; the cookie rides
+along. An `Authorization` header always wins over the cookie when both
+are present. This matters for the CSRF rules below.
+
+### OIDC
+
+`GET /api/v1/auth/providers` lists configured providers with their login URLs.
+The `/auth/login/{provider}` and `/auth/callback/{provider}` routes exist only
+when OIDC is configured, and are for browsers, not API clients.
+
+---
+
+## 3. CSRF
+
+Mutating calls (`POST`, `PATCH`, `PUT`, `DELETE`) authenticate one of two
+ways, and the CSRF check only applies to one of them:
+
+- A request with an `Authorization` header is exempt. A bearer token or
+  PAT is not something a browser attaches automatically, so there is nothing
+  to forge.
+- A cookie-authenticated mutating request must carry an `Origin` (or
+  `Referer`) that matches `server.base_url`. `SameSite=Lax` is site-scoped,
+  not origin-scoped, so a sibling domain like `evil.example.com` can still
+  make a form POST that carries the session cookie. The Origin comparison is
+  what stops it.
+
+A mismatch is `403 {"error": "cross-origin request rejected"}`. A request with
+no Origin information at all passes: it cannot be a browser being tricked.
+
+This is why `server.base_url` must be the URL browsers actually reach. Get it
+wrong behind a proxy and every cookie-authenticated mutation fails while
+token-authenticated ones keep working, which looks like a broken app rather
+than a configuration error.
+
+---
+
+## 4. Response envelope and errors
+
+Successes wrap the payload:
+
+```json
+{ "data": { ... } }
+```
+
+List endpoints paginate, which nests one level deeper:
+
+```json
+{
+  "data": {
+    "data": [ ... ],
+    "total": 128,
+    "limit": 50,
+    "offset": 0
+  }
+}
+```
+
+`limit`/`offset` query parameters are accepted everywhere this shape appears;
+absent values fall back to a per-endpoint default (usually 50). Errors are a
+status code plus a message:
+
+```json
+{ "error": "project with this slug already exists" }
+```
+
+Status codes, and what they mean here:
+
+| Code | Meaning |
+|---|---|
+| 200 | Success, with a `data` body |
+| 201 | Created: projects, folders, tokens, uploads |
+| 204 | Success with no body: deletes, logout, upload chunks |
+| 400 | The request is malformed, or a field fails validation |
+| 401 | No token, an expired one, or bad credentials |
+| 403 | Authenticated but not allowed: wrong role, or a CSRF rejection |
+| 404 | Nothing at this path: an unknown slug, or a file/folder in another project (same answer, deliberately) |
+| 409 | A name collision: project slug, folder or file name |
+| 412/413 | TUS version mismatch / upload above the file-size ceiling |
+| 429 | Share-link rate limit tripped (see §8) |
+| 500 | Server-side failure; the body names no internals |
+| 507 | Storage quota would be exceeded (upload, or a trash restore) |
+
+Two families do not use the JSON envelope: the TUS upload endpoints answer
+with protocol headers and plain-text errors (that is the TUS protocol), and
+file downloads either redirect (`307` to an S3 presigned URL, signed for an
+hour) or stream the bytes with a `Content-Disposition` (local backend).
+Middleware failures write the same `{"error": …}` shape the handlers do.
+
+---
+
+## 5. Roles
+
+Project routes check a role; instance routes check `is_admin`.
+
+| Role | Permissions |
+|---|---|
+| `viewer` | view, download |
+| `uploader` | + upload, create folders (add but never remove) |
+| `editor` | + rename, delete, edit metadata, share |
+| `admin` | + manage members, purge trash, view audit, delete project |
+
+Project membership accepts `viewer`, `editor`, `admin`. Share grants accept
+`viewer`, `uploader`, `editor`. A grant covers one file or folder, and the
+admin tier is about the project, so it cannot be delegated. Instance admins
+bypass project checks entirely.
+
+---
+
+## 6. Endpoint reference
+
+"Member" below means any role, including `viewer`.
+
+### Auth (public)
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/auth/providers` | Configured OIDC providers; `[]` when none |
+| POST | `/auth/login` | Email + password → JWT pair |
+| POST | `/auth/invite/redeem` | Single-use invitation token + new password → JWT pair |
+| POST | `/auth/refresh` | Refresh token → new access token |
+| POST | `/auth/logout` | Revokes the refresh token; `204` |
+| GET | `/auth/login/{provider}` · `/auth/callback/{provider}` | OIDC browser flow; exists only when OIDC is configured |
+
+### Users, tokens, service accounts, teams
+
+| Method | Path | Who | Notes |
+|---|---|---|---|
+| GET | `/users/me` | Any user | The authenticated user |
+| GET | `/users/search?q=` | Any user | By name or email, for pickers |
+| GET/POST | `/users` · GET/PATCH/DELETE `/users/{id}` | Instance admin | POST also issues an invite token |
+| POST | `/users/{id}/invite` | Instance admin | New invite; also the password-reset path |
+| GET/POST | `/tokens` · DELETE `/tokens/{id}` | Any user | Own PATs only |
+| GET/POST/PATCH/DELETE | `/service-accounts…` | Instance admin | Includes `POST /service-accounts/{id}/tokens` |
+| GET | `/groups`, `/groups/{id}`, `/groups/{id}/members` | Any user | Teams |
+| POST/PATCH/DELETE | `/groups…`, `/groups/{id}/limits`, `/groups/{id}/projects…` | Instance admin | Team management and quotas |
+
+### Projects
+
+| Method | Path | Role | Notes |
+|---|---|---|---|
+| GET/POST | `/projects` | Any user | POST: any authenticated user creates one and becomes its admin |
+| GET | `/projects/{slug}` | Member | Includes file count and storage used |
+| PATCH | `/projects/{slug}` | `uploader`+ | Quota/team changes need instance admin; backend change needs project admin and an empty project |
+| DELETE | `/projects/{slug}` | `admin` | Objects are queued for deletion after a grace period |
+
+### Members
+
+| Method | Path | Role |
+|---|---|---|
+| GET | `/projects/{slug}/members` | Member |
+| POST | `/projects/{slug}/members` · PATCH/DELETE `/{user_id}` | `admin`: add, re-role, remove |
+
+### Folders and files
+
+| Method | Path | Role | Notes |
+|---|---|---|---|
+| GET | `/projects/{slug}/folders` · `/folders/tree` · `/folders/{id}` | Member | Root contents, the tree (3 levels), or one folder with contents |
+| POST | `/projects/{slug}/folders` | `uploader`+ | `{"name", "parent_id"?, "default_ttl_days"?}` |
+| PATCH | `/projects/{slug}/folders/{id}` | `editor`+ | Rename, move, or set/clear TTL (`clear_ttl: true`) |
+| DELETE | `/projects/{slug}/folders/{id}` | `editor`+ | Subtree goes to trash as one unit |
+| GET | `/projects/{slug}/files/{id}` · `/{id}/activity` | Member | Metadata; per-file audit entries |
+| GET | `/projects/{slug}/files/{id}/download` | `viewer`+ | `307` to presigned URL, or streamed |
+| PATCH/DELETE | `/projects/{slug}/files/{id}` | `editor`+ | Rename, move, metadata, expiry / to trash, not gone |
+| GET | `/projects/{slug}/search?q=` | Member | `type=file|folder`, `folder_id`, paging |
+
+### Uploads (TUS)
+
+All under `CanUpload` (`uploader` and up):
+
+| Method | Path | Notes |
+|---|---|---|
+| POST | `/projects/{slug}/upload` | Create a session; `Tus-Resumable: 1.0.0`, `Upload-Length`, `Upload-Metadata` → `201` + `Location` |
+| HEAD | `/projects/{slug}/upload/{id}` | Current `Upload-Offset`; resume from here |
+| PATCH | `/projects/{slug}/upload/{id}` | `application/offset+octet-stream` at `Upload-Offset` → `204`; final chunk carries `X-File-Id` |
+| DELETE | `/projects/{slug}/upload/{id}` | Cancel and clean up |
+
+Sessions expire after 24 hours. Metadata keys are base64: `filename`
+(required), `folder_id`, `content_type` or `filetype`, `ttl_days`, `clear_ttl`.
+The protocol itself is described in [Uploads](../features/uploads.md).
+
+### Trash
+
+| Method | Path | Role | Notes |
+|---|---|---|---|
+| GET | `/projects/{slug}/trash` | Member | What was deleted and is still recoverable |
+| POST | `/projects/{slug}/trash/{id}/restore` | `editor`+ | Returns the name it came back under (it changes on collision) |
+| DELETE | `/projects/{slug}/trash/{id}` | `admin` | Purge now; objects removed after the grace period |
+
+### Sharing
+
+| Method | Path | Role | Notes |
+|---|---|---|---|
+| GET/POST | `/projects/{slug}/shares` · DELETE `/{id}` | `editor`+ | Direct grants to users/teams for a file or folder |
+| GET/POST | `/projects/{slug}/share-links` · DELETE `/{token}` | `editor`+ | Public `/s/{token}` URLs; password, expiry, download cap, file-drop mode |
+| GET | `/shared` | Any user | Everything shared with me, across projects |
+| GET | `/shared/files/{id}` · `/{id}/download` · `/shared/folders/{id}` | Grantee | Metadata, bytes, folder contents |
+| POST | `/shared/folders/{id}/files` | `uploader` grantee | **Multipart** upload, field `file` |
+| POST | `/shared/folders/{id}/folders` | `uploader` grantee | |
+| PATCH/DELETE | `/shared/files/{id}` | `editor` grantee | |
+
+### Public share links (no auth)
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/s/{token}` | What the link points at |
+| POST | `/s/{token}/verify` | `{"password": "…"}` → `{"valid": true|false}` |
+| POST | `/s/{token}/upload` | **Multipart** drop into a folder link, field `file` |
+| GET | `/s/{token}/download` · `/contents` · `/files/{id}/download` | The linked file (folders zip), folder contents |
+
+Every refusal on these routes is the same `404 share link not found`, so the
+endpoint cannot be used to discover which tokens exist. File-drop links
+(`allow_upload`) serve nothing: the read routes 404 for them.
+
+### Administration
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/admin/jobs` · `/{id}` · `/{id}/runs` | Background job status and history |
+| POST/PATCH | `/admin/jobs/{id}/run` · `/{id}` | Trigger now; `{"enabled": bool}` |
+| GET/PUT | `/admin/settings` · GET `/admin/settings/system` | Runtime settings (in the database); bootstrap config, redacted |
+| GET/POST | `/admin/settings/storage…` · PUT `/{id}` · PUT `/{id}/credentials` | Storage locations; credentials never come back out |
+| GET | `/projects/{slug}/audit` | Project audit log (`admin`; filters: `action`, `user_id`, `from`, `to`) |
+
+All instance-admin only except the last, which needs the project `admin` role.
+Health and metrics live outside the API: `GET /health/live`, `/health/ready`,
+`/metrics`. See [Monitoring](../operations/monitoring.md).
+
+---
+
+## 7. Examples
+
+Against a development stack on `:8080` (the compose default); `jq` pulls fields
+out of the envelope.
+
+**Log in and keep the token:**
+
+```bash
+TOKEN=$(curl -s http://localhost:8080/api/v1/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"email":"admin@example.com","password":"devpassword"}' | jq -r .data.access_token)
+```
+
+**Create a project:**
+
+```bash
+curl -s -X POST http://localhost:8080/api/v1/projects \
+  -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"Field photos","storage_backend":"s3","storage_quota_bytes":53687091200}'
+```
+
+`201` with the project in `data`. The slug is generated from the name
+(`field-photos`) unless you pass one; the same slug twice is `409`.
+
+**List the project root:**
+
+```bash
+curl -s http://localhost:8080/api/v1/projects/field-photos/folders \
+  -H "Authorization: Bearer $TOKEN" | jq .data.files
+```
+
+**Upload a file (TUS, two steps):**
+
+```bash
+SIZE=$(stat -c%s report.pdf)
+META="filename $(printf %s report.pdf | base64),filetype $(printf %s application/pdf | base64)"
+
+LOC=$(curl -s -o /dev/null -D - -X POST \
+  http://localhost:8080/api/v1/projects/field-photos/upload \
+  -H "Authorization: Bearer $TOKEN" \
+  -H 'Tus-Resumable: 1.0.0' \
+  -H "Upload-Length: $SIZE" \
+  -H "Upload-Metadata: $META" \
+  | awk 'tolower($1)=="location:"{print $2}' | tr -d '\r')
+
+curl -s -D - -o /dev/null -X PATCH "http://localhost:8080${LOC}" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H 'Tus-Resumable: 1.0.0' \
+  -H 'Upload-Offset: 0' \
+  -H 'Content-Type: application/offset+octet-stream' \
+  --data-binary @report.pdf
+```
+
+The first call returns `201` and a `Location` path, host-relative, so prefix
+your base URL. The PATCH returns `204`; when it completes the file, the
+response carries `Upload-Offset: <size>` and `X-File-Id: <file uuid>`.
+
+**Upload via multipart:** multipart bodies are accepted on the share
+endpoints, not the TUS route. As a grantee with an `uploader`-or-better grant:
+
+```bash
+curl -s -X POST http://localhost:8080/api/v1/shared/folders/$FOLDER_ID/files \
+  -H "Authorization: Bearer $TOKEN" \
+  -F file=@report.pdf
+```
+
+The anonymous form, through a file-drop link, needs no credentials:
+
+```bash
+curl -s -X POST http://localhost:8080/api/v1/s/$LINK_TOKEN/upload \
+  -F file=@report.pdf
+```
+
+**Trash: list, restore, and purge:**
+
+```bash
+curl -s http://localhost:8080/api/v1/projects/field-photos/trash \
+  -H "Authorization: Bearer $TOKEN"
+
+curl -s -X POST http://localhost:8080/api/v1/projects/field-photos/trash/$ENTRY_ID/restore \
+  -H "Authorization: Bearer $TOKEN"
+
+curl -s -X DELETE http://localhost:8080/api/v1/projects/field-photos/trash/$ENTRY_ID \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+Restore returns `200` with the name the entry came back under. A collision
+with something live means it was renamed, and the response says what it is
+called now. Purge needs the project `admin` role; the bytes leave via the
+deletion queue, not immediately.
+
+---
+
+## 8. Rate limiting and idempotency
+
+There is no general API rate limit. The limits that exist are on the
+endpoints anonymous traffic can reach:
+
+- Share-link passwords: 5 failed attempts per token per minute, then
+  `429` until the window passes.
+- Anonymous file drops: 30 uploads per link per client IP per 10 minutes,
+  then `429`. Drops through a password-protected link also pass the password
+  check.
+
+Nothing else throttles, so a misbehaving authenticated client is a monitoring
+problem, not an API one.
+
+No endpoint takes an idempotency key. Retrying a create can produce a
+duplicate or a `409`; name collisions are the guard. The two operations
+where retry semantics matter are covered another way: uploads are resumable
+(HEAD the offset, PATCH from there, no retransmit), and destructive deletes
+are reversible (trash first, purge deliberately).

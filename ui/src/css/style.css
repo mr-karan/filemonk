@@ -1,0 +1,1547 @@
+/* ==========================================================================
+   FileMonk — application styles layered on Oat.
+
+   Oat owns the primitives (buttons, forms, tables, cards, dialogs, dropdowns,
+   sidebar layout). This file does three things and nothing else:
+
+     1. Re-points Oat's theme tokens at FileMonk's palette.
+     2. Adds the handful of app-specific compositions Oat has no opinion on
+        (page header, breadcrumb, file rows, drop zone, details drawer).
+     3. Fixes density — a file manager is a dense, list-heavy surface.
+
+   Everything is authored against Oat's `@layer components` so specificity
+   stays flat and predictable.
+   ========================================================================== */
+
+/* --------------------------------------------------------------------------
+   1. Theme
+   -------------------------------------------------------------------------- */
+
+:root {
+  /* Neutral zinc base with a single blue accent — Oat's default primary is a
+     warm grey; blue makes primary actions read as actionable. Dark mode gets
+     a brighter blue with a near-black label: white on a mid blue is only
+     ~3.7:1, under AA for button text, while #0b1020 on #60a5fa is 7.4:1. The
+     brighter blue doubles as a more legible link colour on dark ground. */
+  --primary: light-dark(#2563eb, #60a5fa);
+  --primary-foreground: light-dark(#ffffff, #0b1020);
+  --ring: var(--primary);
+
+  --background: light-dark(#ffffff, #0b0b0e);
+  --foreground: light-dark(#18181b, #f4f4f5);
+  --card: light-dark(#ffffff, #131317);
+  --muted: light-dark(#f4f4f5, #1c1c21);
+  /* Oat's default #71717a lands at 4.4:1 on white — just under AA. Nudged
+     darker so every secondary label passes without looking heavier. */
+  --muted-foreground: light-dark(#63636c, #a4a4ad);
+  --faint: light-dark(#fafafa, #17171b);
+  /* Decoration only — icons, rules, disabled glyphs. Never body text: it
+     does not meet AA at any size we use. */
+  --faint-foreground: light-dark(#a1a1aa, #71717a);
+  --accent: light-dark(#f4f4f5, #1f1f25);
+  --border: light-dark(#e4e4e7, #27272e);
+  --input: light-dark(#d4d4d8, #3f3f46);
+
+  /* A softer page backdrop so cards read as raised surfaces. */
+  --body: light-dark(#fafafa, #08080a);
+
+  /* Selection / active-row tint, derived from the accent so it tracks theme. */
+  --selected: light-dark(#eff5ff, color-mix(in srgb, var(--primary) 18%, transparent));
+  --selected-border: light-dark(#bfd7fe, color-mix(in srgb, var(--primary) 40%, transparent));
+
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto,
+    "Helvetica Neue", Arial, sans-serif;
+
+  /* Oat's own hierarchy already suits a file manager: prose and dialogs at
+     --text-6, tables/buttons/forms at --text-7, meta text at --text-8. The
+     root font-size and --text-regular are left alone on purpose — shrinking
+     either compounds through every rem in the scale and made the whole app
+     read too small. */
+  --container-max: 100%;
+
+  /* App geometry. */
+  --topnav-height: 3rem;
+  --row-height: 2.5rem;
+}
+
+/* File-type accents. Deliberately desaturated so a long list stays calm. */
+:root {
+  --type-folder: light-dark(#2563eb, #60a5fa);
+  --type-image: light-dark(#7c3aed, #a78bfa);
+  --type-video: light-dark(#db2777, #f472b6);
+  --type-audio: light-dark(#059669, #34d399);
+  --type-doc: light-dark(#0284c7, #38bdf8);
+  --type-archive: light-dark(#ea580c, #fb923c);
+  --type-code: light-dark(#0d9488, #2dd4bf);
+  --type-generic: var(--muted-foreground);
+}
+
+/* Explicit theme override. The inline boot script in <head> stamps
+   data-theme on <html> before first paint, so there is no flash. */
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
+
+body {
+  background-color: var(--body);
+}
+
+a {
+  text-decoration: none;
+}
+
+a:hover {
+  text-decoration: underline;
+}
+
+/* --------------------------------------------------------------------------
+   2. Icons
+   -------------------------------------------------------------------------- */
+
+.icon {
+  width: 1em;
+  height: 1em;
+  flex-shrink: 0;
+  vertical-align: -0.135em;
+}
+
+/* An empty state's leading icon is its illustration, so it is sized here
+   rather than at each call site. Kept unlayered alongside the base `.icon`
+   rule above — a layered override would lose to it. */
+.empty > .icon {
+  width: 2.5rem;
+  height: 2.5rem;
+  stroke-width: 1.25;
+  color: var(--faint-foreground);
+  margin-block-end: var(--space-2);
+}
+
+/* Buttons and menu items that carry a leading icon. */
+:is(button, .button, [role="menuitem"]) .icon {
+  margin-inline-end: 0.15em;
+}
+
+/* --------------------------------------------------------------------------
+   3. App shell
+   -------------------------------------------------------------------------- */
+
+@layer components {
+  nav[data-topnav] {
+    min-height: var(--topnav-height);
+    padding-inline: var(--space-4);
+    gap: var(--space-2);
+  }
+
+  /* Oat's .small shrinks these below the 24x24 minimum target size. */
+  nav[data-topnav] button {
+    min-width: 1.75rem;
+    min-height: 1.75rem;
+  }
+
+  nav[data-topnav] [data-sidebar-toggle] {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .brand {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    font-weight: var(--font-semibold);
+    color: var(--foreground);
+    letter-spacing: -0.01em;
+  }
+
+  .brand:hover {
+    text-decoration: none;
+  }
+
+  .brand-mark {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 1.6rem;
+    height: 1.6rem;
+    border-radius: var(--radius-medium);
+    background: var(--primary);
+    color: var(--primary-foreground);
+    font-size: var(--text-8);
+    font-weight: var(--font-bold);
+    letter-spacing: 0;
+  }
+
+  /* Pushes everything after it to the right edge of the topnav. */
+  .spacer {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .user-trigger {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    max-width: 12rem;
+  }
+
+  .user-avatar {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 1.5rem;
+    height: 1.5rem;
+    border-radius: var(--radius-full);
+    background: var(--muted);
+    color: var(--foreground);
+    font-size: var(--text-8);
+    font-weight: var(--font-medium);
+    flex-shrink: 0;
+    overflow: hidden;
+  }
+
+  .user-avatar img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+
+  .user-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* Signed-in identity at the top of the user dropdown. */
+  .menu-ident {
+    list-style: none;
+    padding: var(--space-2) var(--space-3);
+  }
+
+  .menu-ident small {
+    display: block;
+    color: var(--muted-foreground);
+  }
+
+  /* ---------------------------------------------------------------------
+     Sidebar
+
+     Two zones: navigation that scrolls, and an account/admin footer pinned
+     to the bottom. Rows are the quiet layer of the page — they should be
+     legible and easy to hit, but never compete with the content.
+     --------------------------------------------------------------------- */
+  aside[data-sidebar] {
+    /* Oat lifts the sidebar with a shadow; a single hairline reads calmer
+       against a full-height layout. */
+    box-shadow: none;
+  }
+
+  aside[data-sidebar] nav {
+    padding: var(--space-3) var(--space-2);
+  }
+
+  aside[data-sidebar] :is(nav, footer) ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+
+  /* One shared row treatment for every navigable thing in the sidebar. */
+  aside[data-sidebar] :is(nav, footer) :is(a, summary) {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    min-height: 2rem;
+    padding: var(--space-1) var(--space-3);
+    border-radius: var(--radius-medium);
+    font-size: var(--text-7);
+    color: var(--muted-foreground);
+    text-decoration: none;
+    transition: background-color var(--transition-fast), color var(--transition-fast);
+  }
+
+  aside[data-sidebar] :is(nav, footer) :is(a, summary) .icon {
+    width: 1rem;
+    height: 1rem;
+    /* Lighter than the label so icons orient rather than shout. */
+    stroke-width: 1.75;
+    color: var(--faint-foreground);
+    transition: color var(--transition-fast);
+  }
+
+  aside[data-sidebar] :is(nav, footer) :is(a, summary):hover {
+    background-color: var(--accent);
+    color: var(--foreground);
+  }
+
+  aside[data-sidebar] :is(nav, footer) :is(a, summary):hover .icon {
+    color: var(--muted-foreground);
+  }
+
+  /* Active row: tinted, full-weight, with a short accent bar so the eye can
+     find it without scanning the labels. */
+  aside[data-sidebar] :is(nav, footer) a[aria-current] {
+    background-color: var(--selected);
+    color: var(--primary);
+    font-weight: var(--font-medium);
+  }
+
+  aside[data-sidebar] :is(nav, footer) a[aria-current] .icon {
+    color: var(--primary);
+  }
+
+  aside[data-sidebar] :is(nav, footer) a[aria-current]::before {
+    content: '';
+    position: absolute;
+    inset-block: 20%;
+    inset-inline-start: 0;
+    width: 2px;
+    border-radius: var(--radius-full);
+    background-color: var(--primary);
+  }
+
+  /* Group label. Small, wide-tracked and low-contrast: it names the list
+     below it and then gets out of the way. */
+  aside[data-sidebar] .nav-section {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    margin: 0;
+    padding: var(--space-5) var(--space-3) var(--space-2);
+    font-size: var(--text-8);
+    font-weight: var(--font-semibold);
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--muted-foreground);
+  }
+
+  aside[data-sidebar] .nav-count {
+    margin-inline-start: auto;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0;
+  }
+
+  /* Project names are user-supplied and can be long. */
+  aside[data-sidebar] .nav-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  aside[data-sidebar] footer {
+    border-block-start: 1px solid var(--border);
+    padding: var(--space-2);
+  }
+
+  main {
+    padding-block-start: 0;
+    background: var(--body);
+  }
+
+  .container {
+    max-width: var(--container-max);
+    padding: var(--space-6) var(--space-6) var(--space-12);
+  }
+
+  @media (max-width: 768px) {
+    .container {
+      padding: var(--space-4) var(--space-4) var(--space-10);
+    }
+  }
+}
+
+/* A public folder uses a button for in-place navigation. Match the existing
+   entry link without exposing native button chrome or a misleading href. */
+.entry-action {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  text-align: start;
+  font: inherit;
+  cursor: pointer;
+}
+
+.touch-only {
+  display: none;
+}
+
+@media (pointer: coarse) {
+  .fine-pointer-only {
+    display: none;
+  }
+
+  .touch-only {
+    display: inline;
+  }
+}
+
+/* --------------------------------------------------------------------------
+   4. Page header
+   -------------------------------------------------------------------------- */
+
+@layer components {
+  .page-header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: var(--space-4);
+    flex-wrap: wrap;
+    margin-block-end: var(--space-5);
+  }
+
+  /* The title block must be allowed to shrink or a long breadcrumb would
+     push the actions off the row instead of truncating. */
+  .page-header > div {
+    min-width: 0;
+  }
+
+  .page-title {
+    font-size: var(--text-3);
+    margin: 0;
+    display: flex;
+    align-items: baseline;
+    gap: var(--space-2);
+    min-width: 0;
+  }
+
+  /* The "(42)" count that trails a page title. */
+  .page-title > span {
+    font-size: var(--text-7);
+    font-weight: var(--font-normal);
+    color: var(--muted-foreground);
+  }
+
+  .page-subtitle {
+    margin-block-start: var(--space-1);
+    font-size: var(--text-7);
+    color: var(--muted-foreground);
+  }
+
+  .page-actions {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    flex-wrap: wrap;
+  }
+
+  .search-form fieldset.group {
+    margin: 0;
+  }
+
+  .search-form input {
+    min-width: 14rem;
+  }
+
+  @media (max-width: 640px) {
+    .page-actions,
+    .search-form,
+    .search-form input {
+      width: 100%;
+      min-width: 0;
+    }
+  }
+}
+
+/* --------------------------------------------------------------------------
+   5. Content surfaces
+   -------------------------------------------------------------------------- */
+
+@layer components {
+  .page-content {
+    padding: var(--space-5);
+  }
+
+  /* A card whose only child is a table sits flush — the table draws its own
+     padding and its header rule doubles as the card's top border. */
+  .page-content.has-table {
+    padding: 0;
+    overflow: hidden;
+  }
+
+  .toolbar {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    flex-wrap: wrap;
+    padding: var(--space-2) var(--space-3);
+    border-bottom: 1px solid var(--border);
+    background: var(--faint);
+    min-height: 2.75rem;
+  }
+
+  .toolbar-end {
+    margin-inline-start: auto;
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+  }
+}
+
+/* --------------------------------------------------------------------------
+   6. Tables
+   -------------------------------------------------------------------------- */
+
+@layer components {
+  /* Oat's table primitives (borders, hover tint, 100% width) apply as-is.
+     Overridden here: headers become a sticky uppercase strip — they must
+     carry their own background and bottom border because thead's border
+     scrolls away when th is sticky — and cells get slightly wider padding. */
+  table th {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    background: var(--card);
+    padding: var(--space-2) var(--space-3);
+    font-size: var(--text-8);
+    font-weight: var(--font-semibold);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--muted-foreground);
+    white-space: nowrap;
+    border-bottom: 1px solid var(--border);
+  }
+
+  table th a {
+    color: inherit;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
+  }
+
+  table th a:hover {
+    color: var(--foreground);
+    text-decoration: none;
+  }
+
+  table td {
+    padding: var(--space-2) var(--space-3);
+    vertical-align: middle;
+  }
+
+  table tbody tr {
+    height: var(--row-height);
+  }
+
+  /* Row-level selection, driven by the checkbox in the first cell. This
+     lives in @layer components so it wins over Oat's base-layer hover tint. */
+  table tbody tr:has(input[name="id"]:checked) {
+    background: var(--selected);
+  }
+
+  /* Action cells reveal their controls on row hover to keep lists quiet,
+     but stay permanently visible on touch and for keyboard users. */
+  td.actions {
+    width: 1%;
+    white-space: nowrap;
+    text-align: right;
+  }
+
+  td.actions .row-actions {
+    opacity: 0;
+    transition: opacity var(--transition-fast);
+  }
+
+  /* Oat's .small drops these under the 24x24 minimum target size. */
+  td.actions .row-actions :is(button, .button) {
+    min-width: 1.75rem;
+    min-height: 1.75rem;
+  }
+
+  tr:hover td.actions .row-actions,
+  td.actions .row-actions:focus-within,
+  td.actions .row-actions:has([popover]:popover-open) {
+    opacity: 1;
+  }
+
+  /* Hover-to-reveal needs a hover; on touch and on narrow layouts (where a
+     stray hover state is unreliable) the controls stay visible. */
+  @media (hover: none), (max-width: 768px) {
+    td.actions .row-actions { opacity: 1; }
+  }
+
+  .col-check { width: 2.5rem; }
+
+  /* A checkbox glyph is ~15px, well under the minimum target size. The
+     label around it takes the clicks without changing how it looks. */
+  .check-hit {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 2.25rem;
+    min-height: 2.25rem;
+    margin: calc(var(--space-2) * -1);
+    cursor: pointer;
+  }
+
+  /* Numeric / size columns read better tabular and right-aligned. */
+  .num {
+    font-variant-numeric: tabular-nums;
+    color: var(--muted-foreground);
+    white-space: nowrap;
+  }
+
+  /* Sortable headers.
+     The control is a real <button> inside the <th> so it is reachable by
+     keyboard and announced as a control, but it has to look like the header
+     text it replaces, hence the inherited type and the stripped chrome. */
+  table th:has(button[data-sort]) {
+    padding: 0;
+  }
+
+  table th button[data-sort] {
+    all: unset;
+    display: flex;
+    align-items: center;
+    gap: var(--space-1);
+    width: 100%;
+    padding: var(--space-2) var(--space-3);
+    font: inherit;
+    letter-spacing: inherit;
+    text-transform: inherit;
+    color: inherit;
+    cursor: pointer;
+  }
+
+  table th button[data-sort]:hover {
+    color: var(--foreground);
+    background: var(--faint);
+  }
+
+  table th button[data-sort]:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: -2px;
+  }
+
+  /* A right-aligned column sorts from its own edge. */
+  table th.align-right button[data-sort] {
+    justify-content: flex-end;
+  }
+
+  /* The arrow tracks aria-sort, which the component sets on the cell, so the
+     indicator needs no per-header binding in the template. */
+  table th button[data-sort]::after {
+    content: "";
+    width: 0;
+    height: 0;
+    border-inline: 0.25em solid transparent;
+    opacity: 0;
+    transition: opacity 0.12s;
+  }
+
+  table th button[data-sort]:hover::after {
+    opacity: 0.4;
+    border-block-end: 0.3em solid currentcolor;
+  }
+
+  table th[aria-sort="ascending"] button[data-sort]::after {
+    opacity: 1;
+    border-block-end: 0.3em solid currentcolor;
+  }
+
+  table th[aria-sort="descending"] button[data-sort]::after {
+    opacity: 1;
+    border-block-start: 0.3em solid currentcolor;
+  }
+
+  table th[aria-sort="ascending"] button[data-sort],
+  table th[aria-sort="descending"] button[data-sort] {
+    color: var(--foreground);
+  }
+
+  /* Holds an Alpine scope and nothing else. The filter controls sit in the
+     page header and the rows sit in a card below it, so the table component
+     has to wrap both; display:contents lets it do that without becoming a box
+     that changes the layout. */
+  .table-scope {
+    display: contents;
+  }
+
+  /* A facet select sits beside a search box in a page header. Sized to its
+     content so "All types" does not claim a form field's worth of width. */
+  .table-facet {
+    width: auto;
+    font-size: var(--text-7);
+  }
+
+  /* A filter row belonging to one table, sitting inside its card. Used where
+     the page header has no search of its own. */
+  .table-toolbar {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    padding-block-end: var(--space-3);
+  }
+
+  .table-toolbar input[type="search"] {
+    max-width: 22rem;
+  }
+
+  /* "12 of 40", shown only while a filter is narrowing the list, so the count
+     in the page heading is never silently contradicted. */
+  .table-count {
+    font-size: var(--text-8);
+    color: var(--muted-foreground);
+    white-space: nowrap;
+  }
+
+  /* Shown only when a client-side filter matches nothing. The server-rendered
+     empty state cannot cover this: the server never saw the filter. */
+  .table-no-matches td {
+    padding-block: var(--space-6);
+    text-align: center;
+    color: var(--muted-foreground);
+  }
+
+  @media (max-width: 768px) {
+    .hide-sm { display: none !important; }
+  }
+
+  @media (max-width: 1024px) {
+    .hide-md { display: none !important; }
+  }
+}
+
+/* --------------------------------------------------------------------------
+   7. File and folder rows
+   -------------------------------------------------------------------------- */
+
+@layer components {
+  .entry {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    min-width: 0;
+  }
+
+  /* The name/meta stack beside the icon; without this a long filename
+     refuses to ellipsize and blows the column open. */
+  .entry > div {
+    min-width: 0;
+  }
+
+  .entry-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 1.75rem;
+    height: 1.75rem;
+    flex-shrink: 0;
+    color: var(--type-generic);
+  }
+
+  .entry-icon .icon {
+    width: 1.15rem;
+    height: 1.15rem;
+    stroke-width: 1.75;
+  }
+
+  .entry-icon[data-type="folder"] { color: var(--type-folder); }
+  .entry-icon[data-type="image"] { color: var(--type-image); }
+  .entry-icon[data-type="video"] { color: var(--type-video); }
+  .entry-icon[data-type="audio"] { color: var(--type-audio); }
+  .entry-icon[data-type="document"] { color: var(--type-doc); }
+  .entry-icon[data-type="archive"] { color: var(--type-archive); }
+  .entry-icon[data-type="code"] { color: var(--type-code); }
+
+  .entry-name {
+    display: flex;
+    align-items: center;
+    min-height: 1.6rem;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--foreground);
+    font-weight: var(--font-medium);
+  }
+
+  .entry-name:hover {
+    color: var(--primary);
+    text-decoration: none;
+  }
+
+  /* Secondary line under a name (mime type, owner, path). */
+  .entry-meta {
+    font-size: var(--text-8);
+    color: var(--muted-foreground);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+}
+
+/* --------------------------------------------------------------------------
+   8. Breadcrumb
+   -------------------------------------------------------------------------- */
+
+@layer components {
+  .breadcrumb {
+    display: flex;
+    align-items: center;
+    gap: var(--space-1);
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+    font-size: var(--text-7);
+  }
+
+  .breadcrumb::-webkit-scrollbar { display: none; }
+
+  .breadcrumb a,
+  .breadcrumb .breadcrumb-action,
+  .breadcrumb > span {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
+    padding: var(--space-1) var(--space-2);
+    border-radius: var(--radius-small);
+    color: var(--muted-foreground);
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .breadcrumb a:hover,
+  .breadcrumb .breadcrumb-action:hover {
+    background: var(--accent);
+    color: var(--foreground);
+    text-decoration: none;
+  }
+
+  /* The final crumb is the page's title (an <h1>), so it carries the
+     heading's weight and size rather than looking like one more link. */
+  .breadcrumb [aria-current] {
+    color: var(--foreground);
+    font-size: var(--text-3);
+    font-weight: var(--font-semibold);
+    padding-inline: var(--space-1);
+    margin: 0;
+  }
+
+  .breadcrumb .sep {
+    color: var(--faint-foreground);
+    padding: 0;
+    flex-shrink: 0;
+  }
+}
+
+/* --------------------------------------------------------------------------
+   9. Empty states
+   -------------------------------------------------------------------------- */
+
+@layer components {
+  .empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    gap: var(--space-2);
+    padding: var(--space-16) var(--space-6);
+    color: var(--muted-foreground);
+  }
+
+
+  .empty :is(h1, h2) {
+    font-size: var(--text-5);
+    margin: 0;
+    color: var(--foreground);
+  }
+
+  /* A heading that titles a card rather than the page it sits on. Flex so a
+     leading icon sits on the text's centreline. */
+  .card-title {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    font-size: var(--text-5);
+    margin: 0;
+  }
+
+  .card-title .icon {
+    color: var(--muted-foreground);
+  }
+
+  .empty p {
+    margin: 0;
+    max-width: 28rem;
+    font-size: var(--text-7);
+  }
+
+  .empty .page-actions {
+    margin-block-start: var(--space-4);
+    justify-content: center;
+  }
+}
+
+/* --------------------------------------------------------------------------
+   10. Drop zone
+   -------------------------------------------------------------------------- */
+
+@layer components {
+  /* The overlay covers the viewport while dragging; window-level handlers
+     accept the drop even when the pointer is over the shell or sidebar. */
+
+  .dropzone-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 3;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    flex-direction: column;
+    gap: var(--space-2);
+    border: 2px dashed var(--primary);
+    border-radius: var(--radius-medium);
+    background: color-mix(in srgb, var(--primary) 8%, var(--background));
+    color: var(--primary);
+    font-weight: var(--font-medium);
+    pointer-events: none;
+  }
+
+  .dropzone[data-dragging] .dropzone-overlay {
+    display: flex;
+  }
+}
+
+/* --------------------------------------------------------------------------
+   11. Upload queue
+   -------------------------------------------------------------------------- */
+
+@layer components {
+  .upload-policy-hint {
+    margin: var(--space-2) 0 0;
+    color: var(--muted-foreground);
+    font-size: var(--text-8);
+    overflow-wrap: anywhere;
+  }
+
+  .upload-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+    max-height: 18rem;
+    overflow-y: auto;
+  }
+
+  .upload-item {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: var(--space-2) var(--space-3);
+    min-width: 0;
+  }
+
+  .upload-item progress {
+    grid-column: 1 / -1;
+    width: 100%;
+    height: var(--bar-height);
+  }
+
+  .upload-item .name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--text-7);
+  }
+
+  .upload-item .status {
+    min-width: 0;
+    font-size: var(--text-8);
+    color: var(--muted-foreground);
+    white-space: nowrap;
+  }
+
+  .upload-item[data-state="error"] .status {
+    grid-column: 2 / -1;
+    color: var(--danger);
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .upload-item[data-state="done"] .status { color: var(--success); }
+}
+
+/* --------------------------------------------------------------------------
+   12. File preview dialog
+   -------------------------------------------------------------------------- */
+
+@layer components {
+  /* Scoped to [open]: an unconditional display would defeat the UA's
+     dialog:not([open]) { display: none }. Column flex is what lets the body
+     absorb the height between the fixed header and footer. */
+  .preview-dialog[open] {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .preview-dialog {
+    width: min(100% - 2rem, 64rem);
+    height: min(85vh, 52rem);
+    max-height: 85vh;
+  }
+
+  /* Oat's dialog header stacks vertically for form dialogs; this one is a
+     chrome bar with actions on the right. */
+  .preview-dialog > header {
+    flex-direction: row;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: var(--space-4);
+    padding: var(--space-4) var(--space-5);
+    border-block-end: 1px solid var(--border);
+  }
+
+  .preview-title {
+    min-width: 0;
+  }
+
+  .preview-title h3 {
+    font-size: var(--text-5);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .preview-title .preview-meta {
+    margin: 0;
+    font-size: var(--text-8);
+    color: var(--muted-foreground);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .preview-actions {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    flex-shrink: 0;
+  }
+
+  /* Oat's .small drops these under the 24x24 minimum target size. */
+  .preview-dialog :is(button, .button) {
+    min-width: 1.75rem;
+    min-height: 1.75rem;
+  }
+
+  .preview-body {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: var(--space-4);
+    overflow: auto;
+    background: var(--faint);
+  }
+
+  /* Text flows top-down and owns the whole surface, unlike centred media. */
+  .preview-body[data-kind="text"] {
+    padding: 0;
+    align-items: stretch;
+    justify-content: stretch;
+  }
+
+  .preview-text {
+    flex: 1;
+    margin: 0;
+    padding: var(--space-4) var(--space-5);
+    overflow: auto;
+    background: none;
+    border-radius: 0;
+    font-size: var(--text-8);
+    line-height: 1.6;
+  }
+
+  .preview-media {
+    max-width: 100%;
+    max-height: 100%;
+    object-fit: contain;
+  }
+
+  .preview-audio {
+    width: min(100%, 28rem);
+  }
+
+  .preview-frame {
+    width: 100%;
+    height: 100%;
+    flex: 1;
+    border: 0;
+  }
+
+  /* Sits over whatever is loading beneath it, on a wash of the card colour
+     so a slow image doesn't flash half-drawn. */
+  .preview-loading {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: color-mix(in srgb, var(--card) 65%, transparent);
+  }
+
+  .preview-empty {
+    padding: var(--space-10) var(--space-6);
+  }
+
+  .preview-dialog > .preview-footer {
+    justify-content: center;
+    align-items: center;
+    gap: var(--space-3);
+    padding: var(--space-3) var(--space-5);
+    border-block-start: 1px solid var(--border);
+  }
+
+  .preview-count {
+    min-width: 5rem;
+    text-align: center;
+    font-size: var(--text-8);
+  }
+
+  /* An icon-only row button showing both its spinner and its icon reads as
+     two glyphs fighting; the spinner alone says everything. */
+  .row-actions [aria-busy="true"] > .icon {
+    display: none;
+  }
+}
+
+/* --------------------------------------------------------------------------
+   13. Misc
+   -------------------------------------------------------------------------- */
+
+@layer components {
+  .mono {
+    font-family: var(--font-mono);
+    font-size: 0.925em;
+  }
+
+  /* A read-only token/URL with a copy button, built on Oat's input group.
+     Only the size stays local: tokens and share URLs are long, and the
+     smaller mono face keeps them on one line. */
+  .copy-field input {
+    min-width: 0;
+    font-size: var(--text-8);
+  }
+
+  .badge {
+    /* Oat's default badge padding is generous for a marketing page; inside a
+       dense table it needs to read as a label, not a button. */
+    padding-inline: var(--space-2);
+    font-weight: var(--font-medium);
+  }
+
+  /* Oat tints variant badges with the raw semantic colour, which lands
+     around 3.6-4.1:1 on its own 10% wash. Pull it toward the foreground. */
+  .badge:is([data-variant="success"], [data-variant="warning"], [data-variant="danger"]) {
+    color: color-mix(in srgb, var(--_variant-color) 72%, var(--foreground));
+  }
+
+  .badge .icon {
+    width: 0.9em;
+    height: 0.9em;
+  }
+
+  /* Role badges: one fixed hue each, tinted rather than solid so a column of
+     them stays scannable instead of shouting. */
+  .badge[data-role] {
+    background-color: color-mix(in srgb, var(--role-tint) 12%, transparent);
+    /* The raw tint on a 12% wash of itself sits around 4.2:1. Mixing toward
+       the foreground darkens it in light mode and lightens it in dark. */
+    color: color-mix(in srgb, var(--role-tint) 78%, var(--foreground));
+    --role-tint: var(--muted-foreground);
+  }
+
+  .badge[data-role="admin"] { --role-tint: var(--danger); }
+  .badge[data-role="editor"] { --role-tint: var(--primary); }
+
+  /* Section sub-navigation (admin). A tab bar that scrolls rather than
+     wraps, so the row height never changes. */
+  .subnav {
+    display: flex;
+    align-items: center;
+    gap: var(--space-1);
+    margin-block-end: var(--space-5);
+    border-bottom: 1px solid var(--border);
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .subnav::-webkit-scrollbar { display: none; }
+
+  .subnav a {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    padding: var(--space-2) var(--space-3);
+    white-space: nowrap;
+    color: var(--muted-foreground);
+    border-bottom: 2px solid transparent;
+    margin-bottom: -1px;
+  }
+
+  .subnav a:hover {
+    color: var(--foreground);
+    text-decoration: none;
+  }
+
+  .subnav a[aria-current] {
+    color: var(--primary);
+    border-bottom-color: var(--primary);
+    font-weight: var(--font-medium);
+  }
+
+  /* A second row of navigation, for a section with pages inside it.
+     Deliberately not a copy of .subnav: two identical tab strips stacked read
+     as one confused row, so this one drops the underline, sits on a filled
+     pill when current, and is a size smaller. Subordinate, not sibling. */
+  .subnav[data-level="2"] {
+    border-bottom: none;
+    gap: var(--space-1);
+    margin-block-start: calc(var(--space-4) * -1);
+    margin-block-end: var(--space-5);
+    font-size: var(--text-8);
+  }
+
+  .subnav[data-level="2"] a {
+    padding: var(--space-1) var(--space-3);
+    border-bottom: none;
+    margin-bottom: 0;
+    border-radius: var(--radius-full, 999px);
+  }
+
+  .subnav[data-level="2"] a:hover {
+    background: var(--muted);
+  }
+
+  .subnav[data-level="2"] a[aria-current] {
+    background: var(--muted);
+    color: var(--foreground);
+    border-bottom-color: transparent;
+  }
+
+  .pagination {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--space-1);
+    padding: var(--space-3);
+    border-top: 1px solid var(--border);
+  }
+
+  /* Settings: one constrained column, read top-to-bottom. A form spanning
+     the full viewport puts labels and inputs metres apart. */
+  .settings {
+    max-width: 44rem;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+  }
+
+  .settings-section > header {
+    margin-block-end: var(--space-4);
+    padding-block-end: var(--space-3);
+    border-block-end: 1px solid var(--border);
+  }
+
+  /* Read-only settings rows share the settings column instead of sizing the
+     table from their longest sentence. */
+  .settings-summary {
+    table-layout: fixed;
+  }
+
+  .settings-summary th {
+    position: static;
+    width: 13rem;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .settings-summary td,
+  .settings-summary .entry-meta {
+    overflow-wrap: anywhere;
+  }
+
+  .settings-summary .entry-meta {
+    overflow: visible;
+    text-overflow: clip;
+    white-space: normal;
+  }
+
+  @media (max-width: 640px) {
+    .settings-summary,
+    .settings-summary tbody,
+    .settings-summary tr,
+    .settings-summary th,
+    .settings-summary td {
+      display: block;
+      width: 100%;
+    }
+
+    .settings-summary tr {
+      height: auto;
+      padding-block: var(--space-3);
+    }
+
+    .settings-summary th,
+    .settings-summary td {
+      padding-inline: 0;
+    }
+
+    .settings-summary th {
+      padding-block: 0 var(--space-1);
+      border-bottom: 0;
+    }
+
+    .settings-summary td {
+      padding-block: 0;
+    }
+  }
+
+  /* One-line explanation under a section or card title. */
+  .section-hint {
+    margin: var(--space-1) 0 0;
+    font-size: var(--text-8);
+    color: var(--muted-foreground);
+  }
+
+  /* A switch reads as one control with its label, not a stacked field. */
+  [data-field]:has(> input[role="switch"]) {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    align-items: center;
+    gap: var(--space-1) var(--space-3);
+  }
+
+  [data-field]:has(> input[role="switch"]) small {
+    grid-column: 2;
+  }
+
+  /* A compound field: label on its own line, then each control stacked with
+     the same rhythm. Without this the bare label text and the nested switch
+     label sit inline on one crowded row (Oat makes a label with a checkbox
+     inline-flex), instead of reading like every other field — label above,
+     controls below. */
+  [data-field].field-stack > .field-label {
+    display: block;
+    font-weight: var(--font-medium);
+  }
+
+  [data-field].field-stack > .switch-row {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    margin-block-start: var(--space-2);
+    font-weight: var(--font-normal);
+  }
+
+  [data-field].field-stack > .hstack {
+    margin-block-start: var(--space-2);
+  }
+
+  [data-field].field-stack > small[data-hint] {
+    margin-block-start: var(--space-1);
+  }
+
+  /* Controls sit below their label, never beside it. Oat leaves inputs,
+     selects and textareas as inline replaced elements, so a control narrowed
+     with max-width stays on the label's line ("Port [587]") instead of
+     dropping below it the way a full-width control does. Checkboxes and
+     radios are excluded: a switch reads as one control with its label. */
+  [data-field] > :is(input:not([type="checkbox"], [type="radio"]), select, textarea) {
+    display: block;
+  }
+
+  /* Save bar pinned to the bottom of the settings column: the action stays
+     in sight from any section, visibly attached to what it saves. */
+  .savebar {
+    position: sticky;
+    bottom: var(--space-4);
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--space-2);
+    padding: var(--space-3) var(--space-4);
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-medium);
+    box-shadow: var(--shadow-medium);
+  }
+
+  .savebar-hint {
+    margin-inline-end: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    font-size: var(--text-7);
+    color: var(--muted-foreground);
+  }
+
+  /* Audit filter bar: compact fields in a row, search across the top.
+     Without this the six fields stack full-width and the form is taller
+     than the results it filters. */
+  .audit-filters {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
+    gap: var(--space-2) var(--space-3);
+    align-items: end;
+  }
+
+  .audit-filters [data-field] {
+    margin-block-end: 0;
+  }
+
+  .audit-filter-search {
+    grid-column: 1 / -1;
+  }
+
+  .audit-filter-actions {
+    display: flex;
+    gap: var(--space-2);
+  }
+
+  /* Storage usage cell: figure above a thin meter, so nearness-to-full is
+     visible without reading numbers. */
+  .usage {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+    min-width: 10rem;
+  }
+
+  .usage-col {
+    width: 15rem;
+  }
+
+  /* Inline role picker in the members list; full-width would shove the
+     remove button off the row. */
+  .member-role {
+    width: auto;
+    font-size: var(--text-8);
+    padding-block: var(--space-1);
+  }
+
+  .dimmed {
+    opacity: 0.55;
+    pointer-events: none;
+  }
+
+  /* Two fields side by side, stacking when there isn't room. */
+  .form-row {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+    gap: var(--space-4);
+  }
+
+  /* Oat renders a field's hint under its control. A hint written before the
+     input (so it reads as part of the label) belongs on the label line. */
+  [data-field] > small[data-hint]:first-of-type:not(:last-child) {
+    display: inline;
+    margin-inline-start: var(--space-2);
+    font-weight: var(--font-normal);
+    color: var(--muted-foreground);
+  }
+
+  /* Share dialog: wider than a plain form, since it holds two panels. */
+  .share-dialog {
+    max-width: 42rem;
+    width: 100%;
+  }
+
+  /* Oat zeroes dialog padding and expects each child to supply its own;
+     ot-tabs doesn't, so its content would sit flush against the edge. */
+  .share-dialog ot-tabs {
+    display: block;
+    padding-inline: var(--space-5);
+  }
+
+  .share-dialog [role="tabpanel"] {
+    padding-block: var(--space-4) var(--space-2);
+  }
+
+  .share-list {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+    margin: 0;
+    padding: 0;
+    max-height: 16rem;
+    overflow-y: auto;
+  }
+
+  .share-list li {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    padding: var(--space-2);
+    border-radius: var(--radius-medium);
+  }
+
+  .share-list li:hover {
+    background-color: var(--accent);
+  }
+
+  /* The text block absorbs the free space, which parks the role badge and
+     revoke button on the right and lets long names/URLs truncate. */
+  .share-list li > div {
+    flex: 1;
+    min-width: 0;
+  }
+
+  /* Centered single-column layout for login, public share links and errors. */
+  .centered-page {
+    min-height: 100dvh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: var(--space-6);
+    background: var(--body);
+  }
+
+  /* Brand-plus-card column. The share page widens this inline when it shows
+     a folder listing, so only the default width lives here. */
+  .centered-page .panel {
+    width: 100%;
+    max-width: 24rem;
+  }
+
+  .centered-page .brand {
+    font-size: var(--text-4);
+  }
+
+  .centered-page .brand-mark {
+    width: 2rem;
+    height: 2rem;
+    font-size: var(--text-7);
+  }
+
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+    border: 0;
+  }
+
+  [x-cloak] { display: none !important; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}

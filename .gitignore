@@ -1,0 +1,64 @@
+# Binaries
+bin/
+# Anchored: `server` alone also matches the cmd/server package directory.
+/server
+*.exe
+*.dll
+*.so
+*.dylib
+
+# Go
+*.test
+*.out
+go.work
+go.work.sum
+
+# Dependencies
+web/node_modules/
+docs/node_modules/
+docs/.venv/
+docs/site/
+docs/.cache/
+**/node_modules/
+
+# Build outputs
+web/dist/
+ui/dist/
+internal/static/dist/
+*.tsbuildinfo
+web/vite.config.js
+web/vite.config.d.ts
+
+# Local data
+data/
+
+# Config (keep sample)
+config.huml
+
+# Environment
+.env
+.env.local
+.env.*.local
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+logs/
+
+# Docker volumes (local)
+postgres_data/
+rustfs_data/
+rustfs_logs/
+
+# Personal Claude Code settings
+.claude/settings.local.json

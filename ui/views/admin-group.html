@@ -1,0 +1,239 @@
+{{ define "page-admin-group" }}
+{{ template "header" . }}
+
+<section x-data="adminGroupView({
+		group: {{ ToJSON .Group }},
+		members: {{ ToJSON .Members }},
+		users: {{ ToJSON .AllUsers }},
+		projects: {{ ToJSON .AllProjects }}
+	})">
+	<header class="page-header">
+		<div>
+			<h1 class="page-title">{{ .Group.Name }}</h1>
+			<p class="page-subtitle">
+				{{ with .Group.Description }}{{ . }}{{ else }}
+					A team: its members reach its projects, and its projects inherit its limits.
+				{{ end }}
+			</p>
+		</div>
+		<div class="page-actions">
+			<a href="/admin/groups" class="button outline" data-cy="back-to-groups">
+				{{ Icon "arrow-left" }} All teams
+			</a>
+		</div>
+	</header>
+
+	{{ template "admin-nav" . }}
+
+	<div class="settings">
+		{{/* Limits first: it is the question a team page is usually opened to
+		     answer, and the source column is the half people get wrong. */}}
+		<article class="card settings-section">
+			<header class="hstack justify-between">
+				<div>
+					<h2 class="card-title">{{ Icon "database" }} Limits</h2>
+					<p class="section-hint">
+						What this team hands down. A project can still be stricter — its own override, or
+						another team it is shared with, whichever is tightest.
+					</p>
+				</div>
+				<button type="button" class="outline small" @click="openLimits" data-cy="btn-edit-limits">
+					{{ Icon "pencil" }} Edit
+				</button>
+			</header>
+
+			<table data-cy="limits-table">
+				<tbody>
+					{{ range .EffectiveLimits }}
+						<tr>
+							<td>{{ .Label }}</td>
+							<td class="num" data-cy="limit-value">{{ .Value }}</td>
+							<td class="entry-meta">{{ .Source }}</td>
+						</tr>
+					{{ end }}
+				</tbody>
+			</table>
+		</article>
+
+		<article class="card settings-section">
+			<header>
+				<h2 class="card-title">{{ Icon "users" }} Members <span>({{ len .Members }})</span></h2>
+				<p class="section-hint">Everyone here reaches every project below.</p>
+			</header>
+
+			{{ if .Members }}
+				<ul class="unstyled share-list" data-cy="member-list">
+					{{ range .Members }}
+						<li data-cy="member-row" data-name="{{ .Email }}">
+							<div>
+								<div>{{ .Name }}</div>
+								<div class="entry-meta">{{ .Email }}</div>
+							</div>
+							<button type="button" class="ghost small" data-variant="danger"
+								@click="removeMember({{ ToJSON .ID }}, {{ ToJSON .Name }})"
+								aria-label="Remove {{ .Name }}">{{ Icon "x" }}</button>
+						</li>
+					{{ end }}
+				</ul>
+			{{ else }}
+				<p class="text-light">Nobody is in this team yet.</p>
+			{{ end }}
+
+			<div class="hstack gap-2 mt-4">
+				<label data-field style="flex: 1;">
+					Add a member
+					<select x-model="addUserID" data-cy="add-member-select">
+						<option value="">Choose someone…</option>
+						<template x-for="u in addableUsers" :key="u.id">
+							<option :value="u.id" x-text="`${u.name} (${u.email})`"></option>
+						</template>
+					</select>
+				</label>
+				<button type="button" :disabled="!addUserID || isLoading('team')" @click="addMember"
+					data-spinner="small" :aria-busy="isLoading('team')" data-cy="btn-add-member">
+					{{ Icon "user-plus" }} Add
+				</button>
+			</div>
+		</article>
+
+		<article class="card settings-section">
+			<header>
+				<h2 class="card-title">{{ Icon "folder" }} Projects <span>({{ len .TeamProjects }})</span></h2>
+				<p class="section-hint">
+					{{ if .OwnedCount }}
+						Owns {{ Pluralize .OwnedCount "project" "projects" }}. Those have to be transferred
+						before this team can be deleted.
+					{{ else }}
+						This team owns nothing, so it can be deleted at any time.
+					{{ end }}
+				</p>
+			</header>
+
+			{{ if .TeamProjects }}
+				<table data-cy="team-projects">
+					<thead>
+						<tr>
+							<th>Project</th>
+							<th>Relationship</th>
+							<th class="actions"><span class="sr-only">Actions</span></th>
+						</tr>
+					</thead>
+					<tbody>
+						{{ range .TeamProjects }}
+							<tr data-cy="team-project-row" data-name="{{ .Project.Slug }}">
+								<td>
+									<a href="/p/{{ .Project.Slug }}" class="entry-name">{{ .Project.Name }}</a>
+									<div class="entry-meta mono">{{ .Project.Slug }}</div>
+								</td>
+								<td>
+									{{ if .Owned }}
+										<span class="badge" data-cy="owns">{{ Icon "shield-check" }} Owns</span>
+									{{ end }}
+									{{ if .Role }}
+										<span class="badge outline" data-cy="access-role">{{ Title (printf "%s" .Role) }} access</span>
+									{{ end }}
+								</td>
+								<td class="actions">
+									{{ if .Role }}
+										<button type="button" class="ghost small" data-variant="danger"
+											@click="revoke({{ ToJSON .Project.ID }}, {{ ToJSON .Project.Name }})"
+											data-cy="btn-revoke">
+											{{ Icon "x" }} Revoke access
+										</button>
+									{{ end }}
+								</td>
+							</tr>
+						{{ end }}
+					</tbody>
+				</table>
+			{{ else }}
+				<p class="text-light">This team cannot reach any project yet.</p>
+			{{ end }}
+
+			<div class="hstack gap-2 mt-4">
+				<label data-field style="flex: 1;">
+					Grant access to a project
+					<select x-model="grantProjectID" data-cy="grant-project-select">
+						<option value="">Choose a project…</option>
+						<template x-for="p in projects" :key="p.id">
+							<option :value="p.id" x-text="p.name"></option>
+						</template>
+					</select>
+				</label>
+				<label data-field style="max-width: 10rem;">
+					Role
+					<select x-model="grantRole" data-cy="grant-role-select">
+						<option value="viewer">Viewer</option>
+						<option value="editor">Editor</option>
+						<option value="admin">Admin</option>
+					</select>
+				</label>
+				<button type="button" :disabled="!grantProjectID || isLoading('team')" @click="grant"
+					data-spinner="small" :aria-busy="isLoading('team')" data-cy="btn-grant-project">
+					{{ Icon "plus" }} Grant
+				</button>
+			</div>
+		</article>
+	</div>
+
+	{{/* Limits dialog. Every field is sent on save, and an empty one means
+	     "this team says nothing" — the API endpoint takes the whole set for
+	     exactly that reason. */}}
+	<dialog x-ref="limitsDialog" closedby="any">
+		<form @submit.prevent="saveLimits">
+			<header><h3>Limits for “{{ .Group.Name }}”</h3></header>
+			<div>
+				<label data-field>
+					Storage quota
+					<div class="hstack gap-2">
+						<input type="number" x-model="limits.quotaGiB" min="0" step="any" style="max-width: 8rem;"
+							placeholder="none" data-cy="limit-quota" />
+						<span class="text-light">GiB</span>
+					</div>
+					<small data-hint>
+						Total bytes across every project this team owns or reaches. Leave empty to say nothing
+						and let the project or the instance decide.
+					</small>
+				</label>
+
+				<label data-field>
+					Largest single upload
+					<div class="hstack gap-2">
+						<input type="number" x-model="limits.maxFileGiB" min="0" step="any" style="max-width: 8rem;"
+							placeholder="none" data-cy="limit-max-file" />
+						<span class="text-light">GiB</span>
+					</div>
+				</label>
+
+				<label data-field>
+					Retention
+					<div class="hstack gap-2">
+						<input type="number" x-model="limits.ttlDays" min="0" step="1" style="max-width: 8rem;"
+							placeholder="none" data-cy="limit-ttl" />
+						<span class="text-light">days</span>
+					</div>
+					<small data-hint>
+						How long a new file in these projects is kept. Empty leaves it to the instance setting.
+					</small>
+				</label>
+
+				<p class="text-light" style="font-size: var(--text-7);">
+					Where two teams can reach the same project and disagree, the tighter limit applies.
+					Adding somebody to another team can never loosen one.
+				</p>
+			</div>
+			<footer class="hstack justify-end gap-2">
+				<button type="button" class="outline" @click="$refs.limitsDialog.close()">Cancel</button>
+				<button type="submit" data-spinner="small"
+					:aria-busy="isLoading('team')" :disabled="isLoading('team')" data-cy="btn-save-limits">
+					Save
+				</button>
+			</footer>
+		</form>
+	</dialog>
+</section>
+
+<script type="module" src="/static/js/views/admin-group.js?v={{ AssetVersion }}" defer></script>
+
+{{ template "footer" . }}
+{{ end }}

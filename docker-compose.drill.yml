@@ -1,0 +1,28 @@
+# Port overrides so a restore drill can run beside a live stack.
+#
+# `!override` rather than a plain list: Compose merges list-valued keys across
+# files, so without it the base mappings stay published too and the drill
+# collides with the running instance on 5432 before it starts.
+#
+# The drill destroys volumes, so it must never share a compose project with
+# anything real. Shifting the published ports means it does not have to wait
+# for the running instance to be stopped either — which matters, because a
+# drill that requires an outage is a drill that gets skipped.
+services:
+  api:
+    ports: !override
+      - "8090:8080"
+    environment:
+      - FILEMONK_SERVER__BASE_URL=http://localhost:8090
+      # The browser-facing endpoint has to match the shifted MinIO port, or
+      # presigned URLs point at the live stack's storage instead.
+      - FILEMONK_STORAGE__S3__PUBLIC_ENDPOINT=http://localhost:9010
+
+  minio:
+    ports: !override
+      - "9010:9000"
+      - "9011:9001"
+
+  db:
+    ports: !override
+      - "5442:5432"

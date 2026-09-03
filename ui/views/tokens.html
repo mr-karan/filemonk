@@ -1,0 +1,142 @@
+{{ define "page-tokens" }}
+{{ template "header" . }}
+
+<section x-data="tokensView">
+	<header class="page-header">
+		<div>
+			<h1 class="page-title">Access tokens <span>({{ len .Tokens }})</span></h1>
+			<p class="page-subtitle">
+				Personal access tokens authenticate the CLI, scripts and WebDAV clients. They carry your full account access.
+			</p>
+		</div>
+		<div class="page-actions">
+			<button type="button" @click="openNew" data-cy="btn-new-token">
+				{{ Icon "plus" }} New token
+			</button>
+		</div>
+	</header>
+
+	{{ if .Tokens }}
+		<div class="card page-content has-table" x-data="table({ sort: 'created', dir: 'desc' })">
+			<table>
+				<thead>
+					<tr>
+						<th><button type="button" data-sort="name" @click="sortBy('name')">Name</button></th>
+						<th class="hide-sm"><button type="button" data-sort="created" @click="sortBy('created')">Created</button></th>
+						<th class="hide-sm"><button type="button" data-sort="lastused" @click="sortBy('lastused')">Last used</button></th>
+						<th class="hide-md"><button type="button" data-sort="expires" @click="sortBy('expires')">Expires</button></th>
+						<th><button type="button" data-sort="status" @click="sortBy('status')">Status</button></th>
+						<th class="actions"><span class="sr-only">Actions</span></th>
+					</tr>
+				</thead>
+				<tbody>
+					{{ range .Tokens }}
+						<tr data-cy="token-row"
+							data-search="{{ .Name }}"
+							data-name="{{ .Name }}"
+							data-created="{{ SortDate .CreatedAt }}"
+							data-lastused="{{ SortDate .LastUsedAt }}"
+							data-expires="{{ SortDate .ExpiresAt }}"
+							data-status="{{ if .RevokedAt }}revoked{{ else }}active{{ end }}">
+							<td>
+								<div class="entry">
+									<span class="entry-icon">{{ Icon "key-round" }}</span>
+									<span class="entry-name">{{ .Name }}</span>
+								</div>
+							</td>
+							<td class="hide-sm num">{{ NiceDate .CreatedAt }}</td>
+							<td class="hide-sm num">{{ if .LastUsedAt }}{{ TimeAgo .LastUsedAt }}{{ else }}Never{{ end }}</td>
+							<td class="hide-md num">{{ if .ExpiresAt }}{{ NiceDate .ExpiresAt }}{{ else }}Never{{ end }}</td>
+							<td>
+								{{ if .RevokedAt }}
+									<span class="badge" data-variant="danger">Revoked</span>
+								{{ else }}
+									<span class="badge" data-variant="success">Active</span>
+								{{ end }}
+							</td>
+							<td class="actions">
+								{{ if not .RevokedAt }}
+									<div class="row-actions">
+										<button type="button" class="ghost small" data-variant="danger"
+											@click="revoke({{ ToJSON .ID }}, {{ ToJSON .Name }})" data-cy="btn-revoke">
+											{{ Icon "trash-2" }} Revoke
+										</button>
+									</div>
+								{{ end }}
+							</td>
+						</tr>
+					{{ end }}
+				</tbody>
+			</table>
+		</div>
+	{{ else }}
+		<div class="card">
+			<div class="empty">
+				{{ Icon "key-round" }}
+				<h2>No access tokens</h2>
+				<p>Create a token to use FileMonk from the CLI, a script, or a WebDAV client like Finder or rclone.</p>
+				<div class="page-actions">
+					<button type="button" @click="openNew">{{ Icon "plus" }} New token</button>
+				</div>
+			</div>
+		</div>
+	{{ end }}
+
+	{{/* Creation dialog. */}}
+	<dialog x-ref="dialog" closedby="any">
+		<form @submit.prevent="submitNew">
+			<header><h3>New access token</h3></header>
+			<div>
+				<label data-field>
+					Name
+					<input type="text" x-model="form.name" required maxlength="255" placeholder="e.g. laptop-rclone" data-cy="token-name" />
+					<small data-hint>A label so you can recognise this token later.</small>
+				</label>
+
+				<label data-field>
+					Expires
+					<select x-model="form.expiry">
+						<option value="30">In 30 days</option>
+						<option value="90">In 90 days</option>
+						<option value="365">In 1 year</option>
+						<option value="">Never</option>
+					</select>
+				</label>
+			</div>
+			<footer class="hstack justify-end gap-2">
+				<button type="button" class="outline" @click="$refs.dialog.close()">Cancel</button>
+				<button type="submit" data-spinner="small"
+					:aria-busy="isLoading('tokens')" :disabled="isLoading('tokens')" data-cy="btn-create-token">
+					Create token
+				</button>
+			</footer>
+		</form>
+	</dialog>
+
+	{{/* Shown once, immediately after creation — the only time the plaintext
+	     token is available. */}}
+	<dialog x-ref="revealDialog" closedby="any" @close="finishReveal">
+		<header><h3>Copy your token</h3></header>
+		<div>
+			<div role="alert" data-variant="warning" class="mb-4">
+				This is the only time the token is shown. Store it somewhere safe before closing.
+			</div>
+
+			<fieldset class="group copy-field">
+				<input type="text" class="mono" x-ref="tokenField" :value="createdToken" readonly
+					@click="$event.target.select()" data-cy="token-value" />
+				<button type="button" class="outline" @click="copyToClipboard(createdToken)" aria-label="Copy token">
+					{{ Icon "copy" }}
+				</button>
+			</fieldset>
+		</div>
+		<footer class="hstack justify-end gap-2">
+			<button type="button" @click="closeReveal">Done</button>
+		</footer>
+	</dialog>
+</section>
+
+<script type="module" src="/static/js/views/tokens.js?v={{ AssetVersion }}" defer></script>
+
+{{ template "footer" . }}
+{{ end }}

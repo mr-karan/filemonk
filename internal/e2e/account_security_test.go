@@ -1,0 +1,601 @@
+package e2e
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/mr-karan/filemonk/internal/model"
+	"github.com/mr-karan/filemonk/internal/repository"
+	"github.com/mr-karan/filemonk/internal/testutil"
+)
+
+// TestRedeemingATokenEndsExistingSessions is the property that makes a reset a
+// reset.
+//
+// Setting a password from a token means the person either just arrived or just
+// lost control of the account. In the second case the entire point is to evict
+// whoever is already inside — and before this, a surviving refresh token meant
+// they simply minted a new access token and carried on.
+func TestRedeemingATokenEndsExistingSessions(t *testing.T) {
+	env := testutil.NewTestEnv(t)
+	defer env.Close()
+
+	ctx := context.Background()
+
+	victim := env.CreateUser("victim@test.com", "Victim", false)
+
+	// Stand in for the attacker: a live session on the account.
+	rr := env.Request(http.MethodPost, "/api/v1/auth/login",
+		map[string]any{"email": "victim@test.com", "password": "password123"}, "")
+	env.AssertStatus(rr, http.StatusOK)
+	refresh := env.ParseResponse(rr)["data"].(map[string]interface{})["refresh_token"].(string)
+
+	// It works, as it should, before the reset.
+	rr = env.Request(http.MethodPost, "/api/v1/auth/refresh", map[string]any{"refresh_token": refresh}, "")
+	env.AssertStatus(rr, http.StatusOK)
+
+	// The owner recovers the account.
+	_, token, err := env.UserRepo.CreateInvite(ctx, victim.ID, nil, time.Hour, repository.PurposeInvite)
+	if err != nil {
+		t.Fatalf("could not issue a token: %v", err)
+	}
+
+	rr = env.Request(http.MethodPost, "/api/v1/auth/invite/redeem",
+		map[string]any{"token": token, "password": "a-brand-new-password"}, "")
+	env.AssertStatus(rr, http.StatusOK)
+
+	// The attacker's session is dead.
+	rr = env.Request(http.MethodPost, "/api/v1/auth/refresh", map[string]any{"refresh_token": refresh}, "")
+	if rr.Code == http.StatusOK {
+		t.Fatal("the old refresh token still works after a password reset — whoever held it keeps the account")
+	}
+}
+
+// TestResetDoesNotRetireAPendingInvite pins why tokens carry a purpose.
+//
+// If requesting a reset retired an outstanding invitation, anyone who knew a
+// colleague's address could break their onboarding link on demand, without
+// ever authenticating.
+func TestResetDoesNotRetireAPendingInvite(t *testing.T) {
+	env := testutil.NewTestEnv(t)
+	defer env.Close()
+
+	ctx := context.Background()
+	joiner := env.CreateUser("joiner@test.com", "Joiner", false)
+
+	_, invite, err := env.UserRepo.CreateInvite(ctx, joiner.ID, nil, time.Hour, repository.PurposeInvite)
+	if err != nil {
+		t.Fatalf("could not issue the invitation: %v", err)
+	}
+
+	// A reset token for the same person.
+	if _, _, err := env.UserRepo.CreateInvite(ctx, joiner.ID, nil, 45*time.Minute, repository.PurposePasswordReset); err != nil {
+		t.Fatalf("could not issue the reset: %v", err)
+	}
+
+	// The invitation still works.
+	rr := env.Request(http.MethodPost, "/api/v1/auth/invite/redeem",
+		map[string]any{"token": invite, "password": "the-password-they-chose"}, "")
+	if rr.Code != http.StatusOK {
+		t.Fatalf("the invitation was collateral damage of a reset request: %d %s", rr.Code, rr.Body.String())
+	}
+}
+
+// TestRedemptionRetiresEveryOtherToken covers the other half of purposed
+// retirement.
+//
+// Issuance is scoped to one purpose so a reset request cannot cancel somebody's
+// invitation. That scoping, on its own, leaves a way to take an account back:
+// an administrator re-invites an established user, the link goes astray, the
+// owner notices and resets their password — and the stray invitation is still
+// live, because the reset only retired reset tokens. Redeeming it later sets
+// the password again and hands the account over.
+//
+// Redemption therefore retires everything outstanding, whatever its purpose.
+func TestRedemptionRetiresEveryOtherToken(t *testing.T) {
+	env := testutil.NewTestEnv(t)
+	defer env.Close()
+
+	ctx := context.Background()
+	owner := env.CreateUser("owner@test.com", "Owner", false)
+
+	// An invitation for an account that already exists — the re-invite an
+	// administrator sends when somebody cannot get in and SMTP is not
+	// configured. This one goes to the wrong place.
+	_, stray, err := env.UserRepo.CreateInvite(ctx, owner.ID, nil, time.Hour, repository.PurposeInvite)
+	if err != nil {
+		t.Fatalf("could not issue the invitation: %v", err)
+	}
+
+	// The owner recovers the account through the reset flow.
+	_, reset, err := env.UserRepo.CreateInvite(ctx, owner.ID, nil, 45*time.Minute, repository.PurposePasswordReset)
+	if err != nil {
+		t.Fatalf("could not issue the reset: %v", err)
+	}
+	rr := env.Request(http.MethodPost, "/api/v1/auth/invite/redeem",
+		map[string]any{"token": reset, "password": "the-password-they-chose"}, "")
+	env.AssertStatus(rr, http.StatusOK)
+
+	// Whoever holds the stray link cannot use it to set a password of their own.
+	rr = env.Request(http.MethodPost, "/api/v1/auth/invite/redeem",
+		map[string]any{"token": stray, "password": "attacker-password"}, "")
+	if rr.Code == http.StatusOK {
+		t.Fatal("an invitation outstanding at the time of a reset still works — it takes the account back")
+	}
+
+	// And the password the owner set is the one that stands.
+	rr = env.Request(http.MethodPost, "/api/v1/auth/login",
+		map[string]any{"email": "owner@test.com", "password": "the-password-they-chose"}, "")
+	env.AssertStatus(rr, http.StatusOK)
+}
+
+// TestLoginCannotOutraceAReset covers the gap between checking a password and
+// recording the session.
+//
+// bcrypt puts roughly a hundred milliseconds between the two, and a reset
+// landing inside it revokes the sessions that exist when it runs — not the one
+// about to be inserted. Somebody who knows the old password and keeps trying
+// only has to land once to hold a live session on an account that was just
+// recovered from them.
+//
+// The login is started against the old password, then paused mid-flight while
+// the reset commits, which is the race deterministically rather than hopefully.
+func TestLoginCannotOutraceAReset(t *testing.T) {
+	env := testutil.NewTestEnv(t)
+	defer env.Close()
+
+	ctx := context.Background()
+	user := env.CreateUser("raced@test.com", "Raced", false)
+
+	// The attacker authenticates against the password they know. Everything up
+	// to the insert has happened; the hash is the one they matched.
+	oldHash := user.PasswordHash
+
+	// The owner recovers the account, which sets a new password and revokes
+	// every session in one transaction.
+	_, reset, err := env.UserRepo.CreateInvite(ctx, user.ID, nil, 45*time.Minute, repository.PurposePasswordReset)
+	if err != nil {
+		t.Fatalf("could not issue the reset: %v", err)
+	}
+	rr := env.Request(http.MethodPost, "/api/v1/auth/invite/redeem",
+		map[string]any{"token": reset, "password": "recovered-password"}, "")
+	env.AssertStatus(rr, http.StatusOK)
+
+	// Now the attacker's login resumes and tries to record its session.
+	refresh, expiresAt, err := env.JWTManager.GenerateRefreshToken()
+	if err != nil {
+		t.Fatalf("could not generate a refresh token: %v", err)
+	}
+	_, err = env.TokenRepo.CreateForPasswordLogin(ctx, user.ID, refresh, expiresAt, oldHash)
+	if !errors.Is(err, repository.ErrPasswordChanged) {
+		t.Fatalf("a login that read the old password still created a session: %v", err)
+	}
+
+	// And no session exists for it.
+	rr = env.Request(http.MethodPost, "/api/v1/auth/refresh", map[string]any{"refresh_token": refresh}, "")
+	if rr.Code == http.StatusOK {
+		t.Fatal("the raced session is live — the reset did not evict whoever knew the old password")
+	}
+}
+
+// TestLoginBlocksOnAnUncommittedReset pins the row lock specifically.
+//
+// Comparing the password hash on the way in is not on its own enough: under
+// READ COMMITTED a reset that has written the new password but not yet
+// committed is invisible, so an unlocked insert would read the old hash, match
+// it, and commit a session the reset's revocation — which already ran against
+// the rows it could see — will never touch.
+//
+// Selecting the user FOR UPDATE makes the insert wait for that transaction and
+// then re-read the row it waited on. Remove the lock and this test creates a
+// session that survives the reset.
+func TestLoginBlocksOnAnUncommittedReset(t *testing.T) {
+	env := testutil.NewTestEnv(t)
+	defer env.Close()
+
+	ctx := context.Background()
+	user := env.CreateUser("locked@test.com", "Locked", false)
+	oldHash := user.PasswordHash
+
+	// A reset in flight: the new password is written and the row is locked, but
+	// nothing is committed yet.
+	tx, err := env.DB.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("could not begin: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx,
+		`UPDATE users SET password_hash = $2 WHERE id = $1`, user.ID, "$2a$10$reset"); err != nil {
+		t.Fatalf("could not write the new password: %v", err)
+	}
+
+	refresh, expiresAt, err := env.JWTManager.GenerateRefreshToken()
+	if err != nil {
+		t.Fatalf("could not generate a refresh token: %v", err)
+	}
+
+	// The login, arriving with the hash it verified a moment ago. It must not
+	// return while the reset holds the row.
+	result := make(chan error, 1)
+	go func() {
+		_, err := env.TokenRepo.CreateForPasswordLogin(ctx, user.ID, refresh, expiresAt, oldHash)
+		result <- err
+	}()
+
+	select {
+	case err := <-result:
+		t.Fatalf("the insert did not wait for the reset holding the row: %v", err)
+	case <-time.After(250 * time.Millisecond):
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("could not commit the reset: %v", err)
+	}
+
+	// Released, it re-reads the row and finds a password it did not
+	// authenticate against.
+	select {
+	case err := <-result:
+		if !errors.Is(err, repository.ErrPasswordChanged) {
+			t.Fatalf("a session was created against a password that had changed: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the insert never returned after the reset committed")
+	}
+}
+
+// TestDisallowedDomainSaysWhy covers what an administrator sees when the
+// allowlist refuses an address.
+//
+// The chokepoint returns a specific error and nobody was reading it, so a
+// mistyped domain came back as 500 "failed to create user" — indistinguishable
+// from the database being down, and no hint that a setting on this instance is
+// the reason.
+func TestDisallowedDomainSaysWhy(t *testing.T) {
+	env := testutil.NewTestEnv(t)
+	defer env.Close()
+
+	admin := env.CreateUser("boss@allowed.test", "Boss", true)
+	token := env.GetToken(admin)
+
+	current := env.Settings.Get()
+	current.AllowedEmailDomains = []string{"allowed.test"}
+	if err := env.Settings.Save(context.Background(), current, admin.ID); err != nil {
+		t.Fatalf("could not set the allowlist: %v", err)
+	}
+
+	rr := env.Request(http.MethodPost, "/api/v1/users",
+		map[string]any{"email": "outsider@elsewhere.test", "name": "Outsider"}, token)
+
+	if rr.Code == http.StatusInternalServerError {
+		t.Fatalf("a refused domain looks like a server fault: %d %s", rr.Code, rr.Body.String())
+	}
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d: %s", rr.Code, rr.Body.String())
+	}
+	if !strings.Contains(rr.Body.String(), "elsewhere.test") {
+		t.Fatalf("the message does not say which domain was refused: %s", rr.Body.String())
+	}
+}
+
+// TestSuccessfulLoginsAreNotRationed covers who the login ceiling is for.
+//
+// The limiter is keyed on client address, and behind a company's egress
+// address or an office NAT that is one key for everybody. Charging it for
+// successful sign-ins therefore rations *logging in*: twenty colleagues
+// arriving on a Monday would spend an allowance sized to stop one attacker
+// guessing, and the people shut out would be the ones with the right password.
+//
+// Twenty is the configured limit, so thirty deliberately goes past it.
+func TestSuccessfulLoginsAreNotRationed(t *testing.T) {
+	env := testutil.NewTestEnv(t)
+	defer env.Close()
+
+	env.CreateUser("busy@test.com", "Busy", false)
+
+	for i := range 30 {
+		rr := env.Request(http.MethodPost, "/api/v1/auth/login",
+			map[string]any{"email": "busy@test.com", "password": "password123"}, "")
+		if rr.Code != http.StatusOK {
+			t.Fatalf("sign-in %d of 30 was refused: %d %s", i+1, rr.Code, rr.Body.String())
+		}
+	}
+}
+
+// TestFailedLoginsAreRationed is the other half: the ceiling still exists.
+func TestFailedLoginsAreRationed(t *testing.T) {
+	env := testutil.NewTestEnv(t)
+	defer env.Close()
+
+	env.CreateUser("target@test.com", "Target", false)
+
+	throttled := false
+	for range 40 {
+		rr := env.Request(http.MethodPost, "/api/v1/auth/login",
+			map[string]any{"email": "target@test.com", "password": "wrong-guess"}, "")
+		if rr.Code == http.StatusTooManyRequests {
+			throttled = true
+			break
+		}
+	}
+	if !throttled {
+		t.Fatal("guessing was never throttled — the ceiling is not applied to failures")
+	}
+
+	// And the real password is refused too while the window holds: the limit is
+	// on the address, not on the guess. That is the cost of keying on an
+	// address, and it is bounded by the window rather than by anything an
+	// attacker controls.
+	rr := env.Request(http.MethodPost, "/api/v1/auth/login",
+		map[string]any{"email": "target@test.com", "password": "password123"}, "")
+	if rr.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected the window to still be closed, got %d", rr.Code)
+	}
+}
+
+// TestTokensAreSingleUse covers the conditional UPDATE that spends a token.
+func TestTokensAreSingleUse(t *testing.T) {
+	env := testutil.NewTestEnv(t)
+	defer env.Close()
+
+	ctx := context.Background()
+	user := env.CreateUser("once@test.com", "Once", false)
+
+	_, token, err := env.UserRepo.CreateInvite(ctx, user.ID, nil, time.Hour, repository.PurposeInvite)
+	if err != nil {
+		t.Fatalf("could not issue a token: %v", err)
+	}
+
+	rr := env.Request(http.MethodPost, "/api/v1/auth/invite/redeem",
+		map[string]any{"token": token, "password": "first-use-of-the-token"}, "")
+	env.AssertStatus(rr, http.StatusOK)
+
+	rr = env.Request(http.MethodPost, "/api/v1/auth/invite/redeem",
+		map[string]any{"token": token, "password": "second-use-of-the-token"}, "")
+	if rr.Code == http.StatusOK {
+		t.Fatal("a spent token was accepted a second time")
+	}
+	// And the refusal says nothing about why — unknown, expired and spent are
+	// one answer, or a stranger holding a token learns what they have.
+	if body := rr.Body.String(); strings.Contains(body, "spent") || strings.Contains(body, "expired") {
+		t.Errorf("the refusal distinguishes why: %s", body)
+	}
+}
+
+// TestDeletingAndRedeemingInviteDoNotDeadlock exercises the shared lock order.
+// Both paths must lock the account before either one changes an invite row.
+func TestDeletingAndRedeemingInviteDoNotDeadlock(t *testing.T) {
+	env := testutil.NewTestEnv(t)
+	defer env.Close()
+
+	ctx := context.Background()
+	for i := range 16 {
+		user := env.CreateUser(
+			fmt.Sprintf("delete-redeem-%d@test.com", i),
+			"Delete Redeem",
+			false,
+		)
+		_, token, err := env.UserRepo.CreateInvite(
+			ctx,
+			user.ID,
+			nil,
+			time.Hour,
+			repository.PurposeInvite,
+		)
+		if err != nil {
+			t.Fatalf("iteration %d: failed to create invite: %v", i, err)
+		}
+
+		start := make(chan struct{})
+		results := make(chan error, 2)
+		go func() {
+			<-start
+			results <- env.UserRepo.Delete(ctx, user.ID)
+		}()
+		go func() {
+			<-start
+			_, _, err := env.UserRepo.RedeemInvite(ctx, token, "replacement-hash")
+			if errors.Is(err, repository.ErrInviteNotRedeemable) {
+				err = nil
+			}
+			results <- err
+		}()
+		close(start)
+
+		for range 2 {
+			if err := <-results; err != nil {
+				t.Fatalf("iteration %d: concurrent delete/redemption failed: %v", i, err)
+			}
+		}
+	}
+}
+
+func TestDeletedAccountMutationsReturnNotFound(t *testing.T) {
+	env := testutil.NewTestEnv(t)
+	defer env.Close()
+
+	ctx := context.Background()
+	user := env.CreateUser("deleted-mutation@test.com", "Deleted Mutation", false)
+	if err := env.UserRepo.Delete(ctx, user.ID); err != nil {
+		t.Fatalf("failed to delete account: %v", err)
+	}
+
+	if err := env.UserRepo.SetPassword(ctx, user.ID, "replacement-hash"); !errors.Is(err, repository.ErrUserNotFound) {
+		t.Fatalf("SetPassword error = %v, want ErrUserNotFound", err)
+	}
+
+	user.Name = "Should Not Persist"
+	if err := env.UserRepo.Update(ctx, user); !errors.Is(err, repository.ErrUserNotFound) {
+		t.Fatalf("Update error = %v, want ErrUserNotFound", err)
+	}
+}
+
+// TestEmailAllowlistAppliesToEveryCreationPath is the chokepoint test.
+//
+// The rule lives on the repository rather than in a handler because four paths
+// create accounts, and a rule enforced in one handler is a rule that holds on
+// one path out of four.
+func TestEmailAllowlistAppliesToEveryCreationPath(t *testing.T) {
+	env := testutil.NewTestEnv(t)
+	defer env.Close()
+
+	ctx := context.Background()
+
+	settings := env.Settings.Get()
+	settings.AllowedEmailDomains = []string{"allowed.test"}
+	if err := env.Settings.Save(ctx, settings, env.CreateUser("root@allowed.test", "Root", true).ID); err != nil {
+		t.Fatalf("could not set the allowlist: %v", err)
+	}
+
+	t.Run("the repository refuses an outside domain", func(t *testing.T) {
+		err := env.UserRepo.Create(ctx, &model.User{
+			Email: "outsider@elsewhere.test", Name: "Outsider",
+		})
+		if err == nil {
+			t.Fatal("an address outside the allowlist was accepted")
+		}
+	})
+
+	t.Run("it accepts one inside", func(t *testing.T) {
+		if err := env.UserRepo.Create(ctx, &model.User{
+			Email: "insider@allowed.test", Name: "Insider",
+		}); err != nil {
+			t.Fatalf("an allowed address was refused: %v", err)
+		}
+	})
+
+	t.Run("service accounts are constrained, not exempt", func(t *testing.T) {
+		// Not on the human allowlist...
+		if _, err := env.UserRepo.CreateServiceAccount(ctx, "bot", "bot@allowed.test"); err == nil {
+			t.Error("a service account was allowed a real person's domain — that is a shadow account waiting for OIDC")
+		}
+		// ...but the synthetic domain is fine.
+		if _, err := env.UserRepo.CreateServiceAccount(ctx, "bot",
+			"bot-"+repository.NewUUID().String()+"@"+repository.ServiceAccountDomain); err != nil {
+			t.Errorf("a synthetic service-account address was refused: %v", err)
+		}
+	})
+
+	t.Run("bootstrap bypasses it, so a bad setting cannot lock everyone out", func(t *testing.T) {
+		if err := env.UserRepo.CreateBootstrap(ctx, &model.User{
+			Email: "rescue@elsewhere.test", Name: "Rescue",
+		}); err != nil {
+			t.Errorf("the command-line bootstrap was blocked by the allowlist: %v", err)
+		}
+	})
+}
+
+// TestAnonymousAuthIsRateLimited covers the ceiling on password and token
+// guessing. Both are cheap to attempt and expensive to serve — a bcrypt
+// compare is ~100ms of CPU by design.
+func TestAnonymousAuthIsRateLimited(t *testing.T) {
+	env := testutil.NewTestEnv(t)
+	defer env.Close()
+
+	env.CreateUser("target@test.com", "Target", false)
+
+	var got429 bool
+	for i := 0; i < 40; i++ {
+		rr := env.Request(http.MethodPost, "/api/v1/auth/login",
+			map[string]any{"email": "target@test.com", "password": fmt.Sprintf("guess-%d", i)}, "")
+		if rr.Code == http.StatusTooManyRequests {
+			got429 = true
+			break
+		}
+	}
+
+	if !got429 {
+		t.Fatal("forty password guesses in a row were all served — there is no ceiling on guessing")
+	}
+}
+
+// TestPasswordResetRevealsNothing is the whole point of the reset endpoint's
+// shape.
+//
+// A company's addresses are guessable — first.last@company.com — so an
+// endpoint that answers differently for an address with an account is a way to
+// enumerate who works there and who to phish. The answer has to be identical
+// for a real account, a stranger, a service account, and an invited person who
+// never redeemed.
+func TestPasswordResetRevealsNothing(t *testing.T) {
+	env := testutil.NewTestEnv(t)
+	defer env.Close()
+
+	ctx := context.Background()
+
+	env.CreateUser("real@test.com", "Real Person", false)
+
+	invited := env.CreateUser("invited@test.com", "Never Redeemed", false)
+	if _, err := env.DB.Pool.Exec(ctx,
+		`UPDATE users SET password_hash = '' WHERE id = $1`, invited.ID); err != nil {
+		t.Fatalf("could not blank the password: %v", err)
+	}
+
+	var first string
+	for _, email := range []string{
+		"real@test.com",
+		"nobody-at-all@test.com",
+		"invited@test.com",
+		"not even an address",
+	} {
+		rr := env.Request(http.MethodPost, "/api/v1/auth/password-reset/request",
+			map[string]any{"email": email}, "")
+
+		if rr.Code != http.StatusAccepted {
+			t.Fatalf("%s answered %d; every address must get the same status", email, rr.Code)
+		}
+		body := rr.Body.String()
+		if first == "" {
+			first = body
+			continue
+		}
+		if body != first {
+			t.Errorf("%s got a different body:\n got: %s\nwant: %s", email, body, first)
+		}
+	}
+}
+
+// TestInviteLinkPutsTheTokenInAFragment pins where the token travels.
+//
+// Everything after the # stays in the browser: it is never sent to the server,
+// so it cannot land in an access log, a proxy, or the Referer header of the
+// next page. A query string would have put a working credential into
+// Cloudflare's logs.
+func TestInviteLinkPutsTheTokenInAFragment(t *testing.T) {
+	env := testutil.NewTestEnv(t)
+	defer env.Close()
+
+	admin := env.CreateUser("admin@test.com", "Admin", true)
+	token := env.GetToken(admin)
+
+	rr := env.Request(http.MethodPost, "/api/v1/users",
+		map[string]any{"email": "newjoiner@test.com", "name": "New Joiner"}, token)
+	env.AssertStatus(rr, http.StatusCreated)
+
+	data := env.ParseResponse(rr)["data"].(map[string]interface{})
+	url, _ := data["invite_url"].(string)
+	raw, _ := data["invite_token"].(string)
+
+	if url == "" || raw == "" {
+		t.Fatalf("expected both a token and a link, got %v", data)
+	}
+
+	hash := strings.Index(url, "#")
+	if hash < 0 {
+		t.Fatalf("the invite link has no fragment: %s", url)
+	}
+	if strings.Contains(url[:hash], raw) {
+		t.Errorf("the token is in the part of the URL that reaches the server: %s", url)
+	}
+	if url[hash+1:] != raw {
+		t.Errorf("fragment = %q, want the token", url[hash+1:])
+	}
+	if strings.Contains(url, "?") {
+		t.Errorf("the link uses a query string, which is logged: %s", url)
+	}
+}

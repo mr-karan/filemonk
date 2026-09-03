@@ -1,0 +1,174 @@
+{{/* Share manager for one file or folder.
+     Two ways to share, so two tabs: named people/groups inside the
+     instance, and an anonymous public link.
+     Params: Perms. */}}
+{{ define "share-dialog" }}
+{{- $perms := .Perms -}}
+<dialog x-ref="shareDialog" closedby="any" class="share-dialog">
+	<header>
+		<h3>Share “<span x-text="shareTarget.name"></span>”</h3>
+	</header>
+
+	<ot-tabs>
+		<div role="tablist">
+			<button role="tab" id="share-tab-people" data-cy="tab-people">{{ Icon "users" }} People</button>
+			<button role="tab" id="share-tab-links" data-cy="tab-links">{{ Icon "link-2" }} Links</button>
+		</div>
+
+		{{/* ── People and groups ─────────────────────────────────────── */}}
+		<div role="tabpanel">
+			<form @submit.prevent="addGrant" class="mb-4">
+				<div class="form-row">
+					<label data-field>
+						Person or group
+						<input type="search" :value="userQuery"
+							@input.debounce.250ms="onUserSearch($event.target.value)"
+							placeholder="Search by name or email" data-cy="grant-search" />
+						<select x-model="grantForm.subject" required data-cy="grant-subject" class="mt-2">
+							<option value="">Choose…</option>
+							<optgroup label="People" x-show="grantableUsers.length > 0">
+								<template x-for="u in grantableUsers" :key="u.id">
+									<option :value="`user:${u.id}`" x-text="`${u.name} (${u.email})`"></option>
+								</template>
+							</optgroup>
+							<optgroup label="Groups" x-show="grantableGroups.length > 0">
+								<template x-for="g in grantableGroups" :key="g.id">
+									<option :value="`group:${g.id}`" x-text="g.name"></option>
+								</template>
+							</optgroup>
+						</select>
+						<small data-hint>Type at least two characters to find people.</small>
+					</label>
+
+					<label data-field>
+						Access
+						<select x-model="grantForm.role" data-cy="grant-role">
+							<option value="viewer">Can view and download</option>
+							<option value="uploader">Can upload</option>
+							<option value="editor">Can edit</option>
+						</select>
+						<small data-hint>
+							Uploaders can add files and folders but cannot delete or rename anything.
+							Editors can. Neither gets access to the rest of the project.
+						</small>
+					</label>
+				</div>
+
+				<button type="submit" data-spinner="small"
+					:aria-busy="isLoading('grants')" :disabled="!grantForm.subject || isLoading('grants')"
+					data-cy="btn-add-grant">
+					{{ Icon "user-plus" }} Share
+				</button>
+			</form>
+
+			<template x-if="grants.length === 0">
+				<p class="text-light">Not shared with anyone yet.</p>
+			</template>
+
+			<ul class="unstyled share-list" x-show="grants.length > 0">
+				<template x-for="g in grants" :key="g.id">
+					<li>
+						<span class="entry-icon">
+							<svg class="icon" aria-hidden="true">
+								<use :href="g.subject.type === 'group' ? '/static/icons.svg#icon-users' : '/static/icons.svg#icon-user'"></use>
+							</svg>
+						</span>
+						<div>
+							<div class="entry-name" x-text="subjectName(g)"></div>
+							<div class="entry-meta" x-text="subjectDetail(g)"></div>
+						</div>
+						<span class="badge" :data-role="g.role" x-text="g.role"></span>
+						<button type="button" class="ghost small" data-variant="danger"
+							@click="removeGrant(g)" :aria-label="`Stop sharing with ${subjectName(g)}`"
+							data-cy="btn-remove-grant">
+							{{ Icon "x" }}
+						</button>
+					</li>
+				</template>
+			</ul>
+		</div>
+
+		{{/* ── Public links ──────────────────────────────────────────── */}}
+		<div role="tabpanel">
+			<template x-if="!linksEnabled">
+				<div role="alert" data-variant="warning">
+					Public links are disabled for this instance.
+				</div>
+			</template>
+
+			<div x-show="linksEnabled">
+				<form @submit.prevent="createLink" class="mb-4">
+					<div class="form-row">
+						<label data-field>
+							Password <small data-hint x-show="!requirePassword">Optional</small>
+							<input type="password" x-model="linkForm.password" autocomplete="new-password"
+								:required="requirePassword"
+								:placeholder="requirePassword ? 'Required by your administrator' : 'No password'"
+								data-cy="link-password" />
+						</label>
+
+						<label data-field>
+							Expires
+							<select x-model="linkForm.expiry" data-cy="link-expiry">
+								<template x-for="opt in expiryOptions" :key="opt.value">
+									<option :value="opt.value" x-text="opt.label"></option>
+								</template>
+							</select>
+						</label>
+					</div>
+
+					<template x-if="shareTarget.isFolder && uploadLinksAllowed">
+						<label data-field>
+							<input type="checkbox" role="switch" x-model="linkForm.allowUpload" data-cy="link-allow-upload" />
+							Accept uploads (file drop)
+							<small data-hint>
+								Anyone with the link can add files to this folder. They cannot see what is
+								already in it, or what anyone else has uploaded.
+							</small>
+						</label>
+					</template>
+
+					<label data-field>
+						Download limit <small data-hint>Optional</small>
+						<input type="number" x-model="linkForm.maxDownloads" min="1" placeholder="Unlimited"
+							style="max-width: 10rem;" />
+					</label>
+
+					<button type="submit" data-spinner="small"
+						:aria-busy="isLoading('links')" :disabled="isLoading('links')" data-cy="btn-create-share">
+						{{ Icon "link-2" }} Create link
+					</button>
+				</form>
+
+				<template x-if="links.length === 0">
+					<p class="text-light">No links yet. Anyone with a link can download this without signing in.</p>
+				</template>
+
+				<ul class="unstyled share-list" x-show="links.length > 0">
+					<template x-for="l in links" :key="l.id">
+						<li>
+							<span class="entry-icon">{{ Icon "link-2" }}</span>
+							<div>
+								<fieldset class="group copy-field">
+									<input type="text" class="mono" :value="linkURL(l)" readonly @focus="$event.target.select()" aria-label="Share link" data-cy="share-url" />
+									<button type="button" class="outline small" @click="copyToClipboard(linkURL(l))"
+										aria-label="Copy link">{{ Icon "copy" }}</button>
+								</fieldset>
+								<div class="entry-meta" x-text="linkSummary(l)"></div>
+							</div>
+							<button type="button" class="ghost small" data-variant="danger"
+								@click="revokeLink(l)" aria-label="Revoke link" data-cy="btn-revoke-link">
+								{{ Icon "trash-2" }}
+							</button>
+						</li>
+					</template>
+				</ul>
+			</div>
+		</div>
+	</ot-tabs>
+
+	<footer class="hstack justify-end gap-2">
+		<button type="button" class="outline" @click="$refs.shareDialog.close()">Done</button>
+	</footer>
+</dialog>
+{{ end }}

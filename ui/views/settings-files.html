@@ -1,0 +1,137 @@
+{{ define "page-settings-files" }}
+{{ template "header" . }}
+
+{{/* Uploads and lifetime on one page: they are the same question asked at
+     either end — what may arrive, and how long it stays. Splitting them put
+     the TTL hint on a different page from the retention window it depends on. */}}
+<section x-data="settingsFilesForm({
+		settings: {{ ToJSON .Settings }},
+		fields: ['max_file_size_bytes', 'chunk_size_bytes', 'allowed_file_extensions', 'allow_extensionless_files', 'default_ttl_days', 'trash_retention_days'],
+		sizes: true
+	})">
+	{{ template "settings-header" . }}
+
+	<div class="settings">
+	<form class="settings" @submit.prevent="save">
+		<article class="card settings-section">
+			<header>
+				<h2 class="card-title">{{ Icon "upload" }} Uploads</h2>
+				<p class="section-hint">How much may arrive, and in what pieces.</p>
+			</header>
+
+			<div data-field class="field-stack">
+				<span class="field-label">Maximum file size</span>
+				<label class="switch-row">
+					<input type="checkbox" role="switch" x-model="form.maxFileSizeUnlimited"
+						{{ if eq .Settings.MaxFileSizeBytes 0 }}checked{{ end }} data-cy="max-file-size-unlimited" />
+					No maximum (unlimited)
+				</label>
+				<div class="hstack gap-2">
+					<input type="number" x-model.number="form.maxFileSizeGiB" min="0.5" step="0.5"
+						:disabled="form.maxFileSizeUnlimited" {{ if eq .Settings.MaxFileSizeBytes 0 }}disabled{{ end }}
+						:required="!form.maxFileSizeUnlimited" aria-label="Maximum file size in GiB" style="max-width: 8rem;"
+						data-cy="max-file-size" />
+					<span class="text-light">GiB</span>
+				</div>
+				<small data-hint>Largest single upload accepted. Select "No maximum (unlimited)" to allow uploads of any size.</small>
+			</div>
+
+			<label data-field>
+				Upload chunk size
+				<div class="hstack gap-2">
+					<input type="number" x-model.number="form.chunkSizeMiB" min="5" step="1" style="max-width: 8rem;"
+						data-cy="chunk-size" />
+					<span class="text-light">MiB</span>
+				</div>
+				<small data-hint>
+					How much is sent per request. Minimum 5 MiB &mdash; below that, multipart uploads to S3 fail.
+					Larger chunks mean fewer round trips but coarser progress.
+				</small>
+			</label>
+
+			<label data-field>
+				<input type="checkbox" role="switch" x-model="form.restrictFileTypes" data-cy="restrict-file-types" />
+				Restrict uploaded file types
+				<small data-hint>Checks filename extensions only. It does not inspect contents or replace malware scanning. Existing files are unaffected.</small>
+			</label>
+
+			<div x-show="form.restrictFileTypes" x-cloak>
+				<label data-field>
+					Allowed extensions
+					<textarea x-model="form.allowedFileExtensionsText" rows="3" placeholder=".pdf, .jpg, .tar.gz"
+						data-cy="allowed-file-extensions" :required="form.restrictFileTypes"></textarea>
+					<small data-hint>Separate extensions with commas or new lines. Compound extensions such as .tar.gz are supported.</small>
+				</label>
+
+				<label data-field>
+					<input type="checkbox" role="switch" x-model="form.allow_extensionless_files"
+						data-cy="allow-extensionless-files" />
+					Allow files without an extension
+				</label>
+			</div>
+		</article>
+
+		<article class="card settings-section">
+			<header>
+				<h2 class="card-title">{{ Icon "clock" }} Lifetime</h2>
+				<p class="section-hint">How long files live when nobody says otherwise.</p>
+			</header>
+
+			<label data-field>
+				Default file lifetime
+				<div class="hstack gap-2">
+					<input type="number" x-model.number="form.default_ttl_days" min="0" style="max-width: 6rem;"
+						data-cy="default-ttl" />
+					<span class="text-light">days</span>
+				</div>
+				<small data-hint>
+					Applied to new files with no folder or per-upload lifetime. 0 keeps files indefinitely.
+					A file that reaches this age is moved to the trash, not destroyed.
+				</small>
+			</label>
+
+			<label data-field>
+				Trash retention
+				<div class="hstack gap-2">
+					<input type="number" x-model.number="form.trash_retention_days" min="0" style="max-width: 6rem;"
+						data-cy="trash-retention" />
+					<span class="text-light">days</span>
+				</div>
+				<small data-hint>
+					How long a deleted file or folder stays restorable before it is destroyed for good.
+					0 keeps the trash forever, which also means nothing is ever reclaimed &mdash; including
+					expired files.
+				</small>
+			</label>
+
+			{{/* The two windows stack, and nobody expects that until they read
+			     it, so it is computed here rather than explained in prose. */}}
+			<p class="section-hint" x-show="form.default_ttl_days > 0" x-cloak>
+				{{ Icon "info" }}
+				A file uploaded today is kept for
+				<strong x-text="form.default_ttl_days"></strong> days, then recoverable from the trash for
+				<template x-if="form.trash_retention_days > 0">
+					<span><strong x-text="form.trash_retention_days"></strong> more &mdash;
+					<strong x-text="form.default_ttl_days + form.trash_retention_days"></strong> days in total
+					before its bytes are released.</span>
+				</template>
+				<template x-if="form.trash_retention_days === 0">
+					<span>ever, because trash retention is 0 &mdash; so its bytes are never released.</span>
+				</template>
+			</p>
+
+			<p class="section-hint">
+				Per-project storage quotas live on the <a href="/admin/projects">Projects</a> page,
+				next to each project's usage.
+			</p>
+		</article>
+
+		{{ template "settings-savebar" . }}
+	</form>
+	</div>
+</section>
+
+<script type="module" src="/static/js/views/settings.js?v={{ AssetVersion }}" defer></script>
+
+{{ template "footer" . }}
+{{ end }}

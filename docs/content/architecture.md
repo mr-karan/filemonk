@@ -1,0 +1,318 @@
+---
+title: Architecture
+---
+
+# Architecture
+
+How the pieces fit, and why they are the shape they are. Every claim here is
+traceable to code in the repository; when a design looks unusual, the reason
+is usually a failure mode that shape prevents.
+
+---
+
+## 1. One binary, everything inside it
+
+`filemonk-server` is a single Go process. It serves:
+
+- the JSON API under `/api/v1` (chi router, `cmd/server/main.go`)
+- server-rendered pages at `/` (`internal/web`, Go `html/template` plus Alpine.js, no SPA, no frontend dev server)
+- WebDAV under `/dav/{slug}`
+- TUS resumable uploads under `/api/v1/projects/{slug}/upload`
+- background jobs, scheduled in-process
+
+There is no separate worker process, no Redis, no message queue. Jobs are
+goroutines driven by `robfig/cron` with a six-field schedule (seconds first),
+registered in `internal/jobs/runner.go`. Coordination between instances, if
+you run more than one, is a lease column in Postgres, not a broker: a job
+row in `background_jobs` carries `lease_owner` and `lease_expires_at`, a run
+holds the lease for two minutes and renews it every 30 seconds, and a lapsed
+lease can be taken over by another instance with a warning logged and a metric
+incremented. Two instances running the same job is exactly what the lease
+exists to prevent.
+
+This is a deliberate scale decision. FileMonk is a file server for a named
+team, and a queue adds a second stateful component to back up, monitor and
+lose data from, in exchange for throughput most instances will never need.
+
+---
+
+## 2. Components
+
+```mermaid
+flowchart LR
+    B["Browser"] -->|"optional"| P["Reverse proxy"]
+    P --> S
+    B --> S
+
+    subgraph S["filemonk-server (one binary)"]
+        API["JSON API /api/v1"]
+        SSR["SSR pages /"]
+        DAV["WebDAV /dav/{slug}"]
+        TUS["TUS uploads"]
+        JOBS["Cron jobs (goroutines)"]
+    end
+
+    S --> PG[("PostgreSQL")]
+    S --> OS["Object store<br/>S3 / MinIO / R2"]
+    S --> LD["Local disk<br/>(optional backend)"]
+```
+
+PostgreSQL is the system of record. The object store holds bytes and nothing
+else. No metadata an operator needs lives only in a bucket. Local disk is a
+first-class backend, not a fallback: it uses the same `Backend` interface,
+just with a root directory instead of a bucket.
+
+---
+
+## 3. The request path
+
+### Global middleware, in order
+
+Order matters; each layer assumes the ones before it.
+
+| # | Middleware | What it contributes |
+|---|---|---|
+| 1 | `RealIP(trusted_proxies)` | Rewrites `RemoteAddr` from `X-Forwarded-For` only when the peer is a configured proxy. The list is walked from the right, skipping trusted proxies, since the leftmost entry is client-controlled and forging it is a bypass. With no proxies configured, nothing is trusted. |
+| 2 | `RequestID` (chi) | Correlation id for the request. |
+| 3 | `RequestInfo` | Stashes the client IP and user agent into the request context, for the audit log. It runs after RealIP so it sees the resolved address; one place decides what "the client's address" is. |
+| 4 | `CSRF(base_url)` | Compares `Origin` (fallback `Referer`) against `server.base_url` on unsafe methods. Requests with an `Authorization` header are exempt, since a bearer token is not something a browser attaches for a stranger. A wrong `base_url` turns every login into a 403. |
+| 5 | `Logging` | Structured request log with trace id, duration, status; exports request metrics; redacts tokens from logged paths. |
+| 6 | `Recoverer` (chi) | A panic becomes a 500, not a dead connection. |
+
+### Then the routes
+
+- `/health`, `/health/live`, `/health/ready`: unauthenticated; readiness
+  checks the database and storage.
+- `/metrics`: unauthenticated, when `features.enable_metrics` is on.
+- `/api/v1/s/*`: public share-link endpoints, no auth (tokens and optional
+  passwords are the gate).
+- `/api/v1/auth/*`: login, refresh, OIDC callbacks.
+- `/api/v1/*` (the rest): `bearerAuth`, a JWT from the `Authorization`
+  header, a personal access token, or the session cookie set by the
+  server-rendered login. Admin-only subtrees add `RequireAdmin`.
+- `/dav/{slug}/*`: HTTP Basic auth where the username is the account email
+  and the password is a PAT (`fm_pat_` prefix), then the same project
+  context as the API.
+- `/`: the SSR frontend, mounted last so it only sees paths nothing above
+  claimed. Pages use cookie sessions (`SessionAuth`; `OptionalSessionAuth`
+  on public share pages, since a signed-in viewer sees more).
+
+### Project context and RBAC
+
+Inside `/api/v1/projects/{slug}`, `LoadProject` resolves the slug and computes
+the caller's project role, the max of direct membership and the user's
+teams' access, and stores both project and role in the context. Each verb
+then wraps itself in `RequirePermission(CanUpload)`, `RequirePermission(CanDelete)`,
+and so on; permissions come from `model.GetPermissions(role)`. Instance admins
+bypass the check. Handlers do not re-implement authorization; if you find
+role logic inside a handler, that is a bug, not a pattern.
+
+Roles are `viewer < uploader < editor < admin`. The `uploader` role can add
+to a folder but cannot take anything out. It exists for share grants on a
+drop-box folder and is deliberately not assignable as project membership.
+`admin` is deliberately not assignable by grant: it is about the project
+(members, deletion, audit), and a grant covers one file or folder.
+
+Share grants and share links use similar names but mean different things:
+
+- A share grant (`share_grants`) gives a specific user or group a role on
+  a specific file or folder. Grant-aware routes under `/api/v1/shared` resolve
+  the resource role, the max of project role and matching grant, which is how
+  someone outside a project reaches exactly one folder in it.
+- A share link (`share_links`) is a public, token-gated URL, optionally
+  password-protected, expiring, download-capped, or (for folders) an
+  anonymous file drop.
+
+---
+
+## 4. Uploads
+
+`internal/handler/upload.go` implements TUS 1.0.0: `POST` creates a session
+(`Upload-Length`, `Upload-Metadata`), `HEAD` reports the offset, `PATCH`
+appends a chunk (`application/offset+octet-stream`), `DELETE` cancels.
+
+The path splits on the backend's capabilities:
+
+- **S3**: the session drives a multipart upload directly. Parts are recorded
+  in `upload_parts` with their ETags; the final chunk completes the object.
+- **Local**: chunks assemble in a scratch file under the OS temp directory;
+  the final chunk `Put`s the assembled bytes in one go.
+
+Two mechanisms make a concurrent, resumable upload safe:
+
+- An **upload lease** (5-minute TTL) serialises chunk writers on one session.
+- A **compare-and-swap on the offset** means a request that lost its lease
+  mid-chunk cannot commit a stale result.
+
+The last chunk moves the session to `finalizing` before completing the
+object and writing the file row, so a crash in between leaves a recoverable
+state, not a session at a terminal offset with nothing to send. The file row
+carries the upload's own id, which makes finalisation idempotent: a retry
+that collides with its own earlier success recognises it instead of
+destroying a published file. Sessions expire after 24 hours; cleanup rides
+along on new uploads at most every five minutes.
+
+The SHA-256 checksum is computed as bytes arrive. Hash state is persisted
+per chunk, so a resumed upload resumes the digest, and the final digest is
+recorded on the file row. That digest is the reconciler's reference (section 8).
+
+---
+
+## 5. The data model at a glance
+
+| Domain | Tables | Notes |
+|---|---|---|
+| Accounts | `users`, `personal_access_tokens` | Users include service accounts (no password, PAT-driven). PATs are stored hashed. |
+| Projects | `projects`, `project_members` | A project names its storage backend and may carry its own quota. Membership roles: viewer, editor, admin. |
+| Files | `folders`, `files` | Folders form a path tree; files carry `storage_key`, `checksum_sha256`, `expires_at`. |
+| Teams | `groups`, `team_project_access` | Groups *are* teams: they can own projects (`owner_group_id`), reach additional ones, and supply limits. |
+| Sharing | `share_links`, `share_grants` | Public URLs vs directed grants, see above. |
+| Deletion | `trash`, `pending_object_deletions` | Deleting moves rows to trash; purging queues object keys for the reaper (section 7). |
+| Auditing | `audit_logs` | Written durably; labels captured at write time (section 9). |
+| Uploads | `incomplete_uploads`, `upload_parts` | In-flight TUS sessions, leases and offsets. |
+| Jobs | `background_jobs`, `job_runs` | Schedules, lease state, and per-run history. |
+| Storage config | `storage_locations`, `storage_credentials` | Backend configuration after first boot (section 6). |
+| Policy | `settings` | Singleton row: upload limits, share policy, retention, the admin-UI-editable tier. |
+
+FileMonk is single-tenant: one organisation per install, permanently. Email,
+group name and project slug are globally unique, and retrofitting
+multi-tenancy later would be expensive. That trade is deliberate
+(`docs/design/config-and-ownership.md`).
+
+---
+
+## 6. Storage: one interface, two backends, one authoritative table
+
+`storage.Backend` (`internal/storage/storage.go`) is small: `Put`, `Get`,
+`Delete`, `GetPresignedURL`, `GetUploadURL`, `Exists`, `Copy`. Capabilities
+beyond that are optional interfaces a caller discovers by type assertion:
+
+- `RangeReader`: serves part of an object without transferring the rest.
+  `RangeSeeker` adapts it into an `io.ReadSeeker` over 8 MiB windows, which
+  `http.ServeContent` turns into correct `Range`/`206` handling. This is why
+  a WebDAV mount feels like a disk: seeking into a video reads a window, not
+  the whole object. (A naive suffix request would bill you 10 GiB to serve
+  five bytes.)
+- `MultipartBackend`: direct multipart uploads. S3 implements it; the
+  local backend does not, which is why uploads split by backend.
+- `ExpiringPresigner`: whether presigned URLs genuinely expire. S3's do
+  (SigV4 expiry); the local backend builds static paths that never do, so it
+  does not implement the interface, and code for whom link lifetime is a
+  security property checks `CanExpirePresignedURLs` before redirecting.
+
+The S3 backend validates its bucket with a `HeadBucket` at construction.
+That is why a transient object-store outage at boot stops the server, and
+why `restart: unless-stopped` self-heals it. It also signs presigned URLs
+against `public_endpoint`, not `endpoint`, when configured.
+
+The `storage_locations` table owns backend configuration. On first boot
+the `storage` section of the config file seeds it (`SeedFromConfig`,
+`internal/service/storageconfig.go`); from then on the database is
+authoritative and the file is ignored. The copy an administrator can see and
+edit is the one the server follows. A location's identity (type, endpoint,
+bucket, root, addressing) freezes once it holds data: an in-flight multipart
+upload, a mid-run reaper and an hour-old presigned URL cannot all be made to
+follow a hot repoint, so the honest answer is no. Credentials can rotate
+live; the process re-resolves its backends after a settings change.
+
+At startup, `checkProjectBackends` refuses to run if any project names a
+backend that is not registered. The fallback in `GetBackendForProject` would
+otherwise quietly store a project's files somewhere other than where the
+project says they are. That is not a failure; it just puts data where
+nobody will look for it.
+
+---
+
+## 7. Background jobs
+
+All schedules are six-field cron (seconds included), from
+`internal/jobs/`. They can be inspected and run manually under
+Administration → Jobs.
+
+| Job | Schedule | What it does |
+|---|---|---|
+| `ttl_reaper` | `0 */15 * * * *` (every 15 min) | Moves files past their TTL **to the trash**, then empties trash entries past `trash_retention_days`, queueing their objects for deletion. Batches of 100. |
+| `object_reaper` | `0 */5 * * * *` (every 5 min) | Deletes queued objects whose 2-hour grace has passed, in batches of 500. **The only code in the system that removes bytes from storage.** A failure retries after 15 minutes and keeps the queue row. |
+| `token_cleanup` | `0 0 * * * *` (hourly) | Deletes expired refresh tokens and auth codes. |
+| `job_run_cleanup` | `0 0 3 * * *` (daily 03:00) | Prunes job-run history older than 30 days. |
+| `storage_reconciler` | `0 */30 * * * *` (every 30 min) | Compares database and object store; see below. |
+
+The 2-hour deletion grace exists for backups: `backup.sh` dumps the database
+and then copies objects, so anything deleted between the two steps would be
+referenced by the dump and missing from the copy, a file that lists and will
+not open. Holding bytes past the grace means a dump can always find what it
+references.
+
+The reconciler finds the two ways database and store drift apart, and
+reports rather than repairs:
+
+- a row whose object is missing: it lists in the UI and fails on download;
+- an object with no row: storage nothing will ever collect;
+- uploads stalled mid-flight, counted separately when stuck in
+  `finalizing` (every byte stored, no file row referencing it).
+
+It also re-reads a random sample of ten objects per pass (skipping
+anything over 64 MiB) and hashes them against the checksum recorded at
+upload. Sampling rather than sweeping is a cost decision: verification is
+the only part of the job that moves data, and on S3 that is egress. A
+mismatch is reported and never repaired: the correct bytes are not available
+to the job, and overwriting either side would destroy what a restore needs.
+Numbers surface as `filemonk_reconciler_*` metrics; alert on
+`filemonk_reconciler_missing_objects` and `FilemonkChecksumMismatch`.
+
+Deleting a file therefore walks: row → trash (recoverable), purge →
+`pending_object_deletions` → grace → `object_reaper` → bytes gone. Watch
+`filemonk_pending_object_deletions`: a small steady number is the queue
+working; a number that only grows is the reaper unable to reach the store
+and every entry is storage being paid for.
+
+---
+
+## 8. The audit pipeline
+
+`internal/service/audit.go`. Handlers call `auditService.Log(ctx, entry)`; the
+entry is enriched from the request context (actor label, project label,
+client IP from `RequestInfo`, user agent) and pushed onto a **buffered
+channel of 10,000** that a single writer goroutine drains to Postgres.
+
+Buffering means an audit write never sits in the request path. The trade is
+spelled out: when the buffer is full, the enqueue waits two seconds, and
+if the log still cannot be preserved it is dropped loudly:
+
+- an `error`-level log line with the action and running drop count,
+- `filemonk_audit_logs_dropped_total` incremented.
+
+Queue depth (`filemonk_audit_queue_depth`) and write errors
+(`filemonk_audit_log_write_errors_total`) are exported too. On shutdown the
+service drains the buffer before exiting.
+
+!!! note
+    Dropping is acceptable for a download event under extreme load and is
+    not acceptable for a credential change. That is why credential writes
+    go through their own transactional path in
+    `StorageConfigService`, with the audit record written in the same
+    transaction as the secret.
+
+Audit rows are built to outlive what they name: `actor_label` and
+`project_label` are captured at write time, so the record stays readable
+after the account or project is deleted.
+
+---
+
+## 9. Where truth lives
+
+The database is authoritative for the namespace. Which files exist,
+where they sit in which folder tree, who may reach them, what is trashed,
+and what is queued for deletion are all rows. The object store is a byte
+store addressed by `storage_key`; nothing navigates a bucket directly.
+
+Checksums are recorded at upload. Every upload path hashes the bytes it
+receives and stores the SHA-256 on the file row. That recorded digest is the
+reference the reconciler's sampling verification compares against, the
+check that catches a file whose bytes went wrong after the row was written.
+
+This division is what makes the operational claims in
+[Deployment](deployment.md) hold: backups that pair a database dump with an
+object copy can be verified against each other, restores recover a
+consistent namespace, and the reconciler can state precisely when the two
+sides disagree.

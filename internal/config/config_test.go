@@ -1,0 +1,85 @@
+package config
+
+import (
+	"testing"
+)
+
+// TestEnvironmentVariablesActuallyApply covers configuration that silently did
+// nothing.
+//
+// The environment transform discarded the value and returned nil, so every
+// variable set its key to nothing: strings came out empty, numbers came out
+// zero. Nothing failed — the server simply ran on defaults. Container
+// deployments configure exclusively this way, so the compose stack could not
+// reach its own database, and asking for a port produced a server listening on
+// :0.
+//
+// A test that only checks the key mapping would have passed throughout. These
+// assert the values arrive.
+func TestEnvironmentVariablesActuallyApply(t *testing.T) {
+	// Required for validation to pass; the point of the test is that these
+	// arrive at all.
+	t.Setenv("FILEMONK_DATABASE__URL", "postgres://u:p@db:5432/filemonk?sslmode=disable")
+	t.Setenv("FILEMONK_AUTH__JWT_SECRET", "a-secret-long-enough-to-pass-validation-32")
+	t.Setenv("FILEMONK_SERVER__BASE_URL", "https://files.example.com")
+
+	// One of each kind that goes through a different conversion.
+	t.Setenv("FILEMONK_SERVER__PORT", "9123")
+	t.Setenv("FILEMONK_STORAGE__DEFAULT_BACKEND", "s3")
+	t.Setenv("FILEMONK_STORAGE__S3__BUCKET", "filemonk")
+	t.Setenv("FILEMONK_STORAGE__S3__FORCE_PATH_STYLE", "true")
+	t.Setenv("FILEMONK_DATABASE__AUTO_MIGRATE", "true")
+
+	cfg, err := Load("")
+	if err != nil {
+		t.Fatalf("failed to load config from the environment: %v", err)
+	}
+
+	if cfg.Database.URL == "" {
+		t.Error("database.url is empty — the value was dropped, and this is the " +
+			"variable a container cannot start without")
+	}
+	if cfg.Server.Port != 9123 {
+		t.Errorf("server.port = %d, want 9123 — a dropped number becomes zero, "+
+			"which binds to a random port rather than failing", cfg.Server.Port)
+	}
+	if cfg.Server.BaseURL != "https://files.example.com" {
+		t.Errorf("server.base_url = %q, want the configured value", cfg.Server.BaseURL)
+	}
+	if cfg.Storage.DefaultBackend != "s3" {
+		t.Errorf("storage.default_backend = %q, want s3", cfg.Storage.DefaultBackend)
+	}
+	if cfg.Storage.S3.Bucket != "filemonk" {
+		t.Errorf("storage.s3.bucket = %q, want filemonk", cfg.Storage.S3.Bucket)
+	}
+	if !cfg.Storage.S3.ForcePathStyle {
+		t.Error("storage.s3.force_path_style is false — a dropped boolean reads " +
+			"as off, and MinIO needs it on")
+	}
+	if !cfg.Database.AutoMigrate {
+		t.Error("database.auto_migrate is false — the stack then starts against " +
+			"an empty schema")
+	}
+}
+
+// TestBaseURLIsRequired covers the CSRF middleware's dependency.
+//
+// With no base URL there is no origin to compare a request against, and the
+// check used to be skipped for every origin — so a deployment that had not set
+// it had no CSRF protection and no sign of it.
+func TestBaseURLIsRequired(t *testing.T) {
+	t.Setenv("FILEMONK_DATABASE__URL", "postgres://u:p@db:5432/filemonk?sslmode=disable")
+	t.Setenv("FILEMONK_AUTH__JWT_SECRET", "a-secret-long-enough-to-pass-validation-32")
+	t.Setenv("FILEMONK_SERVER__BASE_URL", "")
+
+	if _, err := Load(""); err == nil {
+		t.Error("a missing base URL was accepted; CSRF protection is defined " +
+			"against it and cannot function without one")
+	}
+
+	t.Setenv("FILEMONK_SERVER__BASE_URL", "files.example.com")
+	if _, err := Load(""); err == nil {
+		t.Error("a base URL with no scheme was accepted; it cannot be compared " +
+			"against an Origin header")
+	}
+}

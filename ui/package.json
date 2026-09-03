@@ -1,0 +1,21 @@
+{
+  "name": "filemonk-ui",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Build pipeline for the FileMonk SSR frontend (Bun + Alpine + Oat).",
+  "scripts": {
+    "build": "bun ./build.mjs",
+    "watch": "bun ./build.mjs --watch",
+    "test:unit": "bun test src/js",
+    "test:e2e": "playwright test",
+    "test:e2e:ui": "playwright test --ui"
+  },
+  "dependencies": {
+    "@knadh/oat": "0.7.2",
+    "alpinejs": "3.17.1"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.62.1"
+  }
+}

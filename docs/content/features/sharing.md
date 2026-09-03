@@ -1,0 +1,392 @@
+---
+title: Sharing
+---
+
+# Sharing
+
+FileMonk has two sharing mechanisms, and they answer different questions. A
+**public link** is a bearer credential: whoever holds the URL gets what the
+link allows, no account required. A **share grant** names a specific user or
+group and gives them a role over a file or folder, visible in their "Shared
+with me" view, attributed in the audit log, and revocable per person.
+
+Everything here is enforced server-side. The dialogs in the UI only decide
+what to offer. A direct API call cannot route around any of it, and the
+Playwright suite pins exactly that (skip-a-password via the API gets a 400,
+a disabled feature gets a 403, a dead link gets a 404 on every public route).
+
+---
+
+## 1. Link or grant: which one
+
+| | Public link | Share grant |
+|---|---|---|
+| Recipient | Anyone with the URL | A named user or group, with an account |
+| Authentication | None (optional password) | Login required |
+| Permissions | Download and browse, nothing more | A role: `viewer`, `uploader`, `editor` |
+| Recipient can write | Only via a file-drop link | Yes, per role |
+| Revocation | Deactivate the link | Delete the grant |
+| Visibility to recipient | The link, wherever you sent it | Listed in their "Shared with me" |
+
+Use a link to *send* something: a client who must not be forced to register,
+a one-off delivery, a folder of deliverables. Use a grant to *collaborate*:
+an external auditor who needs to work in the tree over weeks, a second team
+that should add files but never remove any. A grant is also the only form
+that carries a role: no link, drop links included, lets a stranger rename or
+delete anything.
+
+Both are created from the share dialog on a file or folder row, or via the
+API:
+
+```bash
+# Public link (the response carries the token; the URL is /s/{token})
+curl -X POST /api/v1/projects/{slug}/share-links \
+  -H "Content-Type: application/json" \
+  -d '{"resource_type":"file","resource_id":"…","password":"optional","expires_at":"2026-12-31T00:00:00Z","max_downloads":10}'
+
+# Grant to named people
+curl -X POST /api/v1/projects/{slug}/shares \
+  -H "Content-Type: application/json" \
+  -d '{"resource_type":"folder","resource_id":"…","role":"editor","subjects":[{"type":"user","id":"…"}]}'
+```
+
+Both endpoints sit behind the `CanCreateShares` permission: `editor` and
+`admin` only. A project viewer can neither create nor revoke either kind.
+
+---
+
+## 2. Public links
+
+![Creating a share link: an optional password, an expiry and a download limit](../screenshots/07-share-link.png)
+
+A link is a row in `share_links` with a token, and the URL is simply
+
+```
+https://files.example.com/s/{token}
+```
+
+The token is 32 bytes from the cryptographic random generator, encoded as
+base64url: 43 characters, no padding. The `/s/` namespace is not enumerable;
+the only way to have a token is to be given it.
+
+!!! note
+    The token *is* the authorization. Treat a link the way you would treat a
+    password: it works for anyone who has it, forever, unless you add one of
+    the constraints below. A password on the link is the only thing that
+    separates "anyone who has the URL" from "anyone who has the URL *and* one
+    more secret".
+
+### Password
+
+Optional at creation, stored as a bcrypt hash. A protected link reveals
+nothing until it is unlocked: not the file's name, size, or type. The locked
+page shows only that a link exists. The e2e suite asserts the raw page
+contains no trace of the filename.
+
+Downloads send the password in the `X-Share-Password` header:
+
+```bash
+curl -H "X-Share-Password: hunter2000" -OJ https://files.example.com/api/v1/s/{token}/download
+```
+
+A naked request gets a 401, not the file. Guessing is throttled per token:
+**5 failed attempts inside a rolling minute** locks that token out with a
+429, on the verify endpoint and the download path alike.
+
+### Expiry
+
+Optional `expires_at`. An expired link returns the same 404 as a nonexistent
+one. This is deliberate, so the public endpoints cannot be used to probe
+which tokens exist and in what state.
+
+The expiry you request may not be the expiry you get. If the administrator
+has set a maximum (`share_max_expiry_days`), the server **clamps** the
+request: asking for a year on a 7-day instance yields a 7-day link, and
+creating a link with no expiry at all yields the maximum. It is never an
+error, and the response tells you what you actually got. Read `expires_at`
+from it, not from what you sent.
+
+### Download limit
+
+Optional `max_downloads`. The counter is incremented conditionally in one
+statement, so two simultaneous requests against a one-download link cannot
+both succeed. Once exhausted, the link is dead, the same 404 as revoked.
+
+When no limit is set, the count is reporting, not enforcement: if writing the
+counter fails, the download still succeeds and the failure is logged with the
+request's trace ID. An operator reading download counts should know they can
+undercount, not overcount.
+
+A limit also changes *how* the file is served. See §3.
+
+### Revocation
+
+Revoking deactivates the link (`DELETE /api/v1/projects/{slug}/share-links/{token}`).
+The row survives, but every public route and the `/s/{token}` page treat it
+as gone. The project's links list shows only active links, so a revoked link
+disappears from the dialog rather than lingering as a zombie.
+
+!!! warning
+    Any editor can revoke any link in the project, not only links they
+    created. The route is gated on the project-level `CanCreateShares`
+    permission; there is no per-creator ownership check. For a team tool this
+    is intended: the person who needs a link dead is usually not the person
+    who made it. Know this before you rely on "my" link.
+
+### One face for every dead link
+
+Unknown token, revoked, expired, exhausted, feature disabled: all return the
+same 404 with the same body on the API, and the public page renders one
+"Link unavailable" screen for all of them. There is no way to tell from the
+outside why a link does not work, which also means there is no way to learn
+whether a guessed token ever existed.
+
+---
+
+## 3. Folder links: browsing, single files, zip
+
+Sharing a folder shares the tree beneath it. The public page renders a
+listing, not a monolithic download, and behind it are three endpoints:
+
+| Route | What it does |
+|---|---|
+| `GET /api/v1/s/{token}/contents` | Lists the shared folder; `?folder_id=` descends into a subfolder |
+| `GET /api/v1/s/{token}/files/{id}/download` | Downloads one file from the listing |
+| `GET /api/v1/s/{token}/download` | Streams the whole tree as a zip |
+
+Both the subfolder navigation and the single-file download verify the target
+sits **under the shared folder's path, in the same project**. A file ID from
+anywhere else, a sibling folder, another project, gets a 403. The link is a
+boundary, not a starting point.
+
+The zip is built on the fly and counts as **one** download, charged once the
+first file is confirmed readable. An empty folder yields a valid empty zip
+and charges nothing. Subdirectory structure is preserved relative to the
+shared folder.
+
+### How bytes are actually served
+
+A share download is either a redirect or a stream, and the choice is a
+security decision:
+
+- **Redirect** (HTTP 307 to a presigned object URL) only when the link has no
+  password and no download limit, and only on a backend whose presigned URLs
+  expire. The URL lives for **2 minutes**. A presigned URL is a bearer
+  credential the server cannot withdraw, so this window is how long a
+  download can outlive a revocation.
+- **Stream** through the server in every other case. A limited link must be
+  counted on the path the bytes take (a presigned URL can be replayed without
+  passing the server again, which would make `max_downloads` decorative); a
+  password-protected link cannot ask the browser to send the password across
+  a cross-origin redirect. Streaming also gives correct `Range` handling for
+  seekable backends, so resuming and video scrubbing work.
+
+---
+
+## 4. Instance policy
+
+Four switches in admin settings (`/admin/settings`, or
+`PUT /api/v1/admin/settings`) shape every link. Defaults in parentheses.
+
+| Setting | Default | Effect |
+|---|---|---|
+| `share_links_enabled` | `true` | The kill switch. Off: creating a link returns 403, and **every existing link stops resolving**: page, downloads, contents, verify, uploads. |
+| `share_require_password` | `false` | On: a link created without a password is rejected with 400, and existing passwordless links stop resolving, returning the standard 404. |
+| `share_max_expiry_days` | `0` (off) | Caps link lifetime; longer requests are clamped to it (§2). |
+| `share_default_expiry_days` | `7` | Preselects the expiry in the share dialog. Cannot exceed the maximum. |
+
+The two switches deserve their own words, because both could plausibly have
+been "create-time only": enforced on new links, leaving old ones alone. They
+are not. A switch that leaves existing links serving is not a switch, so
+both are applied at the route layer where every public entry point passes
+through:
+
+- Disabling links is tested against each public route: `/s/{t}`,
+  `/s/{t}/contents`, `/s/{t}/download` and `/verify` all 404, not just the
+  two that are easy to remember.
+- Requiring a password returns the same 404 for a passwordless link that a
+  bogus token gets, so turning the policy on does not become a way to
+  discover which tokens exist.
+
+The page at `/s/{token}` honours the same switches. Without that, disabling
+links would still render every file's name, size and expiry. A kill switch
+that leaked metadata would only be half a kill switch.
+
+---
+
+## 5. File-drop links
+
+A file-drop link is a folder link created with `"allow_upload": true`. It is
+the pattern for collecting files from people who will never have an account:
+candidates, clients, vendors. The public page becomes a drop zone, "Send
+files", and nothing else.
+
+**Write-only, by construction.** The read routes are refused for a drop link:
+listing the folder and downloading from it return the standard 404. Someone
+submitting a file cannot see what anyone else submitted, and the drop can
+never be turned into a read by any combination of endpoints.
+
+Two constraints at creation:
+
+- **Only a folder can be a drop.** `allow_upload` on a file link is a 400:
+  a file has no interior to drop into.
+- **The feature must be switched on.** `share_allow_upload_links` defaults to
+  `false`; with it off, creating a drop returns 403 and the upload endpoint
+  itself returns 404, so drops created before the switch was turned off also
+  stop accepting files.
+
+A drop link can carry a password and an expiry like any other, and the
+password applies to uploads too.
+
+```bash
+curl -X POST https://files.example.com/api/v1/s/{token}/upload \
+  -F file=@submission.pdf
+```
+
+The anonymous side is deliberately narrow:
+
+- **One bounded request, not a resumable session.** The resumable upload path
+  keeps server-side state keyed by an upload ID; exposing that to
+  unauthenticated callers would let anyone hold storage open. A drop is one
+  request that either lands whole or leaves nothing behind.
+- **Rate limits.** 30 uploads per 10 minutes, counted per token *and* per
+  client address. Both keys matter: per-token alone is defeated by spreading
+  across links, per-address alone by a botnet.
+- **A size ceiling, always.** The project's file-size limit applies, but a
+  project configured as "unlimited" does not extend that to anonymous
+  callers. Drops are capped at **2 GiB** regardless.
+- **Quota enforced under a lock.** The project's storage quota is checked
+  early and then decided authoritatively at publish time; a drop that would
+  exceed it is refused with 507 and no orphan object is left behind.
+- **Attribution.** The uploader is anonymous, so the file is attributed to
+  whoever created the link. A drop has an owner who can be held accountable.
+
+!!! warning
+    A drop link is a standing invitation to the unauthenticated internet.
+    Rate limits and the size cap bound a single abuser; only the project's
+    storage quota bounds the aggregate. Do not enable drop links on a project
+    with no quota set.
+
+---
+
+## 6. What gets logged
+
+Every link download writes a `share.access` audit row: anonymous, carrying
+the token, the file name, the client IP and the user agent. Link creation,
+revocation and each grant or grant deletion are audited as `share.create`,
+`share.revoke` and `share.grant`; a drop upload is audited as
+`share.upload` with the actor recorded as `anonymous via share link …`.
+Project admins can read these under the audit view.
+
+Each request carries a trace ID, taken from an inbound `X-Trace-ID` header if
+one is present, otherwise generated. It appears in the request log and in
+share-specific warnings, notably interrupted downloads and counter-write
+failures. Given a support complaint about a download, the trace ID is the
+string that correlates the audit row, the request log and the warning.
+Prometheus exposes the outcome mix as
+`filemonk_share_access_total` (`success`, `not_found`, `rate_limited`) and
+`filemonk_share_password_attempts_total` (`success`, `failure`, `missing`,
+`rate_limited`). A spike in `rate_limited` is someone guessing at
+password-protected links.
+
+---
+
+## 7. Sharing with people: grants
+
+![Granting access to a person or group, with the role picker](../screenshots/06-share-dialog.png)
+
+A grant gives a **user or a group** a **role** over a **file or folder**.
+Groups (managed by an admin) let a whole team receive one grant; membership
+is resolved at access time, so adding someone to the group gives them the
+share without touching it.
+
+### Roles
+
+The roles are the same vocabulary as project membership, minus the tiers that
+make no sense on a single resource:
+
+| Role | Can | Typical use |
+|---|---|---|
+| `viewer` | View, download | The default; read-only access |
+| `uploader` | View, download, **upload**, create folders, but no rename or delete | A drop-box: another team may add files but cannot make yours disappear |
+| `editor` | Everything except project administration | Full collaboration |
+
+`admin` is not a shareable role, and it is rejected rather than silently
+downgraded: a grant delegates access to one resource, and the admin tier is
+about the *project*: members, deletion, audit. Nothing a grant covers could
+use it. If a role is omitted the grant is `viewer`.
+
+Where grants overlap, a folder grant and a file grant, or user and group
+memberships, the **strongest** role wins.
+
+### Scoping and inheritance
+
+A folder grant covers the granted folder **and everything beneath it**. A
+grant on `/reports` authorizes `/reports/2026/q3`; a grant on
+`/reports/2026` does not authorize `/reports`. A grant deeper than the
+target you are touching does not help; only grants at or above it count. A
+grant on a project's root folder covers its entire tree.
+
+Grants are scoped to the owning project. The grant row records the project,
+and every access check is constrained to it, so a folder with the same path
+in another project is unaffected. The check matches real containment, not a
+path string that happens to look similar.
+
+### What a grantee can do
+
+Grantees are not project members, so they never pass through the project
+middleware. Their whole surface is `/api/v1/shared` and the "Shared with me"
+pages (`/shared`, `/shared/folders/{id}`), and each handler authorizes from
+the grant alone:
+
+| Action | Route | Role required |
+|---|---|---|
+| List what was shared with you | `GET /api/v1/shared` | any |
+| Browse a shared folder | `GET /api/v1/shared/folders/{id}` | any |
+| File metadata | `GET /api/v1/shared/files/{id}` | any |
+| Download | `GET /api/v1/shared/files/{id}/download` | any |
+| Upload into a shared folder | `POST /api/v1/shared/folders/{id}/files` | `uploader`+ |
+| Create a subfolder | `POST /api/v1/shared/folders/{id}/folders` | `uploader`+ |
+| Rename a file | `PATCH /api/v1/shared/files/{id}` | `editor` |
+| Delete a file | `DELETE /api/v1/shared/files/{id}` | `editor` |
+
+The write path stays inside the share by construction: subfolders are always
+created *under* the shared folder (covering them with the grant), and
+renaming is all a grant offers. Moving a file would take it to a path the
+grant may not cover. Deleting sends the file to the **trash**, like every
+other delete, so a collaborator's mistake is recoverable the same way a
+member's is.
+
+Uploads through a grant obey the project's file-size limit (with the same
+2 GiB ceiling when the project is unlimited), are charged against the
+project's quota under a lock, and inherit the folder's retention. A share is
+not a way around a project's lifetime policy. Grant downloads redirect to a
+presigned URL valid for one hour; this surface is authenticated and audited
+per user, which is what makes the longer window acceptable (contrast the
+2-minute anonymous window in §3).
+
+Deleting a grant (`DELETE /api/v1/projects/{slug}/shares/{id}`) removes it
+outright; the grantee's access ends with the row. Grants are not visible to
+WebDAV. A mounted drive authorizes through project membership only.
+
+---
+
+## 8. The traps, in one place
+
+- **A link's token is the credential.** No password means the URL alone
+  grants access, to whoever ends up holding it, for as long as the link
+  lives. Set an expiry on anything you send broadly.
+- **`share_require_password` has teeth retroactively.** Turning it on kills
+  every existing passwordless link, not just new creations. That is the
+  point. But if the instance already sent links around, expect them to die
+  the moment the policy lands.
+- **Expiry is clamped, never rejected.** A caller asking for a year on a
+  7-day instance gets a 7-day link and a 200. Read the returned
+  `expires_at`, always.
+- **Download counts can undercount.** With no limit set, a counter failure
+  logs (with trace ID) rather than failing the download.
+- **Revocation leaves a 2-minute window** on presigned-redirect links, and
+  grantee downloads presign for an hour. Nothing the server holds can revoke
+  a URL already handed out; the window is the compromise.
+- **Any editor can revoke any link** in the project (§2).
+- **Enable drop links only where a quota exists** (§5).

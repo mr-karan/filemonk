@@ -1,0 +1,144 @@
+{{ define "page-projects" }}
+{{ template "header" . }}
+
+<section x-data="projectsView">
+	<header class="page-header">
+		<div>
+			<h1 class="page-title">Projects <span>({{ .Total }})</span></h1>
+			<p class="page-subtitle">Isolated storage spaces. Files, folders and access are scoped to one project.</p>
+		</div>
+		<div class="page-actions">
+			<button type="button" @click="openNew" data-cy="btn-new-project">
+				{{ Icon "plus" }} New project
+			</button>
+		</div>
+	</header>
+
+	{{ if .Projects }}
+		<div class="card page-content has-table" x-data="table({ sort: 'name' })">
+			<div class="table-toolbar">
+				<input type="search" placeholder="Filter projects" aria-label="Filter projects"
+					data-cy="project-filter" x-model="query" @keydown.escape="resetFilters()" />
+				<span class="table-count" x-cloak x-show="filtered" x-text="`${matches} of ${total}`"></span>
+			</div>
+			<table>
+				<thead>
+					<tr>
+						<th><button type="button" data-sort="name" @click="sortBy('name')">Name</button></th>
+						<th class="hide-sm"><button type="button" data-sort="backend" @click="sortBy('backend')">Storage</button></th>
+						<th class="hide-sm align-right"><button type="button" data-sort="files" @click="sortBy('files')">Files</button></th>
+						<th class="hide-md align-right"><button type="button" data-sort="used" @click="sortBy('used')">Used</button></th>
+						<th class="hide-md"><button type="button" data-sort="role" @click="sortBy('role')">Your role</button></th>
+						<th class="actions"><span class="sr-only">Actions</span></th>
+					</tr>
+				</thead>
+				<tbody>
+					{{ range .Projects }}
+						<tr data-cy="project-row"
+							data-name="{{ .Name }}"
+							data-search="{{ .Name }} {{ .Slug }} {{ .Description }}"
+							data-backend="{{ .StorageBackend }}"
+							data-files="{{ .FileCount }}"
+							data-used="{{ .StorageUsed }}"
+							data-role="{{ .Role }}">
+							<td>
+								<div class="entry">
+									<span class="entry-icon" data-type="folder">{{ Icon "folder" }}</span>
+									<div>
+										<a href="/p/{{ .Slug }}" class="entry-name">{{ .Name }}</a>
+										<div class="entry-meta">{{ Default "No description" .Description }}</div>
+									</div>
+								</div>
+							</td>
+							<td class="hide-sm">
+								<span class="badge outline">
+									{{ if eq .StorageBackend "s3" }}{{ Icon "database" }} S3{{ else }}{{ Icon "hard-drive" }} Local{{ end }}
+								</span>
+							</td>
+							<td class="hide-sm align-right num">{{ .FileCount }}</td>
+							<td class="hide-md align-right num">{{ FormatBytes .StorageUsed }}</td>
+							<td class="hide-md">
+								{{ with .Role }}<span class="badge" data-role="{{ . }}">{{ Title (printf "%s" .) }}</span>{{ end }}
+							</td>
+							<td class="actions">
+								<div class="row-actions">
+									<ot-dropdown>
+										<button popovertarget="project-menu-{{ .ID }}" type="button" class="ghost small" aria-label="Project actions">
+											{{ Icon "more-vertical" }}
+										</button>
+										<menu popover id="project-menu-{{ .ID }}">
+											<a href="/p/{{ .Slug }}" role="menuitem" class="button ghost">{{ Icon "folder-open" }} Open</a>
+											<button type="button" role="menuitem" class="ghost"
+												@click="copyToClipboard('{{ .Slug }}')">{{ Icon "copy" }} Copy slug</button>
+											{{ if or $.IsAdmin .Perms.CanDeleteProject }}
+												<button type="button" role="menuitem" class="ghost" data-variant="danger"
+													data-cy="btn-delete-project"
+													@click="deleteProject({{ ToJSON .Slug }}, {{ ToJSON .Name }})">
+													{{ Icon "trash-2" }} Delete project
+												</button>
+											{{ end }}
+										</menu>
+									</ot-dropdown>
+								</div>
+							</td>
+						</tr>
+					{{ end }}
+					<tr class="table-no-matches" data-table-skip x-cloak x-show="matches === 0">
+						<td colspan="6">
+							No project matches this filter.
+							<button type="button" class="ghost small" @click="resetFilters()">Clear</button>
+						</td>
+					</tr>
+				</tbody>
+			</table>
+		</div>
+	{{ else }}
+		<div class="card">
+			<div class="empty">
+				{{ Icon "folder-plus" }}
+				<h2>No projects yet</h2>
+				<p>A project is a self-contained space for files, with its own members and storage backend. Create one to get started.</p>
+				<div class="page-actions">
+					<button type="button" @click="openNew">{{ Icon "plus" }} New project</button>
+				</div>
+			</div>
+		</div>
+	{{ end }}
+
+	{{/* Create-project dialog. */}}
+	<dialog x-ref="dialog" closedby="any">
+		<form @submit.prevent="submitNew">
+			<header><h3>New project</h3></header>
+			<div>
+				<label data-field>
+					Name
+					<input type="text" x-model="form.name" @input="syncSlug" required maxlength="255" data-cy="project-name" />
+				</label>
+
+				<label data-field>
+					Slug
+					<input type="text" x-model="form.slug" required pattern="[a-z0-9-]+" maxlength="255" data-cy="project-slug" />
+					<small data-hint>Used in URLs and WebDAV paths. Lowercase letters, numbers and hyphens.</small>
+				</label>
+
+				<label data-field>
+					Description <small data-hint>Optional</small>
+					<textarea x-model="form.description" rows="2" maxlength="1000"></textarea>
+				</label>
+
+			</div>
+			<footer class="hstack justify-end gap-2">
+				<button type="button" class="outline" @click="$refs.dialog.close()">Cancel</button>
+				<button type="submit" data-spinner="small"
+					:aria-busy="isLoading('projects')" :disabled="isLoading('projects')" data-cy="btn-create-project">
+					Create project
+				</button>
+			</footer>
+		</form>
+	</dialog>
+</section>
+
+<script type="module" src="/static/js/views/projects.js?v={{ AssetVersion }}" defer></script>
+
+{{ template "footer" . }}
+{{ end }}

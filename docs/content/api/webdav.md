@@ -1,0 +1,350 @@
+---
+title: WebDAV
+---
+
+# WebDAV
+
+Mount a project as a drive: Finder, Windows Explorer, GNOME Files, rclone,
+Cyberduck, anything that speaks class-1 WebDAV.
+
+FileMonk implements DAV class 1: `OPTIONS`, `HEAD`, `GET`, `PROPFIND`, `PUT`,
+`DELETE`, `MKCOL`, `MOVE`, `COPY`, under a dedicated namespace, one mount per
+project. `LOCK`/`UNLOCK` return `501 Not Implemented`, which matters for some
+clients (see [Quirks](#quirks)).
+
+The endpoint reuses the same repositories, storage backends, RBAC, trash and
+audit trail as the web UI and the REST API. A file that arrives over a mounted
+drive is not a second-class citizen: it gets the retention policy, the quota,
+the checksum, and the recoverable delete.
+
+---
+
+## Base URL and authentication
+
+```text
+https://files.example.com/dav/{project-slug}/
+```
+
+Every request, `OPTIONS` included, authenticates with HTTP Basic:
+
+- Username: your account email.
+- Password: a personal access token, created under your user settings. PATs
+  carry the `fm_pat_` prefix. The password is not your login password, because
+  a mount hands credentials to every process that can read it, and a PAT can
+  be revoked without touching the account.
+
+The username must match the token's owner. A bad or missing token gets `401`
+with `WWW-Authenticate: Basic realm="FileMonk WebDAV"`; a revoked or expired
+token says so in the response body. Use HTTPS, since Basic auth sends the
+token on every request.
+
+After auth, the project is resolved from the slug and the caller must be a
+member (instance admins count as project admins on projects they are not
+members of). Non-members get `403`.
+
+---
+
+## Methods
+
+| Method | Purpose | Permission |
+|---|---|---|
+| `OPTIONS` | Capabilities (`DAV: 1`, `Allow`) | membership |
+| `HEAD`, `GET` | Read files, folder metadata | membership |
+| `PROPFIND` | List a folder or stat a resource | membership |
+| `PUT` | Upload or overwrite a file | `upload` |
+| `MKCOL` | Create a folder | `create folders` |
+| `MOVE` | Rename/move within the project | `rename` |
+| `COPY` | Copy a file within the project | `upload` |
+| `DELETE` | Trash a file or folder | `delete` |
+| `LOCK`, `UNLOCK` | Not implemented | `501` |
+
+Overwriting an existing destination (`PUT` over a file, `MOVE`/`COPY` onto an
+occupied name) also requires `delete`. Replacing content is a destruction,
+whatever the method is called. The `uploader` role exists to fill
+a drop-box folder without being able to empty it, so it can `PUT` new files
+but not overwrite, delete, or move existing ones. `viewer` is read-only.
+
+---
+
+## PROPFIND
+
+`Depth: 0` returns the resource itself; `Depth: 1` adds its children. Anything
+else is refused:
+
+```bash
+curl -u 'you@example.com:fm_pat_…' \
+  -X PROPFIND -H 'Depth: 1' \
+  https://files.example.com/dav/marketing/
+```
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<D:multistatus xmlns:D="DAV:">
+  <D:response>
+    <D:href>/dav/marketing/</D:href>
+    <D:propstat>
+      <D:prop>
+        <D:displayname>/</D:displayname>
+        <D:resourcetype><D:collection/></D:resourcetype>
+        <D:getetag>W/"0b2f…:1720000000"</D:getetag>
+        <D:getlastmodified>Mon, 02 Jun 2025 09:14:03 GMT</D:getlastmodified>
+        <D:creationdate>2025-06-01T08:00:00Z</D:creationdate>
+        <D:getcontenttype>httpd/unix-directory</D:getcontenttype>
+      </D:prop>
+      <D:status>HTTP/1.1 200 OK</D:status>
+    </D:propstat>
+  </D:response>
+  <D:response>
+    <D:href>/dav/marketing/report.txt</D:href>
+    <D:propstat>
+      <D:prop>
+        <D:displayname>report.txt</D:displayname>
+        <D:resourcetype></D:resourcetype>
+        <D:getcontentlength>1024</D:getcontentlength>
+        <D:getcontenttype>text/plain; charset=utf-8</D:getcontenttype>
+        <D:getetag>"1c9d…:1720000000:1024"</D:getetag>
+        <D:getlastmodified>Mon, 02 Jun 2025 09:14:03 GMT</D:getlastmodified>
+        <D:creationdate>2025-06-01T08:00:00Z</D:creationdate>
+      </D:prop>
+      <D:status>HTTP/1.1 200 OK</D:status>
+    </D:propstat>
+    <D:propstat>
+      <D:prop>
+        <FM:resource-id>1c9d…</FM:resource-id>
+        <FM:sha256>9f2b…</FM:sha256>
+      </D:prop>
+      <D:status>HTTP/1.1 200 OK</D:status>
+    </D:propstat>
+  </D:response>
+</D:multistatus>
+```
+
+The response is always the full live-property set; the request body does not
+filter per-property. Beyond the standard properties, files carry
+`FM:resource-id` (the file's UUID) and `FM:sha256` (its upload digest).
+
+ETags: files get strong etags of the form
+`"{file-id}:{updated-at-unix}:{size}"`; folders get weak ones,
+`W/"{folder-id}:{updated-at-unix}"`. Collections always have trailing-slash
+hrefs.
+
+---
+
+## GET and HEAD
+
+A file `GET` streams from the project's storage backend with full conditional
+and range support, using `Range`, `If-Range`, `If-None-Match`,
+`If-Modified-Since`, and `206 Partial Content`, via Go's `http.ServeContent`,
+backed by a ranged reader. The reader fetches bounded 8 MiB windows from
+storage rather than the whole object, so serving the first 4 KiB of a 10 GiB
+file costs 8 MiB of egress, not 10 GiB. A `HEAD` returns the same headers
+without the body.
+
+Response headers on files:
+
+```text
+Content-Type:  the stored MIME type (else guessed from the extension,
+               else application/octet-stream)
+Content-Length, ETag, Last-Modified
+Digest: sha-256=<hex>          the checksum recorded at upload
+```
+
+!!! note
+    Every file `GET` writes a `webdav.file.download` audit entry, logged
+    before the bytes move. Finder and media players issue several ranged GETs
+    to open one file, so a mounted drive is noisier in the audit log than the
+    API download path. That is the honest record, since each request really
+    did return content.
+
+A folder `GET` returns a minimal HTML listing, not an error, because some
+browsers and clients probe with plain GET.
+
+---
+
+## PUT
+
+`PUT` creates or replaces a file in one request. It is not resumable. Clients
+that need resumability over a mount should use the [TUS API](../features/uploads.md). Two
+rules up front: `Content-Length` is required (`411` without it, since a
+streamed body of unknown length cannot be quota-checked), and the parent
+folder must exist (`409`).
+
+When the administrator enables the upload extension allowlist, `PUT`, `MOVE`
+to a new filename, and `COPY` to any filename all check it before writing bytes
+or deleting an overwrite target. A rejected file gets WebDAV's normal plain
+`415` response. Existing disallowed files can still move without a name change;
+copying one creates a new file and is therefore rejected.
+
+**New file** (`201 Created` + `ETag`):
+
+```bash
+curl -u 'you@example.com:fm_pat_…' \
+  -T report.pdf \
+  https://files.example.com/dav/marketing/report.pdf
+```
+
+**Overwrite** (`204 No Content`): saving over an existing name writes the
+replacement to a fresh storage key, repoints the file row through the quota
+chokepoint, and only then drops the old object into the trash, not the void.
+
+### The previous version survives
+
+Overwriting keeps the superseded version as a trash entry with its bytes
+intact, recoverable until trash retention expires. The workflow this exists
+for is exactly the one a mount invites: an editor writes a truncated file, or
+the wrong document lands on the right name. Restoring the archived entry
+brings the old version back *beside* the current one, not over it.
+
+This costs one archived copy per save until retention expires, worth knowing
+before pointing something that rewrites a large file every few minutes at a
+mount.
+
+Limits enforced on this path, same as everywhere:
+
+| Check | Status |
+|---|---|
+| Per-project max file size (team ceiling overrides instance) | `413` |
+| Project storage quota (difference charged under the project's row lock) | `507` |
+| Overwrite without `delete` permission | `403` |
+| Parent folder missing | `409` |
+
+Files uploaded over WebDAV get the retention policy (folder TTL, else project
+default). A mount is not a way around expiry.
+
+---
+
+## DELETE
+
+Deleting a file or folder moves it to the trash (`204`), identical to the same
+act in the web UI. A mounted drive is not the one place where deleting is
+permanent; restore works for the retention window, and purging a trash entry
+is what finally removes the bytes (through the same delayed object-deletion
+queue as everything else).
+
+Deleting the project root is `403`.
+
+---
+
+## MKCOL
+
+Creates a folder (`201 Created`). Bodies are rejected (`415`, per RFC 4918),
+a missing parent is `409`, and an existing resource at the path is `405`.
+
+---
+
+## MOVE and COPY
+
+Both take an absolute `Destination` header (URL or path form) that must point
+inside the *same* project; cross-project moves are refused (`400`). The
+destination parent must exist (`409`). `Overwrite: F` makes a collision a
+`412` instead of a replacement; overwriting needs `delete` permission in
+addition to the method's own, and the replaced resource goes to the trash.
+
+```bash
+curl -u 'you@example.com:fm_pat_…' \
+  -X MOVE \
+  -H 'Destination: https://files.example.com/dav/marketing/2025/report.pdf' \
+  -H 'Overwrite: F' \
+  https://files.example.com/dav/marketing/report.pdf
+```
+
+`MOVE` renames and relocates metadata only; no bytes move. Folder moves
+rewrite the subtree's paths in one transaction. `COPY` duplicates a file
+(collections are refused, `400`). The object is copied server-side by the
+backend where it can, so nothing streams through the client, and the new row
+gets a fresh id, the same checksum, and the retention a new file gets. A copy
+does not inherit the source's expiry. Both report `201` when the destination
+was free, `204` when it replaced something.
+
+---
+
+## Quirks
+
+Things worth knowing that are not obvious from the spec:
+
+- No `Depth` header is treated as `Depth: infinity`, which is `403`. The
+  server supports `0` and `1` only; a client that omits the header entirely is
+  refused rather than guessed at. Most clients send it.
+- `LOCK`/`UNLOCK` are `501`. Browsing, reading, and whole-file writes work
+  everywhere; the gaps are applications that demand a lock lease before
+  saving in place (some Office workflows) and Finder's optimistic-move
+  behaviour on shared mounts. Where it bites, save as a new file and delete
+  the old one, or use rclone.
+- The `FM:` property prefix is not namespace-declared in PROPFIND output.
+  Lenient clients (rclone, Cyberduck, Finder) ignore unknown properties and
+  work fine; strict XML validators may object. Standard `DAV:` properties are
+  properly declared.
+- Filenames are XML-escaped in listings by the encoder (`&`, `<`, `>` and
+  friends), so a file called `Q&A<draft>.txt` lists and round-trips correctly.
+- Audit volume: see the note under GET, one entry per ranged read.
+- Metrics exist for this path: `filemonk_webdav_requests_total{method,status}`,
+  request duration, bytes in/out, and PROPFIND children returned. Useful for
+  spotting a client that is polling a large folder.
+
+---
+
+## Client recipes
+
+### macOS Finder
+
+`⌘K` (Connect to Server):
+
+```text
+https://files.example.com/dav/marketing/
+```
+
+Name: your email. Password: the PAT (`fm_pat_…`). Read and copy are solid;
+see the locking note above for in-place saves.
+
+### Windows
+
+Map a network drive to the same HTTPS URL, credentials identical. The
+built-in WebClient service only sends Basic auth over HTTPS by default, which
+is another reason the mount URL should be `https://`. For heavy use, rclone is
+less temperamental than the redirector.
+
+### rclone
+
+```bash
+rclone obscure 'fm_pat_…'     # produces the value for `pass` below
+```
+
+```ini
+[filemonk-marketing]
+type = webdav
+url = https://files.example.com/dav/marketing
+vendor = other
+user = you@example.com
+pass = <output of rclone obscure>
+```
+
+```bash
+rclone lsd filemonk-marketing:
+rclone copy ~/report.pdf filemonk-marketing:
+rclone moveto filemonk-marketing:draft.txt filemonk-marketing:final.txt
+```
+
+`vendor = other` is correct. FileMonk is a generic class-1 server, not
+Nextcloud or ownCloud, and those vendor profiles ask for endpoints this
+server does not have.
+
+### curl (for scripting)
+
+Everything is plain HTTP; the examples in the sections above
+([PROPFIND](#propfind), [PUT](#put), [MOVE and COPY](#move-and-copy)) are
+copy-pasteable. `PROPFIND` with `-X` and a manual `Depth` header is the one
+curl-ism to remember, since curl has no native DAV verb for it beyond that.
+
+---
+
+## Audit actions
+
+| Action | Emitted by |
+|---|---|
+| `webdav.file.download` | every file GET (before bytes move) |
+| `webdav.file.upload` | PUT of a new file |
+| `webdav.file.overwrite` | PUT over an existing name |
+| `webdav.file.delete` / `webdav.folder.delete` | DELETE |
+| `webdav.file.move` / `webdav.folder.move` | MOVE |
+| `webdav.file.copy` | COPY |
+| `webdav.folder.create` | MKCOL |

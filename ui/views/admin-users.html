@@ -1,0 +1,271 @@
+{{ define "page-admin-users" }}
+{{ template "header" . }}
+
+<section x-data="usersView">
+	{{/* The filter controls live in the page header and the rows live in the
+	     card below, so the table component has to own both. This wrapper is
+	     display:contents, present only to give them one Alpine scope. */}}
+	<div class="table-scope" x-data="table({ sort: 'name' })">
+	<header class="page-header">
+		<div>
+			<h1 class="page-title">Users <span>({{ .Total }})</span></h1>
+			<p class="page-subtitle">Everyone with an account on this instance.</p>
+		</div>
+		<div class="page-actions">
+			{{/* Every user is on the page, so the filter is instant and local.
+			     The GET form is kept so it still works with JavaScript off,
+			     where the server does the same search. */}}
+			<form method="get" class="search-form" @submit.prevent>
+				<fieldset class="group">
+					<input type="search" name="q" value="{{ .Query }}" placeholder="Search name or email" aria-label="Search users" data-cy="search"
+						x-model="query" @keydown.escape="resetFilters()" />
+					<button type="submit" class="outline" aria-label="Search">{{ Icon "search" }}</button>
+				</fieldset>
+			</form>
+			<select class="table-facet" aria-label="Filter by type" data-cy="facet-type"
+				@change="setFacet('type', $event.target.value)">
+				<option value="">All types</option>
+				<option value="admin">Admins</option>
+				<option value="member">Members</option>
+				<option value="service">Service accounts</option>
+			</select>
+			{{/* The heading keeps the instance total, which is a fact about the
+			     instance. This says how much of it you are looking at. */}}
+			<span class="table-count" role="status" aria-live="polite" data-cy="match-count"
+				x-cloak x-show="filtered" x-text="`${matches} of ${total}`"></span>
+			<button type="button" @click="openNew" data-cy="btn-invite-user">
+				{{ Icon "user-plus" }} Invite user
+			</button>
+		</div>
+	</header>
+
+	{{ template "admin-nav" . }}
+
+	{{ if .Users }}
+		<div class="card page-content has-table">
+			<table>
+				<thead>
+					<tr>
+						<th><button type="button" data-sort="name" @click="sortBy('name')">User</button></th>
+						<th class="hide-sm"><button type="button" data-sort="status" @click="sortBy('status')">Status</button></th>
+						<th><button type="button" data-sort="type" @click="sortBy('type')">Type</button></th>
+						<th class="hide-md"><button type="button" data-sort="created" @click="sortBy('created')">Created</button></th>
+						<th class="hide-sm"><button type="button" data-sort="signed" @click="sortBy('signed')">Last signed in</button></th>
+						<th class="actions"><span class="sr-only">Actions</span></th>
+					</tr>
+				</thead>
+				<tbody>
+					{{ range .Users }}
+						<tr data-cy="user-row"
+							data-search="{{ .Name }} {{ .Email }}"
+							data-name="{{ .Name }}"
+							data-status="{{ if or .PasswordHash .OIDCProvider }}joined{{ else if .IsServiceAccount }}active{{ else }}pending{{ end }}"
+							data-type="{{ if .IsAdmin }}admin{{ else if .IsServiceAccount }}service{{ else }}member{{ end }}"
+							data-created="{{ SortDate .CreatedAt }}"
+							data-signed="{{ SortDate .LastSignInAt }}">
+							<td>
+								<div class="entry">
+									<span class="user-avatar">
+										{{ with .AvatarURL }}<img src="{{ . }}" alt="" />{{ else }}{{ Initials .Name }}{{ end }}
+									</span>
+									<div>
+										<div class="entry-name">{{ .Name }}</div>
+										<div class="entry-meta">{{ .Email }}</div>
+									</div>
+								</div>
+							</td>
+							<td class="hide-sm">
+								{{ if .PasswordHash }}
+									<span class="badge" data-variant="success" data-cy="badge-joined">{{ Icon "check" }} Joined · Password</span>
+								{{ else if .OIDCProvider }}
+									<span class="badge" data-variant="success" data-cy="badge-joined">{{ Icon "check" }} Joined · SSO</span>
+								{{ else if .IsServiceAccount }}
+									<span class="badge outline">{{ Icon "key-round" }} Active · Token</span>
+								{{ else }}
+									{{/* No password and no SSO identity: the invitation
+									     has not been redeemed yet. */}}
+									<span class="badge" data-variant="warning" data-cy="badge-invited">{{ Icon "mail" }} Invitation pending</span>
+								{{ end }}
+							</td>
+							<td>
+								{{ if .IsAdmin }}
+									<span class="badge" data-role="admin">{{ Icon "shield-check" }} Admin</span>
+								{{ else if .IsServiceAccount }}
+									<span class="badge" data-variant="secondary">Service</span>
+								{{ else }}
+									<span class="badge" data-role="viewer">Member</span>
+								{{ end }}
+							</td>
+							<td class="hide-md num" title="{{ NiceDateTime .CreatedAt }}">{{ NiceDate .CreatedAt }}</td>
+							<td class="hide-sm num" title="{{ NiceDateTime .LastSignInAt }}">
+								{{ if .LastSignInAt }}{{ TimeAgo .LastSignInAt }}{{ else }}Never{{ end }}
+							</td>
+							<td class="actions">
+								{{ if not .IsServiceAccount }}
+									<div class="row-actions">
+										<ot-dropdown>
+											<button popovertarget="user-menu-{{ .ID }}" type="button" class="ghost small" aria-label="Actions for {{ .Name }}">
+												{{ Icon "more-vertical" }}
+											</button>
+											<menu popover id="user-menu-{{ .ID }}">
+												<button type="button" role="menuitem" class="ghost" data-cy="btn-reissue-invite"
+													@click="reissue({{ ToJSON .ID }}, {{ ToJSON .Name }})">
+													{{ Icon "mail" }} Reissue invitation
+												</button>
+												{{ if ne .ID $.User.ID }}
+													{{ if .IsAdmin }}
+														<button type="button" role="menuitem" class="ghost" data-cy="btn-change-role"
+															@click="setAdmin({{ ToJSON .ID }}, {{ ToJSON .Name }}, false)">
+															{{ Icon "user" }} Make member
+														</button>
+													{{ else }}
+														<button type="button" role="menuitem" class="ghost" data-cy="btn-change-role"
+															@click="setAdmin({{ ToJSON .ID }}, {{ ToJSON .Name }}, true)">
+															{{ Icon "shield-check" }} Make administrator
+														</button>
+													{{ end }}
+													<button type="button" role="menuitem" class="ghost" data-variant="danger" data-cy="btn-delete-user"
+														@click="deleteUser({{ ToJSON .ID }}, {{ ToJSON .Name }})">
+														{{ Icon "trash-2" }} Delete user
+													</button>
+												{{ end }}
+											</menu>
+										</ot-dropdown>
+									</div>
+								{{ end }}
+							</td>
+						</tr>
+					{{ end }}
+					<tr class="table-no-matches" data-table-skip x-cloak x-show="matches === 0">
+						<td colspan="6">
+							No user matches this filter.
+							<button type="button" class="ghost small" @click="resetFilters()">Clear</button>
+						</td>
+					</tr>
+				</tbody>
+			</table>
+		</div>
+	{{ else }}
+		<div class="card">
+			<div class="empty">
+				{{ Icon "users" }}
+				<h2>{{ if .Query }}No matches{{ else }}No users{{ end }}</h2>
+				<p>
+					{{ if .Query }}
+						No user matches “{{ .Query }}”.
+					{{ else }}
+						Invite someone, or let them sign in through SSO — either way they appear here.
+					{{ end }}
+				</p>
+				{{ if not .Query }}
+					<div class="page-actions">
+						<button type="button" @click="openNew">{{ Icon "user-plus" }} Invite user</button>
+					</div>
+				{{ end }}
+			</div>
+		</div>
+	{{ end }}
+	</div>{{/* .table-scope */}}
+
+	{{/* Create + invite dialog. */}}
+	<dialog x-ref="dialog" closedby="any">
+		<form @submit.prevent="submitNew">
+			<header><h3>Invite a user</h3></header>
+			<div>
+				<label data-field>
+					Name
+					<input type="text" x-model="form.name" required maxlength="255" data-cy="invite-name" />
+				</label>
+
+				<label data-field>
+					Email
+					<input type="email" x-model="form.email" required maxlength="255" data-cy="invite-email" />
+					{{/* Said before the invitation is created, not only after, because
+					     it decides whether the administrator needs to keep the link
+					     or can close the dialog. The old copy — "nothing is emailed"
+					     — predates SMTP support and was simply wrong. */}}
+					<small data-hint>
+						<span x-show="mailConfigured === true" x-cloak>
+							The invitation is emailed to this address. The token is also shown once, as a
+							fallback if it does not arrive.
+						</span>
+						<span x-show="mailConfigured === false" x-cloak>
+							No mail relay is configured, so nothing is sent — you hand the invitation link
+							over yourself. <a href="/admin/settings/mail">Configure a relay</a> to have it
+							delivered.
+						</span>
+						<span x-show="mailConfigured === null" x-cloak>
+							The invitation is emailed when a mail relay is configured. The token is shown
+							once either way, as a fallback.
+						</span>
+					</small>
+				</label>
+
+				<label data-field>
+					<input type="checkbox" role="switch" x-model="form.is_admin" data-cy="invite-admin" />
+					Administrator
+					<small data-hint>Full access to every project and this admin area.</small>
+				</label>
+			</div>
+			<footer class="hstack justify-end gap-2">
+				<button type="button" class="outline" @click="$refs.dialog.close()">Cancel</button>
+				<button type="submit" data-spinner="small"
+					:aria-busy="isLoading('users')" :disabled="isLoading('users')" data-cy="btn-create-user">
+					Create user
+				</button>
+			</footer>
+		</form>
+	</dialog>
+
+	{{/* One-time token reveal. The token is a credential: the server stores
+	     only its hash, so this dialog is the only place it ever exists. */}}
+	<dialog x-ref="tokenDialog" closedby="any" @close="finishToken">
+		<header><h3>Invitation for <span x-text="tokenFor"></span></h3></header>
+		<div>
+			{{/* What happened, not what might have. The two cases call for
+			     different actions from the administrator, so saying "emailed if
+			     a relay is configured" leaves them to guess which one they are
+			     in — and the guess decides whether a colleague gets an account. */}}
+			<div role="alert" data-variant="success" class="mb-4" x-show="issuedEmailed" x-cloak
+				data-cy="invite-emailed">
+				<strong>Queued for delivery to <span x-text="tokenFor"></span>.</strong>
+				Queued, not delivered — sending happens in the background, so a relay that rejects the
+				address fails out of sight. The link below is the fallback if it does not arrive.
+			</div>
+
+			<div role="alert" data-variant="warning" class="mb-4" x-show="!issuedEmailed" x-cloak
+				data-cy="invite-not-emailed">
+				<strong>No mail relay is configured, so nothing was sent.</strong>
+				The link below is the only copy that will ever exist — send it to them yourself.
+				<a href="/admin/settings/mail">Configure a relay</a> to have invitations delivered.
+			</div>
+
+			<div role="alert" data-variant="warning" class="mb-4">
+				This token is shown once and cannot be retrieved again. Copy it now — if it is
+				lost, reissue the invitation instead.
+			</div>
+
+			<fieldset class="group copy-field">
+				<input type="text" class="mono" :value="issuedToken" readonly
+					@click="$event.target.select()" data-cy="invite-token" />
+				<button type="button" class="outline" @click="copyToClipboard(issuedToken)" aria-label="Copy token" data-cy="btn-copy-token">
+					{{ Icon "copy" }}
+				</button>
+			</fieldset>
+
+			<p class="text-light mt-4" style="font-size: var(--text-7);">
+				Send it privately if you send it at all. They set their own password at
+				<a :href="inviteURL" class="mono" x-text="inviteURL"></a>
+				<span x-show="tokenExpiry"> before <strong x-text="tokenExpiry"></strong></span>.
+			</p>
+		</div>
+		<footer class="hstack justify-end gap-2">
+			<button type="button" @click="closeToken" data-cy="btn-token-done">Done</button>
+		</footer>
+	</dialog>
+</section>
+
+<script type="module" src="/static/js/views/users.js?v={{ AssetVersion }}" defer></script>
+
+{{ template "footer" . }}
+{{ end }}

@@ -1,0 +1,18 @@
+{{/* The Settings page header and its section navigation. One definition, so
+     the six pages cannot drift into six slightly different headers.
+     Param: the page view. */}}
+{{ define "settings-header" }}
+<header class="page-header">
+	<div>
+		<h1 class="page-title">Settings</h1>
+		<p class="page-subtitle">
+			Runtime configuration. Changes apply immediately &mdash; no restart. Values that must be known
+			before the database is reachable stay in <span class="mono">config.huml</span> and appear
+			under <a href="/admin/settings/system">System</a>.
+		</p>
+	</div>
+</header>
+
+{{ template "admin-nav" . }}
+{{ template "settings-nav" . }}
+{{ end }}

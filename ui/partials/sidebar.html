@@ -1,0 +1,61 @@
+{{ define "sidebar" }}
+{{- $p := .PageID -}}
+
+{{/* Primary navigation and the project list scroll; account and admin are
+     pinned to the bottom by Oat's sidebar footer, so the top of the sidebar
+     stays about the work rather than about settings. */}}
+<nav aria-label="Main">
+	<ul>
+		<li>
+			<a href="/" {{ IsNav $p "projects" }} data-cy="nav-projects">
+				{{ Icon "folder" }} All projects
+			</a>
+		</li>
+		<li>
+			<a href="/shared" {{ IsNav $p "shared" }} data-cy="nav-shared">
+				{{ Icon "share-2" }} Shared with me
+			</a>
+		</li>
+	</ul>
+
+	{{/* One-click project switching without going back to the index. */}}
+	{{ with .Projects }}
+		<p class="nav-section" id="nav-projects-label">
+			Projects
+			<span class="nav-count">{{ len . }}</span>
+		</p>
+		<ul aria-labelledby="nav-projects-label">
+			{{ range . }}
+				<li>
+					{{/* IsNavSection, so the project stays lit while you are in its
+					     trash — which is a page inside it, not somewhere else. */}}
+					<a href="/p/{{ .Slug }}" {{ IsNavSection $p (printf "project.%s" .Slug) }} title="{{ .Name }}">
+						{{ Icon "folder-open" }} <span class="nav-label">{{ .Name }}</span>
+					</a>
+				</li>
+			{{ end }}
+		</ul>
+	{{ end }}
+</nav>
+
+<footer>
+	<ul>
+		<li>
+			<a href="/tokens" {{ IsNav $p "tokens" }} data-cy="nav-tokens">
+				{{ Icon "key-round" }} Access tokens
+			</a>
+		</li>
+
+		{{/* Links to the section, not to each page in it — the admin pages
+		     navigate between themselves with their own tabs. */}}
+		{{ if .IsAdmin }}
+			<li>
+				<a href="/admin/users"
+					{{ if HasPrefix $p "admin" }}aria-current="page"{{ end }} data-cy="nav-admin">
+					{{ Icon "shield-check" }} Administration
+				</a>
+			</li>
+		{{ end }}
+	</ul>
+</footer>
+{{ end }}

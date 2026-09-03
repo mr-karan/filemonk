@@ -1,0 +1,336 @@
+# FileMonk Prometheus Alerting Rules
+# Copy to your Prometheus rules directory and include in prometheus.yml:
+#   rule_files:
+#     - "alerts.yml"
+
+groups:
+  - name: filemonk
+    rules:
+      # =============================================================================
+      # HTTP / API Alerts
+      # =============================================================================
+
+      - alert: FilemonkHighErrorRate
+        expr: |
+          (
+            sum(rate(filemonk_http_requests_total{status=~"5.."}[5m]))
+            /
+            sum(rate(filemonk_http_requests_total[5m]))
+          ) > 0.05
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "High HTTP 5xx error rate"
+          description: "Error rate is {{ $value | humanizePercentage }} (threshold: 5%)"
+
+      - alert: FilemonkHighLatency
+        expr: |
+          histogram_quantile(0.95, sum(rate(filemonk_http_request_duration_seconds_bucket[5m])) by (le)) > 2
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High P95 request latency"
+          description: "P95 latency is {{ $value | humanizeDuration }} (threshold: 2s)"
+
+      - alert: FilemonkVeryHighLatency
+        expr: |
+          histogram_quantile(0.99, sum(rate(filemonk_http_request_duration_seconds_bucket[5m])) by (le)) > 5
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Very high P99 request latency"
+          description: "P99 latency is {{ $value | humanizeDuration }} (threshold: 5s)"
+
+      # =============================================================================
+      # Storage Alerts
+      # =============================================================================
+
+      - alert: FilemonkStorageErrors
+        expr: |
+          sum(rate(filemonk_storage_operation_errors_total[5m])) by (backend, operation) > 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Storage operation errors detected"
+          description: "{{ $labels.backend }}/{{ $labels.operation }} is failing at {{ $value | humanize }}/s"
+
+      - alert: FilemonkStorageHighLatency
+        expr: |
+          histogram_quantile(0.95, sum(rate(filemonk_storage_operation_duration_seconds_bucket[5m])) by (le, backend)) > 10
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High storage operation latency"
+          description: "{{ $labels.backend }} P95 latency is {{ $value | humanizeDuration }} (threshold: 10s)"
+
+      # =============================================================================
+      # Database Alerts
+      # =============================================================================
+
+      - alert: FilemonkDBPoolSaturation
+        expr: |
+          filemonk_db_pool_connections{state="acquired"}
+            / filemonk_db_pool_max_connections > 0.9
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Database connection pool is >90% utilised"
+          description: "Pool utilisation is {{ $value | humanizePercentage }}. Requests will start waiting for a connection."
+
+      # Waiting to be handed a connection is the signal that arrives before
+      # request latency does, and unlike utilisation it cannot be explained
+      # away by a pool that is merely busy.
+      - alert: FilemonkDBPoolAcquireWait
+        expr: |
+          rate(filemonk_db_pool_acquires_total{result="empty"}[5m]) > 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Requests are waiting for a database connection"
+          description: "{{ $value | printf \"%.2f\" }}/s acquisitions found the pool empty. Raise database.max_conns or reduce concurrency."
+
+      - alert: FilemonkDBAcquireCanceled
+        expr: |
+          rate(filemonk_db_pool_acquires_total{result="canceled"}[5m]) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Database connection acquisitions are being cancelled"
+          description: "Callers are giving up waiting for a connection — their requests are timing out or being abandoned."
+
+      # =============================================================================
+      # Background Job Alerts
+      # =============================================================================
+
+      - alert: FilemonkJobFailures
+        expr: |
+          sum(rate(filemonk_job_executions_total{result="failure"}[5m])) by (job) > 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Background job failures detected"
+          description: "Job '{{ $labels.job }}' is failing at {{ $value | humanize }}/s"
+
+      - alert: FilemonkJobHighFailureRate
+        expr: |
+          (
+            sum(rate(filemonk_job_executions_total{result="failure"}[15m])) by (job)
+            /
+            sum(rate(filemonk_job_executions_total[15m])) by (job)
+          ) > 0.1
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "High job failure rate"
+          description: "Job '{{ $labels.job }}' failure rate is {{ $value | humanizePercentage }} (threshold: 10%)"
+
+      - alert: FilemonkJobStuck
+        expr: |
+          histogram_quantile(0.95, sum(rate(filemonk_job_duration_seconds_bucket[5m])) by (le, job)) > 300
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Background job running unusually long"
+          description: "Job '{{ $labels.job }}' P95 duration is {{ $value | humanizeDuration }} (threshold: 5m)"
+
+      # =============================================================================
+      # Audit System Alerts
+      # =============================================================================
+
+      - alert: FilemonkAuditDropping
+        expr: |
+          rate(filemonk_audit_logs_dropped_total[5m]) > 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Audit logs are being dropped"
+          description: "Dropping {{ $value | humanize }} logs/s due to buffer overflow. Increase buffer or fix slow consumer."
+
+      # =============================================================================
+      # Authentication Alerts
+      # =============================================================================
+
+      - alert: FilemonkHighAuthFailureRate
+        expr: |
+          (
+            sum(rate(filemonk_auth_attempts_total{result="failure"}[5m]))
+            /
+            sum(rate(filemonk_auth_attempts_total[5m]))
+          ) > 0.3
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High authentication failure rate"
+          description: "Auth failure rate is {{ $value | humanizePercentage }} (threshold: 30%)"
+
+      - alert: FilemonkBruteForceAttempt
+        expr: |
+          sum(rate(filemonk_auth_attempts_total{result="failure"}[1m])) > 10
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Possible brute force attack"
+          description: "{{ $value | humanize }} failed auth attempts/s detected"
+
+      # =============================================================================
+      # Share Access Alerts
+      # =============================================================================
+
+      - alert: FilemonkSharePasswordBruteForce
+        expr: |
+          sum(rate(filemonk_share_password_attempts_total{result="failure"}[1m])) > 5
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Possible share password brute force"
+          description: "{{ $value | humanize }} failed share password attempts/s"
+
+      # =============================================================================
+      # Upload Alerts
+      # =============================================================================
+
+      - alert: FilemonkTooManyActiveUploads
+        expr: |
+          filemonk_active_uploads > 100
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High number of active uploads"
+          description: "{{ $value }} active uploads. May indicate stalled uploads or high load."
+
+      - alert: FilemonkUploadFailureRate
+        expr: |
+          (
+            sum(rate(filemonk_upload_operations_total{action="failure"}[5m]))
+            /
+            sum(rate(filemonk_upload_operations_total{action=~"completed|failure"}[5m]))
+          ) > 0.1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High upload failure rate"
+          description: "Upload failure rate is {{ $value | humanizePercentage }} (threshold: 10%)"
+
+      # =============================================================================
+      # Process / Go Runtime Alerts
+      # =============================================================================
+
+      - alert: FilemonkHighMemory
+        expr: |
+          process_resident_memory_bytes{job="filemonk"} > 1073741824
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High memory usage"
+          description: "Memory usage is {{ $value | humanize1024 }}B (threshold: 1GB)"
+
+      - alert: FilemonkHighGoroutines
+        expr: |
+          go_goroutines{job="filemonk"} > 1000
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High goroutine count"
+          description: "{{ $value }} goroutines running. Possible goroutine leak."
+
+      - alert: FilemonkInstanceDown
+        expr: |
+          up{job="filemonk"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "FileMonk instance is down"
+          description: "Instance {{ $labels.instance }} has been down for more than 1 minute"
+
+      # =============================================================================
+      # Data Integrity Alerts
+      #
+      # Everything above this point fires when the service is visibly unwell —
+      # errors, latency, a dead instance. These fire when it is working fine and
+      # quietly losing track of data, which is the failure nobody notices until
+      # somebody opens a file.
+      # =============================================================================
+
+      - alert: FilemonkFilesWithoutObjects
+        expr: |
+          filemonk_reconciler_missing_objects > 0
+        for: 30m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $value }} file rows have no object in storage"
+          description: >-
+            A file that lists and will not download. To the person who owns it
+            this is data loss, and nothing else in the system reports it — the
+            row looks perfectly healthy. Check the reconciler's log lines for
+            the storage keys, then look for them in a backup.
+            The 30m delay is because the reconciler already skips anything
+            written in the last 15 minutes; a value that survives this long is
+            not an upload still settling.
+
+      - alert: FilemonkObjectDeletionsNotDraining
+        expr: |
+          filemonk_pending_object_deletions > 1000
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value }} objects are queued for deletion and not clearing"
+          description: >-
+            Purged files hand their objects to a queue that drains every five
+            minutes. A backlog this size means the object reaper cannot reach
+            the store — check its log for the reason — and every entry is
+            storage being paid for with nothing referencing it.
+            A steady small number is the queue working normally; only sustained
+            growth matters.
+
+      - alert: FilemonkStalledFinalizingUploads
+        expr: |
+          filemonk_reconciler_stalled_uploads > 0
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value }} upload sessions are stalled"
+          description: >-
+            Sessions that have made no progress for over a day. The ones that
+            matter are stuck mid-finalization: every byte is in storage and the
+            file row was never written, so the bytes are paid for and nothing
+            references them. The reconciler logs those separately at ERROR.
+
+      - alert: FilemonkChecksumMismatch
+        expr: |
+          filemonk_reconciler_checksum_mismatches > 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $value }} files do not match the checksum recorded at upload"
+          description: >-
+            A sampled file's stored bytes no longer hash to the digest taken
+            when it was uploaded. The file downloads, lists, and looks healthy
+            everywhere — it is simply not the file that was uploaded. The
+            reconciler logs the id and storage key of each one at ERROR.
+            Nothing repairs these automatically, on purpose: the correct bytes
+            are not available to the job, and overwriting either side would
+            destroy what a restore needs. Recover the file from a backup.

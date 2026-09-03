@@ -1,0 +1,48 @@
+{{ define "page-settings-system" }}
+{{ template "header" . }}
+
+<section x-data="settingsSystem">
+	{{ template "settings-header" . }}
+
+	<div class="settings">
+	<article class="card settings-section" data-cy="system-section">
+		<header>
+			<h2 class="card-title">{{ Icon "monitor" }} System</h2>
+			<p class="section-hint">
+				Read-only. These have to be known before the database is reachable, so they live in
+				<span class="mono">config.huml</span> or the environment and change with a restart.
+				Secrets are shown as configured or not, and where they came from — never as values.
+			</p>
+		</header>
+
+		<template x-for="section in sections" :key="section.title">
+			<div>
+				<h3 class="card-title" x-text="section.title"></h3>
+				<p class="section-hint" x-show="section.note" x-text="section.note"></p>
+				<table class="settings-summary">
+					<tbody>
+						<template x-for="item in section.items" :key="item.key">
+							<tr>
+								<th scope="row">
+									<span x-text="item.label"></span>
+									<div class="entry-meta mono" x-text="item.key"></div>
+								</th>
+								<td>
+									<span class="mono" x-text="item.value"></span>
+									<div class="entry-meta" x-show="item.source" x-text="'from ' + item.source"></div>
+									<div class="entry-meta" x-show="item.secret && !item.source" x-cloak>set nowhere</div>
+								</td>
+							</tr>
+						</template>
+					</tbody>
+				</table>
+			</div>
+		</template>
+	</article>
+	</div>
+</section>
+
+<script type="module" src="/static/js/views/settings.js?v={{ AssetVersion }}" defer></script>
+
+{{ template "footer" . }}
+{{ end }}

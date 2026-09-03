@@ -1,0 +1,148 @@
+%HUML v0.2.0
+
+# FileMonk configuration.
+#
+# Copy to config.huml and adjust. Environment variables override these
+# values: FILEMONK_DATABASE__URL, FILEMONK_SERVER__PORT, and so on (double
+# underscore separates nesting).
+#
+# Only what must be known before the database is reachable lives here.
+# Upload limits, share policy and retention are edited in the admin UI and
+# stored in the database — see Administration → Settings.
+
+server::
+  host: "0.0.0.0"
+  port: 8080
+  # Externally reachable URL. Used for share links, and decides whether
+  # session cookies are marked Secure.
+  base_url: "http://localhost:8080"
+
+  # Networks whose X-Forwarded-For and X-Real-IP headers are believed.
+  #
+  # REQUIRED if this server sits behind a reverse proxy or load balancer.
+  # Nothing is trusted by default, so without it every request is attributed to
+  # the proxy's own address: rate limits become global and the audit log
+  # records one client for the whole instance.
+  #
+  # Set it to the networks your proxies are on, and nothing else. Anything
+  # listed here can claim to be any client, so "10.0.0.0/8" is a real
+  # concession if untrusted machines share that range.
+  #
+  # HUML writes lists as a block, not inline — `trusted_proxies: [...]` is a
+  # parse error, which is an unhelpful thing to discover by uncommenting an
+  # example.
+  #
+  # trusted_proxies::
+  #   - "127.0.0.1/32"
+  #   - "10.0.0.7/32"
+
+  read_timeout: "30s"
+  write_timeout: "120s"
+  idle_timeout: "120s"
+
+database::
+  url: "postgres://filemonk:devpassword@localhost:5432/filemonk?sslmode=disable"
+  max_conns: 20
+  migrations_dir: "internal/database/migrations"
+  # Runs pending migrations at startup. Convenient in development; in
+  # production prefer migrating as a separate, reviewable step.
+  auto_migrate: true
+
+auth::
+  # Required. Sign tokens with a long random value in production.
+  jwt_secret: "change-this-in-production"
+  access_token_expiry: "15m"
+  refresh_token_expiry: "168h"
+  pat_prefix: "fm_pat_"
+
+  # OIDC providers (optional), keyed by provider name.
+  # oidc::
+  #   google::
+  #     client_id: "your-client-id"
+  #     client_secret: "your-client-secret"
+  #     issuer_url: "https://accounts.google.com"
+
+# How often one caller may attempt something.
+#
+# Every limit here keys on the client address, which is only truthful when
+# server.trusted_proxies names the proxies in front. Behind a load balancer that
+# is not listed, every request looks like it came from the balancer: the whole
+# instance shares one allowance, and a ceiling meant to stop one attacker locks
+# out everybody.
+#
+# Set any limit to 0 to turn that limiter off — for a deployment already rate
+# limited at the edge, or to get out of the situation above without a new
+# binary. The server logs a warning at boot for each one that is off.
+rate_limit::
+  # Failed sign-ins per client address. Successes never count, so this never
+  # stands between somebody and a password they know.
+  login_attempts: 10
+  login_window: "5m"
+
+  # Password resets per account, not per caller: the cost of a reset falls on
+  # the account's owner, whose mailbox receives it.
+  password_resets: 3
+  password_reset_window: "15m"
+
+  # Uploads through a public file-drop link, counted per link and per address.
+  # Every attempt counts here — there is no failed anonymous upload to throttle.
+  anonymous_uploads: 30
+  anonymous_upload_window: "10m"
+
+# Runtime settings an administrator edits in the UI are stored in the database.
+# The key below encrypts the secret ones — currently object-storage credentials
+# entered through the settings page.
+settings::
+  # 32 random bytes, base64. Generate one with:
+  #
+  #     openssl rand -base64 32
+  #
+  # Required only if a credential is stored through the UI; storage configured
+  # here or through the environment needs nothing. It lives in this file rather
+  # than the database for the obvious reason — a key kept beside the thing it
+  # encrypts protects nothing. Keep its backups separate from the database's,
+  # or the pair restores together and the encryption was decorative.
+  #
+  # Losing it means stored credentials cannot be decrypted and must be
+  # re-entered. Rotating means moving the old value to previous_encryption_key
+  # so existing credentials still open while they are re-sealed.
+  encryption_key: ""
+  previous_encryption_key: ""
+
+storage::
+  # Instance-wide: every project uses this backend. Project APIs and pages
+  # cannot override it.
+  default_backend: "local"
+
+  local::
+    root_dir: "data/storage"
+
+  s3::
+    # Leave empty on AWS: the region below picks the endpoint, and pinning
+    # "s3.amazonaws.com" sends every request to us-east-1 and collects a
+    # redirect for buckets that live anywhere else.
+    # MinIO / RustFS: set endpoint and force_path_style: true.
+    endpoint: ""
+    # Where a browser reaches the store, when that differs from where the
+    # server does — a MinIO container on a private network being the usual
+    # case. Presigned download URLs are signed against this. Leave empty when
+    # they are the same.
+    public_endpoint: ""
+    region: "us-east-1"
+    bucket: ""
+    # Leave both empty to use the ambient AWS credential chain (environment,
+    # IRSA, or instance profile), which is preferable to keys in a file.
+    access_key_id: ""
+    secret_access_key: ""
+    force_path_style: false
+    disable_ssl: false
+    # Capped at 7d; SigV4 refuses to sign a longer-lived URL.
+    presign_expiry: "1h"
+
+log::
+  level: "info"
+  format: "json"
+
+features::
+  enable_metrics: true
+  metrics_path: "/metrics"

@@ -1,0 +1,31 @@
+{{/* Second-level navigation, for the pages inside Settings.
+
+     Settings grew to six subjects on one scroll, with a save bar that governed
+     the first three and not the rest — so the page taught you that saving was
+     unreliable. Each subject is its own page now, and each page's save action
+     covers exactly what is on it.
+
+     Rendered under "admin-nav", one size quieter: see .subnav[data-level="2"].
+     Param: the page view. */}}
+{{ define "settings-nav" }}
+<nav class="subnav" data-level="2" aria-label="Settings sections">
+	<a href="/admin/settings/files" {{ IsNav .PageID "admin.settings.files" }} data-cy="settingsnav-files">
+		{{ Icon "file" }} Files
+	</a>
+	<a href="/admin/settings/sharing" {{ IsNav .PageID "admin.settings.sharing" }} data-cy="settingsnav-sharing">
+		{{ Icon "share-2" }} Sharing
+	</a>
+	<a href="/admin/settings/accounts" {{ IsNav .PageID "admin.settings.accounts" }} data-cy="settingsnav-accounts">
+		{{ Icon "users" }} Accounts
+	</a>
+	<a href="/admin/settings/storage" {{ IsNav .PageID "admin.settings.storage" }} data-cy="settingsnav-storage">
+		{{ Icon "hard-drive" }} Storage
+	</a>
+	<a href="/admin/settings/mail" {{ IsNav .PageID "admin.settings.mail" }} data-cy="settingsnav-mail">
+		{{ Icon "mail" }} Mail
+	</a>
+	<a href="/admin/settings/system" {{ IsNav .PageID "admin.settings.system" }} data-cy="settingsnav-system">
+		{{ Icon "monitor" }} System
+	</a>
+</nav>
+{{ end }}

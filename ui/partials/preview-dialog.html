@@ -1,0 +1,93 @@
+{{/* Modal file preview, driven by previewMixin() (src/js/preview.js).
+     Must sit inside the x-data scope that mixes previewMixin in.
+     Params: CanDownload.
+
+     Text is bound with x-text only — a .md or .html file in someone's folder
+     is untrusted input and must never become markup. SVG never reaches this
+     dialog as an image; the mixin routes it to the no-preview state. */}}
+{{ define "preview-dialog" }}
+<dialog x-ref="previewDialog" class="preview-dialog" closedby="any"
+	@close="closePreview" @keydown="onPreviewKey" data-cy="preview-dialog">
+
+	<header>
+		<div class="preview-title">
+			<h3 x-text="preview.name" data-cy="preview-name"></h3>
+			<p class="preview-meta" x-text="preview.metaLabel" data-cy="preview-meta"></p>
+		</div>
+		<div class="preview-actions">
+			{{ if .CanDownload }}
+				<button type="button" class="outline small" data-spinner="small"
+					:aria-busy="previewBusy" :disabled="previewBusy"
+					@click="downloadPreview" data-cy="preview-download">
+					{{ Icon "download" }} Download
+				</button>
+			{{ end }}
+			<button type="button" class="ghost small" aria-label="Close preview"
+				@click="$refs.previewDialog.close()" data-cy="preview-close">
+				{{ Icon "x" }}
+			</button>
+		</div>
+	</header>
+
+	<div class="preview-body" :data-kind="preview.kind">
+		<template x-if="preview.kind === 'text' && preview.state === 'ready'">
+			<pre class="preview-text" tabindex="0" x-text="previewText" data-cy="preview-text"></pre>
+		</template>
+
+		{{/* x-if, not x-show: media elements must be unmounted between files
+		     so a playing video actually stops and load/error fire per file. */}}
+		<template x-if="preview.kind === 'image' && (preview.state === 'loading' || preview.state === 'ready')">
+			<img class="preview-media" :src="preview.url" :alt="preview.name"
+				@load="preview.state = 'ready'"
+				@error="previewMediaFailed('The image could not be loaded.')" />
+		</template>
+
+		<template x-if="preview.kind === 'pdf' && preview.state === 'ready'">
+			<iframe class="preview-frame" :src="preview.url" :title="preview.name"></iframe>
+		</template>
+
+		<template x-if="preview.kind === 'video' && preview.state === 'ready'">
+			<video class="preview-media" controls preload="metadata" :src="preview.url"
+				@error="previewMediaFailed('Your browser cannot play this video format.')"></video>
+		</template>
+
+		<template x-if="preview.kind === 'audio' && preview.state === 'ready'">
+			<audio class="preview-audio" controls preload="metadata" :src="preview.url"
+				@error="previewMediaFailed('Your browser cannot play this audio format.')"></audio>
+		</template>
+
+		<template x-if="preview.state === 'none' || preview.state === 'error'">
+			<div class="empty preview-empty" data-cy="preview-empty">
+				{{ Icon "file" }}
+				<h2>No preview</h2>
+				<p x-text="preview.reason"></p>
+				{{ if .CanDownload }}
+					<div class="page-actions">
+						<button type="button" data-spinner="small"
+							:aria-busy="previewBusy" :disabled="previewBusy"
+							@click="downloadPreview" data-cy="preview-empty-download">
+							{{ Icon "download" }} Download
+						</button>
+					</div>
+				{{ end }}
+			</div>
+		</template>
+
+		<div class="preview-loading" x-show="preview.state === 'loading'" x-cloak>
+			<span data-spinner="large" aria-busy="true"><span class="sr-only">Loading preview</span></span>
+		</div>
+	</div>
+
+	<footer class="preview-footer" x-show="previewFiles.length > 1" x-cloak>
+		<button type="button" class="outline small" aria-label="Previous file"
+			:disabled="!canPrevPreview" @click="prevPreview" data-cy="preview-prev">
+			{{ Icon "chevron-left" }}
+		</button>
+		<span class="preview-count num" x-text="previewCountLabel"></span>
+		<button type="button" class="outline small" aria-label="Next file"
+			:disabled="!canNextPreview" @click="nextPreview" data-cy="preview-next">
+			{{ Icon "chevron-right" }}
+		</button>
+	</footer>
+</dialog>
+{{ end }}

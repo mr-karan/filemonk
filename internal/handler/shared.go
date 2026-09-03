@@ -1,0 +1,776 @@
+package handler
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"strconv"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+	"github.com/mr-karan/filemonk/internal/middleware"
+	"github.com/mr-karan/filemonk/internal/model"
+	"github.com/mr-karan/filemonk/internal/repository"
+	"github.com/mr-karan/filemonk/internal/service"
+	"github.com/mr-karan/filemonk/internal/storage"
+)
+
+// SharedHandler handles endpoints for resources shared with the current user.
+type SharedHandler struct {
+	shareRepo      *repository.ShareGrantRepository
+	fileRepo       *repository.FileRepository
+	folderRepo     *repository.FolderRepository
+	projectRepo    *repository.ProjectRepository
+	storageManager *storage.Manager
+	auditService   *service.AuditService
+	trashRepo      *repository.TrashRepository
+	// limits resolves the ceiling and the retention default in force for the
+	// project, which a team may have set lower than the instance.
+	limits   *service.LimitsService
+	settings *service.SettingsService
+}
+
+// NewSharedHandler creates a new SharedHandler
+func NewSharedHandler(
+	shareRepo *repository.ShareGrantRepository,
+	fileRepo *repository.FileRepository,
+	folderRepo *repository.FolderRepository,
+	projectRepo *repository.ProjectRepository,
+	storageManager *storage.Manager,
+	auditService *service.AuditService,
+	trashRepo *repository.TrashRepository,
+	limits *service.LimitsService,
+	settings *service.SettingsService,
+) *SharedHandler {
+	return &SharedHandler{
+		shareRepo:      shareRepo,
+		fileRepo:       fileRepo,
+		folderRepo:     folderRepo,
+		projectRepo:    projectRepo,
+		storageManager: storageManager,
+		auditService:   auditService,
+		trashRepo:      trashRepo,
+		limits:         limits,
+		settings:       settings,
+	}
+}
+
+// RegisterRoutes registers shared routes
+//
+// Every route here authorises from the grant alone, because a grantee is by
+// definition not a project member and never passes through the project
+// middleware that guards /projects/{slug}. Each handler therefore has to do
+// its own permission check; there is no middleware standing in front of them.
+func (h *SharedHandler) RegisterRoutes(r chi.Router) {
+	r.Get("/", h.List)
+	r.Get("/files/{id}", h.GetFile)
+	r.Get("/files/{id}/download", h.DownloadFile)
+	r.Get("/folders/{id}", h.GetFolder)
+
+	r.Post("/folders/{id}/files", h.UploadFile)
+	r.Post("/folders/{id}/folders", h.CreateFolder)
+	r.Patch("/files/{id}", h.UpdateFile)
+	r.Delete("/files/{id}", h.DeleteFile)
+}
+
+// SharedProjectInfo represents project metadata in shared responses
+type SharedProjectInfo struct {
+	ID   uuid.UUID `json:"id"`
+	Name string    `json:"name"`
+	Slug string    `json:"slug"`
+}
+
+// SharedFileItem represents a shared file entry
+type SharedFileItem struct {
+	File       *model.File       `json:"file"`
+	Role       model.Role        `json:"role"`
+	FolderPath string            `json:"folder_path"`
+	Project    SharedProjectInfo `json:"project"`
+}
+
+// SharedFolderItem represents a shared folder entry
+type SharedFolderItem struct {
+	Folder  *model.Folder     `json:"folder"`
+	Role    model.Role        `json:"role"`
+	Project SharedProjectInfo `json:"project"`
+}
+
+// SharedListResponse represents the shared list response
+type SharedListResponse struct {
+	Files       []*SharedFileItem   `json:"files"`
+	Folders     []*SharedFolderItem `json:"folders"`
+	FileTotal   int                 `json:"file_total"`
+	FolderTotal int                 `json:"folder_total"`
+	Limit       int                 `json:"limit"`
+	Offset      int                 `json:"offset"`
+}
+
+// List lists shared files and folders
+func (h *SharedHandler) List(w http.ResponseWriter, r *http.Request) {
+	user := middleware.GetUserFromContext(r.Context())
+	if user == nil {
+		Unauthorized(w, "not authenticated")
+		return
+	}
+
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+	if limit <= 0 || limit > 100 {
+		limit = 50
+	}
+
+	sharedFiles, fileTotal, err := h.shareRepo.ListSharedFiles(r.Context(), user.ID, limit, offset)
+	if err != nil {
+		InternalError(w, "failed to list shared files")
+		return
+	}
+
+	sharedFolders, folderTotal, err := h.shareRepo.ListSharedFolders(r.Context(), user.ID, limit, offset)
+	if err != nil {
+		InternalError(w, "failed to list shared folders")
+		return
+	}
+
+	files := make([]*SharedFileItem, 0, len(sharedFiles))
+	for _, item := range sharedFiles {
+		files = append(files, &SharedFileItem{
+			File:       item.File,
+			Role:       item.Role,
+			FolderPath: item.FolderPath,
+			Project: SharedProjectInfo{
+				ID:   item.ProjectID,
+				Name: item.ProjectName,
+				Slug: item.ProjectSlug,
+			},
+		})
+	}
+
+	folders := make([]*SharedFolderItem, 0, len(sharedFolders))
+	for _, item := range sharedFolders {
+		folders = append(folders, &SharedFolderItem{
+			Folder: item.Folder,
+			Role:   item.Role,
+			Project: SharedProjectInfo{
+				ID:   item.ProjectID,
+				Name: item.ProjectName,
+				Slug: item.ProjectSlug,
+			},
+		})
+	}
+
+	Success(w, &SharedListResponse{
+		Files:       files,
+		Folders:     folders,
+		FileTotal:   fileTotal,
+		FolderTotal: folderTotal,
+		Limit:       limit,
+		Offset:      offset,
+	})
+}
+
+// GetFolder returns a folder and its contents if shared with the user
+func (h *SharedHandler) GetFolder(w http.ResponseWriter, r *http.Request) {
+	user := middleware.GetUserFromContext(r.Context())
+	if user == nil {
+		Unauthorized(w, "not authenticated")
+		return
+	}
+
+	idStr := chi.URLParam(r, "id")
+	id, err := uuid.Parse(idStr)
+	if err != nil {
+		BadRequest(w, "invalid folder ID")
+		return
+	}
+
+	folder, err := h.folderRepo.GetByID(r.Context(), id)
+	if err != nil {
+		InternalError(w, "failed to get folder")
+		return
+	}
+	if folder == nil {
+		NotFound(w, "folder not found")
+		return
+	}
+
+	role, ok, err := h.shareRepo.GetMaxRoleForFolderPath(r.Context(), user.ID, folder.ProjectID, folder.Path)
+	if err != nil {
+		InternalError(w, "failed to check share access")
+		return
+	}
+	if !ok {
+		Forbidden(w, "access denied")
+		return
+	}
+	_ = role
+
+	folders, err := h.folderRepo.ListByParent(r.Context(), folder.ProjectID, &folder.ID)
+	if err != nil {
+		InternalError(w, "failed to list folders")
+		return
+	}
+
+	files, err := h.fileRepo.ListByFolder(r.Context(), folder.ID)
+	if err != nil {
+		InternalError(w, "failed to list files")
+		return
+	}
+
+	result := &FolderContents{
+		Folder:  folder,
+		Folders: folders,
+		Files:   files,
+	}
+
+	Success(w, result)
+}
+
+// GetFile returns file metadata if shared with the user
+func (h *SharedHandler) GetFile(w http.ResponseWriter, r *http.Request) {
+	user := middleware.GetUserFromContext(r.Context())
+	if user == nil {
+		Unauthorized(w, "not authenticated")
+		return
+	}
+
+	idStr := chi.URLParam(r, "id")
+	id, err := uuid.Parse(idStr)
+	if err != nil {
+		BadRequest(w, "invalid file ID")
+		return
+	}
+
+	file, err := h.fileRepo.GetByID(r.Context(), id)
+	if err != nil {
+		InternalError(w, "failed to get file")
+		return
+	}
+	if file == nil {
+		NotFound(w, "file not found")
+		return
+	}
+
+	folder, err := h.folderRepo.GetByID(r.Context(), file.FolderID)
+	if err != nil || folder == nil {
+		NotFound(w, "file not found")
+		return
+	}
+
+	_, ok, err := h.getFileShareRole(r.Context(), user.ID, file, folder)
+	if err != nil {
+		InternalError(w, "failed to check share access")
+		return
+	}
+	if !ok {
+		Forbidden(w, "access denied")
+		return
+	}
+
+	Success(w, file)
+}
+
+// DownloadFile downloads a shared file
+func (h *SharedHandler) DownloadFile(w http.ResponseWriter, r *http.Request) {
+	user := middleware.GetUserFromContext(r.Context())
+	if user == nil {
+		Unauthorized(w, "not authenticated")
+		return
+	}
+
+	idStr := chi.URLParam(r, "id")
+	id, err := uuid.Parse(idStr)
+	if err != nil {
+		BadRequest(w, "invalid file ID")
+		return
+	}
+
+	file, err := h.fileRepo.GetByID(r.Context(), id)
+	if err != nil {
+		InternalError(w, "failed to get file")
+		return
+	}
+	if file == nil {
+		NotFound(w, "file not found")
+		return
+	}
+
+	folder, err := h.folderRepo.GetByID(r.Context(), file.FolderID)
+	if err != nil || folder == nil {
+		NotFound(w, "file not found")
+		return
+	}
+
+	_, ok, err := h.getFileShareRole(r.Context(), user.ID, file, folder)
+	if err != nil {
+		InternalError(w, "failed to check share access")
+		return
+	}
+	if !ok {
+		Forbidden(w, "access denied")
+		return
+	}
+
+	project, err := h.projectRepo.GetByID(r.Context(), folder.ProjectID)
+	if err != nil || project == nil {
+		NotFound(w, "project not found")
+		return
+	}
+
+	h.auditService.Log(r.Context(), &service.AuditEntry{
+		UserID:       &user.ID,
+		Action:       "file.download",
+		ResourceType: "file",
+		ResourceID:   file.ID,
+		ProjectID:    project.ID,
+		Metadata:     model.JSONB{"name": file.Name, "shared": true},
+	})
+
+	// Redirect only when the backend can expire the URL. The handler must stream
+	// local files because their URL may be permanent.
+	backend := h.storageManager.GetBackendForProject(project)
+	url := ""
+	if storage.CanExpirePresignedURLs(backend) {
+		url, err = backend.GetPresignedURL(r.Context(), file.StorageKey, file.Name, sharePresignTTL)
+		if err != nil {
+			url = ""
+		}
+	}
+	if url != "" {
+		http.Redirect(w, r, url, http.StatusTemporaryRedirect)
+		return
+	}
+
+	reader, err := backend.Get(r.Context(), file.StorageKey)
+	if err != nil {
+		InternalError(w, "failed to get file")
+		return
+	}
+	serveFileDownload(w, r, file, reader)
+}
+
+// serveFileDownload streams a file while preserving ServeContent's range and
+// conditional-request handling. Storage readers used here must be seekable.
+func serveFileDownload(w http.ResponseWriter, r *http.Request, file *model.File, reader io.ReadCloser) {
+	defer func() { _ = reader.Close() }()
+
+	seeker, ok := reader.(io.ReadSeeker)
+	if !ok {
+		InternalError(w, "storage backend returned a non-seekable file")
+		return
+	}
+
+	w.Header().Set("Content-Type", file.MimeType)
+	w.Header().Set("Content-Disposition", storage.AttachmentDisposition(file.Name))
+	w.Header().Set("Content-Length", strconv.FormatInt(file.SizeBytes, 10))
+	http.ServeContent(w, r, file.Name, file.UpdatedAt, seeker)
+}
+
+// maxUploadBytes is the ceiling for one upload through a share grant.
+//
+// It used to be a fixed 2 GiB, which meant the instance setting an
+// administrator can see on the settings page — described there as "largest
+// single upload accepted" — did not apply here at all. Setting it to 1 MiB
+// still let 2 GiB through this door, and raising it to 10 GiB still refused
+// anything over 2. A limit that only holds on some of the ways in is not a
+// limit.
+//
+// The fixed value survives as the ceiling for "unlimited", because this path
+// is reachable by anyone holding a grant and something has to bound it.
+func (h *SharedHandler) maxUploadBytes(ctx context.Context, projectID uuid.UUID) int64 {
+	configured := h.limits.ForProject(ctx, projectID).MaxFileSizeBytes
+	if configured <= 0 || configured > absoluteSharedUploadCeiling {
+		return absoluteSharedUploadCeiling
+	}
+	return configured
+}
+
+const absoluteSharedUploadCeiling = 2 << 30 // 2 GiB
+
+// UploadFile stores a file in a folder shared with the caller.
+func (h *SharedHandler) UploadFile(w http.ResponseWriter, r *http.Request) {
+	user := middleware.GetUserFromContext(r.Context())
+	if user == nil {
+		Unauthorized(w, "not authenticated")
+		return
+	}
+
+	folder, role, ok := h.sharedFolder(w, r, user)
+	if !ok {
+		return
+	}
+	if !model.GetPermissions(role).CanUpload {
+		Forbidden(w, "access denied")
+		return
+	}
+
+	project, err := h.projectRepo.GetByID(r.Context(), folder.ProjectID)
+	if err != nil || project == nil {
+		InternalError(w, "failed to resolve project")
+		return
+	}
+
+	maxUpload := h.maxUploadBytes(r.Context(), folder.ProjectID)
+	r.Body = http.MaxBytesReader(w, r.Body, maxUpload+1<<20)
+
+	if err := r.ParseMultipartForm(32 << 20); err != nil {
+		BadRequest(w, "invalid upload")
+		return
+	}
+
+	part, header, err := r.FormFile("file")
+	if err != nil {
+		BadRequest(w, "file is required")
+		return
+	}
+	defer func() { _ = part.Close() }()
+
+	if header.Size > maxUpload {
+		Error(w, http.StatusRequestEntityTooLarge, "file too large")
+		return
+	}
+
+	name, err := sanitizeFilename(header.Filename)
+	if err != nil {
+		BadRequest(w, "invalid filename")
+		return
+	}
+	policy := h.settings.UploadPolicy()
+	if !policy.Allows(name) {
+		FileTypeNotAllowed(w, name, policy)
+		return
+	}
+
+	fileID := uuid.New()
+	storageKey := buildStorageKey(project.ID, folder.Path, fileID.String(), name)
+
+	hasher := sha256.New()
+	backend := h.storageManager.GetBackendForProject(project)
+
+	if err := backend.Put(r.Context(), storageKey, io.TeeReader(part, hasher), header.Size, header.Header.Get("Content-Type")); err != nil {
+		InternalError(w, "failed to store file")
+		return
+	}
+
+	record := &model.File{
+		ID:             fileID,
+		FolderID:       folder.ID,
+		Name:           name,
+		SizeBytes:      header.Size,
+		MimeType:       header.Header.Get("Content-Type"),
+		StorageKey:     storageKey,
+		ChecksumSHA256: hex.EncodeToString(hasher.Sum(nil)),
+		Metadata:       model.JSONB{"uploaded_via": "share_grant"},
+		UploadedBy:     user.ID,
+		// The folder's retention applies to whatever lands in it. A share is
+		// not a way around a project's lifetime policy.
+		ExpiresAt: h.limits.ExpiresAt(r.Context(), folder.ProjectID, folder.ID, nil),
+	}
+
+	// Quota is decided under a lock on the project rather than by reading the
+	// total first: concurrent uploads that each read the same "used" figure
+	// would each conclude there was room. This path is reachable by people who
+	// are not members of the project paying for the storage.
+	if err := h.projectRepo.CreateFileWithinQuota(r.Context(), project.ID, record, h.fileRepo); err != nil {
+		// Don't leave an orphaned object behind if the row can't be written.
+		_ = backend.Delete(context.Background(), storageKey)
+
+		switch {
+		case errors.Is(err, repository.ErrQuotaExceeded):
+			Error(w, http.StatusInsufficientStorage, "storage quota exceeded")
+		case isDuplicateError(err):
+			Conflict(w, "a file with that name already exists")
+		default:
+			InternalError(w, "failed to record upload")
+		}
+		return
+	}
+
+	h.auditService.Log(r.Context(), &service.AuditEntry{
+		UserID:       &user.ID,
+		Action:       "file.upload",
+		ResourceType: "file",
+		ResourceID:   record.ID,
+		ProjectID:    project.ID,
+		Metadata:     model.JSONB{"name": record.Name, "size_bytes": record.SizeBytes, "shared": true, "role": role},
+	})
+
+	Created(w, record)
+}
+
+// CreateSharedFolderRequest is the body of a subfolder creation through a share.
+type CreateSharedFolderRequest struct {
+	Name string `json:"name"`
+}
+
+// CreateFolder creates a subfolder inside a folder shared with the caller.
+func (h *SharedHandler) CreateFolder(w http.ResponseWriter, r *http.Request) {
+	user := middleware.GetUserFromContext(r.Context())
+	if user == nil {
+		Unauthorized(w, "not authenticated")
+		return
+	}
+
+	parent, role, ok := h.sharedFolder(w, r, user)
+	if !ok {
+		return
+	}
+	if !model.GetPermissions(role).CanCreateFolders {
+		Forbidden(w, "access denied")
+		return
+	}
+
+	var req CreateSharedFolderRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		BadRequest(w, "invalid request body")
+		return
+	}
+	if !isValidFolderName(req.Name) {
+		BadRequest(w, "invalid folder name")
+		return
+	}
+
+	// Created under the shared folder, so the new folder's path sits beneath
+	// the grant and is covered by it. Nothing here lets the caller choose a
+	// parent, which is what would let them write outside the share.
+	folder := &model.Folder{
+		ProjectID: parent.ProjectID,
+		ParentID:  &parent.ID,
+		Name:      req.Name,
+		CreatedBy: user.ID,
+	}
+
+	if err := h.folderRepo.Create(r.Context(), folder); err != nil {
+		if isDuplicateError(err) {
+			Conflict(w, "folder with this name already exists")
+			return
+		}
+		InternalError(w, "failed to create folder")
+		return
+	}
+
+	h.auditService.Log(r.Context(), &service.AuditEntry{
+		UserID:       &user.ID,
+		Action:       "folder.create",
+		ResourceType: "folder",
+		ResourceID:   folder.ID,
+		ProjectID:    folder.ProjectID,
+		Metadata:     model.JSONB{"name": folder.Name, "path": folder.Path, "shared": true, "role": role},
+	})
+
+	Created(w, folder)
+}
+
+// UpdateSharedFileRequest is the body of a rename through a share.
+//
+// Renaming is all a grant offers: moving a file would take it to a path the
+// grant may not cover, and this endpoint has no business deciding what the
+// destination is shared with.
+type UpdateSharedFileRequest struct {
+	Name string `json:"name"`
+}
+
+// UpdateFile renames a file shared with the caller.
+func (h *SharedHandler) UpdateFile(w http.ResponseWriter, r *http.Request) {
+	user := middleware.GetUserFromContext(r.Context())
+	if user == nil {
+		Unauthorized(w, "not authenticated")
+		return
+	}
+
+	file, folder, role, ok := h.sharedFile(w, r, user)
+	if !ok {
+		return
+	}
+	if !model.GetPermissions(role).CanRename {
+		Forbidden(w, "access denied")
+		return
+	}
+
+	var req UpdateSharedFileRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		BadRequest(w, "invalid request body")
+		return
+	}
+	if !isValidFileName(req.Name) {
+		BadRequest(w, "invalid file name")
+		return
+	}
+	if req.Name != file.Name {
+		policy := h.settings.UploadPolicy()
+		if !policy.Allows(req.Name) {
+			FileTypeNotAllowed(w, req.Name, policy)
+			return
+		}
+	}
+
+	oldName := file.Name
+	file.Name = req.Name
+
+	if err := h.fileRepo.Update(r.Context(), file); err != nil {
+		if isDuplicateError(err) {
+			Conflict(w, "file with this name already exists")
+			return
+		}
+		InternalError(w, "failed to update file")
+		return
+	}
+
+	h.auditService.Log(r.Context(), &service.AuditEntry{
+		UserID:       &user.ID,
+		Action:       "file.rename",
+		ResourceType: "file",
+		ResourceID:   file.ID,
+		ProjectID:    folder.ProjectID,
+		Metadata:     model.JSONB{"old_name": oldName, "new_name": file.Name, "shared": true, "role": role},
+	})
+
+	Success(w, file)
+}
+
+// DeleteFile deletes a file shared with the caller.
+func (h *SharedHandler) DeleteFile(w http.ResponseWriter, r *http.Request) {
+	user := middleware.GetUserFromContext(r.Context())
+	if user == nil {
+		Unauthorized(w, "not authenticated")
+		return
+	}
+
+	file, folder, role, ok := h.sharedFile(w, r, user)
+	if !ok {
+		return
+	}
+	if !model.GetPermissions(role).CanDelete {
+		Forbidden(w, "access denied")
+		return
+	}
+
+	project, err := h.projectRepo.GetByID(r.Context(), folder.ProjectID)
+	if err != nil || project == nil {
+		InternalError(w, "failed to resolve project")
+		return
+	}
+
+	// Logged before the row is gone, so the record survives the deletion it
+	// describes.
+	h.auditService.Log(r.Context(), &service.AuditEntry{
+		UserID:       &user.ID,
+		Action:       "file.delete",
+		ResourceType: "file",
+		ResourceID:   file.ID,
+		ProjectID:    project.ID,
+		Metadata:     model.JSONB{"name": file.Name, "size_bytes": file.SizeBytes, "shared": true, "role": role},
+	})
+
+	// Goes to the trash, like every other delete. This path destroyed the row
+	// and the object outright, so the same file was recoverable when a project
+	// member removed it and gone forever when a collaborator did — with nothing
+	// distinguishing the two acts to the person performing them.
+	if err := h.trashRepo.TrashFile(r.Context(), project.ID, file.ID, user.ID); err != nil {
+		InternalError(w, "failed to delete file")
+		return
+	}
+
+	NoContent(w)
+}
+
+// sharedFolder resolves the folder named by the {id} URL parameter along with
+// the role the caller holds over it, or writes the failure response and
+// returns false.
+//
+// The role comes from the same project-scoped lookup the read handlers use.
+// That scoping is what contains a grant: a grant on /a matches /a and the
+// paths beneath it in that project and nothing else, so naming a sibling
+// folder's id gets a caller nowhere.
+func (h *SharedHandler) sharedFolder(w http.ResponseWriter, r *http.Request, user *model.User) (*model.Folder, model.Role, bool) {
+	id, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		BadRequest(w, "invalid folder ID")
+		return nil, "", false
+	}
+
+	folder, err := h.folderRepo.GetByID(r.Context(), id)
+	if err != nil {
+		InternalError(w, "failed to get folder")
+		return nil, "", false
+	}
+	if folder == nil {
+		NotFound(w, "folder not found")
+		return nil, "", false
+	}
+
+	role, ok, err := h.shareRepo.GetMaxRoleForFolderPath(r.Context(), user.ID, folder.ProjectID, folder.Path)
+	if err != nil {
+		InternalError(w, "failed to check share access")
+		return nil, "", false
+	}
+	if !ok {
+		Forbidden(w, "access denied")
+		return nil, "", false
+	}
+
+	return folder, role, true
+}
+
+// sharedFile resolves the file named by the {id} URL parameter, its folder and
+// the role the caller holds over it, or writes the failure response and
+// returns false.
+func (h *SharedHandler) sharedFile(w http.ResponseWriter, r *http.Request, user *model.User) (*model.File, *model.Folder, model.Role, bool) {
+	id, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		BadRequest(w, "invalid file ID")
+		return nil, nil, "", false
+	}
+
+	file, err := h.fileRepo.GetByID(r.Context(), id)
+	if err != nil {
+		InternalError(w, "failed to get file")
+		return nil, nil, "", false
+	}
+	if file == nil {
+		NotFound(w, "file not found")
+		return nil, nil, "", false
+	}
+
+	folder, err := h.folderRepo.GetByID(r.Context(), file.FolderID)
+	if err != nil || folder == nil {
+		NotFound(w, "file not found")
+		return nil, nil, "", false
+	}
+
+	role, ok, err := h.getFileShareRole(r.Context(), user.ID, file, folder)
+	if err != nil {
+		InternalError(w, "failed to check share access")
+		return nil, nil, "", false
+	}
+	if !ok {
+		Forbidden(w, "access denied")
+		return nil, nil, "", false
+	}
+
+	return file, folder, role, true
+}
+
+// getFileShareRole resolves the highest role userID holds over a file,
+// whether granted on the file itself or inherited from a folder above it.
+// Both lookups are scoped to the folder's project.
+func (h *SharedHandler) getFileShareRole(ctx context.Context, userID uuid.UUID, file *model.File, folder *model.Folder) (model.Role, bool, error) {
+	role, ok, err := h.shareRepo.GetMaxRoleForFile(ctx, userID, folder.ProjectID, file.ID)
+	if err != nil {
+		return "", false, err
+	}
+
+	folderRole, folderOk, err := h.shareRepo.GetMaxRoleForFolderPath(ctx, userID, folder.ProjectID, folder.Path)
+	if err != nil {
+		return "", false, err
+	}
+
+	if folderOk && (!ok || folderRole.Rank() > role.Rank()) {
+		return folderRole, true, nil
+	}
+
+	return role, ok, nil
+}
