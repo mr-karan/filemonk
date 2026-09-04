@@ -10,6 +10,10 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/mr-karan/filemonk/internal/database"
+	"github.com/mr-karan/filemonk/internal/database/sqlc"
+	"github.com/mr-karan/filemonk/internal/model"
 )
 
 // ErrTrashEntryNotFound means the id names nothing in this project's trash.
@@ -56,43 +60,6 @@ func NewTrashRepository(db *DB) *TrashRepository {
 	return &TrashRepository{db: db}
 }
 
-// listRootEntries is the trash listing, and the shape the retention sweep
-// reuses.
-//
-// Only "roots" are listed: a file whose folder went to the trash in the same
-// act is not its own entry, or deleting one folder would fill the page with a
-// thousand rows the user thinks of as one thing. Sharing an exact deleted_at
-// with the parent is what "in the same act" means — the folder delete stamps
-// its whole subtree in one transaction, and NOW() is the transaction's clock,
-// so every row it touches carries the identical instant. Something deleted on
-// its own earlier keeps its own stamp and stays a separate entry.
-const listRootEntries = `
-	SELECT 'folder' AS kind, fo.id, fo.name,
-	       fo.path AS original_path, 0::bigint AS size_bytes,
-	       u.name AS deleted_by_name, fo.deleted_at
-	FROM folders fo
-	LEFT JOIN users u ON u.id = fo.deleted_by
-	WHERE fo.project_id = $1
-	  AND fo.deleted_at IS NOT NULL
-	  AND NOT EXISTS (
-	      SELECT 1 FROM folders p
-	      WHERE p.id = fo.parent_id AND p.deleted_at = fo.deleted_at
-	  )
-	UNION ALL
-	SELECT 'file' AS kind, f.id, f.name,
-	       CASE WHEN fo.path = '/' THEN '/' || f.name ELSE fo.path || '/' || f.name END,
-	       f.size_bytes,
-	       u.name, f.deleted_at
-	FROM files f
-	JOIN folders fo ON fo.id = f.folder_id
-	LEFT JOIN users u ON u.id = f.deleted_by
-	WHERE fo.project_id = $1
-	  AND f.deleted_at IS NOT NULL
-	  AND NOT EXISTS (
-	      SELECT 1 FROM folders p
-	      WHERE p.id = f.folder_id AND p.deleted_at = f.deleted_at
-	  )`
-
 // TrashListLimit caps how much of a project's trash one page shows. Past this
 // the answer is retention, not scrolling.
 //
@@ -103,26 +70,14 @@ const TrashListLimit = 500
 
 // List returns what a project's trash holds, newest first.
 func (r *TrashRepository) List(ctx context.Context, projectID uuid.UUID, limit int) ([]*TrashEntry, error) {
-	rows, err := r.db.Pool.Query(ctx, listRootEntries+`
-		ORDER BY deleted_at DESC
-		LIMIT $2`, projectID, limit)
+	rows, err := r.db.Queries.ListTrashRoots(ctx, sqlc.ListTrashRootsParams{ProjectID: projectID, Limit: int32(limit)})
 	if err != nil {
 		return nil, fmt.Errorf("failed to list trash: %w", err)
 	}
-	defer rows.Close()
-
 	var entries []*TrashEntry
-	for rows.Next() {
-		var e TrashEntry
-		if err := rows.Scan(&e.Kind, &e.ID, &e.Name, &e.OriginalPath, &e.SizeBytes, &e.DeletedByName, &e.DeletedAt); err != nil {
-			return nil, fmt.Errorf("failed to scan trash entry: %w", err)
-		}
-		entries = append(entries, &e)
+	for _, row := range rows {
+		entries = append(entries, &TrashEntry{Kind: row.Kind, ID: row.ID, Name: row.Name, OriginalPath: row.OriginalPath, SizeBytes: row.SizeBytes, DeletedByName: row.DeletedByName, DeletedAt: database.TimestamptzToTime(row.DeletedAt)})
 	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("failed to read trash: %w", err)
-	}
-
 	return entries, nil
 }
 
@@ -130,25 +85,7 @@ func (r *TrashRepository) List(ctx context.Context, projectID uuid.UUID, limit i
 // came from. Returns ErrTrashEntryNotFound when the id names nothing trashed
 // here — including when it names a live row, which a restore must not touch.
 func (r *TrashRepository) Get(ctx context.Context, projectID, id uuid.UUID) (*TrashEntry, error) {
-	const q = `
-		SELECT 'folder' AS kind, fo.id, fo.name, fo.path, 0::bigint,
-		       u.name, fo.deleted_at
-		FROM folders fo
-		LEFT JOIN users u ON u.id = fo.deleted_by
-		WHERE fo.id = $2 AND fo.project_id = $1 AND fo.deleted_at IS NOT NULL
-		UNION ALL
-		SELECT 'file', f.id, f.name,
-		       CASE WHEN fo.path = '/' THEN '/' || f.name ELSE fo.path || '/' || f.name END,
-		       f.size_bytes, u.name, f.deleted_at
-		FROM files f
-		JOIN folders fo ON fo.id = f.folder_id
-		LEFT JOIN users u ON u.id = f.deleted_by
-		WHERE f.id = $2 AND fo.project_id = $1 AND f.deleted_at IS NOT NULL`
-
-	var e TrashEntry
-	err := r.db.Pool.QueryRow(ctx, q, projectID, id).Scan(
-		&e.Kind, &e.ID, &e.Name, &e.OriginalPath, &e.SizeBytes, &e.DeletedByName, &e.DeletedAt,
-	)
+	row, err := r.db.Queries.GetTrashEntry(ctx, sqlc.GetTrashEntryParams{ProjectID: projectID, ID: id})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrTrashEntryNotFound
@@ -156,24 +93,17 @@ func (r *TrashRepository) Get(ctx context.Context, projectID, id uuid.UUID) (*Tr
 		return nil, fmt.Errorf("failed to get trash entry: %w", err)
 	}
 
-	return &e, nil
+	return &TrashEntry{Kind: row.Kind, ID: row.ID, Name: row.Name, OriginalPath: row.OriginalPath, SizeBytes: row.SizeBytes, DeletedByName: row.DeletedByName, DeletedAt: database.TimestamptzToTime(row.DeletedAt)}, nil
 }
 
 // TrashFile stamps one file. The object it points at is left alone: that is
 // the whole point, and purge is the only thing that touches storage.
 func (r *TrashRepository) TrashFile(ctx context.Context, projectID, fileID, userID uuid.UUID) error {
-	const q = `
-		UPDATE files f
-		SET deleted_at = NOW(), deleted_by = $3, updated_at = NOW()
-		FROM folders fo
-		WHERE f.id = $1 AND fo.id = f.folder_id AND fo.project_id = $2
-		  AND f.deleted_at IS NULL`
-
-	tag, err := r.db.Pool.Exec(ctx, q, fileID, projectID, userID)
+	tag, err := r.db.Queries.TrashFile(ctx, sqlc.TrashFileParams{ID: fileID, ProjectID: projectID, DeletedBy: database.UUIDToNullable(&userID)})
 	if err != nil {
 		return fmt.Errorf("failed to trash file: %w", err)
 	}
-	if tag.RowsAffected() == 0 {
+	if tag == 0 {
 		return ErrTrashEntryNotFound
 	}
 
@@ -198,24 +128,28 @@ func checkRestoreFitsQuota(ctx context.Context, tx pgx.Tx, projectID uuid.UUID, 
 		return nil
 	}
 
-	var quota *int64
-	if err := tx.QueryRow(ctx, projectQuotaForUpdateSQL, projectID).Scan(&quota); err != nil {
+	quotaValue, err := sqlc.New(tx).LockProjectQuota(ctx, projectID)
+	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("project not found")
 		}
 		return fmt.Errorf("failed to lock project for restore: %w", err)
+	}
+	var quota *int64
+	if quotaValue != nil {
+		value, ok := quotaValue.(int64)
+		if !ok {
+			return fmt.Errorf("failed to lock project for restore: unexpected quota type %T", quotaValue)
+		}
+		quota = &value
 	}
 	if quota == nil {
 		return nil
 	}
 
 	var used int64
-	if err := tx.QueryRow(ctx, `
-		SELECT COALESCE(SUM(f.size_bytes), 0)
-		FROM files f
-		JOIN folders fo ON f.folder_id = fo.id
-		WHERE fo.project_id = $1 AND f.deleted_at IS NULL`, projectID,
-	).Scan(&used); err != nil {
+	used, err = sqlc.New(tx).StorageUsedForProject(ctx, projectID)
+	if err != nil {
 		return fmt.Errorf("failed to read storage used: %w", err)
 	}
 
@@ -248,27 +182,12 @@ func checkRestoreFitsQuota(ctx context.Context, tx pgx.Tx, projectID uuid.UUID, 
 // a file cannot be re-stamped on the next pass and have its retention window
 // restarted forever.
 func (r *TrashRepository) TrashExpired(ctx context.Context, limit int) (int, error) {
-	const q = `
-		UPDATE files
-		SET deleted_at = NOW(), updated_at = NOW()
-		WHERE id IN (
-			SELECT f.id
-			FROM files f
-			JOIN folders fo ON fo.id = f.folder_id
-			WHERE f.expires_at IS NOT NULL
-			  AND f.expires_at <= NOW()
-			  AND f.deleted_at IS NULL
-			  AND fo.deleted_at IS NULL
-			ORDER BY f.expires_at
-			LIMIT $1
-		)`
-
-	tag, err := r.db.Pool.Exec(ctx, q, limit)
+	tag, err := r.db.Queries.TrashExpiredFiles(ctx, int32(limit))
 	if err != nil {
 		return 0, fmt.Errorf("failed to trash expired files: %w", err)
 	}
 
-	return int(tag.RowsAffected()), nil
+	return int(tag), nil
 }
 
 // TrashFolder stamps a folder, every folder beneath it and every file in any
@@ -290,20 +209,12 @@ func (r *TrashRepository) TrashFolder(ctx context.Context, projectID, folderID, 
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	if _, err := tx.Exec(ctx,
-		`SELECT pg_advisory_xact_lock($1, hashtext($2::text))`,
-		advisoryLockFolderRelocate, projectID,
-	); err != nil {
+	if err := sqlc.New(tx).LockProjectForTrashMutation(ctx, sqlc.LockProjectForTrashMutationParams{PgAdvisoryXactLock: advisoryLockFolderRelocate, Column2: projectID.String()}); err != nil {
 		return fmt.Errorf("failed to lock project for trash: %w", err)
 	}
 
-	var folderPath string
-	if err := tx.QueryRow(ctx,
-		`SELECT path FROM folders
-		 WHERE id = $1 AND project_id = $2 AND deleted_at IS NULL
-		 FOR UPDATE`,
-		folderID, projectID,
-	).Scan(&folderPath); err != nil {
+	folderPath, err := sqlc.New(tx).GetLiveFolderPathForProjectForUpdate(ctx, sqlc.GetLiveFolderPathForProjectForUpdateParams{ID: folderID, ProjectID: projectID})
+	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrTrashEntryNotFound
 		}
@@ -314,24 +225,14 @@ func (r *TrashRepository) TrashFolder(ctx context.Context, projectID, folderID, 
 		return ErrCannotTrashRoot
 	}
 
-	const stampFolders = subtreeCTE + `
-		UPDATE folders
-		SET deleted_at = NOW(), deleted_by = $2, updated_at = NOW()
-		WHERE id IN (SELECT id FROM subtree) AND deleted_at IS NULL`
-
-	if _, err := tx.Exec(ctx, stampFolders, folderID, userID); err != nil {
+	if _, err := sqlc.New(tx).TrashFolderSubtree(ctx, sqlc.TrashFolderSubtreeParams{ID: folderID, DeletedBy: database.UUIDToNullable(&userID)}); err != nil {
 		return fmt.Errorf("failed to trash folder subtree: %w", err)
 	}
 
 	// Rows already in the trash keep their earlier stamp, so something deleted
 	// on its own last week stays its own trash entry rather than being
 	// absorbed into today's delete.
-	const stampFiles = subtreeCTE + `
-		UPDATE files
-		SET deleted_at = NOW(), deleted_by = $2, updated_at = NOW()
-		WHERE folder_id IN (SELECT id FROM subtree) AND deleted_at IS NULL`
-
-	if _, err := tx.Exec(ctx, stampFiles, folderID, userID); err != nil {
+	if _, err := sqlc.New(tx).TrashFolderFiles(ctx, sqlc.TrashFolderFilesParams{ID: folderID, DeletedBy: database.UUIDToNullable(&userID)}); err != nil {
 		return fmt.Errorf("failed to trash folder contents: %w", err)
 	}
 
@@ -342,20 +243,6 @@ func (r *TrashRepository) TrashFolder(ctx context.Context, projectID, folderID, 
 	return nil
 }
 
-// subtreeCTE collects a folder and its descendants by walking parent_id.
-//
-// Not by path prefix: while a folder sits in the trash the live tree is free
-// to grow a new folder at the very path it used to have, and a prefix match
-// would sweep that live subtree — and its objects — into the same operation.
-// parent_id cannot lie about ancestry.
-const subtreeCTE = `
-	WITH RECURSIVE subtree AS (
-		SELECT id FROM folders WHERE id = $1
-		UNION ALL
-		SELECT f.id FROM folders f JOIN subtree s ON f.parent_id = s.id
-	)
-	`
-
 // RestoreFile puts a file back, and reports the name it came back under.
 func (r *TrashRepository) RestoreFile(ctx context.Context, projectID, fileID uuid.UUID) (string, error) {
 	tx, err := r.db.Pool.Begin(ctx)
@@ -364,31 +251,18 @@ func (r *TrashRepository) RestoreFile(ctx context.Context, projectID, fileID uui
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	if _, err := tx.Exec(ctx,
-		`SELECT pg_advisory_xact_lock($1, hashtext($2::text))`,
-		advisoryLockFolderRelocate, projectID,
-	); err != nil {
+	if err := sqlc.New(tx).LockProjectForTrashMutation(ctx, sqlc.LockProjectForTrashMutationParams{PgAdvisoryXactLock: advisoryLockFolderRelocate, Column2: projectID.String()}); err != nil {
 		return "", fmt.Errorf("failed to lock project for restore: %w", err)
 	}
 
-	var (
-		name          string
-		folderID      uuid.UUID
-		folderDeleted bool
-		sizeBytes     int64
-	)
-	err = tx.QueryRow(ctx, `
-		SELECT f.name, f.folder_id, fo.deleted_at IS NOT NULL, f.size_bytes
-		FROM files f
-		JOIN folders fo ON fo.id = f.folder_id
-		WHERE f.id = $1 AND fo.project_id = $2 AND f.deleted_at IS NOT NULL
-		FOR UPDATE OF f`, fileID, projectID).Scan(&name, &folderID, &folderDeleted, &sizeBytes)
+	row, err := sqlc.New(tx).GetTrashedFileForRestore(ctx, sqlc.GetTrashedFileForRestoreParams{ID: fileID, ProjectID: projectID})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return "", ErrTrashEntryNotFound
 		}
 		return "", fmt.Errorf("failed to load trashed file: %w", err)
 	}
+	name, folderID, folderDeleted, sizeBytes := row.Name, row.FolderID, row.FolderDeleted, row.SizeBytes
 
 	if err := checkRestoreFitsQuota(ctx, tx, projectID, sizeBytes); err != nil {
 		return "", err
@@ -419,12 +293,7 @@ func (r *TrashRepository) RestoreFile(ctx context.Context, projectID, fileID uui
 	// in the trash. Restoring means the user wants the file, which means the
 	// lifetime that ran out no longer applies. A TTL still in the future is
 	// left alone; that one has not made its decision yet.
-	if _, err := tx.Exec(ctx, `
-		UPDATE files
-		SET deleted_at = NULL, deleted_by = NULL, folder_id = $2, name = $3,
-		    expires_at = CASE WHEN expires_at <= NOW() THEN NULL ELSE expires_at END,
-		    updated_at = NOW()
-		WHERE id = $1`, fileID, folderID, name); err != nil {
+	if err := sqlc.New(tx).RestoreFile(ctx, sqlc.RestoreFileParams{ID: fileID, FolderID: folderID, Name: name}); err != nil {
 		return "", fmt.Errorf("failed to restore file: %w", err)
 	}
 
@@ -446,43 +315,27 @@ func (r *TrashRepository) RestoreFolder(ctx context.Context, projectID, folderID
 
 	// Same lock as Relocate and TrashFolder: this rewrites a subtree's paths,
 	// which is the operation that lock exists for.
-	if _, err := tx.Exec(ctx,
-		`SELECT pg_advisory_xact_lock($1, hashtext($2::text))`,
-		advisoryLockFolderRelocate, projectID,
-	); err != nil {
+	if err := sqlc.New(tx).LockProjectForTrashMutation(ctx, sqlc.LockProjectForTrashMutationParams{PgAdvisoryXactLock: advisoryLockFolderRelocate, Column2: projectID.String()}); err != nil {
 		return "", fmt.Errorf("failed to lock project for restore: %w", err)
 	}
 
-	var (
-		name          string
-		oldPath       string
-		deletedAt     time.Time
-		parentID      *uuid.UUID
-		parentDeleted bool
-	)
-	err = tx.QueryRow(ctx, `
-		SELECT fo.name, fo.path, fo.deleted_at, fo.parent_id, p.deleted_at IS NOT NULL
-		FROM folders fo
-		LEFT JOIN folders p ON p.id = fo.parent_id
-		WHERE fo.id = $1 AND fo.project_id = $2 AND fo.deleted_at IS NOT NULL
-		FOR UPDATE OF fo`, folderID, projectID).Scan(&name, &oldPath, &deletedAt, &parentID, &parentDeleted)
+	row, err := sqlc.New(tx).GetTrashedFolderForRestore(ctx, sqlc.GetTrashedFolderForRestoreParams{ID: folderID, ProjectID: projectID})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return "", ErrTrashEntryNotFound
 		}
 		return "", fmt.Errorf("failed to load trashed folder: %w", err)
 	}
+	name, oldPath, deletedAt := row.Name, row.Path, database.TimestamptzToTime(row.DeletedAt)
+	parentID, parentDeleted := database.NullableToUUIDPtr(row.ParentID), row.ParentDeleted
 
 	// Everything the restore would bring back, which is what the quota has to
 	// account for. Only rows trashed in the same act come back; a file trashed
 	// separately stays its own entry and is not restored here.
 	var incoming int64
-	if err := tx.QueryRow(ctx, subtreeCTE+`
-		SELECT COALESCE(SUM(f.size_bytes), 0)
-		FROM files f
-		WHERE f.folder_id IN (SELECT id FROM subtree) AND f.deleted_at = $2`,
-		folderID, deletedAt,
-	).Scan(&incoming); err != nil {
+	incoming64, err := sqlc.New(tx).RestoreFolderIncomingSize(ctx, sqlc.RestoreFolderIncomingSizeParams{ID: folderID, DeletedAt: database.TimeToTimestamptz(deletedAt)})
+	incoming = incoming64
+	if err != nil {
 		return "", fmt.Errorf("failed to size the restore: %w", err)
 	}
 
@@ -500,10 +353,8 @@ func (r *TrashRepository) RestoreFolder(ctx context.Context, projectID, folderID
 	}
 
 	var parentPath string
-	if err := tx.QueryRow(ctx,
-		`SELECT path FROM folders WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`,
-		*parentID,
-	).Scan(&parentPath); err != nil {
+	parentPath, err = sqlc.New(tx).GetLiveFolderPathForUpdate(ctx, *parentID)
+	if err != nil {
 		return "", fmt.Errorf("failed to lock restore parent: %w", err)
 	}
 
@@ -512,11 +363,7 @@ func (r *TrashRepository) RestoreFolder(ctx context.Context, projectID, folderID
 		return "", err
 	}
 
-	if _, err := tx.Exec(ctx, `
-		UPDATE folders
-		SET deleted_at = NULL, deleted_by = NULL,
-		    parent_id = $2, name = $3, path = $4, updated_at = NOW()
-		WHERE id = $1`, folderID, *parentID, name, newPath); err != nil {
+	if err := sqlc.New(tx).RestoreFolder(ctx, sqlc.RestoreFolderParams{ID: folderID, ParentID: database.UUIDToNullable(parentID), Name: name, Path: newPath}); err != nil {
 		return "", fmt.Errorf("failed to restore folder: %w", err)
 	}
 
@@ -525,32 +372,17 @@ func (r *TrashRepository) RestoreFolder(ctx context.Context, projectID, folderID
 	// it actually sits, or restoring it later would put it somewhere its
 	// parent chain never was.
 	if newPath != oldPath {
-		const movePaths = subtreeCTE + `
-			UPDATE folders
-			SET path = $2 || SUBSTRING(path FROM LENGTH($3) + 1), updated_at = NOW()
-			WHERE id IN (SELECT id FROM subtree) AND id <> $1`
-
-		if _, err := tx.Exec(ctx, movePaths, folderID, newPath, oldPath); err != nil {
+		if _, err := sqlc.New(tx).MoveRestoredFolderDescendants(ctx, sqlc.MoveRestoredFolderDescendantsParams{ID: folderID, Column2: newPath, Column3: oldPath}); err != nil {
 			return "", fmt.Errorf("failed to move restored subtree: %w", err)
 		}
 	}
 
 	// Only what went into the trash in the same act comes back out of it.
-	const clearFolders = subtreeCTE + `
-		UPDATE folders
-		SET deleted_at = NULL, deleted_by = NULL, updated_at = NOW()
-		WHERE id IN (SELECT id FROM subtree) AND deleted_at = $2`
-
-	if _, err := tx.Exec(ctx, clearFolders, folderID, deletedAt); err != nil {
+	if _, err := sqlc.New(tx).RestoreFolderSubtree(ctx, sqlc.RestoreFolderSubtreeParams{ID: folderID, DeletedAt: database.TimeToTimestamptz(deletedAt)}); err != nil {
 		return "", fmt.Errorf("failed to restore subtree: %w", err)
 	}
 
-	const clearFiles = subtreeCTE + `
-		UPDATE files
-		SET deleted_at = NULL, deleted_by = NULL, updated_at = NOW()
-		WHERE folder_id IN (SELECT id FROM subtree) AND deleted_at = $2`
-
-	if _, err := tx.Exec(ctx, clearFiles, folderID, deletedAt); err != nil {
+	if _, err := sqlc.New(tx).RestoreFolderFiles(ctx, sqlc.RestoreFolderFilesParams{ID: folderID, DeletedAt: database.TimeToTimestamptz(deletedAt)}); err != nil {
 		return "", fmt.Errorf("failed to restore subtree contents: %w", err)
 	}
 
@@ -595,19 +427,59 @@ func (r *TrashRepository) Purge(ctx context.Context, projectID, id uuid.UUID, ki
 	return []string{key}, nil
 }
 
+// PurgeWithCleanup removes a trash entry and records all unreferenced objects
+// for deletion in the same transaction. A committed purge without a queue row
+// is unrecoverable: no later pass knows which bytes the deleted database rows
+// used to reference.
+func (r *TrashRepository) PurgeWithCleanup(
+	ctx context.Context,
+	projectID, id uuid.UUID,
+	kind string,
+	backend model.StorageBackend,
+	deletions *ObjectDeletionRepository,
+) ([]string, error) {
+	tx, err := r.db.Pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("failed to begin trash purge: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	keys, err := r.purgeTx(ctx, tx, projectID, id, kind)
+	if err != nil {
+		return nil, err
+	}
+	if err := deletions.EnqueueAtTx(ctx, tx, backend, keys, time.Now().Add(ObjectDeletionGrace)); err != nil {
+		return nil, fmt.Errorf("failed to queue purged objects: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("failed to commit trash purge: %w", err)
+	}
+	return keys, nil
+}
+
 // PurgeFile removes the row and hands back the key of the object that now has
 // nothing pointing at it. The caller deletes the object; doing it here would
 // mean deleting bytes for a transaction that might still roll back.
 func (r *TrashRepository) PurgeFile(ctx context.Context, projectID, fileID uuid.UUID) (string, error) {
-	const q = `
-		DELETE FROM files f
-		USING folders fo
-		WHERE f.id = $1 AND fo.id = f.folder_id AND fo.project_id = $2
-		  AND f.deleted_at IS NOT NULL
-		RETURNING f.storage_key`
+	tx, err := r.db.Pool.Begin(ctx)
+	if err != nil {
+		return "", fmt.Errorf("failed to begin file purge: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
 
-	var key string
-	if err := r.db.Pool.QueryRow(ctx, q, fileID, projectID).Scan(&key); err != nil {
+	key, err := r.purgeFileTx(ctx, tx, projectID, fileID)
+	if err != nil {
+		return "", err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return "", fmt.Errorf("failed to commit file purge: %w", err)
+	}
+	return key, nil
+}
+
+func (r *TrashRepository) purgeFileTx(ctx context.Context, tx pgx.Tx, projectID, fileID uuid.UUID) (string, error) {
+	key, err := sqlc.New(tx).PurgeFile(ctx, sqlc.PurgeFileParams{ID: fileID, ProjectID: projectID})
+	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return "", ErrTrashEntryNotFound
 		}
@@ -631,55 +503,54 @@ func (r *TrashRepository) PurgeFolder(ctx context.Context, projectID, folderID u
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	if _, err := tx.Exec(ctx,
-		`SELECT pg_advisory_xact_lock($1, hashtext($2::text))`,
-		advisoryLockFolderRelocate, projectID,
-	); err != nil {
+	keys, err := r.purgeFolderTx(ctx, tx, projectID, folderID)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("failed to commit folder purge: %w", err)
+	}
+	return keys, nil
+}
+
+func (r *TrashRepository) purgeFolderTx(ctx context.Context, tx pgx.Tx, projectID, folderID uuid.UUID) ([]string, error) {
+	if err := sqlc.New(tx).LockProjectForTrashMutation(ctx, sqlc.LockProjectForTrashMutationParams{PgAdvisoryXactLock: advisoryLockFolderRelocate, Column2: projectID.String()}); err != nil {
 		return nil, fmt.Errorf("failed to lock project for purge: %w", err)
 	}
 
-	var exists bool
-	if err := tx.QueryRow(ctx,
-		`SELECT TRUE FROM folders
-		 WHERE id = $1 AND project_id = $2 AND deleted_at IS NOT NULL
-		 FOR UPDATE`, folderID, projectID).Scan(&exists); err != nil {
+	if _, err := sqlc.New(tx).GetTrashedFolderForPurge(ctx, sqlc.GetTrashedFolderForPurgeParams{ID: folderID, ProjectID: projectID}); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrTrashEntryNotFound
 		}
 		return nil, fmt.Errorf("failed to lock folder for purge: %w", err)
 	}
 
-	const collectKeys = subtreeCTE + `
-		SELECT storage_key FROM files WHERE folder_id IN (SELECT id FROM subtree)`
-
-	rows, err := tx.Query(ctx, collectKeys, folderID)
+	rows, err := sqlc.New(tx).ListFolderStorageKeys(ctx, folderID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list purged objects: %w", err)
 	}
 
-	var keys []string
-	for rows.Next() {
-		var key string
-		if err := rows.Scan(&key); err != nil {
-			rows.Close()
-			return nil, fmt.Errorf("failed to scan storage key: %w", err)
-		}
-		keys = append(keys, key)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("failed to read purged objects: %w", err)
-	}
+	keys := append([]string(nil), rows...)
 
-	if _, err := tx.Exec(ctx, `DELETE FROM folders WHERE id = $1`, folderID); err != nil {
+	if err := sqlc.New(tx).PurgeFolder(ctx, folderID); err != nil {
 		return nil, fmt.Errorf("failed to purge folder: %w", err)
 	}
 
-	if err := tx.Commit(ctx); err != nil {
-		return nil, fmt.Errorf("failed to commit folder purge: %w", err)
-	}
-
 	return keys, nil
+}
+
+func (r *TrashRepository) purgeTx(ctx context.Context, tx pgx.Tx, projectID, id uuid.UUID, kind string) ([]string, error) {
+	if kind == TrashKindFolder {
+		return r.purgeFolderTx(ctx, tx, projectID, id)
+	}
+	key, err := r.purgeFileTx(ctx, tx, projectID, id)
+	if err != nil {
+		return nil, err
+	}
+	if key == "" {
+		return nil, nil
+	}
+	return []string{key}, nil
 }
 
 // ExpiredTrashEntry is one thing past its retention window, with the backend
@@ -694,60 +565,22 @@ type ExpiredTrashEntry struct {
 // project. Only roots: purging a folder takes its subtree with it, so listing
 // the subtree separately would have the sweep delete the same rows twice.
 func (r *TrashRepository) ListExpired(ctx context.Context, cutoff time.Time, limit int) ([]*ExpiredTrashEntry, error) {
-	const q = `
-		SELECT 'folder' AS kind, fo.id, fo.name, fo.path, fo.deleted_at,
-		       p.id, p.storage_backend
-		FROM folders fo
-		JOIN projects p ON p.id = fo.project_id
-		WHERE fo.deleted_at IS NOT NULL AND fo.deleted_at <= $1
-		  AND NOT EXISTS (
-		      SELECT 1 FROM folders pa
-		      WHERE pa.id = fo.parent_id AND pa.deleted_at = fo.deleted_at
-		  )
-		UNION ALL
-		SELECT 'file', f.id, f.name,
-		       CASE WHEN fo.path = '/' THEN '/' || f.name ELSE fo.path || '/' || f.name END,
-		       f.deleted_at, p.id, p.storage_backend
-		FROM files f
-		JOIN folders fo ON fo.id = f.folder_id
-		JOIN projects p ON p.id = fo.project_id
-		WHERE f.deleted_at IS NOT NULL AND f.deleted_at <= $1
-		  AND NOT EXISTS (
-		      SELECT 1 FROM folders pa
-		      WHERE pa.id = f.folder_id AND pa.deleted_at = f.deleted_at
-		  )
-		ORDER BY deleted_at
-		LIMIT $2`
-
-	rows, err := r.db.Pool.Query(ctx, q, cutoff, limit)
+	rows, err := r.db.Queries.ListExpiredTrash(ctx, sqlc.ListExpiredTrashParams{DeletedAt: database.TimeToTimestamptz(cutoff), Limit: int32(limit)})
 	if err != nil {
 		return nil, fmt.Errorf("failed to list expired trash: %w", err)
 	}
-	defer rows.Close()
-
 	var entries []*ExpiredTrashEntry
-	for rows.Next() {
-		var e ExpiredTrashEntry
-		if err := rows.Scan(&e.Kind, &e.ID, &e.Name, &e.OriginalPath, &e.DeletedAt, &e.ProjectID, &e.Backend); err != nil {
-			return nil, fmt.Errorf("failed to scan expired trash entry: %w", err)
-		}
-		entries = append(entries, &e)
+	for _, row := range rows {
+		entries = append(entries, &ExpiredTrashEntry{TrashEntry: TrashEntry{Kind: row.Kind, ID: row.ID, Name: row.Name, OriginalPath: row.OriginalPath, SizeBytes: row.SizeBytes, DeletedAt: database.TimestamptzToTime(row.DeletedAt)}, ProjectID: row.ProjectID, Backend: string(row.Backend)})
 	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("failed to read expired trash: %w", err)
-	}
-
 	return entries, nil
 }
 
 // rootFolderID finds the project's root, which is where anything whose parent
 // is gone comes back to.
 func (r *TrashRepository) rootFolderID(ctx context.Context, tx pgx.Tx, projectID uuid.UUID) (uuid.UUID, error) {
-	var id uuid.UUID
-	if err := tx.QueryRow(ctx,
-		`SELECT id FROM folders WHERE project_id = $1 AND path = '/' AND deleted_at IS NULL`,
-		projectID,
-	).Scan(&id); err != nil {
+	id, err := sqlc.New(tx).GetRootFolderID(ctx, projectID)
+	if err != nil {
 		return uuid.Nil, fmt.Errorf("failed to find project root folder: %w", err)
 	}
 	return id, nil
@@ -756,14 +589,11 @@ func (r *TrashRepository) rootFolderID(ctx context.Context, tx pgx.Tx, projectID
 // freeFileName returns name, or the first suffixed variant of it that no live
 // file in the folder is using.
 func (r *TrashRepository) freeFileName(ctx context.Context, tx pgx.Tx, folderID uuid.UUID, name string) (string, error) {
-	const taken = `SELECT TRUE FROM files WHERE folder_id = $1 AND name = $2 AND deleted_at IS NULL`
-
 	for n := 1; n <= maxRestoreAttempts; n++ {
 		candidate := suffixed(name, n, true)
 
-		var exists bool
-		err := tx.QueryRow(ctx, taken, folderID, candidate).Scan(&exists)
-		if errors.Is(err, pgx.ErrNoRows) {
+		exists, err := sqlc.New(tx).IsFileNameTaken(ctx, sqlc.IsFileNameTakenParams{FolderID: folderID, Name: candidate})
+		if errors.Is(err, pgx.ErrNoRows) || (err == nil && !exists) {
 			return candidate, nil
 		}
 		if err != nil {
@@ -777,15 +607,12 @@ func (r *TrashRepository) freeFileName(ctx context.Context, tx pgx.Tx, folderID 
 // freeFolderPath returns the name and path a restored folder can take under
 // parentPath without colliding with a live folder.
 func (r *TrashRepository) freeFolderPath(ctx context.Context, tx pgx.Tx, projectID uuid.UUID, parentPath, name string) (string, string, error) {
-	const taken = `SELECT TRUE FROM folders WHERE project_id = $1 AND path = $2 AND deleted_at IS NULL`
-
 	for n := 1; n <= maxRestoreAttempts; n++ {
 		candidate := suffixed(name, n, false)
 		candidatePath := path.Join(parentPath, candidate)
 
-		var exists bool
-		err := tx.QueryRow(ctx, taken, projectID, candidatePath).Scan(&exists)
-		if errors.Is(err, pgx.ErrNoRows) {
+		exists, err := sqlc.New(tx).IsFolderPathTaken(ctx, sqlc.IsFolderPathTakenParams{ProjectID: projectID, Path: candidatePath})
+		if errors.Is(err, pgx.ErrNoRows) || (err == nil && !exists) {
 			return candidate, candidatePath, nil
 		}
 		if err != nil {

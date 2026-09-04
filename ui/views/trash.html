@@ -31,13 +31,13 @@
 						<span x-text="numSelected"></span> selected
 					</span>
 					<div class="page-actions">
-						{{ if $perms.CanDelete }}
+						{{ if $perms.CanRestoreTrash }}
 							<button type="button" class="outline small" @click="restoreSelected(selected)"
 								:disabled="bulkBusy" data-cy="btn-restore-selected">
 								{{ Icon "refresh-cw" }} Restore selected
 							</button>
 						{{ end }}
-						{{ if $perms.CanDeleteProject }}
+						{{ if $perms.CanPurgeTrash }}
 							<button type="button" class="ghost small" data-variant="danger" @click="purgeSelected(selected)"
 								:disabled="bulkBusy" data-cy="btn-empty-trash">
 								{{ Icon "trash-2" }} <span x-text="numSelected === {{ len .Entries }} ? 'Empty trash' : 'Delete selected'"></span>
@@ -98,7 +98,7 @@
 
 							<td class="actions">
 								<div class="row-actions">
-									{{ if $perms.CanDelete }}
+									{{ if $perms.CanRestoreTrash }}
 										<button type="button" class="ghost small" data-spinner="small"
 											:aria-busy="rowBusy[{{ ToJSON .ID }}] || null" :disabled="rowBusy[{{ ToJSON .ID }}] || null"
 											@click="restore({{ ToJSON .ID }}, {{ ToJSON .Name }})"
@@ -106,7 +106,7 @@
 											{{ Icon "refresh-cw" }} Restore
 										</button>
 									{{ end }}
-									{{ if $perms.CanDeleteProject }}
+									{{ if $perms.CanPurgeTrash }}
 										<button type="button" class="ghost small" data-variant="danger" data-spinner="small"
 											:aria-busy="rowBusy[{{ ToJSON .ID }}] || null" :disabled="rowBusy[{{ ToJSON .ID }}] || null"
 											@click="purge({{ ToJSON .ID }}, {{ ToJSON .Name }}, {{ ToJSON .IsFolder }})"

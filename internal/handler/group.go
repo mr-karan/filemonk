@@ -8,6 +8,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"github.com/mr-karan/filemonk/internal/authorization"
 	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
@@ -20,6 +21,12 @@ type GroupHandler struct {
 	userRepo    *repository.UserRepository
 	teamRepo    *repository.TeamRepository
 	projectRepo *repository.ProjectRepository
+	roles       *repository.AuthorizationRepository
+}
+
+func (h *GroupHandler) WithRoles(roles *repository.AuthorizationRepository) *GroupHandler {
+	h.roles = roles
+	return h
 }
 
 // NewGroupHandler creates a new GroupHandler
@@ -257,6 +264,7 @@ func (h *GroupHandler) SetLimits(w http.ResponseWriter, r *http.Request) {
 type GrantProjectRequest struct {
 	ProjectID uuid.UUID  `json:"project_id"`
 	Role      model.Role `json:"role"`
+	RoleID    *uuid.UUID `json:"role_id,omitempty"`
 }
 
 // GrantProject gives a team a role over a project without making it the owner.
@@ -276,12 +284,8 @@ func (h *GroupHandler) GrantProject(w http.ResponseWriter, r *http.Request) {
 		BadRequest(w, "project_id is required")
 		return
 	}
-	if req.Role == "" {
-		req.Role = model.RoleEditor
-	}
-	// The same allowlist project membership uses: 'uploader' is a tier for a
-	// grant on one folder and means nothing across a whole project.
-	if !req.Role.IsValidMemberRole() {
+	role, err := resolveRoleSelection(r.Context(), h.roles, authorization.ScopeProject, req.RoleID, req.Role, "editor")
+	if err != nil {
 		BadRequest(w, "invalid role")
 		return
 	}
@@ -306,7 +310,7 @@ func (h *GroupHandler) GrantProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.teamRepo.GrantAccess(r.Context(), groupID, req.ProjectID, req.Role); err != nil {
+	if err := h.teamRepo.GrantAccessWithRoleID(r.Context(), groupID, req.ProjectID, role.ID); err != nil {
 		InternalError(w, "failed to grant team access")
 		return
 	}

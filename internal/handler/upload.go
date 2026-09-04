@@ -189,6 +189,12 @@ func (h *UploadHandler) ensureTempDir() error {
 
 const cleanupIntervalNanos = int64(5 * time.Minute)
 
+const (
+	expiredUploadCleanupBatch   = 20
+	expiredUploadCleanupLease   = 30 * time.Minute
+	expiredUploadCleanupTimeout = time.Minute
+)
+
 func (h *UploadHandler) maybeCleanupExpiredUploads(ctx context.Context) {
 	now := time.Now().UnixNano()
 	lastCleanup := h.lastCleanupTime.Load()
@@ -212,46 +218,28 @@ func (h *UploadHandler) cleanupExpiredUploads(ctx context.Context) {
 		return
 	}
 	cutoff := time.Now().Add(-h.uploadTTL)
-	expired, err := h.uploadRepo.DeleteExpired(ctx, cutoff)
+	expired, token, err := h.uploadRepo.ClaimExpired(ctx, cutoff, expiredUploadCleanupBatch, expiredUploadCleanupLease)
 	if err != nil {
+		h.logger.Error("failed to claim expired uploads for cleanup", "error", err)
 		return
 	}
-	for _, upload := range expired {
-		_ = os.Remove(h.tempUploadPath(upload.ID))
-		var completedFile *model.File
-		fileLookupOK := false
-		if upload.Status == uploadStatusFinalizing {
-			if file, err := h.fileRepo.GetByID(ctx, upload.ID); err == nil {
-				fileLookupOK = true
-				completedFile = file
-			}
-		}
-		project, err := h.projectRepo.GetByID(ctx, upload.ProjectID)
-		if err != nil || project == nil {
-			if completedFile != nil {
-				h.metrics.completed(upload.ID, completedFile.SizeBytes)
-			} else {
-				h.metrics.discarded(upload.ID)
-			}
-			h.metrics.forget(upload.ID)
+	for _, claimed := range expired {
+		upload := &claimed.Upload
+		cleanupCtx, cancel := context.WithTimeout(ctx, expiredUploadCleanupTimeout)
+		completedFile, err := h.cleanupExpiredUpload(cleanupCtx, upload, claimed.Backend)
+		if err != nil {
+			cancel()
+			h.logger.Warn("failed to clean expired upload; it will be retried", "upload", upload.ID, "error", err)
 			continue
 		}
-		backend := h.storageManager.GetBackendForProject(project)
-
-		// A session that expired while finalizing may already have a complete
-		// object: its bytes are all in storage and, for a multipart upload, the
-		// upload id that produced it is spent — so aborting it does nothing and
-		// deleting the row was the last thing that knew the object was there.
-		// The bytes would then sit in the bucket, referenced by nothing, billed
-		// for forever.
-		//
-		// Unless a file row already points at them. A crash between publishing
-		// the row and clearing the session leaves exactly that, and those bytes
-		// are a live file, not debris.
-		if upload.Status == uploadStatusFinalizing {
-			if fileLookupOK && completedFile == nil {
-				_ = backend.Delete(ctx, upload.StorageKey)
-			}
+		cancel()
+		if err := os.Remove(h.tempUploadPath(upload.ID)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			h.logger.Warn("failed to remove expired upload scratch file; it will be retried", "upload", upload.ID, "error", err)
+			continue
+		}
+		if err := h.uploadRepo.DeleteClaimed(ctx, upload.ID, token); err != nil {
+			h.logger.Warn("failed to remove cleaned expired upload; cleanup is safe to retry", "upload", upload.ID, "error", err)
+			continue
 		}
 		if completedFile != nil {
 			h.metrics.completed(upload.ID, completedFile.SizeBytes)
@@ -259,14 +247,50 @@ func (h *UploadHandler) cleanupExpiredUploads(ctx context.Context) {
 			h.metrics.discarded(upload.ID)
 		}
 		h.metrics.forget(upload.ID)
+	}
+}
 
-		if upload.MultipartUploadID == nil {
-			continue
-		}
-		if multipartBackend, ok := backend.(storage.MultipartBackend); ok {
-			_ = multipartBackend.AbortMultipartUpload(ctx, upload.StorageKey, *upload.MultipartUploadID)
+func (h *UploadHandler) cleanupExpiredUpload(ctx context.Context, upload *model.IncompleteUpload, backendName model.StorageBackend) (*model.File, error) {
+	var completedFile *model.File
+	if upload.Status == uploadStatusFinalizing {
+		if file, err := h.fileRepo.GetByID(ctx, upload.ID); err == nil {
+			completedFile = file
+		} else {
+			return nil, fmt.Errorf("failed to check finalized upload: %w", err)
 		}
 	}
+	backend := h.storageManager.GetBackend(backendName)
+	if backend == nil {
+		return nil, fmt.Errorf("storage backend %q is not configured", backendName)
+	}
+
+	// A session that expired while finalizing may already have a complete
+	// object: its bytes are all in storage and, for a multipart upload, the
+	// upload id that produced it is spent — so aborting it does nothing and
+	// deleting the row was the last thing that knew the object was there.
+	// The bytes would then sit in the bucket, referenced by nothing, billed
+	// for forever.
+	//
+	// Unless a file row already points at them. A crash between publishing
+	// the row and clearing the session leaves exactly that, and those bytes
+	// are a live file, not debris.
+	if upload.Status == uploadStatusFinalizing {
+		if completedFile == nil {
+			if err := backend.Delete(ctx, upload.StorageKey); err != nil {
+				return nil, fmt.Errorf("failed to delete orphaned finalized object: %w", err)
+			}
+		}
+	}
+
+	if upload.MultipartUploadID == nil {
+		return completedFile, nil
+	}
+	if multipartBackend, ok := backend.(storage.MultipartBackend); ok {
+		if err := multipartBackend.AbortMultipartUpload(ctx, upload.StorageKey, *upload.MultipartUploadID); err != nil {
+			return nil, fmt.Errorf("failed to abort expired multipart upload: %w", err)
+		}
+	}
+	return completedFile, nil
 }
 
 // discardUpload throws away an upload session and everything it left behind.

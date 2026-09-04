@@ -1,0 +1,219 @@
+-- Trash queries deliberately include deleted rows. They return only root
+-- entries, because purging a folder handles its descendants as one operation.
+
+-- name: ListTrashRoots :many
+SELECT 'folder' AS kind, fo.id, fo.name,
+       fo.path AS original_path, 0::bigint AS size_bytes,
+       u.name AS deleted_by_name, fo.deleted_at
+FROM folders fo
+LEFT JOIN users u ON u.id = fo.deleted_by
+WHERE fo.project_id = $1 AND fo.deleted_at IS NOT NULL
+  AND NOT EXISTS (
+      SELECT 1 FROM folders p
+      WHERE p.id = fo.parent_id AND p.deleted_at = fo.deleted_at
+  )
+UNION ALL
+SELECT 'file' AS kind, f.id, f.name,
+       CASE WHEN fo.path = '/' THEN '/' || f.name ELSE fo.path || '/' || f.name END,
+       f.size_bytes, u.name, f.deleted_at
+FROM files f
+JOIN folders fo ON fo.id = f.folder_id
+LEFT JOIN users u ON u.id = f.deleted_by
+WHERE fo.project_id = $1 AND f.deleted_at IS NOT NULL
+  AND NOT EXISTS (
+      SELECT 1 FROM folders p
+      WHERE p.id = f.folder_id AND p.deleted_at = f.deleted_at
+  )
+ORDER BY deleted_at DESC
+LIMIT $2;
+
+-- name: GetTrashEntry :one
+SELECT 'folder' AS kind, fo.id, fo.name, fo.path AS original_path,
+       0::bigint AS size_bytes, u.name AS deleted_by_name, fo.deleted_at
+FROM folders fo
+LEFT JOIN users u ON u.id = fo.deleted_by
+WHERE fo.id = $2 AND fo.project_id = $1 AND fo.deleted_at IS NOT NULL
+UNION ALL
+SELECT 'file', f.id, f.name,
+       CASE WHEN fo.path = '/' THEN '/' || f.name ELSE fo.path || '/' || f.name END,
+       f.size_bytes, u.name, f.deleted_at
+FROM files f
+JOIN folders fo ON fo.id = f.folder_id
+LEFT JOIN users u ON u.id = f.deleted_by
+WHERE f.id = $2 AND fo.project_id = $1 AND f.deleted_at IS NOT NULL;
+
+-- name: TrashFile :execrows
+UPDATE files f
+SET deleted_at = NOW(), deleted_by = $3, updated_at = NOW()
+FROM folders fo
+WHERE f.id = $1 AND fo.id = f.folder_id AND fo.project_id = $2
+  AND f.deleted_at IS NULL;
+
+-- name: TrashExpiredFiles :execrows
+UPDATE files
+SET deleted_at = NOW(), updated_at = NOW()
+WHERE id IN (
+    SELECT f.id
+    FROM files f
+    JOIN folders fo ON fo.id = f.folder_id
+    WHERE f.expires_at IS NOT NULL AND f.expires_at <= NOW()
+      AND f.deleted_at IS NULL AND fo.deleted_at IS NULL
+    ORDER BY f.expires_at
+    LIMIT $1
+);
+
+-- name: LockProjectForTrashMutation :exec
+SELECT pg_advisory_xact_lock($1, hashtext($2::text));
+
+-- name: GetLiveFolderPathForUpdate :one
+SELECT path FROM folders WHERE id = $1 AND deleted_at IS NULL FOR UPDATE;
+
+-- name: GetLiveFolderPathForProjectForUpdate :one
+SELECT path FROM folders
+WHERE id = $1 AND project_id = $2 AND deleted_at IS NULL FOR UPDATE;
+
+-- name: TrashFolderSubtree :execrows
+WITH RECURSIVE subtree AS (
+    SELECT folders.id FROM folders WHERE folders.id = $1
+    UNION ALL
+    SELECT f.id FROM folders f JOIN subtree s ON f.parent_id = s.id
+)
+UPDATE folders
+SET deleted_at = NOW(), deleted_by = $2, updated_at = NOW()
+WHERE folders.id IN (SELECT id FROM subtree) AND folders.deleted_at IS NULL;
+
+-- name: TrashFolderFiles :execrows
+WITH RECURSIVE subtree AS (
+    SELECT folders.id FROM folders WHERE folders.id = $1
+    UNION ALL
+    SELECT f.id FROM folders f JOIN subtree s ON f.parent_id = s.id
+)
+UPDATE files
+SET deleted_at = NOW(), deleted_by = $2, updated_at = NOW()
+WHERE files.folder_id IN (SELECT id FROM subtree) AND files.deleted_at IS NULL;
+
+-- name: GetTrashedFileForRestore :one
+SELECT f.name, f.folder_id, (fo.deleted_at IS NOT NULL)::boolean AS folder_deleted, f.size_bytes
+FROM files f
+JOIN folders fo ON fo.id = f.folder_id
+WHERE f.id = $1 AND fo.project_id = $2 AND f.deleted_at IS NOT NULL
+FOR UPDATE OF f;
+
+-- name: RestoreFile :exec
+UPDATE files
+SET deleted_at = NULL, deleted_by = NULL, folder_id = $2, name = $3,
+    expires_at = CASE WHEN expires_at <= NOW() THEN NULL ELSE expires_at END,
+    updated_at = NOW()
+WHERE id = $1;
+
+-- name: GetTrashedFolderForRestore :one
+SELECT fo.name, fo.path, fo.deleted_at, fo.parent_id,
+       COALESCE(p.deleted_at IS NOT NULL, FALSE)::boolean AS parent_deleted
+FROM folders fo
+LEFT JOIN folders p ON p.id = fo.parent_id
+WHERE fo.id = $1 AND fo.project_id = $2 AND fo.deleted_at IS NOT NULL
+FOR UPDATE OF fo;
+
+-- name: RestoreFolderIncomingSize :one
+WITH RECURSIVE subtree AS (
+    SELECT folders.id FROM folders WHERE folders.id = $1
+    UNION ALL
+    SELECT f.id FROM folders f JOIN subtree s ON f.parent_id = s.id
+)
+SELECT COALESCE(SUM(f.size_bytes), 0)::bigint
+FROM files f
+WHERE f.folder_id IN (SELECT id FROM subtree) AND f.deleted_at = $2;
+
+-- name: RestoreFolder :exec
+UPDATE folders
+SET deleted_at = NULL, deleted_by = NULL,
+    parent_id = $2, name = $3, path = $4, updated_at = NOW()
+WHERE id = $1;
+
+-- name: MoveRestoredFolderDescendants :execrows
+WITH RECURSIVE subtree AS (
+    SELECT folders.id FROM folders WHERE folders.id = $1
+    UNION ALL
+    SELECT f.id FROM folders f JOIN subtree s ON f.parent_id = s.id
+)
+UPDATE folders
+SET path = $2::text || SUBSTRING(folders.path FROM LENGTH($3::text) + 1), updated_at = NOW()
+WHERE folders.id IN (SELECT id FROM subtree) AND folders.id <> $1;
+
+-- name: RestoreFolderSubtree :execrows
+WITH RECURSIVE subtree AS (
+    SELECT folders.id FROM folders WHERE folders.id = $1
+    UNION ALL
+    SELECT f.id FROM folders f JOIN subtree s ON f.parent_id = s.id
+)
+UPDATE folders
+SET deleted_at = NULL, deleted_by = NULL, updated_at = NOW()
+WHERE folders.id IN (SELECT id FROM subtree) AND folders.deleted_at = $2;
+
+-- name: RestoreFolderFiles :execrows
+WITH RECURSIVE subtree AS (
+    SELECT folders.id FROM folders WHERE folders.id = $1
+    UNION ALL
+    SELECT f.id FROM folders f JOIN subtree s ON f.parent_id = s.id
+)
+UPDATE files
+SET deleted_at = NULL, deleted_by = NULL, updated_at = NOW()
+WHERE files.folder_id IN (SELECT id FROM subtree) AND files.deleted_at = $2;
+
+-- name: PurgeFile :one
+DELETE FROM files f
+USING folders fo
+WHERE f.id = $1 AND fo.id = f.folder_id AND fo.project_id = $2
+  AND f.deleted_at IS NOT NULL
+RETURNING f.storage_key;
+
+-- name: GetTrashedFolderForPurge :one
+SELECT TRUE FROM folders
+WHERE id = $1 AND project_id = $2 AND deleted_at IS NOT NULL
+FOR UPDATE;
+
+-- name: ListFolderStorageKeys :many
+WITH RECURSIVE subtree AS (
+    SELECT folders.id FROM folders WHERE folders.id = $1
+    UNION ALL
+    SELECT f.id FROM folders f JOIN subtree s ON f.parent_id = s.id
+)
+SELECT files.storage_key FROM files WHERE files.folder_id IN (SELECT id FROM subtree);
+
+-- name: PurgeFolder :exec
+DELETE FROM folders WHERE id = $1;
+
+-- name: ListExpiredTrash :many
+SELECT 'folder' AS kind, fo.id, fo.name, fo.path AS original_path,
+       0::bigint AS size_bytes, fo.deleted_at,
+       p.id AS project_id, p.storage_backend AS backend
+FROM folders fo
+JOIN projects p ON p.id = fo.project_id
+WHERE fo.deleted_at IS NOT NULL AND fo.deleted_at <= $1
+  AND NOT EXISTS (
+      SELECT 1 FROM folders pa
+      WHERE pa.id = fo.parent_id AND pa.deleted_at = fo.deleted_at
+  )
+UNION ALL
+SELECT 'file', f.id, f.name,
+       CASE WHEN fo.path = '/' THEN '/' || f.name ELSE fo.path || '/' || f.name END,
+       f.size_bytes, f.deleted_at, p.id, p.storage_backend
+FROM files f
+JOIN folders fo ON fo.id = f.folder_id
+JOIN projects p ON p.id = fo.project_id
+WHERE f.deleted_at IS NOT NULL AND f.deleted_at <= $1
+  AND NOT EXISTS (
+      SELECT 1 FROM folders pa
+      WHERE pa.id = f.folder_id AND pa.deleted_at = f.deleted_at
+  )
+ORDER BY deleted_at
+LIMIT $2;
+
+-- name: GetRootFolderID :one
+SELECT id FROM folders WHERE project_id = $1 AND path = '/' AND deleted_at IS NULL;
+
+-- name: IsFileNameTaken :one
+SELECT TRUE FROM files WHERE folder_id = $1 AND name = $2 AND deleted_at IS NULL;
+
+-- name: IsFolderPathTaken :one
+SELECT TRUE FROM folders WHERE project_id = $1 AND path = $2 AND deleted_at IS NULL;

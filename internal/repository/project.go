@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/mr-karan/filemonk/internal/database"
 	"github.com/mr-karan/filemonk/internal/database/sqlc"
 	"github.com/mr-karan/filemonk/internal/model"
@@ -16,6 +17,15 @@ import (
 
 type ProjectRepository struct {
 	db *DB
+}
+
+// AccessibleProject carries the effective role used to reach a project. It is
+// intentionally loaded with the project list so callers rendering a page do
+// not perform one role query per card.
+type AccessibleProject struct {
+	Project  *model.Project
+	Role     model.Role
+	RoleName string
 }
 
 // ErrProjectSlugExists means another project already owns the requested slug.
@@ -30,11 +40,54 @@ func NewProjectRepository(db *DB) *ProjectRepository {
 }
 
 func (r *ProjectRepository) Create(ctx context.Context, project *model.Project) error {
+	return createProjectOn(ctx, r.db.Queries, project)
+}
+
+// CreateWithOwnerSetup creates the project, its owner membership, and its root
+// folder as one invariant. Callers never observe a project that cannot be
+// opened, and a failed setup does not leave its slug permanently occupied.
+func (r *ProjectRepository) CreateWithOwnerSetup(ctx context.Context, project *model.Project) error {
+	tx, queries, err := r.db.BeginTx(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to begin project creation: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if err := createProjectOn(ctx, queries, project); err != nil {
+		return err
+	}
+
+	if _, err := queries.AddProjectMember(ctx, sqlc.AddProjectMemberParams{
+		ProjectID: project.ID,
+		UserID:    project.OwnerID,
+		Role:      sqlc.UserRoleAdmin,
+	}); err != nil {
+		return fmt.Errorf("failed to create project owner membership: %w", err)
+	}
+
+	if _, err := queries.CreateFolder(ctx, sqlc.CreateFolderParams{
+		ID:        NewUUID(),
+		ProjectID: project.ID,
+		ParentID:  pgtype.UUID{},
+		Name:      "",
+		Path:      "/",
+		CreatedBy: project.OwnerID,
+	}); err != nil {
+		return fmt.Errorf("failed to create project root folder: %w", err)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("failed to commit project creation: %w", err)
+	}
+	return nil
+}
+
+func createProjectOn(ctx context.Context, queries *sqlc.Queries, project *model.Project) error {
 	if project.ID == uuid.Nil {
 		project.ID = NewUUID()
 	}
 
-	result, err := r.db.Queries.CreateProject(ctx, sqlc.CreateProjectParams{
+	result, err := queries.CreateProject(ctx, sqlc.CreateProjectParams{
 		ID:                project.ID,
 		Name:              project.Name,
 		Slug:              project.Slug,
@@ -129,64 +182,32 @@ func (r *ProjectRepository) DeleteWithCleanup(
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	var backend model.StorageBackend
-	if err := tx.QueryRow(ctx,
-		`SELECT storage_backend FROM projects WHERE id = $1 FOR UPDATE`, id,
-	).Scan(&backend); err != nil {
+	queries := r.db.Queries.WithTx(tx)
+	backend, err := queries.LockProjectStorageBackend(ctx, id)
+	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrProjectNotFound
 		}
 		return fmt.Errorf("failed to lock project for deletion: %w", err)
 	}
 
-	keysRows, err := tx.Query(ctx, `
-		SELECT f.storage_key
-		FROM files f
-		JOIN folders fo ON fo.id = f.folder_id
-		WHERE fo.project_id = $1`, id)
+	fileKeys, err := queries.ListProjectFileStorageKeys(ctx, id)
 	if err != nil {
 		return fmt.Errorf("failed to list project file keys: %w", err)
 	}
-	var keys []string
-	for keysRows.Next() {
-		var key string
-		if err := keysRows.Scan(&key); err != nil {
-			keysRows.Close()
-			return fmt.Errorf("failed to scan project file key: %w", err)
-		}
-		keys = append(keys, key)
-	}
-	if err := keysRows.Err(); err != nil {
-		keysRows.Close()
-		return fmt.Errorf("failed to read project file keys: %w", err)
-	}
-	keysRows.Close()
+	keys := append([]string(nil), fileKeys...)
 
-	uploadRows, err := tx.Query(ctx, `
-		SELECT storage_key, multipart_upload_id
-		FROM incomplete_uploads
-		WHERE project_id = $1`, id)
+	uploads, err := queries.ListProjectIncompleteUploads(ctx, id)
 	if err != nil {
 		return fmt.Errorf("failed to list project upload keys: %w", err)
 	}
-	var multiparts []projectMultipart
-	for uploadRows.Next() {
-		var key string
-		var uploadID *string
-		if err := uploadRows.Scan(&key, &uploadID); err != nil {
-			uploadRows.Close()
-			return fmt.Errorf("failed to scan project upload key: %w", err)
-		}
-		keys = append(keys, key)
-		if uploadID != nil {
-			multiparts = append(multiparts, projectMultipart{StorageKey: key, UploadID: *uploadID})
+	multiparts := make([]projectMultipart, 0, len(uploads))
+	for _, upload := range uploads {
+		keys = append(keys, upload.StorageKey)
+		if upload.MultipartUploadID != nil {
+			multiparts = append(multiparts, projectMultipart{StorageKey: upload.StorageKey, UploadID: *upload.MultipartUploadID})
 		}
 	}
-	if err := uploadRows.Err(); err != nil {
-		uploadRows.Close()
-		return fmt.Errorf("failed to read project upload keys: %w", err)
-	}
-	uploadRows.Close()
 
 	if len(multiparts) > 0 && abortMultipart == nil {
 		return fmt.Errorf("cannot delete project with multipart uploads without an aborter")
@@ -201,12 +222,12 @@ func (r *ProjectRepository) DeleteWithCleanup(
 	}
 
 	if deletions != nil {
-		if err := deletions.EnqueueAtTx(ctx, tx, backend, keys, time.Now().Add(ObjectDeletionGrace)); err != nil {
+		if err := deletions.EnqueueAtTx(ctx, tx, model.StorageBackend(backend), keys, time.Now().Add(ObjectDeletionGrace)); err != nil {
 			return err
 		}
 	}
 
-	if _, err := tx.Exec(ctx, `DELETE FROM projects WHERE id = $1`, id); err != nil {
+	if err := queries.DeleteProject(ctx, id); err != nil {
 		return fmt.Errorf("failed to delete project: %w", err)
 	}
 
@@ -223,69 +244,41 @@ func (r *ProjectRepository) DeleteWithCleanup(
 // alone — somebody added to a team expects that team's projects to appear,
 // without also being added to each one by hand.
 func (r *ProjectRepository) ListByUser(ctx context.Context, userID uuid.UUID, limit, offset int) ([]*model.Project, int, error) {
-	// One definition of "reachable", used by both the count and the page, so
-	// the two cannot disagree about how many there are.
-	const reachable = `
-		WHERE p.owner_id = $1
-		   OR EXISTS (
-		       SELECT 1 FROM project_members pm
-		       WHERE pm.project_id = p.id AND pm.user_id = $1
-		   )
-		   OR EXISTS (
-		       SELECT 1 FROM team_project_access tpa
-		       JOIN group_members gm ON gm.group_id = tpa.group_id
-		       WHERE tpa.project_id = p.id AND gm.user_id = $1
-		   )`
-
-	countQuery := `SELECT COUNT(*) FROM projects p` + reachable
-
-	var total int
-	err := r.db.Pool.QueryRow(ctx, countQuery, userID).Scan(&total)
+	total, err := r.db.Queries.CountAccessibleProjects(ctx, userID)
 	if err != nil {
 		return nil, 0, fmt.Errorf("failed to count projects: %w", err)
 	}
-
-	query := `
-		SELECT p.id, p.name, p.slug, p.description, p.owner_id, p.storage_backend,
-		       p.storage_quota_bytes, p.owner_group_id, p.created_by_user_id,
-		       p.created_at, p.updated_at
-		FROM projects p` + reachable + `
-		-- Alphabetical, and stable.
-		--
-		-- This was updated_at DESC, which reorders the sidebar as you work: a
-		-- trigger touches updated_at on any change to the row, so renaming a
-		-- project, editing its quota or changing its team moves it, and with a
-		-- LIMIT on the sidebar it can decide which projects appear at all.
-		-- Navigation you have to re-read every time you click is worse than
-		-- navigation that never surfaces the newest thing.
-		--
-		-- id breaks ties so paging cannot show or skip the same row twice when
-		-- two projects share a name.
-		ORDER BY p.name ASC, p.id ASC
-		LIMIT $2 OFFSET $3`
-
-	rows, err := r.db.Pool.Query(ctx, query, userID, limit, offset)
+	rows, err := r.db.Queries.ListAccessibleProjects(ctx, sqlc.ListAccessibleProjectsParams{OwnerID: userID, Limit: int32(limit), Offset: int32(offset)})
 	if err != nil {
 		return nil, 0, fmt.Errorf("failed to list projects: %w", err)
 	}
-	defer rows.Close()
-
-	var projects []*model.Project
-	for rows.Next() {
-		var project model.Project
-		err := rows.Scan(
-			&project.ID, &project.Name, &project.Slug, &project.Description,
-			&project.OwnerID, &project.StorageBackend, &project.StorageQuotaBytes,
-			&project.OwnerGroupID, &project.CreatedByUserID,
-			&project.CreatedAt, &project.UpdatedAt,
-		)
-		if err != nil {
-			return nil, 0, fmt.Errorf("failed to scan project: %w", err)
-		}
-		projects = append(projects, &project)
+	projects := make([]*model.Project, len(rows))
+	for i, row := range rows {
+		projects[i] = database.ProjectToModel(row)
 	}
+	return projects, int(total), nil
+}
 
-	return projects, total, nil
+// ListAccessibleWithRoles returns a page of reachable projects and each
+// project's strongest direct, team, or ownership role.
+func (r *ProjectRepository) ListAccessibleWithRoles(ctx context.Context, userID uuid.UUID, limit, offset int) ([]AccessibleProject, int, error) {
+	total, err := r.db.Queries.CountAccessibleProjects(ctx, userID)
+	if err != nil {
+		return nil, 0, fmt.Errorf("failed to count projects: %w", err)
+	}
+	rows, err := r.db.Queries.ListAccessibleProjectsWithRoles(ctx, sqlc.ListAccessibleProjectsWithRolesParams{OwnerID: userID, Limit: int32(limit), Offset: int32(offset)})
+	if err != nil {
+		return nil, 0, fmt.Errorf("failed to list project roles: %w", err)
+	}
+	projects := make([]AccessibleProject, len(rows))
+	for i, row := range rows {
+		projects[i] = AccessibleProject{
+			Project:  database.ProjectToModel(row.Project),
+			Role:     model.Role(row.Role),
+			RoleName: row.RoleName,
+		}
+	}
+	return projects, int(total), nil
 }
 
 // ListAll returns every project on the instance, for the administrator pages
@@ -298,51 +291,23 @@ func (r *ProjectRepository) ListByUser(ctx context.Context, userID uuid.UUID, li
 // was only correct by a coincidence of the data model, not by anything the
 // schema enforces.
 func (r *ProjectRepository) ListAll(ctx context.Context, limit, offset int) ([]*model.Project, int, error) {
-	var total int
-	if err := r.db.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM projects`).Scan(&total); err != nil {
+	total, err := r.db.Queries.CountProjects(ctx)
+	if err != nil {
 		return nil, 0, fmt.Errorf("failed to count projects: %w", err)
 	}
-
-	const query = `
-		SELECT p.id, p.name, p.slug, p.description, p.owner_id, p.storage_backend,
-		       p.storage_quota_bytes, p.owner_group_id, p.created_by_user_id,
-		       p.created_at, p.updated_at
-		FROM projects p
-		ORDER BY p.name
-		LIMIT $1 OFFSET $2`
-
-	rows, err := r.db.Pool.Query(ctx, query, limit, offset)
+	rows, err := r.db.Queries.ListProjectsByName(ctx, sqlc.ListProjectsByNameParams{Limit: int32(limit), Offset: int32(offset)})
 	if err != nil {
 		return nil, 0, fmt.Errorf("failed to list projects: %w", err)
 	}
-	defer rows.Close()
-
-	var projects []*model.Project
-	for rows.Next() {
-		var project model.Project
-		if err := rows.Scan(
-			&project.ID, &project.Name, &project.Slug, &project.Description,
-			&project.OwnerID, &project.StorageBackend, &project.StorageQuotaBytes,
-			&project.OwnerGroupID, &project.CreatedByUserID,
-			&project.CreatedAt, &project.UpdatedAt,
-		); err != nil {
-			return nil, 0, fmt.Errorf("failed to scan project: %w", err)
-		}
-		projects = append(projects, &project)
+	projects := make([]*model.Project, len(rows))
+	for i, row := range rows {
+		projects[i] = database.ProjectToModel(row)
 	}
-
-	return projects, total, rows.Err()
+	return projects, int(total), nil
 }
 
 func (r *ProjectRepository) GetStorageUsed(ctx context.Context, projectID uuid.UUID) (int64, error) {
-	query := `
-		SELECT COALESCE(SUM(f.size_bytes), 0)
-		FROM files f
-		JOIN folders fo ON f.folder_id = fo.id
-		WHERE fo.project_id = $1 AND f.deleted_at IS NULL`
-
-	var used int64
-	err := r.db.Pool.QueryRow(ctx, query, projectID).Scan(&used)
+	used, err := r.db.Queries.GetProjectStorageUsed(ctx, projectID)
 	if err != nil {
 		return 0, fmt.Errorf("failed to get storage used: %w", err)
 	}
@@ -350,18 +315,11 @@ func (r *ProjectRepository) GetStorageUsed(ctx context.Context, projectID uuid.U
 }
 
 func (r *ProjectRepository) GetFileCount(ctx context.Context, projectID uuid.UUID) (int, error) {
-	query := `
-		SELECT COUNT(f.id)
-		FROM files f
-		JOIN folders fo ON f.folder_id = fo.id
-		WHERE fo.project_id = $1 AND f.deleted_at IS NULL`
-
-	var count int
-	err := r.db.Pool.QueryRow(ctx, query, projectID).Scan(&count)
+	count, err := r.db.Queries.GetProjectFileCount(ctx, projectID)
 	if err != nil {
 		return 0, fmt.Errorf("failed to get file count: %w", err)
 	}
-	return count, nil
+	return int(count), nil
 }
 
 type ProjectStats struct {
@@ -369,32 +327,26 @@ type ProjectStats struct {
 	StorageUsed int64
 }
 
+func (r *ProjectRepository) GetStats(ctx context.Context, projectID uuid.UUID) (ProjectStats, error) {
+	row, err := r.db.Queries.GetProjectStats(ctx, projectID)
+	if err != nil {
+		return ProjectStats{}, fmt.Errorf("failed to get project stats: %w", err)
+	}
+	return ProjectStats{FileCount: int(row.FileCount), StorageUsed: row.StorageUsed}, nil
+}
+
 func (r *ProjectRepository) GetProjectsStats(ctx context.Context, projectIDs []uuid.UUID) (map[uuid.UUID]ProjectStats, error) {
 	if len(projectIDs) == 0 {
 		return make(map[uuid.UUID]ProjectStats), nil
 	}
 
-	query := `
-		SELECT fo.project_id, COUNT(f.id), COALESCE(SUM(f.size_bytes), 0)
-		FROM folders fo
-		LEFT JOIN files f ON f.folder_id = fo.id AND f.deleted_at IS NULL
-		WHERE fo.project_id = ANY($1) AND fo.deleted_at IS NULL
-		GROUP BY fo.project_id`
-
-	rows, err := r.db.Pool.Query(ctx, query, projectIDs)
+	rows, err := r.db.Queries.ListProjectStats(ctx, projectIDs)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get projects stats: %w", err)
 	}
-	defer rows.Close()
-
 	result := make(map[uuid.UUID]ProjectStats, len(projectIDs))
-	for rows.Next() {
-		var projectID uuid.UUID
-		var stats ProjectStats
-		if err := rows.Scan(&projectID, &stats.FileCount, &stats.StorageUsed); err != nil {
-			return nil, fmt.Errorf("failed to scan project stats: %w", err)
-		}
-		result[projectID] = stats
+	for _, row := range rows {
+		result[row.ProjectID] = ProjectStats{FileCount: int(row.Count), StorageUsed: row.StorageUsed}
 	}
 
 	return result, nil

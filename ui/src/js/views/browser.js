@@ -1,4 +1,5 @@
 import { api, urls } from '../main.js';
+import { register as registerTable } from '../table.js';
 import { membersMixin } from '../members.js';
 import { previewMixin } from '../preview.js';
 import { mixin, shareMixin } from '../share.js';
@@ -8,10 +9,10 @@ import * as u from '../utils.js';
 // Uploads are sequential. A file manager's bottleneck is usually the link,
 // not request concurrency, and one at a time keeps progress honest and the
 // server's per-upload state simple.
-function component({ slug, folderID, canUpload, groups = [], ownerID = null }) {
+function component({ slug, folderID, canUpload, groups = [], projectRoles = [], shareRoles = [], ownerID = null }) {
   // mixin(), not spread: spreading would freeze the share manager's computed
   // properties at their construction-time values.
-  return mixin(shareMixin({ slug, groups }), previewMixin(), membersMixin({ slug, ownerID }), {
+  return mixin(shareMixin({ slug, groups, roles: shareRoles }), previewMixin(), membersMixin({ slug, ownerID, roles: projectRoles }), {
     slug,
     folderID,
     canUpload,
@@ -113,6 +114,7 @@ function component({ slug, folderID, canUpload, groups = [], ownerID = null }) {
           progress: 0,
           state: preflight.allowed ? 'queued' : 'error',
           statusText: preflight.allowed ? 'Queued' : preflight.statusText,
+          controller: null,
         });
       });
 
@@ -135,6 +137,7 @@ function component({ slug, folderID, canUpload, groups = [], ownerID = null }) {
 
         up.state = 'uploading';
         up.statusText = 'Uploading…';
+        up.controller = new AbortController();
 
         try {
           // eslint-disable-next-line no-await-in-loop -- deliberately serial.
@@ -142,6 +145,7 @@ function component({ slug, folderID, canUpload, groups = [], ownerID = null }) {
             endpoint: `${urls.api}/projects/${this.slug}/upload`,
             file: up.file,
             metadata: { folder_id: this.folderID },
+            signal: up.controller.signal,
             onProgress: (pct) => {
               up.progress = pct;
               up.statusText = `${pct}%`;
@@ -152,10 +156,14 @@ function component({ slug, folderID, canUpload, groups = [], ownerID = null }) {
           up.statusText = 'Uploaded';
           uploaded += 1;
         } catch (err) {
-          up.state = 'error';
+          up.state = err?.code === 'upload_cancelled' ? 'cancelled' : 'error';
           up.statusText = uploadStatusText(err);
-          failed += 1;
-          firstError = firstError || err;
+          if (up.state === 'error') {
+            failed += 1;
+            firstError = firstError || err;
+          }
+        } finally {
+          up.controller = null;
         }
       }
 
@@ -176,6 +184,15 @@ function component({ slug, folderID, canUpload, groups = [], ownerID = null }) {
 
     clearFinished() {
       this.uploads = this.uploads.filter((up) => up.state === 'uploading' || up.state === 'queued');
+    },
+
+    cancelUpload(up) {
+      if (up.state === 'uploading') {
+        up.controller?.abort();
+      } else if (up.state === 'queued') {
+        up.state = 'cancelled';
+        up.statusText = 'Cancelled';
+      }
     },
 
     // ===============
@@ -205,7 +222,7 @@ function component({ slug, folderID, canUpload, groups = [], ownerID = null }) {
       const { id, name, isFolder } = this.renameTarget;
       const path = isFolder ? 'folders' : 'files';
 
-      await api('rename', `/projects/${this.slug}/${path}/${id}`, 'PATCH', { name });
+      await api('rename', `/projects/${this.slug}/${path}/${id}/name`, 'PATCH', { name });
       this.$refs.renameDialog.close();
       u.reload('Renamed');
     },
@@ -238,7 +255,7 @@ function component({ slug, folderID, canUpload, groups = [], ownerID = null }) {
       const days = selected && selected !== 'current' ? Number(selected) : null;
 
       if (isFolder) {
-        await api('expiry', `/projects/${this.slug}/folders/${id}`, 'PATCH',
+        await api('expiry', `/projects/${this.slug}/folders/${id}/retention`, 'PATCH',
           days ? { default_ttl_days: days } : { clear_ttl: true });
       } else {
         let body = { clear_ttl: true };
@@ -249,7 +266,7 @@ function component({ slug, folderID, canUpload, groups = [], ownerID = null }) {
           at.setDate(at.getDate() + days);
           body = { expires_at: at.toISOString() };
         }
-        await api('expiry', `/projects/${this.slug}/files/${id}`, 'PATCH', body);
+        await api('expiry', `/projects/${this.slug}/files/${id}/metadata`, 'PATCH', body);
       }
 
       this.$refs.expiryDialog.close();
@@ -308,5 +325,6 @@ function component({ slug, folderID, canUpload, groups = [], ownerID = null }) {
 }
 
 document.addEventListener('alpine:init', () => {
+  registerTable(window.Alpine);
   window.Alpine.data('browserView', (opts) => component(opts));
 }, { once: true });

@@ -66,119 +66,64 @@ func (r *UserRepository) CreateBootstrap(ctx context.Context, user *model.User) 
 // GetByID retrieves a user by primary key.
 // Returns (nil, nil) if no row is found.
 func (r *UserRepository) GetByID(ctx context.Context, id uuid.UUID) (*model.User, error) {
-	const q = `
-		SELECT id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject,
-		       is_admin, is_service_account, created_at, updated_at, last_sign_in_at
-		FROM users
-		WHERE id = $1 AND deleted_at IS NULL`
-
-	var u model.User
-	err := r.db.Pool.QueryRow(ctx, q, id).Scan(
-		&u.ID, &u.Email, &u.Name, &u.AvatarURL, &u.PasswordHash,
-		&u.OIDCProvider, &u.OIDCSubject,
-		&u.IsAdmin, &u.IsServiceAccount, &u.CreatedAt, &u.UpdatedAt, &u.LastSignInAt,
-	)
+	row, err := r.db.Queries.GetActiveUserByID(ctx, id)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, nil
 		}
 		return nil, fmt.Errorf("failed to get user by id: %w", err)
 	}
-	return &u, nil
+	return modelUser(row), nil
 }
 
 // GetByEmail retrieves a user by email address (case-insensitive).
 // Returns (nil, nil) if no row is found.
 func (r *UserRepository) GetByEmail(ctx context.Context, email string) (*model.User, error) {
-	const q = `
-		SELECT id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject,
-		       is_admin, is_service_account, created_at, updated_at, last_sign_in_at
-		FROM users
-		WHERE lower(email) = lower($1) AND deleted_at IS NULL`
-
-	var u model.User
-	err := r.db.Pool.QueryRow(ctx, q, email).Scan(
-		&u.ID, &u.Email, &u.Name, &u.AvatarURL, &u.PasswordHash,
-		&u.OIDCProvider, &u.OIDCSubject,
-		&u.IsAdmin, &u.IsServiceAccount, &u.CreatedAt, &u.UpdatedAt, &u.LastSignInAt,
-	)
+	row, err := r.db.Queries.GetActiveUserByEmail(ctx, email)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, nil
 		}
 		return nil, fmt.Errorf("failed to get user by email: %w", err)
 	}
-	return &u, nil
+	return modelUser(row), nil
 }
 
 // ListUsers returns a page of users, optionally filtered by a search string
 // that is matched case-insensitively against email and name.
 func (r *UserRepository) ListUsers(ctx context.Context, search string, limit, offset int) ([]*model.User, int, error) {
-	var countQ, listQ string
-	var args []interface{}
-
+	var (
+		rows  []sqlc.User
+		total int64
+		err   error
+	)
 	if search != "" {
 		pattern := "%" + search + "%"
-		countQ = `SELECT COUNT(*) FROM users
-			WHERE deleted_at IS NULL AND (email ILIKE $1 OR name ILIKE $1)`
-		listQ = `
-			SELECT id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject,
-			       is_admin, is_service_account, created_at, updated_at, last_sign_in_at
-			FROM users
-			WHERE deleted_at IS NULL AND (email ILIKE $1 OR name ILIKE $1)
-			ORDER BY email
-			LIMIT $2 OFFSET $3`
-		args = []interface{}{pattern, limit, offset}
-	} else {
-		countQ = `SELECT COUNT(*) FROM users WHERE deleted_at IS NULL`
-		listQ = `
-			SELECT id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject,
-			       is_admin, is_service_account, created_at, updated_at, last_sign_in_at
-			FROM users
-			WHERE deleted_at IS NULL
-			ORDER BY email
-			LIMIT $1 OFFSET $2`
-		args = []interface{}{limit, offset}
-	}
-
-	var total int
-	if search != "" {
-		pattern := "%" + search + "%"
-		if err := r.db.Pool.QueryRow(ctx, countQ, pattern).Scan(&total); err != nil {
-			return nil, 0, fmt.Errorf("failed to count users: %w", err)
+		total, err = r.db.Queries.CountActiveUsersBySearch(ctx, pattern)
+		if err == nil {
+			rows, err = r.db.Queries.ListActiveUsersBySearch(ctx, sqlc.ListActiveUsersBySearchParams{Email: pattern, Limit: int32(limit), Offset: int32(offset)})
 		}
 	} else {
-		if err := r.db.Pool.QueryRow(ctx, countQ).Scan(&total); err != nil {
-			return nil, 0, fmt.Errorf("failed to count users: %w", err)
+		total, err = r.db.Queries.CountActiveUsers(ctx)
+		if err == nil {
+			rows, err = r.db.Queries.ListActiveUsers(ctx, sqlc.ListActiveUsersParams{Limit: int32(limit), Offset: int32(offset)})
 		}
 	}
-
-	rows, err := r.db.Pool.Query(ctx, listQ, args...)
 	if err != nil {
-		return nil, 0, fmt.Errorf("failed to list users: %w", err)
+		return nil, 0, fmt.Errorf("failed to list users or count users: %w", err)
 	}
-	defer rows.Close()
-
-	var users []*model.User
-	for rows.Next() {
-		var u model.User
-		if err := rows.Scan(
-			&u.ID, &u.Email, &u.Name, &u.AvatarURL, &u.PasswordHash,
-			&u.OIDCProvider, &u.OIDCSubject,
-			&u.IsAdmin, &u.IsServiceAccount, &u.CreatedAt, &u.UpdatedAt, &u.LastSignInAt,
-		); err != nil {
-			return nil, 0, fmt.Errorf("failed to scan user: %w", err)
-		}
-		users = append(users, &u)
+	users := make([]*model.User, len(rows))
+	for i, row := range rows {
+		users[i] = modelUser(row)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, 0, fmt.Errorf("failed to iterate users: %w", err)
-	}
-
-	return users, total, nil
+	return users, int(total), nil
 }
 
 func (r *UserRepository) ListServiceAccounts(ctx context.Context, limit, offset int) ([]*model.User, int, error) {
+	total, err := r.db.Queries.CountServiceAccounts(ctx)
+	if err != nil {
+		return nil, 0, fmt.Errorf("failed to count service accounts: %w", err)
+	}
 	rows, err := r.db.Queries.ListServiceAccounts(ctx, sqlc.ListServiceAccountsParams{Limit: int32(limit), Offset: int32(offset)})
 	if err != nil {
 		return nil, 0, fmt.Errorf("failed to list service accounts: %w", err)
@@ -187,8 +132,7 @@ func (r *UserRepository) ListServiceAccounts(ctx context.Context, limit, offset 
 	for i, u := range rows {
 		users[i] = modelUser(u)
 	}
-	count := len(users)
-	return users, count, nil
+	return users, int(total), nil
 }
 
 // MailableAdmins lists the administrators a message may be sent to.
@@ -200,26 +144,15 @@ func (r *UserRepository) ListServiceAccounts(ctx context.Context, limit, offset 
 // behind a synthesised address, and an account with no password has never been
 // claimed by anybody who could read one.
 func (r *UserRepository) MailableAdmins(ctx context.Context) ([]*model.User, error) {
-	rows, err := r.db.Pool.Query(ctx, `
-		SELECT id, email, name
-		FROM users
-		WHERE deleted_at IS NULL
-		  AND is_admin AND NOT is_service_account AND password_hash <> ''
-		ORDER BY email`)
+	rows, err := r.db.Queries.ListMailableAdmins(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list administrators: %w", err)
 	}
-	defer rows.Close()
-
-	var admins []*model.User
-	for rows.Next() {
-		u := &model.User{IsAdmin: true}
-		if err := rows.Scan(&u.ID, &u.Email, &u.Name); err != nil {
-			return nil, fmt.Errorf("failed to scan an administrator: %w", err)
-		}
-		admins = append(admins, u)
+	admins := make([]*model.User, len(rows))
+	for i, row := range rows {
+		admins[i] = &model.User{ID: row.ID, Email: row.Email, Name: row.Name, IsAdmin: true}
 	}
-	return admins, rows.Err()
+	return admins, nil
 }
 
 func (r *UserRepository) List(ctx context.Context, limit, offset int) ([]*model.User, int, error) {
@@ -260,17 +193,11 @@ func (r *UserRepository) SetPassword(ctx context.Context, userID uuid.UUID, hash
 // The WHERE clause is the safety: an account that already carries an identity
 // cannot have it replaced by whoever asserts the same address next.
 func (r *UserRepository) LinkOIDC(ctx context.Context, userID uuid.UUID, provider, subject string) error {
-	const q = `
-		UPDATE users
-		SET oidc_provider = $2, oidc_subject = $3, updated_at = NOW()
-		WHERE id = $1 AND deleted_at IS NULL
-		  AND oidc_provider IS NULL AND oidc_subject IS NULL`
-
-	tag, err := r.db.Pool.Exec(ctx, q, userID, provider, subject)
+	updated, err := r.db.Queries.LinkUserOIDC(ctx, sqlc.LinkUserOIDCParams{ID: userID, OidcProvider: &provider, OidcSubject: &subject})
 	if err != nil {
 		return fmt.Errorf("failed to link oidc identity: %w", err)
 	}
-	if tag.RowsAffected() == 0 {
+	if updated == 0 {
 		return fmt.Errorf("account already has a linked identity")
 	}
 	return nil
@@ -297,21 +224,7 @@ func (r *UserRepository) Create(ctx context.Context, user *model.User) error {
 }
 
 func (r *UserRepository) create(ctx context.Context, user *model.User) error {
-	var passwordHash *string
-	if user.PasswordHash != "" {
-		passwordHash = &user.PasswordHash
-	} else {
-		empty := ""
-		passwordHash = &empty
-	}
-	const q = `
-		INSERT INTO users (email, name, avatar_url, password_hash, oidc_provider, oidc_subject, is_admin, is_service_account)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-		RETURNING id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject, is_admin, is_service_account, created_at, updated_at, last_sign_in_at`
-	var row sqlc.User
-	err := r.db.Pool.QueryRow(ctx, q, user.Email, user.Name, user.AvatarURL, passwordHash, user.OIDCProvider, user.OIDCSubject, user.IsAdmin, user.IsServiceAccount).Scan(
-		&row.ID, &row.Email, &row.Name, &row.AvatarUrl, &row.PasswordHash, &row.OidcProvider, &row.OidcSubject, &row.IsAdmin, &row.IsServiceAccount, &row.CreatedAt, &row.UpdatedAt, &row.LastSignInAt,
-	)
+	row, err := r.db.Queries.CreateUser(ctx, sqlc.CreateUserParams{ID: NewUUID(), Email: user.Email, Name: user.Name, AvatarUrl: user.AvatarURL, PasswordHash: user.PasswordHash, OidcProvider: user.OIDCProvider, OidcSubject: user.OIDCSubject, IsAdmin: user.IsAdmin, IsServiceAccount: user.IsServiceAccount})
 	if err != nil {
 		return fmt.Errorf("failed to create user: %w", err)
 	}
@@ -363,11 +276,8 @@ func (r *UserRepository) Delete(ctx context.Context, id uuid.UUID) error {
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	var exists bool
-	if err := tx.QueryRow(ctx,
-		`SELECT TRUE FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`,
-		id,
-	).Scan(&exists); err != nil {
+	queries := r.db.Queries.WithTx(tx)
+	if _, err := queries.LockActiveUser(ctx, id); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrUserNotFound
 		}
@@ -378,90 +288,17 @@ func (r *UserRepository) Delete(ctx context.Context, id uuid.UUID) error {
 	// provide. Attribution columns backed by RESTRICT keep the stable tombstone
 	// ID; nullable actor fields are cleared so their existing API semantics do
 	// not change.
-	if _, err := tx.Exec(ctx, `
-		WITH
-		cleared_audit_actor AS (
-			UPDATE audit_logs SET user_id = NULL WHERE user_id = $1 RETURNING 1
-		),
-		cleared_activity_actor AS (
-			UPDATE activities
-			SET user_id = CASE WHEN user_id = $1 THEN NULL ELSE user_id END,
-			    affected_user_id = CASE WHEN affected_user_id = $1 THEN NULL ELSE affected_user_id END
-			WHERE user_id = $1 OR affected_user_id = $1
-			RETURNING 1
-		),
-		cleared_settings_actor AS (
-			UPDATE settings SET updated_by = NULL WHERE updated_by = $1 RETURNING 1
-		),
-		cleared_invite_actor AS (
-			UPDATE user_invites SET created_by = NULL WHERE created_by = $1 RETURNING 1
-		),
-		cleared_file_deleter AS (
-			UPDATE files SET deleted_by = NULL WHERE deleted_by = $1 RETURNING 1
-		),
-		cleared_folder_deleter AS (
-			UPDATE folders SET deleted_by = NULL WHERE deleted_by = $1 RETURNING 1
-		),
-		cleared_storage_actor AS (
-			UPDATE storage_locations SET created_by = NULL WHERE created_by = $1 RETURNING 1
-		),
-		cleared_credentials_actor AS (
-			UPDATE storage_credentials SET updated_by = NULL WHERE updated_by = $1 RETURNING 1
-		)
-		UPDATE smtp_config SET updated_by = NULL WHERE updated_by = $1`,
-		id,
-	); err != nil {
+	if err := queries.ClearDeletedUserAttribution(ctx, database.UUIDToNullable(&id)); err != nil {
 		return fmt.Errorf("failed to clear user attribution: %w", err)
 	}
 
 	// Access, credentials, and live grants must disappear immediately. Authored
 	// files, folders, projects, and teams retain their truthful creator IDs.
-	tag, err := tx.Exec(ctx, `
-		WITH
-		removed_project_access AS (
-			DELETE FROM project_members WHERE user_id = $1 RETURNING 1
-		),
-		removed_group_access AS (
-			DELETE FROM group_members WHERE user_id = $1 RETURNING 1
-		),
-		removed_share_grants AS (
-			DELETE FROM share_grants
-			WHERE (subject_type = 'user' AND subject_id = $1) OR created_by = $1
-			RETURNING 1
-		),
-		removed_share_links AS (
-			DELETE FROM share_links WHERE created_by = $1 RETURNING 1
-		),
-		removed_refresh_tokens AS (
-			DELETE FROM refresh_tokens WHERE user_id = $1 RETURNING 1
-		),
-		removed_auth_codes AS (
-			DELETE FROM auth_codes WHERE user_id = $1 RETURNING 1
-		),
-		removed_access_tokens AS (
-			DELETE FROM personal_access_tokens WHERE user_id = $1 RETURNING 1
-		),
-		removed_invites AS (
-			DELETE FROM user_invites WHERE user_id = $1 RETURNING 1
-		)
-		UPDATE users
-		SET email = 'deleted+' || id::text || '@filemonk.invalid',
-		    name = 'Deleted user',
-		    avatar_url = NULL,
-		    password_hash = '',
-		    oidc_provider = NULL,
-		    oidc_subject = NULL,
-		    is_admin = FALSE,
-		    deleted_at = NOW(),
-		    last_sign_in_at = NULL,
-		    updated_at = NOW()
-		WHERE id = $1 AND deleted_at IS NULL`,
-		id,
-	)
+	updated, err := queries.SoftDeleteUser(ctx, id)
 	if err != nil {
 		return fmt.Errorf("failed to delete user: %w", err)
 	}
-	if tag.RowsAffected() == 0 {
+	if updated == 0 {
 		return ErrUserNotFound
 	}
 
@@ -542,11 +379,8 @@ func (r *UserRepository) CreateInvite(ctx context.Context, userID uuid.UUID, cre
 	//
 	// This is also the lock CreateForPasswordLogin waits on, so issuing a token
 	// cannot interleave with a login either.
-	var active bool
-	if err := tx.QueryRow(ctx,
-		`SELECT TRUE FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`,
-		userID,
-	).Scan(&active); err != nil {
+	queries := r.db.Queries.WithTx(tx)
+	if _, err := queries.LockActiveUser(ctx, userID); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, "", ErrUserNotFound
 		}
@@ -562,22 +396,15 @@ func (r *UserRepository) CreateInvite(ctx context.Context, userID uuid.UUID, cre
 	// tidiness: if requesting a reset retired a pending invitation, anyone who
 	// knows a colleague's address could break their onboarding on demand
 	// without ever authenticating.
-	if _, err := tx.Exec(ctx, `
-		UPDATE user_invites SET expires_at = NOW()
-		WHERE user_id = $1 AND purpose = $2 AND redeemed_at IS NULL AND expires_at > NOW()`,
-		userID, string(purpose)); err != nil {
+	if err := queries.ExpireOutstandingInvitesForPurpose(ctx, sqlc.ExpireOutstandingInvitesForPurposeParams{UserID: userID, Purpose: sqlc.UserTokenPurpose(purpose)}); err != nil {
 		return nil, "", fmt.Errorf("failed to retire outstanding tokens: %w", err)
 	}
 
-	inv := &Invite{UserID: userID}
-	if err := tx.QueryRow(ctx, `
-		INSERT INTO user_invites (user_id, token_hash, created_by, expires_at, purpose)
-		VALUES ($1, $2, $3, $4, $5)
-		RETURNING id, expires_at, created_at`,
-		userID, hash, createdBy, time.Now().Add(ttl), string(purpose),
-	).Scan(&inv.ID, &inv.ExpiresAt, &inv.CreatedAt); err != nil {
+	invite, err := queries.CreateUserInvite(ctx, sqlc.CreateUserInviteParams{UserID: userID, TokenHash: hash, CreatedBy: database.UUIDToNullable(createdBy), ExpiresAt: time.Now().Add(ttl), Purpose: sqlc.UserTokenPurpose(purpose)})
+	if err != nil {
 		return nil, "", fmt.Errorf("failed to create token: %w", err)
 	}
+	inv := &Invite{ID: invite.ID, UserID: userID, ExpiresAt: invite.ExpiresAt, CreatedAt: invite.CreatedAt}
 
 	if err := tx.Commit(ctx); err != nil {
 		return nil, "", fmt.Errorf("failed to commit invitation: %w", err)
@@ -607,12 +434,7 @@ const (
 // stale between the two calls is still refused. Treating this as the
 // authorisation decision would be a time-of-check bug; it is a cost filter.
 func (r *UserRepository) TokenRedeemable(ctx context.Context, rawToken string) bool {
-	var ok bool
-	err := r.db.Pool.QueryRow(ctx, `
-		SELECT EXISTS (
-			SELECT 1 FROM user_invites
-			WHERE token_hash = $1 AND redeemed_at IS NULL AND expires_at > NOW()
-		)`, HashToken(rawToken)).Scan(&ok)
+	ok, err := r.db.Queries.IsUserInviteRedeemable(ctx, HashToken(rawToken))
 	return err == nil && ok
 }
 
@@ -632,16 +454,8 @@ func (r *UserRepository) RedeemInvite(ctx context.Context, rawToken, passwordHas
 	// Lock the active account before spending the invite. Delete follows the
 	// same users-first order before removing invites; a reversed order lets
 	// each transaction hold one row while waiting on the other.
-	var userID uuid.UUID
-	err = tx.QueryRow(ctx, `
-		SELECT ui.user_id
-		FROM user_invites ui
-		JOIN users u ON u.id = ui.user_id
-		WHERE ui.token_hash = $1
-		  AND ui.redeemed_at IS NULL
-		  AND ui.expires_at > NOW()
-		  AND u.deleted_at IS NULL
-		FOR UPDATE OF u`, HashToken(rawToken)).Scan(&userID)
+	queries := r.db.Queries.WithTx(tx)
+	userID, err := queries.LockUserForInviteRedemption(ctx, HashToken(rawToken))
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, "", ErrInviteNotRedeemable
@@ -652,21 +466,15 @@ func (r *UserRepository) RedeemInvite(ctx context.Context, rawToken, passwordHas
 	// The conditional UPDATE is what makes a token single-use. Every
 	// redemption for this account now serializes on the user row, and this
 	// predicate still rejects a token spent before this transaction got there.
-	var (
-		spentID uuid.UUID
-		purpose TokenPurpose
-	)
-	err = tx.QueryRow(ctx, `
-		UPDATE user_invites SET redeemed_at = NOW()
-		WHERE token_hash = $1 AND user_id = $2
-		  AND redeemed_at IS NULL AND expires_at > NOW()
-		RETURNING id, purpose`, HashToken(rawToken), userID).Scan(&spentID, &purpose)
+	spent, err := queries.RedeemUserInvite(ctx, sqlc.RedeemUserInviteParams{TokenHash: HashToken(rawToken), UserID: userID})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, "", ErrInviteNotRedeemable
 		}
 		return nil, "", fmt.Errorf("failed to redeem token: %w", err)
 	}
+	spentID := spent.ID
+	purpose := TokenPurpose(spent.Purpose)
 
 	// Every other live token for this person dies with it, whatever its
 	// purpose.
@@ -682,21 +490,15 @@ func (r *UserRepository) RedeemInvite(ctx context.Context, rawToken, passwordHas
 	// Nothing outstanding is worth keeping once a password has been set from a
 	// token: an invitation that arrives after the person is already in is a
 	// second key to a door they have walked through.
-	if _, err := tx.Exec(ctx, `
-		UPDATE user_invites SET expires_at = NOW()
-		WHERE user_id = $1 AND id <> $2 AND redeemed_at IS NULL AND expires_at > NOW()`,
-		userID, spentID); err != nil {
+	if err := queries.ExpireOtherOutstandingInvites(ctx, sqlc.ExpireOtherOutstandingInvitesParams{UserID: userID, ID: spentID}); err != nil {
 		return nil, "", fmt.Errorf("failed to retire the remaining tokens: %w", err)
 	}
 
-	tag, err := tx.Exec(ctx, `
-		UPDATE users SET password_hash = $2, updated_at = NOW()
-		WHERE id = $1 AND deleted_at IS NULL`,
-		userID, passwordHash)
+	updated, err := queries.UpdateUserPassword(ctx, sqlc.UpdateUserPasswordParams{ID: userID, PasswordHash: passwordHash})
 	if err != nil {
 		return nil, "", fmt.Errorf("failed to set password: %w", err)
 	}
-	if tag.RowsAffected() == 0 {
+	if updated == 0 {
 		return nil, "", ErrInviteNotRedeemable
 	}
 
@@ -709,9 +511,7 @@ func (r *UserRepository) RedeemInvite(ctx context.Context, rawToken, passwordHas
 	// that — they mint a fresh access token and carry on as though nothing
 	// happened. Access tokens already issued still work until they expire;
 	// that window is 15 minutes and is accepted rather than engineered away.
-	if _, err := tx.Exec(ctx, `
-		UPDATE refresh_tokens SET revoked_at = NOW()
-		WHERE user_id = $1 AND revoked_at IS NULL`, userID); err != nil {
+	if err := queries.RevokeAllRefreshTokensForUser(ctx, userID); err != nil {
 		return nil, "", fmt.Errorf("failed to end existing sessions: %w", err)
 	}
 

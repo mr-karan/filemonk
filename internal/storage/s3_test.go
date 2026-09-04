@@ -222,6 +222,27 @@ func TestAbortMultipartUploadIsIdempotent(t *testing.T) {
 	}
 }
 
+func TestS3BucketCheckRejectsForbidden(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/xml")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, `<Error><Code>AccessDenied</Code><Message>denied</Message></Error>`)
+	}))
+	defer server.Close()
+
+	_, err := NewS3Backend(context.Background(), S3Config{
+		Endpoint:        server.URL,
+		Region:          "us-east-1",
+		Bucket:          "filemonk",
+		AccessKeyID:     "test",
+		SecretAccessKey: "test",
+		ForcePathStyle:  true,
+	})
+	if err == nil {
+		t.Fatal("accepted a forbidden bucket as usable")
+	}
+}
+
 func TestClampExpiry(t *testing.T) {
 	b := &S3Backend{presignExpiry: 2 * time.Hour}
 

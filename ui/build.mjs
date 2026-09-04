@@ -2,10 +2,11 @@
 // Output (dist/) is embedded into the Go binary and served at /static/*.
 // Run: `bun run build` (one-shot) or `bun run watch` (rebuild on change).
 
-import { readdir, rm, mkdir, cp } from 'node:fs/promises';
+import { readdir, readFile, rm, mkdir, cp, writeFile } from 'node:fs/promises';
 import { watch as fsWatch } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { gzipSync } from 'node:zlib';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const srcJS = path.join(root, 'src/js');
@@ -53,7 +54,23 @@ async function build() {
     for (const log of result.logs) console.error(log);
     throw new AggregateError(result.logs, 'ui build failed');
   }
+
+  await precompress(dist);
   console.log(`built ${result.outputs.length} files -> dist/js`);
+}
+
+async function precompress(dir) {
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    const file = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      await precompress(file);
+      continue;
+    }
+    if (!/\.(css|js|svg)$/.test(entry.name)) continue;
+
+    const contents = await readFile(file);
+    await writeFile(`${file}.gz`, gzipSync(contents, { level: 9 }));
+  }
 }
 
 await build();

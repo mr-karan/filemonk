@@ -22,9 +22,8 @@ func (s StorageBackend) IsValid() bool {
 	return s == StorageBackendLocal || s == StorageBackendS3
 }
 
-// Role is a level of access over a resource. The same values are used for
-// project membership and for share grants, but the two contexts do not accept
-// the same set — see IsValidMemberRole and IsValidShareRole.
+// Role is the compatibility representation of a normalized role slug. New
+// authorization decisions use role_id and persisted permission assignments.
 type Role string
 
 const (
@@ -36,118 +35,6 @@ const (
 	RoleEditor   Role = "editor"
 	RoleAdmin    Role = "admin"
 )
-
-// Rank orders the roles so "which of these two is stronger" has one answer.
-// An unknown role ranks 0, below every real tier, so a value this build does
-// not recognise can never win a comparison.
-//
-// This existed twice more before: a switch in the shared handler, and a map in
-// project middleware that predated RoleUploader and so ranked it below viewer.
-// The SQL form in repository.roleRankSQL cannot call this — it runs inside a
-// query — but a test asserts the two agree tier for tier.
-func (r Role) Rank() int {
-	switch r {
-	case RoleViewer:
-		return 1
-	case RoleUploader:
-		return 2
-	case RoleEditor:
-		return 3
-	case RoleAdmin:
-		return 4
-	default:
-		return 0
-	}
-}
-
-// IsValid reports whether r is a role this build knows about at all. It says
-// nothing about where the role may be assigned; callers accepting a role from
-// a request want IsValidMemberRole or IsValidShareRole instead.
-func (r Role) IsValid() bool {
-	return r == RoleViewer || r == RoleUploader || r == RoleEditor || r == RoleAdmin
-}
-
-// IsValidMemberRole reports whether r may be assigned as project membership.
-//
-// 'uploader' is deliberately absent: it is a tier for a grant on one folder,
-// where "add but do not remove" is a coherent thing to say. Across a whole
-// project it is not a level anyone has asked for, and an allowlist here means
-// a role added for grants cannot leak into membership by default.
-func (r Role) IsValidMemberRole() bool {
-	return r == RoleViewer || r == RoleEditor || r == RoleAdmin
-}
-
-// IsValidShareRole reports whether r may be delegated by a share grant.
-//
-// 'admin' is absent because a grant delegates access to one file or folder,
-// and the admin tier is about the project: members, deletion, audit. Nothing
-// a grant covers could use it.
-func (r Role) IsValidShareRole() bool {
-	return r == RoleViewer || r == RoleUploader || r == RoleEditor
-}
-
-// Permission is the full set of capabilities derived from a Role.
-type Permission struct {
-	CanView          bool
-	CanDownload      bool
-	CanUpload        bool
-	CanCreateFolders bool
-	CanRename        bool
-	CanDelete        bool
-	CanEditMetadata  bool
-	CanCreateShares  bool
-	CanManageMembers bool
-	CanDeleteProject bool
-	CanViewAuditLogs bool
-}
-
-// GetPermissions returns the Permission set for the given Role.
-func GetPermissions(role Role) Permission {
-	switch role {
-	case RoleViewer:
-		return Permission{
-			CanView:     true,
-			CanDownload: true,
-		}
-	case RoleUploader:
-		// Adding is allowed, removing is not: no CanDelete and no CanRename,
-		// because either one lets the holder make an existing file disappear
-		// from where its owner left it.
-		return Permission{
-			CanView:          true,
-			CanDownload:      true,
-			CanUpload:        true,
-			CanCreateFolders: true,
-		}
-	case RoleEditor:
-		return Permission{
-			CanView:          true,
-			CanDownload:      true,
-			CanUpload:        true,
-			CanCreateFolders: true,
-			CanRename:        true,
-			CanDelete:        true,
-			CanEditMetadata:  true,
-			CanCreateShares:  true,
-		}
-	case RoleAdmin:
-		return Permission{
-			CanView:          true,
-			CanDownload:      true,
-			CanUpload:        true,
-			CanCreateFolders: true,
-			CanRename:        true,
-			CanDelete:        true,
-			CanEditMetadata:  true,
-			CanCreateShares:  true,
-			CanManageMembers: true,
-			CanDeleteProject: true,
-			CanViewAuditLogs: true,
-		}
-	default:
-		return Permission{}
-	}
-}
 
 // User is a registered account (human or service account).
 type User struct {
@@ -233,7 +120,9 @@ type PersonalAccessToken struct {
 type ProjectMember struct {
 	ProjectID uuid.UUID `json:"project_id"`
 	UserID    uuid.UUID `json:"user_id"`
+	RoleID    uuid.UUID `json:"role_id"`
 	Role      Role      `json:"role"`
+	RoleName  string    `json:"role_name,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 }
 
@@ -263,7 +152,9 @@ type Group struct {
 type TeamProjectAccess struct {
 	GroupID   uuid.UUID `json:"group_id"`
 	ProjectID uuid.UUID `json:"project_id"`
+	RoleID    uuid.UUID `json:"role_id"`
 	Role      Role      `json:"role"`
+	RoleName  string    `json:"role_name,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 }
 
@@ -323,7 +214,9 @@ type ShareGrant struct {
 	ResourceID   uuid.UUID        `json:"resource_id"`
 	SubjectType  ShareSubjectType `json:"subject_type"`
 	SubjectID    uuid.UUID        `json:"subject_id"`
+	RoleID       uuid.UUID        `json:"role_id"`
 	Role         Role             `json:"role"`
+	RoleName     string           `json:"role_name,omitempty"`
 	CreatedBy    uuid.UUID        `json:"created_by"`
 	CreatedAt    time.Time        `json:"created_at"`
 }

@@ -1,0 +1,138 @@
+{{ define "page-admin-roles" }}
+{{ template "header" . }}
+
+<section x-data="rolesView({
+		projectRoles: {{ ToJSON .ProjectRoles }},
+		shareRoles: {{ ToJSON .ShareRoles }},
+		projectPermissions: {{ ToJSON .ProjectPermissions }},
+		sharePermissions: {{ ToJSON .SharePermissions }}
+	})">
+	<header class="page-header">
+		<div>
+			<h1 class="page-title">Roles</h1>
+			<p class="page-subtitle">Reusable permission sets for projects and direct shares.</p>
+		</div>
+		<div class="page-actions">
+			<button type="button" @click="openCreate('project')" data-cy="btn-new-project-role">
+				{{ Icon "plus" }} Project role
+			</button>
+			<button type="button" class="outline" @click="openCreate('share')" data-cy="btn-new-share-role">
+				{{ Icon "share-2" }} Share role
+			</button>
+		</div>
+	</header>
+
+	{{ template "admin-nav" . }}
+
+	<div class="settings">
+		<article class="card settings-section">
+			<header>
+				<h2 class="card-title">{{ Icon "folder" }} Project roles</h2>
+				<p class="section-hint">Applied to project members and teams. The project owner always has full access.</p>
+			</header>
+			<div class="has-table">
+				<table data-cy="project-roles-table">
+					<thead><tr><th>Role</th><th>Permissions</th><th class="actions"><span class="sr-only">Actions</span></th></tr></thead>
+					<tbody>
+						<template x-for="role in projectRoles" :key="role.id || role.slug">
+							<tr data-cy="project-role-row">
+								<td>
+									<div class="entry-name" x-text="role.display_name"></div>
+									<div class="entry-meta" x-text="role.description || role.slug"></div>
+								</td>
+								<td><span class="badge outline" x-text="permissionSummary(role)"></span></td>
+								<td class="actions">
+									<template x-if="role.built_in"><span class="entry-meta">Built in</span></template>
+									<template x-if="!role.built_in">
+										<div class="row-actions">
+											<button type="button" class="ghost small" @click="openEdit(role)">{{ Icon "pencil" }} Edit</button>
+											<button type="button" class="ghost small" data-variant="danger" @click="remove(role)">{{ Icon "trash-2" }} Delete</button>
+										</div>
+									</template>
+								</td>
+							</tr>
+						</template>
+					</tbody>
+				</table>
+			</div>
+		</article>
+
+		<article class="card settings-section">
+			<header>
+				<h2 class="card-title">{{ Icon "share-2" }} Share roles</h2>
+				<p class="section-hint">Applied only to a named person or group on one file or folder.</p>
+			</header>
+			<div class="has-table">
+				<table data-cy="share-roles-table">
+					<thead><tr><th>Role</th><th>Permissions</th><th class="actions"><span class="sr-only">Actions</span></th></tr></thead>
+					<tbody>
+						<template x-for="role in shareRoles" :key="role.id || role.slug">
+							<tr data-cy="share-role-row">
+								<td>
+									<div class="entry-name" x-text="role.display_name"></div>
+									<div class="entry-meta" x-text="role.description || role.slug"></div>
+								</td>
+								<td><span class="badge outline" x-text="permissionSummary(role)"></span></td>
+								<td class="actions">
+									<template x-if="role.built_in"><span class="entry-meta">Built in</span></template>
+									<template x-if="!role.built_in">
+										<div class="row-actions">
+											<button type="button" class="ghost small" @click="openEdit(role)">{{ Icon "pencil" }} Edit</button>
+											<button type="button" class="ghost small" data-variant="danger" @click="remove(role)">{{ Icon "trash-2" }} Delete</button>
+										</div>
+									</template>
+								</td>
+							</tr>
+						</template>
+					</tbody>
+				</table>
+			</div>
+		</article>
+	</div>
+
+	<dialog x-ref="roleDialog" closedby="any">
+		<form @submit.prevent="save">
+			<header>
+				<h3 x-text="form.id ? `Edit ${scopeLabel(form.scope)} role` : `New ${scopeLabel(form.scope)} role`"></h3>
+			</header>
+			<div>
+				<label data-field>
+					Name
+					<input type="text" x-model="form.display_name" maxlength="255" required data-cy="role-name" />
+				</label>
+				<label data-field>
+					Identifier
+					<input type="text" x-model="form.slug" maxlength="100" pattern="[a-z][a-z0-9_-]{1,99}"
+						:readonly="Boolean(form.id)" required data-cy="role-slug" />
+					<small data-hint>Lowercase letters, numbers, hyphens, and underscores. It cannot change after creation.</small>
+				</label>
+				<label data-field>
+					Description <small data-hint>Optional</small>
+					<textarea x-model="form.description" maxlength="2000" rows="2" data-cy="role-description"></textarea>
+				</label>
+				<fieldset>
+					<legend>Permissions</legend>
+					<p class="section-hint">Select each operation this role may perform.</p>
+					<div class="stack gap-2">
+						<template x-for="permission in permissionsForScope" :key="permission.slug">
+							<label class="hstack gap-2">
+								<input type="checkbox" :value="permission.slug" x-model="form.permissions"
+									:disabled="form.scope === 'project' && permission.slug === 'project.read'" />
+								<span><span x-text="permission.display_name"></span><small class="entry-meta" x-text="permission.description"></small></span>
+							</label>
+						</template>
+					</div>
+				</fieldset>
+			</div>
+			<footer class="hstack justify-end gap-2">
+				<button type="button" class="outline" @click="$refs.roleDialog.close()">Cancel</button>
+				<button type="submit" data-spinner="small" :aria-busy="isLoading('roles')" :disabled="isLoading('roles')" data-cy="btn-save-role">Save role</button>
+			</footer>
+		</form>
+	</dialog>
+</section>
+
+<script type="module" src="/static/js/views/roles.js?v={{ AssetVersion }}" defer></script>
+
+{{ template "footer" . }}
+{{ end }}

@@ -100,7 +100,7 @@
 										{{/* Folders offer no rename or delete here: a share deliberately
 										     has no way to move or remove a folder. */}}
 										<a href="{{ .URL }}" class="button ghost small">{{ Icon "folder-open" }} Open</a>
-									{{ else if or $perms.CanRename $perms.CanDelete }}
+									{{ else if or $perms.CanRenameFiles $perms.CanDeleteFiles }}
 										<button type="button" class="ghost small" data-spinner="small"
 											:aria-busy="rowBusy[{{ ToJSON .ID }}] || null" :disabled="rowBusy[{{ ToJSON .ID }}] || null"
 											@click="downloadRow({{ ToJSON .ID }}, {{ ToJSON .URL }}, {{ ToJSON .Name }})"
@@ -122,14 +122,14 @@
 													{{ Icon "download" }} Download
 												</button>
 
-												{{ if $perms.CanRename }}
+										{{ if $perms.CanRenameFiles }}
 													<button type="button" role="menuitem" class="ghost"
 														@click="openRename({{ ToJSON .ID }}, {{ ToJSON .Name }})">
 														{{ Icon "pencil" }} Rename
 													</button>
 												{{ end }}
 
-												{{ if $perms.CanDelete }}
+										{{ if $perms.CanDeleteFiles }}
 													<hr />
 													<button type="button" role="menuitem" class="ghost" data-variant="danger"
 														@click="remove({{ ToJSON .ID }}, {{ ToJSON .Name }})"
@@ -220,7 +220,7 @@
 		</dialog>
 	{{ end }}
 
-	{{ if $perms.CanRename }}
+	{{ if $perms.CanRenameFiles }}
 		<dialog x-ref="renameDialog" closedby="any">
 			<form @submit.prevent="submitRename">
 				<header><h3>Rename</h3></header>

@@ -794,14 +794,17 @@ func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Validate refresh token
-	storedToken, err := h.tokenRepo.GetByToken(r.Context(), req.RefreshToken)
+	rotation, err := h.tokenRepo.RotateOrJoin(r.Context(), req.RefreshToken, h.jwtManager.GenerateRefreshToken)
 	if err != nil {
-		InternalError(w, "failed to validate refresh token")
-		return
-	}
-
-	if storedToken == nil || !storedToken.IsValid() {
+		if errors.Is(err, repository.ErrRefreshTokenRotating) {
+			w.Header().Set("Retry-After", "1")
+			Conflict(w, "refresh already in progress")
+			return
+		}
+		if !errors.Is(err, repository.ErrInvalidRefreshToken) && !errors.Is(err, repository.ErrRefreshTokenReplay) {
+			InternalError(w, "failed to rotate refresh token")
+			return
+		}
 		h.spendAttempt(r)
 		metrics.AuthAttempts.WithLabelValues("refresh", "failure").Inc()
 		Unauthorized(w, "invalid or expired refresh token")
@@ -809,7 +812,7 @@ func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Get user
-	user, err := h.userRepo.GetByID(r.Context(), storedToken.UserID)
+	user, err := h.userRepo.GetByID(r.Context(), rotation.Stored.UserID)
 	if err != nil || user == nil {
 		if err == nil {
 			h.spendAttempt(r)
@@ -827,9 +830,10 @@ func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 	}
 
 	Success(w, TokenResponse{
-		AccessToken: accessToken,
-		ExpiresIn:   int(h.jwtManager.GetAccessExpiry().Seconds()),
-		User:        user,
+		AccessToken:  accessToken,
+		RefreshToken: rotation.Token,
+		ExpiresIn:    int(h.jwtManager.GetAccessExpiry().Seconds()),
+		User:         user,
 	})
 }
 

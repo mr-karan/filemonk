@@ -1,6 +1,7 @@
 package ratelimit
 
 import (
+	"fmt"
 	"testing"
 	"time"
 )
@@ -94,5 +95,21 @@ func TestZeroLimitDisables(t *testing.T) {
 		if tracked != 0 {
 			t.Errorf("limit %d still tracked %d keys while disabled", limit, tracked)
 		}
+	}
+}
+
+func TestTrackedKeysAreBounded(t *testing.T) {
+	r := New(1, time.Hour)
+	for i := range maxTrackedKeys + 100 {
+		r.Record(fmt.Sprintf("client-%d", i))
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if got := len(r.counts); got != maxTrackedKeys {
+		t.Fatalf("tracked keys = %d, want cap %d", got, maxTrackedKeys)
+	}
+	if got := len(r.expiry); got != maxTrackedKeys {
+		t.Fatalf("expiry heap = %d, want cap %d", got, maxTrackedKeys)
 	}
 }

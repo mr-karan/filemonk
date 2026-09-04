@@ -1,6 +1,6 @@
 -- name: CreateRefreshToken :one
-INSERT INTO refresh_tokens (id, user_id, token_hash, expires_at)
-VALUES ($1, $2, $3, $4)
+INSERT INTO refresh_tokens (id, user_id, token_hash, expires_at, family_id)
+VALUES ($1, $2, $3, $4, $5)
 RETURNING *;
 
 -- name: GetRefreshToken :one
@@ -10,7 +10,15 @@ WHERE token_hash = $1 AND revoked_at IS NULL AND expires_at > NOW();
 -- name: RevokeRefreshToken :exec
 UPDATE refresh_tokens SET revoked_at = NOW() WHERE token_hash = $1;
 -- name: CleanupExpiredRefreshTokens :exec
-DELETE FROM refresh_tokens WHERE expires_at < NOW() OR revoked_at IS NOT NULL;
+DELETE FROM refresh_tokens rt
+WHERE (rt.revoked_at IS NOT NULL AND rt.replaced_by IS NULL)
+   OR (
+     rt.expires_at < NOW()
+     AND NOT EXISTS (
+       SELECT 1 FROM refresh_tokens live
+       WHERE live.family_id = rt.family_id AND live.expires_at > NOW()
+     )
+   );
 
 -- name: CreatePAT :one
 INSERT INTO personal_access_tokens (id, user_id, name, token_hash, expires_at)
@@ -37,7 +45,7 @@ WHERE id = $1
 SELECT * FROM personal_access_tokens WHERE user_id = $1 ORDER BY created_at DESC LIMIT $2 OFFSET $3;
 
 -- name: CountPATsByUser :one
-SELECT COUNT(*) FROM personal_access_tokens WHERE user_id = $1 AND revoked_at IS NULL;
+SELECT COUNT(*) FROM personal_access_tokens WHERE user_id = $1;
 
 -- name: RevokeAllRefreshTokensForUser :exec
 -- Every live session for one account, ended at once.
@@ -48,3 +56,21 @@ SELECT COUNT(*) FROM personal_access_tokens WHERE user_id = $1 AND revoked_at IS
 -- it — they simply mint a new access token and carry on.
 UPDATE refresh_tokens SET revoked_at = NOW()
 WHERE user_id = $1 AND revoked_at IS NULL;
+
+-- name: UpdateUserLastSignIn :execrows
+UPDATE users SET last_sign_in_at = $2 WHERE id = $1 AND deleted_at IS NULL;
+
+-- name: GetRefreshTokenForUpdate :one
+SELECT * FROM refresh_tokens WHERE token_hash = $1 FOR UPDATE;
+
+-- name: GetRefreshTokenUser :one
+SELECT user_id FROM refresh_tokens WHERE token_hash = $1;
+
+-- name: MarkRefreshTokenReplaced :execrows
+UPDATE refresh_tokens
+SET revoked_at = NOW(), replaced_by = $2
+WHERE id = $1 AND revoked_at IS NULL AND expires_at > NOW();
+
+-- name: RevokeRefreshTokenFamily :exec
+UPDATE refresh_tokens SET revoked_at = NOW()
+WHERE family_id = $1 AND revoked_at IS NULL;

@@ -5,12 +5,30 @@
 import { api } from './main.js';
 import * as u from './utils.js';
 
-export function membersMixin({ slug, ownerID }) {
+function roleValue(role) {
+  return role.id || role.slug;
+}
+
+function rolePayload(roles, value) {
+  const role = roles.find((candidate) => roleValue(candidate) === value);
+  return role?.id ? { role_id: role.id } : { role: role?.slug || value };
+}
+
+export function membersMixin({ slug, ownerID, roles = [] }) {
+  const defaultRole = roleValue(roles[0] || { slug: 'viewer' });
+
   return {
     ownerID,
+    projectRoles: roles,
     members: [],
     membersLoading: false,
-    memberForm: { email: '', role: 'viewer' },
+    memberForm: { email: '', roleValue: defaultRole },
+
+    roleValue,
+
+    memberRoleValue(member) {
+      return member.role_id || member.role;
+    },
 
     async openMembers() {
       this.$refs.membersDialog.showModal();
@@ -23,16 +41,23 @@ export function membersMixin({ slug, ownerID }) {
     },
 
     async addMember() {
-      const added = await api('members', `/projects/${slug}/members`, 'POST', this.memberForm);
+      const payload = {
+        email: this.memberForm.email,
+        ...rolePayload(this.projectRoles, this.memberForm.roleValue),
+      };
+      const added = await api('members', `/projects/${slug}/members`, 'POST', payload);
       this.members.push(added);
       u.toast(`${added.user ? added.user.name : this.memberForm.email} added`);
-      this.memberForm = { email: '', role: 'viewer' };
+      this.memberForm = { email: '', roleValue: defaultRole };
     },
 
-    async changeRole(member, role) {
+    async changeRole(member, value) {
       try {
-        await api('members', `/projects/${slug}/members/${member.user_id}`, 'PATCH', { role });
-        member.role = role;
+        const payload = rolePayload(this.projectRoles, value);
+        const updated = await api('members', `/projects/${slug}/members/${member.user_id}`, 'PATCH', payload);
+        member.role = updated.role;
+        member.role_id = updated.role_id;
+        member.role_name = updated.role_name;
         u.toast('Role updated');
       } catch {
         // The <select> already shows the new value; put it back so the UI

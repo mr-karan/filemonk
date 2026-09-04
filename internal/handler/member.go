@@ -6,6 +6,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"github.com/mr-karan/filemonk/internal/authorization"
 	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
@@ -17,6 +18,12 @@ type MemberHandler struct {
 	memberRepo   *repository.MemberRepository
 	userRepo     *repository.UserRepository
 	auditService *service.AuditService
+	roles        *repository.AuthorizationRepository
+}
+
+func (h *MemberHandler) WithRoles(roles *repository.AuthorizationRepository) *MemberHandler {
+	h.roles = roles
+	return h
 }
 
 // NewMemberHandler creates a new MemberHandler
@@ -51,8 +58,9 @@ func (h *MemberHandler) List(w http.ResponseWriter, r *http.Request) {
 
 // AddMemberRequest represents a request to add a member
 type AddMemberRequest struct {
-	Email string     `json:"email"`
-	Role  model.Role `json:"role"`
+	Email  string     `json:"email"`
+	Role   model.Role `json:"role"`
+	RoleID *uuid.UUID `json:"role_id,omitempty"`
 }
 
 // Add adds a member to a project
@@ -76,10 +84,18 @@ func (h *MemberHandler) Add(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Membership takes a narrower set than a share grant does: 'uploader' is
-	// only meaningful over a single shared folder.
-	if !req.Role.IsValidMemberRole() {
+	role, err := resolveRoleSelection(r.Context(), h.roles, authorization.ScopeProject, req.RoleID, req.Role, "viewer")
+	if err != nil {
 		BadRequest(w, "invalid role")
+		return
+	}
+	allowed, err := canAssignRole(r.Context(), h.roles, currentUser, project.ID, role)
+	if err != nil {
+		InternalError(w, "failed to validate role assignment")
+		return
+	}
+	if !allowed {
+		Forbidden(w, "cannot assign a role with permissions you do not have")
 		return
 	}
 
@@ -114,10 +130,12 @@ func (h *MemberHandler) Add(w http.ResponseWriter, r *http.Request) {
 	member := &model.ProjectMember{
 		ProjectID: project.ID,
 		UserID:    user.ID,
-		Role:      req.Role,
+		RoleID:    role.ID,
+		Role:      model.Role(role.Slug),
+		RoleName:  role.DisplayName,
 	}
 
-	if err := h.memberRepo.Add(r.Context(), member); err != nil {
+	if err := h.memberRepo.AddWithRoleID(r.Context(), member, role.ID); err != nil {
 		InternalError(w, "failed to add member")
 		return
 	}
@@ -129,7 +147,7 @@ func (h *MemberHandler) Add(w http.ResponseWriter, r *http.Request) {
 		ResourceType: "member",
 		ResourceID:   user.ID,
 		ProjectID:    project.ID,
-		Metadata:     model.JSONB{"email": user.Email, "role": string(req.Role)},
+		Metadata:     model.JSONB{"email": user.Email, "role": role.Slug, "role_id": role.ID.String()},
 	})
 
 	memberWithUser := &model.ProjectMemberWithUser{
@@ -142,7 +160,8 @@ func (h *MemberHandler) Add(w http.ResponseWriter, r *http.Request) {
 
 // UpdateRoleRequest represents a request to update a member's role
 type UpdateRoleRequest struct {
-	Role model.Role `json:"role"`
+	Role   model.Role `json:"role"`
+	RoleID *uuid.UUID `json:"role_id,omitempty"`
 }
 
 // UpdateRole updates a member's role
@@ -174,8 +193,18 @@ func (h *MemberHandler) UpdateRole(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !req.Role.IsValidMemberRole() {
+	role, err := resolveRoleSelection(r.Context(), h.roles, authorization.ScopeProject, req.RoleID, req.Role, "")
+	if err != nil {
 		BadRequest(w, "invalid role")
+		return
+	}
+	allowed, err := canAssignRole(r.Context(), h.roles, currentUser, project.ID, role)
+	if err != nil {
+		InternalError(w, "failed to validate role assignment")
+		return
+	}
+	if !allowed {
+		Forbidden(w, "cannot assign a role with permissions you do not have")
 		return
 	}
 
@@ -190,7 +219,7 @@ func (h *MemberHandler) UpdateRole(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.memberRepo.UpdateRole(r.Context(), project.ID, userID, req.Role); err != nil {
+	if err := h.memberRepo.UpdateRoleID(r.Context(), project.ID, userID, role.ID); err != nil {
 		InternalError(w, "failed to update role")
 		return
 	}
@@ -202,10 +231,12 @@ func (h *MemberHandler) UpdateRole(w http.ResponseWriter, r *http.Request) {
 		ResourceType: "member",
 		ResourceID:   userID,
 		ProjectID:    project.ID,
-		Metadata:     model.JSONB{"old_role": string(member.Role), "new_role": string(req.Role)},
+		Metadata:     model.JSONB{"old_role": string(member.Role), "old_role_id": member.RoleID.String(), "new_role": role.Slug, "new_role_id": role.ID.String()},
 	})
 
-	member.Role = req.Role
+	member.RoleID = role.ID
+	member.Role = model.Role(role.Slug)
+	member.RoleName = role.DisplayName
 	Success(w, member)
 }
 

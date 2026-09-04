@@ -31,13 +31,15 @@ type adminUsersView struct {
 	Users []model.User
 	Total int
 	Query string
+	Page  pageNav
 }
 
 // AdminUsersPage lists every account on the instance.
 func (s *Server) AdminUsersPage(w http.ResponseWriter, r *http.Request) {
 	query := strings.TrimSpace(r.URL.Query().Get("q"))
 
-	users, total, err := s.userRepo.ListUsers(r.Context(), query, 200, 0)
+	page := pageNumber(r)
+	users, total, err := s.userRepo.ListUsers(r.Context(), query, pageSize, (page-1)*pageSize)
 	if err != nil {
 		s.handleError(w, r, err)
 		return
@@ -48,6 +50,7 @@ func (s *Server) AdminUsersPage(w http.ResponseWriter, r *http.Request) {
 		Users: derefAll(users),
 		Total: total,
 		Query: query,
+		Page:  makePageNav(r, page, total),
 	}
 
 	s.render(w, r, "page-admin-users", data)
@@ -300,8 +303,6 @@ type adminGroupsView struct {
 	Groups []groupRow
 	Total  int
 	Query  string
-	// AllUsers populates the "add member" picker.
-	AllUsers []model.User
 }
 
 // AdminGroupsPage lists groups and their members.
@@ -314,33 +315,27 @@ func (s *Server) AdminGroupsPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rows := make([]groupRow, 0, len(groups))
+	groupIDs := make([]uuid.UUID, 0, len(groups))
 	for _, g := range groups {
-		row := groupRow{Group: *g}
-
-		members, err := s.groupRepo.ListMembers(r.Context(), g.ID)
-		if err != nil {
-			// A group whose members can't be read is still worth listing.
-			s.logger.Warn("failed to list group members", "group", g.ID, "error", err)
-		} else {
-			row.Members = derefAll(members)
-		}
-
-		rows = append(rows, row)
+		groupIDs = append(groupIDs, g.ID)
+	}
+	membersByGroup, err := s.groupRepo.ListMembersForGroups(r.Context(), groupIDs)
+	if err != nil {
+		// A group whose members can't be read is still worth listing.
+		s.logger.Warn("failed to list group members", "error", err)
+		membersByGroup = nil
 	}
 
-	users, _, err := s.userRepo.ListUsers(r.Context(), "", 200, 0)
-	if err != nil {
-		s.handleError(w, r, err)
-		return
+	rows := make([]groupRow, 0, len(groups))
+	for _, g := range groups {
+		rows = append(rows, groupRow{Group: *g, Members: derefAll(membersByGroup[g.ID])})
 	}
 
 	data := adminGroupsView{
-		View:     s.view(w, r, "Groups", "admin.groups"),
-		Groups:   rows,
-		Total:    total,
-		Query:    query,
-		AllUsers: derefAll(users),
+		View:   s.view(w, r, "Groups", "admin.groups"),
+		Groups: rows,
+		Total:  total,
+		Query:  query,
 	}
 
 	s.render(w, r, "page-admin-groups", data)
@@ -360,9 +355,10 @@ type adminGroupView struct {
 	// Limits is what this team hands down — its own values where it has them,
 	// the instance settings where it does not.
 	Limits service.Limits
-	// AllUsers and AllProjects populate the pickers.
-	AllUsers    []model.User
+	// AllProjects populates the project picker. Members are searched on demand.
 	AllProjects []model.Project
+	// ProjectRoles is read from the normalized role catalogue for team grants.
+	ProjectRoles []repository.RoleDefinition
 }
 
 // limitRow is one limit as the team page shows it: what applies, and which
@@ -447,12 +443,6 @@ func (s *Server) AdminGroupPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	users, _, err := s.userRepo.ListUsers(r.Context(), "", 200, 0)
-	if err != nil {
-		s.handleError(w, r, err)
-		return
-	}
-
 	all, err := s.allProjects(r.Context())
 	if err != nil {
 		// The picker is a convenience; the page is still worth showing without
@@ -466,11 +456,52 @@ func (s *Server) AdminGroupPage(w http.ResponseWriter, r *http.Request) {
 		Members:      derefAll(members),
 		TeamProjects: projects,
 		Limits:       s.limits.ForGroup(group),
-		AllUsers:     derefAll(users),
 		AllProjects:  all,
+		ProjectRoles: s.roleOptions(r.Context(), "project"),
 	}
 
 	s.render(w, r, "page-admin-group", data)
+}
+
+// ---------------------------------------------------------------------------
+// Roles
+// ---------------------------------------------------------------------------
+
+// adminRolesView carries the full normalized catalogue. Built-in roles appear
+// alongside custom roles, but the client leaves them read-only because their
+// permission sets are part of the product contract.
+type adminRolesView struct {
+	View
+	ProjectRoles       []repository.RoleDefinition
+	ShareRoles         []repository.RoleDefinition
+	ProjectPermissions []repository.PermissionDefinition
+	SharePermissions   []repository.PermissionDefinition
+}
+
+// AdminRolesPage lets instance administrators define reusable permission
+// sets for projects and direct resource shares.
+func (s *Server) AdminRolesPage(w http.ResponseWriter, r *http.Request) {
+	data := adminRolesView{
+		View:         s.view(w, r, "Roles", "admin.roles"),
+		ProjectRoles: s.roleOptions(r.Context(), "project"),
+		ShareRoles:   s.roleOptions(r.Context(), "share"),
+	}
+
+	if s.authorizationRepo != nil {
+		var err error
+		data.ProjectPermissions, err = s.authorizationRepo.ListPermissions(r.Context(), "project")
+		if err != nil {
+			s.handleError(w, r, err)
+			return
+		}
+		data.SharePermissions, err = s.authorizationRepo.ListPermissions(r.Context(), "share")
+		if err != nil {
+			s.handleError(w, r, err)
+			return
+		}
+	}
+
+	s.render(w, r, "page-admin-roles", data)
 }
 
 // ---------------------------------------------------------------------------
@@ -481,11 +512,13 @@ type adminServiceAccountsView struct {
 	View
 	Accounts []model.User
 	Total    int
+	Page     pageNav
 }
 
 // AdminServiceAccountsPage lists non-human accounts used by automation.
 func (s *Server) AdminServiceAccountsPage(w http.ResponseWriter, r *http.Request) {
-	accounts, total, err := s.userRepo.ListServiceAccounts(r.Context(), 200, 0)
+	page := pageNumber(r)
+	accounts, total, err := s.userRepo.ListServiceAccounts(r.Context(), pageSize, (page-1)*pageSize)
 	if err != nil {
 		s.handleError(w, r, err)
 		return
@@ -495,6 +528,7 @@ func (s *Server) AdminServiceAccountsPage(w http.ResponseWriter, r *http.Request
 		View:     s.view(w, r, "Service accounts", "admin.service-accounts"),
 		Accounts: derefAll(accounts),
 		Total:    total,
+		Page:     makePageNav(r, page, total),
 	}
 
 	s.render(w, r, "page-admin-service-accounts", data)

@@ -42,14 +42,13 @@
 
 					<label data-field>
 						Access
-						<select x-model="grantForm.role" data-cy="grant-role">
-							<option value="viewer">Can view and download</option>
-							<option value="uploader">Can upload</option>
-							<option value="editor">Can edit</option>
+						<select x-model="grantForm.roleValue" data-cy="grant-role">
+							<template x-for="role in shareRoles" :key="role.id || role.slug">
+								<option :value="roleValue(role)" x-text="role.display_name"></option>
+							</template>
 						</select>
 						<small data-hint>
-							Uploaders can add files and folders but cannot delete or rename anything.
-							Editors can. Neither gets access to the rest of the project.
+							This role applies only to the selected file or folder, not the rest of the project.
 						</small>
 					</label>
 				</div>
@@ -77,7 +76,7 @@
 							<div class="entry-name" x-text="subjectName(g)"></div>
 							<div class="entry-meta" x-text="subjectDetail(g)"></div>
 						</div>
-						<span class="badge" :data-role="g.role" x-text="g.role"></span>
+						<span class="badge" :data-role="g.role" x-text="g.role_name || g.role"></span>
 						<button type="button" class="ghost small" data-variant="danger"
 							@click="removeGrant(g)" :aria-label="`Stop sharing with ${subjectName(g)}`"
 							data-cy="btn-remove-grant">

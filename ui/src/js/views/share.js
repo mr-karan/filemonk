@@ -3,7 +3,7 @@ import { KIND_ICONS, kindFor } from '../share.js';
 import { preflightUpload, uploadAccept, uploadError, uploadPolicy, uploadPolicyLabel, uploadStatusText } from '../upload.js';
 import * as u from '../utils.js';
 
-function component({ token, locked, isFolder, allowUpload, name, size }) {
+function component({ token, locked, isFolder, allowUpload, name, size, initialFolders = [], initialFiles = [], initialListing = false }) {
   return {
     token,
     locked,
@@ -40,8 +40,8 @@ function component({ token, locked, isFolder, allowUpload, name, size }) {
     // only push descendants onto it (the contents endpoint enforces subtree
     // containment), so the visitor can never appear to be above the root.
     crumbs: [],
-    folders: [],
-    files: [],
+    folders: initialFolders || [],
+    files: initialFiles || [],
     currentFolderID: null,
     navigationID: 0,
     listingLoading: false,
@@ -50,7 +50,11 @@ function component({ token, locked, isFolder, allowUpload, name, size }) {
     init() {
       if (this.isFolder && !this.allowUpload && !this.locked) {
         this.crumbs = [{ id: null, name: this.name }];
-        this.loadFolder(null);
+        if (initialListing) {
+          this.$root.querySelector('[data-ssr-listing]')?.remove();
+        } else {
+          this.loadFolder(null);
+        }
       }
     },
 
@@ -131,10 +135,12 @@ function component({ token, locked, isFolder, allowUpload, name, size }) {
       }
     },
 
-    open(entry) {
-      this.crumbs.push({ id: entry.id, name: entry.name });
-      this.currentFolderID = entry.id;
-      this.loadFolder(entry.id);
+    open(entry, name) {
+      const id = typeof entry === 'object' ? entry.id : entry;
+      const label = typeof entry === 'object' ? entry.name : name;
+      this.crumbs.push({ id, name: label });
+      this.currentFolderID = id;
+      this.loadFolder(id);
     },
 
     goTo(index) {
@@ -286,7 +292,7 @@ function component({ token, locked, isFolder, allowUpload, name, size }) {
     // rather than redirecting, so the response is same-origin and readable.
     async fetchAndSave(url, filename) {
       if (!this.password) {
-        window.location.href = url;
+        u.nativeDownload(url, filename);
         return;
       }
 

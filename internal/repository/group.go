@@ -24,71 +24,30 @@ func NewGroupRepository(db *DB) *GroupRepository {
 
 // List returns a page of groups, optionally filtered by name search.
 func (r *GroupRepository) List(ctx context.Context, search string, limit, offset int) ([]*model.Group, int, error) {
-	var (
-		countQ string
-		listQ  string
-		args   []interface{}
-	)
-
-	if search != "" {
+	var rows []sqlc.Group
+	var total int64
+	var err error
+	if search == "" {
+		total, err = r.db.Queries.CountGroups(ctx)
+		if err == nil {
+			rows, err = r.db.Queries.ListGroups(ctx, sqlc.ListGroupsParams{Limit: int32(limit), Offset: int32(offset)})
+		}
+	} else {
 		pattern := "%" + search + "%"
-		countQ = `SELECT COUNT(*) FROM groups WHERE name ILIKE $1`
-		listQ = `
-			SELECT id, name, description, created_by, created_at, updated_at
-			FROM groups
-			WHERE name ILIKE $1
-			ORDER BY name
-			LIMIT $2 OFFSET $3`
-		args = []interface{}{pattern, limit, offset}
-
-		var total int
-		if err := r.db.Pool.QueryRow(ctx, countQ, pattern).Scan(&total); err != nil {
-			return nil, 0, fmt.Errorf("failed to count groups: %w", err)
+		total, err = r.db.Queries.CountGroupsByName(ctx, pattern)
+		if err == nil {
+			rows, err = r.db.Queries.ListGroupsByName(ctx, sqlc.ListGroupsByNameParams{Name: pattern, Limit: int32(limit), Offset: int32(offset)})
 		}
-		rows, err := r.db.Pool.Query(ctx, listQ, args...)
-		if err != nil {
-			return nil, 0, fmt.Errorf("failed to list groups: %w", err)
-		}
-		defer rows.Close()
-		groups, err := scanGroups(rows)
-		return groups, total, err
 	}
-
-	countQ = `SELECT COUNT(*) FROM groups`
-	listQ = `
-		SELECT id, name, description, created_by, created_at, updated_at
-		FROM groups
-		ORDER BY name
-		LIMIT $1 OFFSET $2`
-	args = []interface{}{limit, offset}
-
-	var total int
-	if err := r.db.Pool.QueryRow(ctx, countQ).Scan(&total); err != nil {
-		return nil, 0, fmt.Errorf("failed to count groups: %w", err)
-	}
-	rows, err := r.db.Pool.Query(ctx, listQ, args...)
 	if err != nil {
-		return nil, 0, fmt.Errorf("failed to list groups: %w", err)
+		return nil, 0, fmt.Errorf("failed to list or count groups: %w", err)
 	}
-	defer rows.Close()
-	groups, err := scanGroups(rows)
-	return groups, total, err
-}
 
-func scanGroups(rows pgx.Rows) ([]*model.Group, error) {
-	var groups []*model.Group
-	for rows.Next() {
-		var g model.Group
-		var desc *string
-		if err := rows.Scan(&g.ID, &g.Name, &desc, &g.CreatedBy, &g.CreatedAt, &g.UpdatedAt); err != nil {
-			return nil, fmt.Errorf("failed to scan group: %w", err)
-		}
-		if desc != nil {
-			g.Description = *desc
-		}
-		groups = append(groups, &g)
+	groups := make([]*model.Group, len(rows))
+	for i, row := range rows {
+		groups[i] = database.GroupToModel(row)
 	}
-	return groups, rows.Err()
+	return groups, int(total), nil
 }
 
 // GetByID retrieves a group by primary key. Returns (nil, nil) if not found.
@@ -177,6 +136,27 @@ func (r *GroupRepository) ListMembers(ctx context.Context, groupID uuid.UUID) ([
 		}
 	}
 	return users, nil
+}
+
+// ListMembersForGroups returns each group's members in one query. The page
+// renderer uses this to avoid one database round trip per group.
+func (r *GroupRepository) ListMembersForGroups(ctx context.Context, groupIDs []uuid.UUID) (map[uuid.UUID][]*model.User, error) {
+	if len(groupIDs) == 0 {
+		return map[uuid.UUID][]*model.User{}, nil
+	}
+	rows, err := r.db.Queries.ListGroupMembersForGroups(ctx, groupIDs)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list group members: %w", err)
+	}
+	members := make(map[uuid.UUID][]*model.User, len(groupIDs))
+	for _, row := range rows {
+		members[row.GroupID] = append(members[row.GroupID], &model.User{
+			ID: row.ID, Email: row.Email, Name: row.Name, AvatarURL: row.AvatarUrl,
+			IsAdmin: row.IsAdmin, IsServiceAccount: row.IsServiceAccount,
+			CreatedAt: database.TimestamptzToTime(row.CreatedAt), UpdatedAt: database.TimestamptzToTime(row.UpdatedAt),
+		})
+	}
+	return members, nil
 }
 
 // AddMember adds a user to a group.

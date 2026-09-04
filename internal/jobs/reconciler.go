@@ -11,8 +11,11 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/mr-karan/filemonk/internal/database"
+	"github.com/mr-karan/filemonk/internal/database/sqlc"
 	"github.com/mr-karan/filemonk/internal/metrics"
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/storage"
@@ -61,14 +64,14 @@ const (
 // numbers are exported as metrics so an operator can alert on them and
 // decide.
 type ReconcilerJob struct {
-	pool           *pgxpool.Pool
+	queries        *sqlc.Queries
 	storageManager *storage.Manager
 	logger         *slog.Logger
 }
 
 func NewReconcilerJob(pool *pgxpool.Pool, storageManager *storage.Manager, logger *slog.Logger) *ReconcilerJob {
 	return &ReconcilerJob{
-		pool:           pool,
+		queries:        sqlc.New(pool),
 		storageManager: storageManager,
 		logger:         logger.With("job", ReconcilerJobID),
 	}
@@ -136,41 +139,37 @@ func (j *ReconcilerJob) Run(ctx context.Context) (int, error) {
 // here, and overwriting either side would destroy the evidence needed to
 // recover the file from a backup.
 func (j *ReconcilerJob) verifyChecksums(ctx context.Context) (int, error) {
-	const q = `
-		SELECT f.id, p.id, f.name, f.storage_key, p.storage_backend, f.checksum_sha256
-		FROM files f
-		JOIN folders fo ON fo.id = f.folder_id
-		JOIN projects p ON p.id = fo.project_id
-		WHERE f.created_at < $1
-		  AND f.deleted_at IS NULL
-		  AND fo.deleted_at IS NULL
-		  AND f.checksum_sha256 <> ''
-		  AND f.size_bytes BETWEEN 1 AND $2
-		ORDER BY random()
-		LIMIT $3`
-
-	rows, err := j.pool.Query(ctx, q,
-		time.Now().Add(-reconcilerGracePeriod), reconcilerVerifyMaxBytes, ReconcilerVerifyBatch)
+	const cursorName = "checksum"
+	rows, err := j.queries.ListFilesForChecksumReconciliation(ctx, sqlc.ListFilesForChecksumReconciliationParams{
+		CursorName: cursorName,
+		Before:     database.TimeToTimestamptz(time.Now().Add(-reconcilerGracePeriod)),
+		MaxSize:    reconcilerVerifyMaxBytes,
+		BatchSize:  ReconcilerVerifyBatch,
+	})
 	if err != nil {
 		return 0, fmt.Errorf("failed to sample files for verification: %w", err)
 	}
-	defer rows.Close()
+	if len(rows) == 0 {
+		if err := j.queries.ResetReconciliationCursor(ctx, cursorName); err != nil {
+			return 0, fmt.Errorf("failed to reset checksum reconciliation cursor: %w", err)
+		}
+		return 0, nil
+	}
 
 	type candidate struct {
 		fileRef
 		want string
 	}
 
-	var sample []candidate
-	for rows.Next() {
-		var c candidate
-		if err := rows.Scan(&c.ID, &c.ProjectID, &c.Name, &c.StorageKey, &c.Backend, &c.want); err != nil {
-			return 0, fmt.Errorf("failed to scan a verification candidate: %w", err)
-		}
-		sample = append(sample, c)
-	}
-	if err := rows.Err(); err != nil {
-		return 0, fmt.Errorf("failed to read verification candidates: %w", err)
+	sample := make([]candidate, 0, len(rows))
+	for _, row := range rows {
+		sample = append(sample, candidate{
+			fileRef: fileRef{
+				ID: row.ID, ProjectID: row.ProjectID, Name: row.Name,
+				StorageKey: row.StorageKey, Backend: model.StorageBackend(row.StorageBackend),
+			},
+			want: row.ChecksumSha256,
+		})
 	}
 
 	mismatched := 0
@@ -219,6 +218,10 @@ func (j *ReconcilerJob) verifyChecksums(ctx context.Context) (int, error) {
 		)
 	}
 
+	last := rows[len(rows)-1]
+	if err := j.saveCursor(ctx, cursorName, last.CreatedAt, last.ID, len(rows) < ReconcilerVerifyBatch); err != nil {
+		return mismatched, err
+	}
 	return mismatched, nil
 }
 
@@ -242,33 +245,28 @@ type fileRef struct {
 // object is still expected to be there, but an alert about it is noise about
 // something already deleted.
 func (j *ReconcilerJob) findMissingObjects(ctx context.Context) (int, error) {
-	const q = `
-		SELECT f.id, p.id, f.name, f.storage_key, p.storage_backend
-		FROM files f
-		JOIN folders fo ON fo.id = f.folder_id
-		JOIN projects p ON p.id = fo.project_id
-		WHERE f.created_at < $1
-		  AND f.deleted_at IS NULL
-		  AND fo.deleted_at IS NULL
-		ORDER BY f.created_at DESC
-		LIMIT $2`
-
-	rows, err := j.pool.Query(ctx, q, time.Now().Add(-reconcilerGracePeriod), ReconcilerBatchSize)
+	const cursorName = "missing_objects"
+	rows, err := j.queries.ListFilesForMissingObjectReconciliation(ctx, sqlc.ListFilesForMissingObjectReconciliationParams{
+		CursorName: cursorName,
+		Before:     database.TimeToTimestamptz(time.Now().Add(-reconcilerGracePeriod)),
+		BatchSize:  ReconcilerBatchSize,
+	})
 	if err != nil {
 		return 0, fmt.Errorf("failed to list files for reconciliation: %w", err)
 	}
-	defer rows.Close()
-
-	var refs []fileRef
-	for rows.Next() {
-		var ref fileRef
-		if err := rows.Scan(&ref.ID, &ref.ProjectID, &ref.Name, &ref.StorageKey, &ref.Backend); err != nil {
-			return 0, fmt.Errorf("failed to scan file: %w", err)
+	if len(rows) == 0 {
+		if err := j.queries.ResetReconciliationCursor(ctx, cursorName); err != nil {
+			return 0, fmt.Errorf("failed to reset missing-object reconciliation cursor: %w", err)
 		}
-		refs = append(refs, ref)
+		return 0, nil
 	}
-	if err := rows.Err(); err != nil {
-		return 0, fmt.Errorf("failed to read files: %w", err)
+
+	refs := make([]fileRef, 0, len(rows))
+	for _, row := range rows {
+		refs = append(refs, fileRef{
+			ID: row.ID, ProjectID: row.ProjectID, Name: row.Name,
+			StorageKey: row.StorageKey, Backend: model.StorageBackend(row.StorageBackend),
+		})
 	}
 
 	missing := 0
@@ -303,6 +301,10 @@ func (j *ReconcilerJob) findMissingObjects(ctx context.Context) (int, error) {
 		}
 	}
 
+	last := rows[len(rows)-1]
+	if err := j.saveCursor(ctx, cursorName, last.CreatedAt, last.ID, len(rows) < ReconcilerBatchSize); err != nil {
+		return missing, err
+	}
 	return missing, nil
 }
 
@@ -312,16 +314,10 @@ func (j *ReconcilerJob) findMissingObjects(ctx context.Context) (int, error) {
 // These are the sessions that can never finalize: the ones whose bytes may
 // already be in object storage with no row to reference them.
 func (j *ReconcilerJob) findStalledUploads(ctx context.Context) (int, error) {
-	const q = `
-		SELECT COUNT(*) FILTER (WHERE updated_at < $1),
-		       COUNT(*) FILTER (WHERE status = 'finalizing' AND updated_at < $2)
-		FROM incomplete_uploads`
-
-	var stalled, finalizing int
-	err := j.pool.QueryRow(ctx, q,
-		time.Now().Add(-24*time.Hour),
-		time.Now().Add(-reconcilerGracePeriod),
-	).Scan(&stalled, &finalizing)
+	counts, err := j.queries.CountStalledUploads(ctx, sqlc.CountStalledUploadsParams{
+		StalledBefore:    database.TimeToTimestamptz(time.Now().Add(-24 * time.Hour)),
+		FinalizingBefore: database.TimeToTimestamptz(time.Now().Add(-reconcilerGracePeriod)),
+	})
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
 			return 0, err
@@ -329,8 +325,8 @@ func (j *ReconcilerJob) findStalledUploads(ctx context.Context) (int, error) {
 		return 0, fmt.Errorf("failed to count stalled uploads: %w", err)
 	}
 
-	if stalled > 0 {
-		j.logger.Warn("upload sessions stalled for over a day", "count", stalled)
+	if counts.Stalled > 0 {
+		j.logger.Warn("upload sessions stalled for over a day", "count", counts.Stalled)
 	}
 
 	// Called out separately because it is a different problem. A session in
@@ -340,12 +336,33 @@ func (j *ReconcilerJob) findStalledUploads(ctx context.Context) (int, error) {
 	// walked away from, which the expiry cleanup handles on its own.
 	//
 	// Past the grace period this is no longer a client that is about to retry.
-	if finalizing > 0 {
+	if counts.Finalizing > 0 {
 		j.logger.Error("upload sessions stuck mid-finalization",
-			"count", finalizing,
+			"count", counts.Finalizing,
 			"detail", "every byte is stored; the object or the file row was never written",
 		)
 	}
 
-	return stalled, nil
+	return int(counts.Stalled), nil
+}
+
+func (j *ReconcilerJob) saveCursor(
+	ctx context.Context,
+	name string,
+	createdAt pgtype.Timestamptz,
+	id uuid.UUID,
+	cycleComplete bool,
+) error {
+	if cycleComplete {
+		if err := j.queries.ResetReconciliationCursor(ctx, name); err != nil {
+			return fmt.Errorf("failed to reset reconciliation cursor %q: %w", name, err)
+		}
+		return nil
+	}
+	if err := j.queries.SaveReconciliationCursor(ctx, sqlc.SaveReconciliationCursorParams{
+		Name: name, LastCreatedAt: createdAt, LastID: database.UUIDToNullable(&id),
+	}); err != nil {
+		return fmt.Errorf("failed to save reconciliation cursor %q: %w", name, err)
+	}
+	return nil
 }

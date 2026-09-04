@@ -76,13 +76,15 @@ type ServerConfig struct {
 	Port int `koanf:"port"`
 	// BaseURL is the externally reachable URL, used for share links, etc.
 	BaseURL string `koanf:"base_url"`
-	// ReadTimeout for HTTP server (default 30s)
+	// ReadTimeout bounds HTTP request headers and ordinary bodies (default 30s).
+	// Streamed uploads use it as an idle timeout and transfer-rate grace period.
 	ReadTimeout time.Duration `koanf:"read_timeout"`
-	// WriteTimeout for HTTP server (default 120s)
+	// WriteTimeout is retained for config compatibility. Responses are streamed
+	// and intentionally have no server-wide wall-clock deadline.
 	WriteTimeout time.Duration `koanf:"write_timeout"`
 	// IdleTimeout for HTTP keep-alive connections (default 120s)
 	IdleTimeout time.Duration `koanf:"idle_timeout"`
-	// MaxRequestBodyBytes caps ordinary request bodies (default 0 = unlimited).
+	// MaxRequestBodyBytes caps ordinary request bodies (default 1 MiB).
 	// TUS, WebDAV, and upload endpoints use their route-specific limits so a
 	// small global API-body limit cannot break resumable or mounted uploads.
 	MaxRequestBodyBytes int64 `koanf:"max_request_body_bytes"`
@@ -591,7 +593,7 @@ func defaultsProvider() koanf.Provider {
 		"server.read_timeout":                "30s",
 		"server.write_timeout":               "120s",
 		"server.idle_timeout":                "120s",
-		"server.max_request_body_bytes":      int64(0),
+		"server.max_request_body_bytes":      int64(1 << 20),
 		"database.max_conns":                 20,
 		"database.migrations_dir":            "internal/database/migrations",
 		"database.auto_migrate":              false,

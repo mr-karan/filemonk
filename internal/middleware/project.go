@@ -5,6 +5,8 @@ import (
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
+
+	"github.com/mr-karan/filemonk/internal/authorization"
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
 )
@@ -12,14 +14,14 @@ import (
 // ProjectMiddleware provides project-related middleware
 type ProjectMiddleware struct {
 	projectRepo *repository.ProjectRepository
-	memberRepo  *repository.MemberRepository
+	authorizer  *authorization.Evaluator
 }
 
 // NewProjectMiddleware creates a new ProjectMiddleware
-func NewProjectMiddleware(projectRepo *repository.ProjectRepository, memberRepo *repository.MemberRepository) *ProjectMiddleware {
+func NewProjectMiddleware(projectRepo *repository.ProjectRepository, authorizer *authorization.Evaluator) *ProjectMiddleware {
 	return &ProjectMiddleware{
 		projectRepo: projectRepo,
-		memberRepo:  memberRepo,
+		authorizer:  authorizer,
 	}
 }
 
@@ -48,39 +50,44 @@ func (m *ProjectMiddleware) LoadProject(next http.Handler) http.Handler {
 			return
 		}
 
-		role, hasAccess, err := EffectiveProjectRole(r.Context(), m.memberRepo, user, project.ID)
+		decision, err := m.authorizer.Authorize(
+			r.Context(), PrincipalFromUser(user), authorization.ActionProjectRead, authorization.ProjectResource(project.ID),
+		)
 		if err != nil {
 			http.Error(w, `{"error": "internal server error"}`, http.StatusInternalServerError)
 			return
 		}
-
-		if !hasAccess {
+		if !decision.Allow {
 			http.Error(w, `{"error": "access denied"}`, http.StatusForbidden)
 			return
 		}
 
 		ctx := context.WithValue(r.Context(), ProjectContextKey, project)
-		ctx = context.WithValue(ctx, RoleContextKey, role)
 
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 
-// RequirePermission creates middleware that requires a specific permission
-func (m *ProjectMiddleware) RequirePermission(check func(model.Permission) bool) func(http.Handler) http.Handler {
+// RequireAction creates middleware that authorizes an action against the
+// current project. Object handlers that need a narrower scope authorize the
+// loaded folder or file themselves.
+func (m *ProjectMiddleware) RequireAction(action authorization.Action) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			role := GetRoleFromContext(r.Context())
 			user := GetUserFromContext(r.Context())
-
-			// System admins bypass permission checks
-			if user != nil && user.IsAdmin {
-				next.ServeHTTP(w, r)
+			project := GetProjectFromContext(r.Context())
+			if user == nil || project == nil {
+				http.Error(w, `{"error": "access denied"}`, http.StatusForbidden)
 				return
 			}
-
-			perms := model.GetPermissions(role)
-			if !check(perms) {
+			decision, err := m.authorizer.Authorize(
+				r.Context(), PrincipalFromUser(user), action, authorization.ProjectResource(project.ID),
+			)
+			if err != nil {
+				http.Error(w, `{"error": "internal server error"}`, http.StatusInternalServerError)
+				return
+			}
+			if !decision.Allow {
 				http.Error(w, `{"error": "insufficient permissions"}`, http.StatusForbidden)
 				return
 			}
@@ -90,52 +97,16 @@ func (m *ProjectMiddleware) RequirePermission(check func(model.Permission) bool)
 	}
 }
 
-// CanView returns a permission check function for view access
-func CanView(p model.Permission) bool {
-	return p.CanView
-}
-
-// CanDownload returns a permission check function for download access
-func CanDownload(p model.Permission) bool {
-	return p.CanDownload
-}
-
-// CanUpload returns a permission check function for upload access
-func CanUpload(p model.Permission) bool {
-	return p.CanUpload
-}
-
-// CanCreateFolders returns a permission check function for folder creation
-func CanCreateFolders(p model.Permission) bool {
-	return p.CanCreateFolders
-}
-
-// CanRename returns a permission check function for rename access
-func CanRename(p model.Permission) bool {
-	return p.CanRename
-}
-
-// CanDelete returns a permission check function for delete access
-func CanDelete(p model.Permission) bool {
-	return p.CanDelete
-}
-
-// CanCreateShares returns a permission check function for share creation
-func CanCreateShares(p model.Permission) bool {
-	return p.CanCreateShares
-}
-
-// CanManageMembers returns a permission check function for member management
-func CanManageMembers(p model.Permission) bool {
-	return p.CanManageMembers
-}
-
-// CanDeleteProject returns a permission check function for project deletion
-func CanDeleteProject(p model.Permission) bool {
-	return p.CanDeleteProject
-}
-
-// CanViewAuditLogs returns a permission check function for audit log viewing
-func CanViewAuditLogs(p model.Permission) bool {
-	return p.CanViewAuditLogs
+// PrincipalFromUser converts a database-backed authenticated user into the
+// trusted authorization identity. Request fields and JWT claims never decide
+// an authorization flag here.
+func PrincipalFromUser(user *model.User) authorization.Principal {
+	if user == nil {
+		return authorization.Principal{}
+	}
+	return authorization.Principal{
+		ID:               user.ID,
+		IsInstanceAdmin:  user.IsAdmin,
+		IsServiceAccount: user.IsServiceAccount,
+	}
 }

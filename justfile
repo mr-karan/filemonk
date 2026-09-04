@@ -103,7 +103,7 @@ fmt:
 # before it was pinned, regenerating on a newer sqlc silently changed column
 # nullability on unrelated queries.
 sqlc:
-    go tool sqlc generate
+    go tool -modfile=tools/go.mod sqlc generate
     go build ./...
 
 # Fails if the committed generated code does not match the queries. Run in CI:
@@ -112,11 +112,11 @@ sqlc:
 #
 # The output directory is cleared first. sqlc rewrites the files it generates
 # but never removes ones whose query file has gone, so `git diff` alone reports
-# clean while a stale generated file sits there compiling — which is exactly
-# what happened when the activities and auth_codes queries were deleted.
+# clean while a stale generated file sits there compiling after its source
+# query has been deleted.
 sqlc-check:
     rm -rf internal/database/sqlc
-    go tool sqlc generate
+    go tool -modfile=tools/go.mod sqlc generate
     @if git status --porcelain -- internal/database/sqlc | grep .; then \
         echo "generated code is out of date; run 'just sqlc'"; exit 1; \
     fi

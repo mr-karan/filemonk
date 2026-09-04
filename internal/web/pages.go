@@ -9,6 +9,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
+	"github.com/mr-karan/filemonk/internal/authorization"
 	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
@@ -24,7 +25,8 @@ type projectCard struct {
 	FileCount   int
 	StorageUsed int64
 	Role        model.Role
-	Perms       model.Permission
+	RoleName    string
+	Perms       authorization.Capabilities
 }
 
 type projectsView struct {
@@ -37,7 +39,26 @@ type projectsView struct {
 func (s *Server) ProjectsPage(w http.ResponseWriter, r *http.Request) {
 	user := middleware.GetUserFromContext(r.Context())
 
-	projects, total, err := middleware.ListAccessibleProjects(r.Context(), s.projectRepo, user, 200, 0)
+	var (
+		projects []repository.AccessibleProject
+		total    int
+		err      error
+	)
+	if user.IsAdmin {
+		all, count, listErr := s.projectRepo.ListAll(r.Context(), 200, 0)
+		err = listErr
+		total = count
+		projects = make([]repository.AccessibleProject, 0, len(all))
+		for _, project := range all {
+			projects = append(projects, repository.AccessibleProject{
+				Project:  project,
+				Role:     model.RoleAdmin,
+				RoleName: "Instance admin",
+			})
+		}
+	} else {
+		projects, total, err = s.projectRepo.ListAccessibleWithRoles(r.Context(), user.ID, 200, 0)
+	}
 	if err != nil {
 		s.handleError(w, r, err)
 		return
@@ -45,8 +66,8 @@ func (s *Server) ProjectsPage(w http.ResponseWriter, r *http.Request) {
 
 	// One batched stats query rather than two per project.
 	ids := make([]uuid.UUID, 0, len(projects))
-	for _, p := range projects {
-		ids = append(ids, p.ID)
+	for _, project := range projects {
+		ids = append(ids, project.Project.ID)
 	}
 
 	stats, err := s.projectRepo.GetProjectsStats(r.Context(), ids)
@@ -56,17 +77,30 @@ func (s *Server) ProjectsPage(w http.ResponseWriter, r *http.Request) {
 		stats = map[uuid.UUID]repository.ProjectStats{}
 	}
 
+	accessByProject := make(map[uuid.UUID]repository.EffectiveAccess, len(ids))
+	if !user.IsAdmin {
+		accessByProject, err = s.authorizationRepo.ResolveEffectiveProjectAccessFor(r.Context(), user.ID, ids)
+		if err != nil {
+			s.handleError(w, r, err)
+			return
+		}
+	}
+
 	cards := make([]projectCard, 0, len(projects))
-	for _, p := range projects {
-		card := projectCard{Project: *p}
-		if st, ok := stats[p.ID]; ok {
+	for _, project := range projects {
+		capabilities := authorization.ProjectAdminCapabilities()
+		if !user.IsAdmin {
+			capabilities = authorization.FromPermissionCodes(accessByProject[project.Project.ID].PermissionCodes)
+		}
+		card := projectCard{
+			Project:  *project.Project,
+			Role:     project.Role,
+			RoleName: project.RoleName,
+			Perms:    capabilities,
+		}
+		if st, ok := stats[project.Project.ID]; ok {
 			card.FileCount = st.FileCount
 			card.StorageUsed = st.StorageUsed
-		}
-
-		if role, ok, err := middleware.EffectiveProjectRole(r.Context(), s.memberRepo, user, p.ID); err == nil && ok {
-			card.Role = role
-			card.Perms = model.GetPermissions(role)
 		}
 
 		cards = append(cards, card)
@@ -128,13 +162,22 @@ type browserView struct {
 	// People are searched on demand instead — embedding the directory would
 	// hand every name and email to anyone who can share.
 	ShareGroups []model.Group
+	// ProjectRoles and ShareRoles are the assignable definitions, rather than
+	// an enum baked into the page script. A custom role is therefore usable as
+	// soon as an administrator creates it.
+	ProjectRoles []repository.RoleDefinition
+	ShareRoles   []repository.RoleDefinition
 }
 
 // BrowserPage renders a folder's contents.
 func (s *Server) BrowserPage(w http.ResponseWriter, r *http.Request) {
-	project, role, err := s.projectContext(r)
+	project, role, capabilities, err := s.projectContext(r)
 	if err != nil {
 		s.handleError(w, r, err)
+		return
+	}
+	if !capabilities.CanReadFolders || !capabilities.CanReadFiles {
+		s.handleError(w, r, errForbidden)
 		return
 	}
 
@@ -228,7 +271,7 @@ func (s *Server) BrowserPage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	data := browserView{
-		ProjectView: NewProjectView(project.Name, "project."+project.Slug, user, *project, role),
+		ProjectView: NewProjectView(project.Name, "project."+project.Slug, user, *project, role, capabilities),
 		Folder:      folder,
 		Crumbs:      crumbs,
 		Entries:     entries,
@@ -241,6 +284,10 @@ func (s *Server) BrowserPage(w http.ResponseWriter, r *http.Request) {
 	// Only sharers need the group picker; skip the query for everyone else.
 	if data.Perms.CanCreateShares {
 		data.ShareGroups = s.shareGroups(r)
+		data.ShareRoles = s.roleOptions(r.Context(), "share")
+	}
+	if data.Perms.CanManageMembers {
+		data.ProjectRoles = s.roleOptions(r.Context(), "project")
 	}
 
 	s.render(w, r, "page-browser", data)
@@ -281,18 +328,14 @@ func (s *Server) breadcrumbs(r *http.Request, project *model.Project, folder *mo
 		return crumbs, nil
 	}
 
-	// GetAncestorIDs returns the strict ancestors — the current folder is not
-	// included, so it is appended separately below.
-	ancestorIDs, err := s.folderRepo.GetAncestorIDs(r.Context(), project.ID, folder.Path)
+	// GetAncestorDetails returns strict ancestors with their names in one
+	// query. The current folder is not included, so it is appended below.
+	ancestors, err := s.folderRepo.GetAncestorDetails(r.Context(), project.ID, folder.Path)
 	if err != nil {
 		return nil, err
 	}
 
-	for _, id := range ancestorIDs {
-		f, err := s.folderRepo.GetByID(r.Context(), id)
-		if err != nil {
-			return nil, err
-		}
+	for _, f := range ancestors {
 		// Skip the root folder; the project name already stands for it.
 		if f == nil || f.ParentID == nil {
 			continue
@@ -338,9 +381,13 @@ type trashView struct {
 // TrashPage lists what has been deleted from a project and is still
 // restorable.
 func (s *Server) TrashPage(w http.ResponseWriter, r *http.Request) {
-	project, role, err := s.projectContext(r)
+	project, role, capabilities, err := s.projectContext(r)
 	if err != nil {
 		s.handleError(w, r, err)
+		return
+	}
+	if !capabilities.CanViewTrash {
+		s.handleError(w, r, errForbidden)
 		return
 	}
 
@@ -378,7 +425,7 @@ func (s *Server) TrashPage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	data := trashView{
-		ProjectView:   NewProjectView("Trash · "+project.Name, "project."+project.Slug+".trash", user, *project, role),
+		ProjectView:   NewProjectView("Trash · "+project.Name, "project."+project.Slug+".trash", user, *project, role, capabilities),
 		Entries:       entries,
 		RetentionDays: s.settings.Get().TrashRetentionDays,
 	}
@@ -396,6 +443,7 @@ func (s *Server) TrashPage(w http.ResponseWriter, r *http.Request) {
 type sharedEntry struct {
 	entry
 	Role        model.Role
+	RoleName    string
 	ProjectName string
 	ProjectSlug string
 	FolderPath  string
@@ -441,6 +489,7 @@ func (s *Server) SharedPage(w http.ResponseWriter, r *http.Request) {
 				Modified: sf.Folder.UpdatedAt,
 			},
 			Role:        sf.Role,
+			RoleName:    sf.RoleName,
 			ProjectName: sf.ProjectName,
 			ProjectSlug: sf.ProjectSlug,
 			FolderPath:  sf.Folder.Path,
@@ -464,6 +513,7 @@ func (s *Server) SharedPage(w http.ResponseWriter, r *http.Request) {
 				Modified: sf.File.UpdatedAt,
 			},
 			Role:        sf.Role,
+			RoleName:    sf.RoleName,
 			ProjectName: sf.ProjectName,
 			ProjectSlug: sf.ProjectSlug,
 			FolderPath:  sf.FolderPath,
@@ -496,13 +546,15 @@ func (s *Server) SharedPage(w http.ResponseWriter, r *http.Request) {
 type tokensView struct {
 	View
 	Tokens []model.PersonalAccessToken
+	Page   pageNav
 }
 
 // TokensPage lists the viewer's personal access tokens.
 func (s *Server) TokensPage(w http.ResponseWriter, r *http.Request) {
 	user := middleware.GetUserFromContext(r.Context())
 
-	tokens, _, err := s.patRepo.ListByUser(r.Context(), user.ID, 100, 0)
+	page := pageNumber(r)
+	tokens, total, err := s.patRepo.ListByUser(r.Context(), user.ID, pageSize, (page-1)*pageSize)
 	if err != nil {
 		s.handleError(w, r, err)
 		return
@@ -511,6 +563,7 @@ func (s *Server) TokensPage(w http.ResponseWriter, r *http.Request) {
 	data := tokensView{
 		View:   s.view(w, r, "Access tokens", "tokens"),
 		Tokens: derefAll(tokens),
+		Page:   makePageNav(r, page, total),
 	}
 
 	s.render(w, r, "page-tokens", data)

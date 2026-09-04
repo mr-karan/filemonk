@@ -53,6 +53,7 @@ func TestRBACMatrix(t *testing.T) {
 	folderPath := fmt.Sprintf("/api/v1/projects/%s/folders/%s", project.Slug, testFolder.ID)
 	filePath := fmt.Sprintf("/api/v1/projects/%s/files/%s", project.Slug, testFile.ID)
 	fileDownloadPath := fmt.Sprintf("/api/v1/projects/%s/files/%s/download", project.Slug, testFile.ID)
+	fileActivityPath := fmt.Sprintf("/api/v1/projects/%s/files/%s/activity", project.Slug, testFile.ID)
 	membersPath := fmt.Sprintf("/api/v1/projects/%s/members", project.Slug)
 	memberPath := fmt.Sprintf("/api/v1/projects/%s/members/%s", project.Slug, spareUser.ID)
 	auditPath := fmt.Sprintf("/api/v1/projects/%s/audit", project.Slug)
@@ -221,6 +222,26 @@ func TestRBACMatrix(t *testing.T) {
 			t.Run(sc.desc, func(t *testing.T) {
 				token := tokens[sc.role]
 				rr := env.Request("GET", auditPath, nil, token)
+				if rr.Code != sc.expectCode {
+					t.Errorf("Expected %d, got %d. Body: %s", sc.expectCode, rr.Code, rr.Body.String())
+				}
+			})
+		}
+	})
+
+	t.Run("FileActivityOperations", func(t *testing.T) {
+		for _, sc := range []struct {
+			desc       string
+			role       string
+			expectCode int
+		}{
+			{"viewer cannot view file activity", "viewer", 403},
+			{"editor cannot view file activity", "editor", 403},
+			{"admin can view file activity", "admin", 200},
+			{"non-member cannot view file activity", "non-member", 403},
+		} {
+			t.Run(sc.desc, func(t *testing.T) {
+				rr := env.Request("GET", fileActivityPath, nil, tokens[sc.role])
 				if rr.Code != sc.expectCode {
 					t.Errorf("Expected %d, got %d. Body: %s", sc.expectCode, rr.Code, rr.Body.String())
 				}

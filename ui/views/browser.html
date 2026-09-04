@@ -9,6 +9,8 @@
 		folderID: {{ ToJSON .Folder.ID }},
 		canUpload: {{ $perms.CanUpload }},
 		groups: {{ ToJSON .ShareGroups }},
+		projectRoles: {{ ToJSON .ProjectRoles }},
+		shareRoles: {{ ToJSON .ShareRoles }},
 		ownerID: {{ ToJSON $p.OwnerID }}
 	})"
 	@dragenter.window="onDragEnter"
@@ -64,7 +66,7 @@
 			     Gated on CanDelete, like Members is on CanManageMembers: the page
 			     itself is readable by any member, but the people with a reason to
 			     go looking are the ones who can put things there. */}}
-			{{ if $perms.CanDelete }}
+			{{ if $perms.CanViewTrash }}
 				<a href="/p/{{ $p.Slug }}/trash" class="button outline" data-cy="btn-trash">
 					{{ Icon "trash-2" }} Trash
 				</a>
@@ -97,7 +99,7 @@
 				<strong x-text="`${numSelected} selected`"></strong>
 				<button type="button" class="ghost small" @click="clear()">Clear</button>
 				<div class="toolbar-end">
-					{{ if $perms.CanDelete }}
+					{{ if or $perms.CanDeleteFiles $perms.CanDeleteFolders }}
 						<button type="button" class="small" data-variant="danger" data-spinner="small"
 							:aria-busy="isLoading('delete')" :disabled="isLoading('delete')"
 							@click="$dispatch('bulk-delete', { ids: selected })" data-cy="btn-bulk-delete">
@@ -170,6 +172,8 @@
 					<span class="status" role="status" aria-live="polite" x-text="up.statusText"></span>
 					<progress :value="up.progress" max="100" x-show="up.state === 'uploading'"
 						:aria-label="`Upload progress for ${up.name}`"></progress>
+					<button type="button" class="ghost small" x-show="up.state === 'uploading' || up.state === 'queued'"
+						@click="cancelUpload(up)" :aria-label="`Cancel upload of ${up.name}`">{{ Icon "x" }}</button>
 				</li>
 			</template>
 		</ul>
@@ -223,12 +227,12 @@
 								<span class="badge" data-role="admin">Owner</span>
 							</template>
 							<template x-if="m.user_id !== ownerID">
-								<select class="member-role" :value="m.role" data-cy="member-role"
+								<select class="member-role" :value="memberRoleValue(m)" data-cy="member-role"
 									@change="changeRole(m, $event.target.value)"
 									:aria-label="`Role for ${m.user ? m.user.name : 'member'}`">
-									<option value="viewer">Viewer</option>
-									<option value="editor">Editor</option>
-									<option value="admin">Admin</option>
+									<template x-for="role in projectRoles" :key="role.id || role.slug">
+										<option :value="roleValue(role)" x-text="role.display_name"></option>
+									</template>
 								</select>
 							</template>
 							<template x-if="m.user_id !== ownerID">
@@ -249,10 +253,10 @@
 						<div class="hstack gap-2">
 							<input type="email" x-model="memberForm.email" placeholder="their@email" required
 								data-cy="member-email" style="flex: 1;" />
-							<select x-model="memberForm.role" style="max-width: 7rem;" aria-label="Role" data-cy="member-new-role">
-								<option value="viewer">Viewer</option>
-								<option value="editor">Editor</option>
-								<option value="admin">Admin</option>
+							<select x-model="memberForm.roleValue" style="max-width: 10rem;" aria-label="Role" data-cy="member-new-role">
+								<template x-for="role in projectRoles" :key="role.id || role.slug">
+									<option :value="roleValue(role)" x-text="role.display_name"></option>
+								</template>
 							</select>
 							<button type="submit" :disabled="isLoading('members')"
 								data-spinner="small" :aria-busy="isLoading('members')" data-cy="btn-add-member">
@@ -270,7 +274,7 @@
 		</dialog>
 	{{ end }}
 
-	{{ if $perms.CanEditMetadata }}
+	{{ if or $perms.CanEditFileMetadata $perms.CanEditFolderRetention }}
 		<dialog x-ref="expiryDialog" closedby="any">
 			<form @submit.prevent="submitExpiry">
 				<header>
@@ -314,7 +318,7 @@
 
 	{{ template "preview-dialog" dict "CanDownload" $perms.CanDownload }}
 
-	{{ if $perms.CanRename }}
+	{{ if or $perms.CanRenameFiles $perms.CanRenameFolders }}
 		<dialog x-ref="renameDialog" closedby="any">
 			<form @submit.prevent="submitRename">
 				<header><h3>Rename</h3></header>

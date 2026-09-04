@@ -1,7 +1,6 @@
 // Global entry point. Loaded on every page; registers the shared Alpine
 // store, the app-level component bound to <body>, and the api() helper.
 
-import { register as registerTable } from './table.js';
 import * as u from './utils.js';
 
 const STORE = 'fm';
@@ -94,8 +93,6 @@ function setupAlpine() {
   if (!Alpine.store(STORE)) {
     Alpine.store(STORE, { loading: {} });
   }
-
-  registerTable(Alpine);
 
   // Bound to <body>; gives every template access to these helpers.
   Alpine.data('app', () => ({

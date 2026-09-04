@@ -125,7 +125,9 @@ func (j *TTLReaperJob) purgeExpiredTrash(ctx context.Context) (int, error) {
 			return purged, ctx.Err()
 		}
 
-		keys, err := j.trashRepo.Purge(ctx, entry.ProjectID, entry.ID, entry.Kind)
+		keys, err := j.trashRepo.PurgeWithCleanup(
+			ctx, entry.ProjectID, entry.ID, entry.Kind, model.StorageBackend(entry.Backend), j.deletions,
+		)
 		if err != nil {
 			// Another purge may have taken it first — the API offers the same
 			// operation — which is not a failure of this pass.
@@ -142,19 +144,6 @@ func (j *TTLReaperJob) purgeExpiredTrash(ctx context.Context) (int, error) {
 		}
 
 		purged++
-
-		// Handed to the object reaper rather than deleted here. Deleting them
-		// inline meant a purged folder of 10,000 files was minutes of round
-		// trips inside this pass, and an object removed while a backup was
-		// copying is missing from a backup whose dump still references it.
-		if err := j.deletions.Enqueue(ctx, model.StorageBackend(entry.Backend), keys); err != nil {
-			j.logger.Error("failed to queue object deletions for a purged trash entry",
-				"kind", entry.Kind,
-				"id", entry.ID,
-				"objects", len(keys),
-				"error", err,
-			)
-		}
 
 		j.logger.Info("purged trash entry past retention",
 			"kind", entry.Kind,
@@ -207,7 +196,7 @@ func (j *TokenCleanupJob) ID() string {
 }
 
 func (j *TokenCleanupJob) Description() string {
-	return "Cleans up expired refresh tokens and auth codes"
+	return "Cleans up expired refresh tokens"
 }
 
 func (j *TokenCleanupJob) Schedule() string {

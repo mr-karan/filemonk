@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -206,5 +207,35 @@ func TestLocalBackend_PathValidation(t *testing.T) {
 	outsidePath := filepath.Join(filepath.Dir(tmpDir), "escaped.txt")
 	if _, err := os.Stat(outsidePath); !os.IsNotExist(err) {
 		t.Errorf("no file should exist outside root at %s", outsidePath)
+	}
+}
+
+func TestLocalBackend_RejectsSymlinkEscape(t *testing.T) {
+	rootDir := t.TempDir()
+	outsideDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outsideDir, "secret.txt"), []byte("secret"), 0600); err != nil {
+		t.Fatalf("write outside fixture: %v", err)
+	}
+	if err := os.Symlink(outsideDir, filepath.Join(rootDir, "escape")); err != nil {
+		t.Fatalf("create escape symlink: %v", err)
+	}
+
+	backend, err := NewLocalBackend(rootDir, "")
+	if err != nil {
+		t.Fatalf("create backend: %v", err)
+	}
+
+	ctx := context.Background()
+	if _, err := backend.Get(ctx, "escape/secret.txt"); err == nil {
+		t.Fatal("Get followed a symlink outside the storage root")
+	}
+	if err := backend.Put(ctx, "escape/written.txt", strings.NewReader("bad"), 3, "text/plain"); err == nil {
+		t.Fatal("Put followed a symlink outside the storage root")
+	}
+	if _, err := os.Stat(filepath.Join(outsideDir, "written.txt")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("outside file exists after rejected Put: %v", err)
+	}
+	if err := backend.Delete(ctx, "escape/secret.txt"); err == nil {
+		t.Fatal("Delete followed a symlink outside the storage root")
 	}
 }

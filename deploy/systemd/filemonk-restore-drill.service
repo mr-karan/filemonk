@@ -16,6 +16,7 @@ Requires=docker.service
 Type=oneshot
 User=filemonk
 WorkingDirectory=/opt/filemonk
+UMask=0077
 Environment=COMPOSE_PROJECT_NAME=filemonk-drill
 
 # The exit code is the whole point: non-zero means the backup you are keeping

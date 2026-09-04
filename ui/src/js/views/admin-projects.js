@@ -1,4 +1,5 @@
 import { api } from '../main.js';
+import { register as registerTable } from '../table.js';
 import * as u from '../utils.js';
 
 // The zero UUID is how the API is told "no team": an absent field and a null
@@ -75,5 +76,6 @@ function component({ teams }) {
 }
 
 document.addEventListener('alpine:init', () => {
+  registerTable(window.Alpine);
   window.Alpine.data('adminProjectsView', (opts) => component(opts));
 }, { once: true });

@@ -135,8 +135,34 @@ type UpdateFileRequest struct {
 	ClearTTL  bool        `json:"clear_ttl,omitempty"`
 }
 
-// Update updates a file (rename, move, or update metadata)
+type fileUpdateMode uint8
+
+const (
+	fileUpdateAll fileUpdateMode = iota
+	fileUpdateName
+	fileUpdateMove
+	fileUpdateMetadata
+)
+
+func (h *FileHandler) Rename(w http.ResponseWriter, r *http.Request) {
+	h.update(w, r, fileUpdateName)
+}
+
+func (h *FileHandler) Move(w http.ResponseWriter, r *http.Request) {
+	h.update(w, r, fileUpdateMove)
+}
+
+func (h *FileHandler) UpdateMetadata(w http.ResponseWriter, r *http.Request) {
+	h.update(w, r, fileUpdateMetadata)
+}
+
+// Update is the compatibility endpoint for clients that send one combined
+// update. Its route requires every update permission.
 func (h *FileHandler) Update(w http.ResponseWriter, r *http.Request) {
+	h.update(w, r, fileUpdateAll)
+}
+
+func (h *FileHandler) update(w http.ResponseWriter, r *http.Request, mode fileUpdateMode) {
 	project := middleware.GetProjectFromContext(r.Context())
 	if project == nil {
 		NotFound(w, "project not found")
@@ -165,6 +191,10 @@ func (h *FileHandler) Update(w http.ResponseWriter, r *http.Request) {
 	var req UpdateFileRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		BadRequest(w, "invalid request body")
+		return
+	}
+	if !validFileUpdateForMode(req, mode) {
+		BadRequest(w, "request fields do not match this update endpoint")
 		return
 	}
 
@@ -236,6 +266,21 @@ func (h *FileHandler) Update(w http.ResponseWriter, r *http.Request) {
 	})
 
 	Success(w, file)
+}
+
+func validFileUpdateForMode(req UpdateFileRequest, mode fileUpdateMode) bool {
+	switch mode {
+	case fileUpdateName:
+		return req.Name != nil && req.FolderID == nil && req.Metadata == nil && req.ExpiresAt == nil && !req.ClearTTL
+	case fileUpdateMove:
+		return req.Name == nil && req.FolderID != nil && req.Metadata == nil && req.ExpiresAt == nil && !req.ClearTTL
+	case fileUpdateMetadata:
+		return req.Name == nil && req.FolderID == nil && (req.Metadata != nil || req.ExpiresAt != nil || req.ClearTTL)
+	case fileUpdateAll:
+		return req.Name != nil || req.FolderID != nil || req.Metadata != nil || req.ExpiresAt != nil || req.ClearTTL
+	default:
+		return false
+	}
 }
 
 // Delete moves a file to the project's trash.
@@ -333,7 +378,7 @@ func (h *FileHandler) Download(w http.ResponseWriter, r *http.Request) {
 	// local files because their URL may be permanent.
 	backend := h.storageManager.GetBackendForProject(project)
 	url := ""
-	if storage.CanExpirePresignedURLs(backend) {
+	if r.URL.Query().Get("preview") != "1" && storage.CanExpirePresignedURLs(backend) {
 		url, err = backend.GetPresignedURL(r.Context(), file.StorageKey, file.Name, sharePresignTTL)
 		if err != nil {
 			url = ""

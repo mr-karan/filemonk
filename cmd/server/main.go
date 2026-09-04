@@ -24,7 +24,9 @@ import (
 	chimw "github.com/go-chi/chi/v5/middleware"
 
 	"github.com/lmittmann/tint"
+
 	"github.com/mr-karan/filemonk/internal/auth"
+	"github.com/mr-karan/filemonk/internal/authorization"
 
 	"github.com/mr-karan/filemonk/internal/config"
 	"github.com/mr-karan/filemonk/internal/database"
@@ -174,6 +176,8 @@ func run() error {
 	shareGrantRepo := repository.NewShareGrantRepository(db)
 	shareLinkRepo := repository.NewShareRepository(db)
 	settingsRepo := repository.NewSettingsRepository(db)
+	authorizationRepo := repository.NewAuthorizationRepository(db)
+	authorizer := authorization.NewEvaluator(authorizationRepo)
 
 	// ── Auth ──────────────────────────────────────────────────────────────
 	accessExpiry := cfg.Auth.AccessTokenExpiry
@@ -357,7 +361,7 @@ func run() error {
 	const uploadTTL = 24 * time.Hour
 
 	projectHandler := handler.NewProjectHandler(projectRepo, memberRepo, folderRepo, userRepo, groupRepo, auditService, storageMgr, objectDeletionRepo, logger)
-	memberHandler := handler.NewMemberHandler(memberRepo, userRepo, auditService)
+	memberHandler := handler.NewMemberHandler(memberRepo, userRepo, auditService).WithRoles(authorizationRepo)
 	folderHandler := handler.NewFolderHandler(folderRepo, fileRepo, trashRepo, auditService)
 	fileHandler := handler.NewFileHandler(fileRepo, folderRepo, projectRepo, auditRepo, trashRepo, storageMgr, auditService, settingsService)
 	trashHandler := handler.NewTrashHandler(trashRepo, storageMgr, auditService, objectDeletionRepo, logger)
@@ -386,8 +390,8 @@ func run() error {
 	}
 
 	shareHandler := handler.NewShareHandler(shareLinkRepo, fileRepo, folderRepo, projectRepo, storageMgr, auditService, settingsService, limitsService, dropLimiter, logger)
-	shareGrantHandler := handler.NewShareGrantHandler(shareGrantRepo, fileRepo, folderRepo, userRepo, groupRepo, auditService)
-	sharedHandler := handler.NewSharedHandler(shareGrantRepo, fileRepo, folderRepo, projectRepo, storageMgr, auditService, trashRepo, limitsService, settingsService)
+	shareGrantHandler := handler.NewShareGrantHandler(shareGrantRepo, fileRepo, folderRepo, userRepo, groupRepo, auditService).WithRoles(authorizationRepo)
+	sharedHandler := handler.NewSharedHandler(shareGrantRepo, fileRepo, folderRepo, projectRepo, storageMgr, auditService, trashRepo, limitsService, settingsService, authorizer)
 	// features.enable_registration decides one thing: whether an identity a
 	// provider vouches for but this instance has never seen may create its own
 	// account on first sign-in. That is the only self-service way in — there is
@@ -406,20 +410,21 @@ func run() error {
 	authHandler := handler.NewAuthHandler(oidcMgr, jwtMgr, userRepo, tokenRepo, auditService, cfg.Server.BaseURL, loginAttempts, resetCooldown, mailService, logger).
 		WithOIDCRegistration(cfg.Features.EnableRegistration)
 	userHandler := handler.NewUserHandler(userRepo, cfg.Server.BaseURL, mailService).WithAuditService(auditService)
-	groupHandler := handler.NewGroupHandler(groupRepo, userRepo, teamRepo, projectRepo)
+	groupHandler := handler.NewGroupHandler(groupRepo, userRepo, teamRepo, projectRepo).WithRoles(authorizationRepo)
+	roleHandler := handler.NewRoleHandler(authorizationRepo, auditService)
 	serviceAccountHandler := handler.NewServiceAccountHandler(userRepo, patRepo)
 	patHandler := handler.NewPersonalAccessTokenHandler(patRepo)
 	auditHandler := handler.NewAuditHandler(auditRepo)
 	smtpHandler := handler.NewSMTPHandler(smtpRepo, userRepo, mailService, auditService)
 	settingsHandler := handler.NewSettingsHandler(settingsService, auditService, cfg.SystemInfo(), storageConfig)
-	webdavHandler := handler.NewWebDAVHandler(folderRepo, fileRepo, projectRepo, limitsService, trashRepo, storageMgr, auditService, settingsService)
+	webdavHandler := handler.NewWebDAVHandler(folderRepo, fileRepo, projectRepo, limitsService, trashRepo, storageMgr, auditService, settingsService, authorizer)
 
 	// ── Background jobs runner (needed by the admin jobs handler too) ─────
 	jobRunner := jobs.NewRunner(db.Pool, db.Queries, logger)
 	jobHandler := handler.NewJobHandler(jobRunner)
 
 	// ── Middleware ────────────────────────────────────────────────────────
-	projectMW := middleware.NewProjectMiddleware(projectRepo, memberRepo)
+	projectMW := middleware.NewProjectMiddleware(projectRepo, authorizer)
 	authMW := middleware.NewAuthMiddleware(jwtMgr, userRepo, patRepo)
 	bearerAuth := authMW.Authenticate
 	requireAdmin := authMW.RequireAdmin
@@ -432,7 +437,8 @@ func run() error {
 	// reaching the server directly can forge their own client address.
 	r.Use(middleware.RealIP(cfg.Server.TrustedProxies))
 	r.Use(chimw.RequestID)
-	r.Use(middleware.RequestBodyLimit(cfg.Server.MaxRequestBodyBytes))
+	r.Use(middleware.SecurityHeaders)
+	r.Use(middleware.RequestBodyLimit(cfg.Server.MaxRequestBodyBytes, cfg.Server.ReadTimeout))
 	// Records the client IP and user agent for the audit log. Must run after
 	// RealIP so it sees the resolved address.
 	r.Use(middleware.RequestInfo)
@@ -506,6 +512,11 @@ func run() error {
 				jobHandler.RegisterRoutes(r)
 			})
 
+			r.Route("/admin/roles", func(r chi.Router) {
+				r.Use(requireAdmin)
+				roleHandler.RegisterRoutes(r)
+			})
+
 			r.Route("/admin/settings", func(r chi.Router) {
 				r.Use(requireAdmin)
 				settingsHandler.RegisterRoutes(r)
@@ -536,19 +547,19 @@ func run() error {
 					r.Get("/", projectHandler.Get)
 
 					r.Group(func(r chi.Router) {
-						r.Use(projectMW.RequirePermission(middleware.CanUpload))
+						r.Use(projectMW.RequireAction(authorization.ActionProjectUpdate))
 						r.Patch("/", projectHandler.Update)
 					})
 
 					r.Group(func(r chi.Router) {
-						r.Use(projectMW.RequirePermission(middleware.CanDeleteProject))
+						r.Use(projectMW.RequireAction(authorization.ActionProjectDelete))
 						r.Delete("/", projectHandler.Delete)
 					})
 
 					r.Route("/members", func(r chi.Router) {
-						r.Get("/", memberHandler.List)
+						r.With(projectMW.RequireAction(authorization.ActionMemberRead)).Get("/", memberHandler.List)
 						r.Group(func(r chi.Router) {
-							r.Use(projectMW.RequirePermission(middleware.CanManageMembers))
+							r.Use(projectMW.RequireAction(authorization.ActionMemberManage))
 							r.Post("/", memberHandler.Add)
 							r.Patch("/{user_id}", memberHandler.UpdateRole)
 							r.Delete("/{user_id}", memberHandler.Remove)
@@ -556,48 +567,59 @@ func run() error {
 					})
 
 					r.Route("/folders", func(r chi.Router) {
-						r.Get("/", folderHandler.ListRoot)
-						r.Get("/tree", folderHandler.GetTree)
-						r.Get("/{id}", folderHandler.Get)
+						r.With(projectMW.RequireAction(authorization.ActionFolderRead)).Get("/", folderHandler.ListRoot)
+						r.With(projectMW.RequireAction(authorization.ActionFolderRead)).Get("/tree", folderHandler.GetTree)
+						r.With(projectMW.RequireAction(authorization.ActionFolderRead)).Get("/{id}", folderHandler.Get)
 						r.Group(func(r chi.Router) {
-							r.Use(projectMW.RequirePermission(middleware.CanCreateFolders))
+							r.Use(projectMW.RequireAction(authorization.ActionFolderCreate))
 							r.Post("/", folderHandler.Create)
 						})
+						r.With(projectMW.RequireAction(authorization.ActionFolderRename)).Patch("/{id}/name", folderHandler.Rename)
+						r.With(projectMW.RequireAction(authorization.ActionFolderMove)).Patch("/{id}/move", folderHandler.Move)
+						r.With(projectMW.RequireAction(authorization.ActionFolderRetentionEdit)).Patch("/{id}/retention", folderHandler.UpdateRetention)
+						r.With(
+							projectMW.RequireAction(authorization.ActionFolderRename),
+							projectMW.RequireAction(authorization.ActionFolderMove),
+							projectMW.RequireAction(authorization.ActionFolderRetentionEdit),
+						).Patch("/{id}", folderHandler.Update)
 						r.Group(func(r chi.Router) {
-							r.Use(projectMW.RequirePermission(middleware.CanRename))
-							r.Patch("/{id}", folderHandler.Update)
-						})
-						r.Group(func(r chi.Router) {
-							r.Use(projectMW.RequirePermission(middleware.CanDelete))
+							r.Use(projectMW.RequireAction(authorization.ActionFolderDelete))
 							r.Delete("/{id}", folderHandler.Delete)
 						})
 					})
 
 					r.Route("/files", func(r chi.Router) {
-						r.Get("/{id}", fileHandler.Get)
-						r.Get("/{id}/activity", fileHandler.Activity)
+						r.With(projectMW.RequireAction(authorization.ActionFileRead)).Get("/{id}", fileHandler.Get)
 						r.Group(func(r chi.Router) {
-							r.Use(projectMW.RequirePermission(middleware.CanDownload))
+							r.Use(projectMW.RequireAction(authorization.ActionAuditRead))
+							r.Get("/{id}/activity", fileHandler.Activity)
+						})
+						r.Group(func(r chi.Router) {
+							r.Use(projectMW.RequireAction(authorization.ActionFileDownload))
 							r.Get("/{id}/download", fileHandler.Download)
 						})
+						r.With(projectMW.RequireAction(authorization.ActionFileRename)).Patch("/{id}/name", fileHandler.Rename)
+						r.With(projectMW.RequireAction(authorization.ActionFileMove)).Patch("/{id}/move", fileHandler.Move)
+						r.With(projectMW.RequireAction(authorization.ActionFileMetadataEdit)).Patch("/{id}/metadata", fileHandler.UpdateMetadata)
+						r.With(
+							projectMW.RequireAction(authorization.ActionFileRename),
+							projectMW.RequireAction(authorization.ActionFileMove),
+							projectMW.RequireAction(authorization.ActionFileMetadataEdit),
+						).Patch("/{id}", fileHandler.Update)
 						r.Group(func(r chi.Router) {
-							r.Use(projectMW.RequirePermission(middleware.CanRename))
-							r.Patch("/{id}", fileHandler.Update)
-						})
-						r.Group(func(r chi.Router) {
-							r.Use(projectMW.RequirePermission(middleware.CanDelete))
+							r.Use(projectMW.RequireAction(authorization.ActionFileDelete))
 							r.Delete("/{id}", fileHandler.Delete)
 						})
 					})
 
 					r.Route("/upload", func(r chi.Router) {
-						r.Use(projectMW.RequirePermission(middleware.CanUpload))
+						r.Use(projectMW.RequireAction(authorization.ActionFileUpload))
 						uploadHandler.RegisterRoutes(r)
 					})
 
 					// Grants: direct access for a specific user or group.
 					r.Route("/shares", func(r chi.Router) {
-						r.Use(projectMW.RequirePermission(middleware.CanCreateShares))
+						r.Use(projectMW.RequireAction(authorization.ActionShareManage))
 						r.Get("/", shareGrantHandler.List)
 						r.Post("/", shareGrantHandler.Create)
 						r.Delete("/{id}", shareGrantHandler.Delete)
@@ -605,7 +627,7 @@ func run() error {
 
 					// Links: public /s/{token} URLs, optionally password-protected.
 					r.Route("/share-links", func(r chi.Router) {
-						r.Use(projectMW.RequirePermission(middleware.CanCreateShares))
+						r.Use(projectMW.RequireAction(authorization.ActionShareManage))
 						shareHandler.RegisterProjectRoutes(r)
 					})
 
@@ -614,23 +636,26 @@ func run() error {
 					// held to project admin.
 					r.Route("/trash", func(r chi.Router) {
 						r.Group(func(r chi.Router) {
-							r.Use(projectMW.RequirePermission(middleware.CanView))
+							r.Use(projectMW.RequireAction(authorization.ActionTrashRead))
 							r.Get("/", trashHandler.List)
 						})
 						r.Group(func(r chi.Router) {
-							r.Use(projectMW.RequirePermission(middleware.CanDelete))
+							r.Use(projectMW.RequireAction(authorization.ActionTrashRestore))
 							r.Post("/{id}/restore", trashHandler.Restore)
 						})
 						r.Group(func(r chi.Router) {
-							r.Use(projectMW.RequirePermission(middleware.CanDeleteProject))
+							r.Use(projectMW.RequireAction(authorization.ActionTrashPurge))
 							r.Delete("/{id}", trashHandler.Purge)
 						})
 					})
 
-					r.Get("/search", searchHandler.Search)
+					r.With(
+						projectMW.RequireAction(authorization.ActionFolderRead),
+						projectMW.RequireAction(authorization.ActionFileRead),
+					).Get("/search", searchHandler.Search)
 
 					r.Route("/audit", func(r chi.Router) {
-						r.Use(projectMW.RequirePermission(middleware.CanViewAuditLogs))
+						r.Use(projectMW.RequireAction(authorization.ActionAuditRead))
 						auditHandler.RegisterRoutes(r)
 					})
 				})
@@ -650,28 +675,29 @@ func run() error {
 	// and WebDAV routes above didn't claim.
 	webServer, err := web.NewServer(web.Deps{
 		// Shared with the JSON login endpoint: one allowance, two doors.
-		LoginAttempts: loginAttempts,
-		Mail:          mailService,
-		Logger:        logger,
-		BaseURL:       cfg.Server.BaseURL,
-		AssetVersion:  assetVersion(logger),
-		JWTManager:    jwtMgr,
-		UserRepo:      userRepo,
-		TokenRepo:     tokenRepo,
-		ProjectRepo:   projectRepo,
-		MemberRepo:    memberRepo,
-		FolderRepo:    folderRepo,
-		FileRepo:      fileRepo,
-		TrashRepo:     trashRepo,
-		PATRepo:       patRepo,
-		ShareRepo:     shareGrantRepo,
-		LinkRepo:      shareLinkRepo,
-		GroupRepo:     groupRepo,
-		TeamRepo:      teamRepo,
-		AuditRepo:     auditRepo,
-		JobRunner:     jobRunner,
-		Settings:      settingsService,
-		Limits:        limitsService,
+		LoginAttempts:     loginAttempts,
+		Mail:              mailService,
+		Logger:            logger,
+		BaseURL:           cfg.Server.BaseURL,
+		AssetVersion:      assetVersion(logger),
+		JWTManager:        jwtMgr,
+		UserRepo:          userRepo,
+		TokenRepo:         tokenRepo,
+		ProjectRepo:       projectRepo,
+		MemberRepo:        memberRepo,
+		FolderRepo:        folderRepo,
+		FileRepo:          fileRepo,
+		TrashRepo:         trashRepo,
+		PATRepo:           patRepo,
+		ShareRepo:         shareGrantRepo,
+		LinkRepo:          shareLinkRepo,
+		GroupRepo:         groupRepo,
+		TeamRepo:          teamRepo,
+		AuditRepo:         auditRepo,
+		AuthorizationRepo: authorizationRepo,
+		JobRunner:         jobRunner,
+		Settings:          settingsService,
+		Limits:            limitsService,
 	})
 	if err != nil {
 		return fmt.Errorf("failed to initialise frontend: %w", err)
@@ -696,21 +722,21 @@ func run() error {
 	if readTimeout == 0 {
 		readTimeout = 30 * time.Second
 	}
-	writeTimeout := cfg.Server.WriteTimeout
-	if writeTimeout == 0 {
-		writeTimeout = 120 * time.Second
-	}
 	idleTimeout := cfg.Server.IdleTimeout
 	if idleTimeout == 0 {
 		idleTimeout = 120 * time.Second
 	}
 
 	srv := &http.Server{
-		Addr:         addr,
-		Handler:      r,
-		ReadTimeout:  readTimeout,
-		WriteTimeout: writeTimeout,
-		IdleTimeout:  idleTimeout,
+		Addr:              addr,
+		Handler:           r,
+		ReadHeaderTimeout: readTimeout,
+		IdleTimeout:       idleTimeout,
+		// Do not set ReadTimeout or WriteTimeout globally. Those deadlines cover
+		// the entire body or response and cut off legitimate large uploads and
+		// downloads at a fixed wall-clock time. ReadHeaderTimeout protects request
+		// headers; middleware applies an absolute deadline to ordinary bodies and
+		// renewable idle/minimum-rate deadlines to streaming uploads.
 		BaseContext: func(_ net.Listener) context.Context {
 			return ctx
 		},
@@ -745,33 +771,21 @@ func run() error {
 // checkProjectBackends refuses to start if any project names a storage backend
 // this server has not configured.
 func checkProjectBackends(ctx context.Context, db *repository.DB, storageMgr *storage.Manager, logger *slog.Logger) error {
-	rows, err := db.Pool.Query(ctx,
-		`SELECT storage_backend, COUNT(*), MIN(slug) FROM projects GROUP BY storage_backend`)
+	rows, err := db.Queries.ListProjectStorageBackendSummary(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to check project storage backends: %w", err)
 	}
-	defer rows.Close()
 
 	var problems []string
-	for rows.Next() {
-		var (
-			backend model.StorageBackend
-			count   int
-			example string
-		)
-		if err := rows.Scan(&backend, &count, &example); err != nil {
-			return fmt.Errorf("failed to read project storage backends: %w", err)
-		}
-
+	for _, row := range rows {
+		backend := model.StorageBackend(row.StorageBackend)
+		count := int(row.Count)
+		example := row.Example
 		if !storageMgr.IsConfigured(backend) {
 			problems = append(problems, fmt.Sprintf(
 				"%d project(s) use %q (for example %q)", count, backend, example))
 		}
 	}
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("failed to read project storage backends: %w", err)
-	}
-
 	if len(problems) > 0 {
 		logger.Error("projects reference storage backends that are not configured",
 			"problems", strings.Join(problems, "; "),

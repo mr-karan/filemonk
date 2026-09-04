@@ -8,6 +8,7 @@
 package ratelimit
 
 import (
+	"container/heap"
 	"sync"
 	"time"
 )
@@ -23,11 +24,37 @@ type Limiter struct {
 	limit  int
 	window time.Duration
 	counts map[string]*windowCount
+	expiry windowExpiryHeap
 }
 
 type windowCount struct {
+	key       string
 	count     int
 	resetTime time.Time
+	index     int
+}
+
+type windowExpiryHeap []*windowCount
+
+func (h windowExpiryHeap) Len() int           { return len(h) }
+func (h windowExpiryHeap) Less(i, j int) bool { return h[i].resetTime.Before(h[j].resetTime) }
+func (h windowExpiryHeap) Swap(i, j int) {
+	h[i], h[j] = h[j], h[i]
+	h[i].index = i
+	h[j].index = j
+}
+func (h *windowExpiryHeap) Push(x any) {
+	c := x.(*windowCount)
+	c.index = len(*h)
+	*h = append(*h, c)
+}
+func (h *windowExpiryHeap) Pop() any {
+	old := *h
+	n := len(old)
+	c := old[n-1]
+	c.index = -1
+	*h = old[:n-1]
+	return c
 }
 
 // New creates a limiter allowing limit events per key per window.
@@ -56,12 +83,11 @@ func (r *Limiter) Allow(key string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	r.sweep()
-
 	now := time.Now()
+	r.sweep(now)
 	c, ok := r.counts[key]
 	if !ok || now.After(c.resetTime) {
-		r.counts[key] = &windowCount{count: 1, resetTime: now.Add(r.window)}
+		r.add(key, now)
 		return true
 	}
 
@@ -103,32 +129,36 @@ func (r *Limiter) Record(key string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	r.sweep()
-
 	now := time.Now()
+	r.sweep(now)
 	c, ok := r.counts[key]
 	if !ok || now.After(c.resetTime) {
-		r.counts[key] = &windowCount{count: 1, resetTime: now.Add(r.window)}
+		r.add(key, now)
 		return
 	}
 	c.count++
 }
 
-// sweep drops expired keys. Callers hold the lock.
-//
-// Keys are attacker-supplied (client IPs), so the map has to be swept or it
-// grows without bound. Sweeping on write keeps it proportional to recent
-// traffic rather than to all traffic ever seen.
-func (r *Limiter) sweep() {
-	if len(r.counts) <= sweepAt {
-		return
-	}
-	now := time.Now()
-	for k, c := range r.counts {
-		if now.After(c.resetTime) {
-			delete(r.counts, k)
+// sweep drops expired keys in O(expired log N), rather than scanning every
+// attacker-supplied key on an ordinary request. The heap only contains live
+// counters, so its size stays equal to the map's size.
+func (r *Limiter) sweep(now time.Time) {
+	for len(r.expiry) > 0 && !now.Before(r.expiry[0].resetTime) {
+		c := heap.Pop(&r.expiry).(*windowCount)
+		if r.counts[c.key] == c {
+			delete(r.counts, c.key)
 		}
 	}
 }
 
-const sweepAt = 4096
+func (r *Limiter) add(key string, now time.Time) {
+	if len(r.counts) == maxTrackedKeys {
+		oldest := heap.Pop(&r.expiry).(*windowCount)
+		delete(r.counts, oldest.key)
+	}
+	c := &windowCount{key: key, count: 1, resetTime: now.Add(r.window), index: -1}
+	r.counts[key] = c
+	heap.Push(&r.expiry, c)
+}
+
+const maxTrackedKeys = 65536

@@ -4,8 +4,8 @@
 <section x-data="adminGroupView({
 		group: {{ ToJSON .Group }},
 		members: {{ ToJSON .Members }},
-		users: {{ ToJSON .AllUsers }},
-		projects: {{ ToJSON .AllProjects }}
+		projects: {{ ToJSON .AllProjects }},
+		projectRoles: {{ ToJSON .ProjectRoles }}
 	})">
 	<header class="page-header">
 		<div>
@@ -82,6 +82,7 @@
 			<div class="hstack gap-2 mt-4">
 				<label data-field style="flex: 1;">
 					Add a member
+					<input type="search" x-model="userSearch" @input.debounce.250ms="searchUsers" placeholder="Search name or email" aria-label="Search users" />
 					<select x-model="addUserID" data-cy="add-member-select">
 						<option value="">Choose someone…</option>
 						<template x-for="u in addableUsers" :key="u.id">
@@ -130,7 +131,7 @@
 										<span class="badge" data-cy="owns">{{ Icon "shield-check" }} Owns</span>
 									{{ end }}
 									{{ if .Role }}
-										<span class="badge outline" data-cy="access-role">{{ Title (printf "%s" .Role) }} access</span>
+										<span class="badge outline" data-cy="access-role">{{ .RoleName }} access</span>
 									{{ end }}
 								</td>
 								<td class="actions">
@@ -162,10 +163,10 @@
 				</label>
 				<label data-field style="max-width: 10rem;">
 					Role
-					<select x-model="grantRole" data-cy="grant-role-select">
-						<option value="viewer">Viewer</option>
-						<option value="editor">Editor</option>
-						<option value="admin">Admin</option>
+					<select x-model="grantRoleValue" data-cy="grant-role-select">
+						<template x-for="role in projectRoles" :key="role.id || role.slug">
+							<option :value="roleValue(role)" x-text="role.display_name"></option>
+						</template>
 					</select>
 				</label>
 				<button type="button" :disabled="!grantProjectID || isLoading('team')" @click="grant"

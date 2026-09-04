@@ -7,6 +7,7 @@ import (
 	"io"
 	"mime"
 	"sort"
+	"sync"
 	"time"
 
 	"github.com/mr-karan/filemonk/internal/model"
@@ -239,6 +240,7 @@ type MultipartBackend interface {
 
 // Manager manages storage backends
 type Manager struct {
+	mu             sync.RWMutex
 	backends       map[model.StorageBackend]Backend
 	defaultBackend model.StorageBackend
 }
@@ -253,16 +255,22 @@ func NewManager(defaultBackend model.StorageBackend) *Manager {
 
 // RegisterBackend registers a storage backend
 func (m *Manager) RegisterBackend(backendType model.StorageBackend, backend Backend) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.backends[backendType] = backend
 }
 
 // GetBackend returns a storage backend by type
 func (m *Manager) GetBackend(backendType model.StorageBackend) Backend {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
 	return m.backends[backendType]
 }
 
 // GetDefaultBackend returns the default storage backend
 func (m *Manager) GetDefaultBackend() Backend {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
 	return m.backends[m.defaultBackend]
 }
 
@@ -277,10 +285,12 @@ func (m *Manager) GetDefaultBackend() Backend {
 // S3 — which does not fail, it just puts the data somewhere nobody will look
 // for it.
 func (m *Manager) GetBackendForProject(project *model.Project) Backend {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
 	if backend, ok := m.backends[project.StorageBackend]; ok {
 		return backend
 	}
-	return m.GetDefaultBackend()
+	return m.backends[m.defaultBackend]
 }
 
 // DefaultBackendName is the backend a project gets when it does not ask for
@@ -296,6 +306,8 @@ func (m *Manager) DefaultBackendName() model.StorageBackend {
 // A backend is a known enum value long before it is usable: "s3" is always a
 // valid name, and is only a valid *destination* if a bucket was configured.
 func (m *Manager) IsConfigured(backend model.StorageBackend) bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
 	_, ok := m.backends[backend]
 	return ok
 }
@@ -303,6 +315,8 @@ func (m *Manager) IsConfigured(backend model.StorageBackend) bool {
 // Configured lists the usable backends, for error messages that tell someone
 // what they can pick instead of only what they cannot.
 func (m *Manager) Configured() []string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
 	out := make([]string, 0, len(m.backends))
 	for name := range m.backends {
 		out = append(out, string(name))

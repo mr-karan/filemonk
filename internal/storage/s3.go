@@ -215,16 +215,17 @@ func NewS3Backend(ctx context.Context, cfg S3Config) (*S3Backend, error) {
 // meant a wrong bucket name or a credential without access first surfaced as a
 // failed upload from a user, long after the deploy that caused it.
 //
-// A 403 is accepted. Plenty of deployments hand out object-level permissions
-// only, and refusing to start on one would break a working configuration; the
-// 403 already proves the endpoint answers and the credentials are valid, which
-// is what this is for.
+// A reachable endpoint is not enough. In particular, accepting any 403 here
+// let a reverse proxy error page, an invalid credential, and a bucket policy
+// that denies this application all look like a healthy backend. HeadBucket is
+// the least destructive capability check S3 provides, so startup requires it
+// to succeed and reports the store's actual error otherwise.
 func (b *S3Backend) checkBucket(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, bucketCheckTimeout)
 	defer cancel()
 
 	_, err := b.client.HeadBucket(ctx, &s3.HeadBucketInput{Bucket: aws.String(b.bucket)})
-	if err == nil || s3StatusCode(err) == http.StatusForbidden {
+	if err == nil {
 		return nil
 	}
 	return fmt.Errorf("S3 bucket %q is not usable: %w", b.bucket, err)

@@ -7,25 +7,14 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/mr-karan/filemonk/internal/database"
+	"github.com/mr-karan/filemonk/internal/database/sqlc"
 	"github.com/mr-karan/filemonk/internal/model"
 )
 
 // ErrQuotaExceeded means the file would take the project past its storage
 // quota.
 var ErrQuotaExceeded = errors.New("storage quota exceeded")
-
-// projectQuotaForUpdateSQL locks a project row and resolves the storage quota
-// in force for it, in that order and in one statement.
-//
-// Same resolution as ResolveLimits — project override, then the most
-// restrictive of its teams — because there must be exactly one answer to "what
-// is this project's quota"; a second copy of the rule is a second answer
-// waiting to drift from the first.
-const projectQuotaForUpdateSQL = `
-	SELECT COALESCE(p.storage_quota_bytes, t.storage_quota_bytes)
-	FROM projects p` + teamLimitsSQL + `
-	WHERE p.id = $1
-	FOR UPDATE OF p`
 
 // CreateFileWithinQuota publishes a file row only if the project has room for
 // it, deciding both under one lock.
@@ -66,23 +55,24 @@ func (r *ProjectRepository) CreateFileWithinQuota(
 	// under it, so the figure the decision uses cannot have been read before
 	// the lock was held. FOR UPDATE OF p because the teams joined alongside are
 	// being read, not claimed.
-	var quota *int64
-	err = tx.QueryRow(ctx, projectQuotaForUpdateSQL, projectID).Scan(&quota)
+	quotaValue, err := r.db.Queries.WithTx(tx).LockProjectQuota(ctx, projectID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("project not found")
 		}
 		return fmt.Errorf("failed to lock project: %w", err)
 	}
+	var quota *int64
+	if quotaValue != nil {
+		value, ok := quotaValue.(int64)
+		if !ok {
+			return fmt.Errorf("failed to lock project: unexpected quota type %T", quotaValue)
+		}
+		quota = &value
+	}
 
 	if quota != nil {
-		var used int64
-		err = tx.QueryRow(ctx, `
-			SELECT COALESCE(SUM(f.size_bytes), 0)
-			FROM files f
-			JOIN folders fo ON f.folder_id = fo.id
-			WHERE fo.project_id = $1 AND f.deleted_at IS NULL`, projectID,
-		).Scan(&used)
+		used, err := r.db.Queries.WithTx(tx).StorageUsedForProject(ctx, projectID)
 		if err != nil {
 			// A quota that cannot be read is not a quota that has been met.
 			return fmt.Errorf("failed to read storage used: %w", err)
@@ -131,12 +121,20 @@ func (r *ProjectRepository) ReplaceFileContentWithinQuota(
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	var quota *int64
-	if err := tx.QueryRow(ctx, projectQuotaForUpdateSQL, projectID).Scan(&quota); err != nil {
+	quotaValue, err := r.db.Queries.WithTx(tx).LockProjectQuota(ctx, projectID)
+	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("project not found")
 		}
 		return fmt.Errorf("failed to lock project: %w", err)
+	}
+	var quota *int64
+	if quotaValue != nil {
+		value, ok := quotaValue.(int64)
+		if !ok {
+			return fmt.Errorf("failed to lock project: unexpected quota type %T", quotaValue)
+		}
+		quota = &value
 	}
 
 	// The row is locked too, so the size this charges against cannot be the
@@ -151,16 +149,9 @@ func (r *ProjectRepository) ReplaceFileContentWithinQuota(
 		name            string
 		uploadedBy      uuid.UUID
 	)
-	err = tx.QueryRow(ctx, `
-		SELECT f.size_bytes, f.storage_key, f.mime_type, f.checksum_sha256,
-		       f.folder_id, f.name, f.uploaded_by
-		FROM files f
-		JOIN folders fo ON fo.id = f.folder_id
-		WHERE f.id = $1 AND fo.project_id = $2 AND f.deleted_at IS NULL
-		FOR UPDATE OF f`, fileID, projectID).Scan(
-		&currentSize, &currentKey, &currentMime, &currentChecksum,
-		&folderID, &name, &uploadedBy,
-	)
+	current, err := r.db.Queries.WithTx(tx).GetFileForContentReplacement(ctx, sqlc.GetFileForContentReplacementParams{ID: fileID, ProjectID: projectID})
+	currentSize, currentKey, currentMime, currentChecksum = current.SizeBytes, current.StorageKey, current.MimeType, current.ChecksumSha256
+	folderID, name, uploadedBy = current.FolderID, current.Name, current.UploadedBy
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("file not found")
@@ -170,12 +161,8 @@ func (r *ProjectRepository) ReplaceFileContentWithinQuota(
 
 	if quota != nil && sizeBytes > currentSize {
 		var used int64
-		if err := tx.QueryRow(ctx, `
-			SELECT COALESCE(SUM(f.size_bytes), 0)
-			FROM files f
-			JOIN folders fo ON f.folder_id = fo.id
-			WHERE fo.project_id = $1 AND f.deleted_at IS NULL`, projectID,
-		).Scan(&used); err != nil {
+		used, err := r.db.Queries.WithTx(tx).StorageUsedForProject(ctx, projectID)
+		if err != nil {
 			return fmt.Errorf("failed to read storage used: %w", err)
 		}
 
@@ -204,27 +191,19 @@ func (r *ProjectRepository) ReplaceFileContentWithinQuota(
 	// over a drive keeps one archived version per save for the retention
 	// window. That is the price of the undo, and it is the same price the trash
 	// already charges for ordinary deletes.
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO files (
-			id, folder_id, name, size_bytes, mime_type, storage_key,
-			checksum_sha256, metadata, uploaded_by, deleted_at, deleted_by
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NOW(), $10)`,
-		uuid.New(), folderID, name, currentSize, currentMime, currentKey,
-		currentChecksum, model.JSONB{"superseded": true}, uploadedBy, supersededBy,
-	); err != nil {
+	if err := r.db.Queries.WithTx(tx).ArchiveReplacedFile(ctx, sqlc.ArchiveReplacedFileParams{
+		ID: uuid.New(), FolderID: folderID, Name: name, SizeBytes: currentSize, MimeType: currentMime,
+		StorageKey: currentKey, ChecksumSha256: currentChecksum, Metadata: database.JSONBToBytes(model.JSONB{"superseded": true}), UploadedBy: uploadedBy,
+		DeletedBy: database.UUIDToNullable(&supersededBy),
+	}); err != nil {
 		return fmt.Errorf("failed to archive the replaced version: %w", err)
 	}
 
-	tag, err := tx.Exec(ctx, `
-		UPDATE files
-		SET storage_key = $2, size_bytes = $3, mime_type = $4,
-		    checksum_sha256 = $5, updated_at = NOW()
-		WHERE id = $1 AND deleted_at IS NULL`,
-		fileID, storageKey, sizeBytes, mimeType, checksum)
+	rows, err := r.db.Queries.WithTx(tx).UpdateFileContent(ctx, sqlc.UpdateFileContentParams{ID: fileID, StorageKey: storageKey, SizeBytes: sizeBytes, MimeType: mimeType, ChecksumSha256: checksum})
 	if err != nil {
 		return fmt.Errorf("failed to update file content: %w", err)
 	}
-	if tag.RowsAffected() == 0 {
+	if rows == 0 {
 		return fmt.Errorf("file not found")
 	}
 

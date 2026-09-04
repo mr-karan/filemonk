@@ -1,4 +1,5 @@
 import { api } from '../main.js';
+import { register as registerTable } from '../table.js';
 import * as u from '../utils.js';
 
 function component({ slug }) {
@@ -101,5 +102,6 @@ function component({ slug }) {
 }
 
 document.addEventListener('alpine:init', () => {
+  registerTable(window.Alpine);
   window.Alpine.data('trashView', component);
 }, { once: true });

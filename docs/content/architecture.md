@@ -99,26 +99,30 @@ Order matters; each layer assumes the ones before it.
 
 ### Project context and RBAC
 
-Inside `/api/v1/projects/{slug}`, `LoadProject` resolves the slug and computes
-the caller's project role, the max of direct membership and the user's
-teams' access, and stores both project and role in the context. Each verb
-then wraps itself in `RequirePermission(CanUpload)`, `RequirePermission(CanDelete)`,
-and so on; permissions come from `model.GetPermissions(role)`. Instance admins
-bypass the check. Handlers do not re-implement authorization; if you find
-role logic inside a handler, that is a bug, not a pattern.
+Inside `/api/v1/projects/{slug}`, `LoadProject` resolves the project and asks
+the typed authorization evaluator for `project.read`. Each route then names
+the operation it requires, such as `file.download`, `folder.create`,
+`member.manage`, or `trash.purge`. File rename, move, and metadata routes are
+separate so granting one cannot accidentally grant all three.
 
-Roles are `viewer < uploader < editor < admin`. The `uploader` role can add
-to a folder but cannot take anything out. It exists for share grants on a
-drop-box folder and is deliberately not assignable as project membership.
-`admin` is deliberately not assignable by grant: it is about the project
-(members, deletion, audit), and a grant covers one file or folder.
+Roles and permissions are normalized in `rbac_roles`, `rbac_permissions`, and
+`rbac_role_permissions`. `role_id` on membership, team access, and share grant
+rows is authoritative. The old enum column remains synchronized during the
+compatibility period, but it never decides access. Effective permissions are
+the union of every applicable direct and team role. Resource grants join that
+union only for the granted file, folder, or descendant.
+
+Built-in project roles (`viewer`, `editor`, `admin`) and share roles (`viewer`,
+`uploader`, `editor`) are immutable defaults. Administrators can create custom
+project and share roles under Administration -> Roles. Rank orders labels in
+the UI only; authorization never compares role rank. The one explicit bypass
+is `user.is_admin`, the instance's root administrator and recovery path.
 
 Share grants and share links use similar names but mean different things:
 
-- A share grant (`share_grants`) gives a specific user or group a role on
-  a specific file or folder. Grant-aware routes under `/api/v1/shared` resolve
-  the resource role, the max of project role and matching grant, which is how
-  someone outside a project reaches exactly one folder in it.
+- A share grant (`share_grants`) gives a specific user or group a normalized
+  role on one file or folder. Grant-aware routes under `/api/v1/shared` union
+  all matching role permissions, including inherited folder grants.
 - A share link (`share_links`) is a public, token-gated URL, optionally
   password-protected, expiring, download-capped, or (for folders) an
   anonymous file drop.
@@ -163,7 +167,8 @@ recorded on the file row. That digest is the reconciler's reference (section 8).
 | Domain | Tables | Notes |
 |---|---|---|
 | Accounts | `users`, `personal_access_tokens` | Users include service accounts (no password, PAT-driven). PATs are stored hashed. |
-| Projects | `projects`, `project_members` | A project names its storage backend and may carry its own quota. Membership roles: viewer, editor, admin. |
+| Projects | `projects`, `project_members` | A project names its storage backend and may carry its own quota. Membership points to normalized project roles. |
+| Authorization | `rbac_roles`, `rbac_permissions`, `rbac_permission_scopes`, `rbac_role_permissions` | Typed permission catalogue and reusable project/share roles. |
 | Files | `folders`, `files` | Folders form a path tree; files carry `storage_key`, `checksum_sha256`, `expires_at`. |
 | Teams | `groups`, `team_project_access` | Groups *are* teams: they can own projects (`owner_group_id`), reach additional ones, and supply limits. |
 | Sharing | `share_links`, `share_grants` | Public URLs vs directed grants, see above. |
@@ -233,7 +238,7 @@ Administration → Jobs.
 |---|---|---|
 | `ttl_reaper` | `0 */15 * * * *` (every 15 min) | Moves files past their TTL **to the trash**, then empties trash entries past `trash_retention_days`, queueing their objects for deletion. Batches of 100. |
 | `object_reaper` | `0 */5 * * * *` (every 5 min) | Deletes queued objects whose 2-hour grace has passed, in batches of 500. **The only code in the system that removes bytes from storage.** A failure retries after 15 minutes and keeps the queue row. |
-| `token_cleanup` | `0 0 * * * *` (hourly) | Deletes expired refresh tokens and auth codes. |
+| `token_cleanup` | `0 0 * * * *` (hourly) | Deletes expired refresh tokens. |
 | `job_run_cleanup` | `0 0 3 * * *` (daily 03:00) | Prunes job-run history older than 30 days. |
 | `storage_reconciler` | `0 */30 * * * *` (every 30 min) | Compares database and object store; see below. |
 

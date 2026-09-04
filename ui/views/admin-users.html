@@ -15,7 +15,7 @@
 			{{/* Every user is on the page, so the filter is instant and local.
 			     The GET form is kept so it still works with JavaScript off,
 			     where the server does the same search. */}}
-			<form method="get" class="search-form" @submit.prevent>
+				<form method="get" class="search-form">
 				<fieldset class="group">
 					<input type="search" name="q" value="{{ .Query }}" placeholder="Search name or email" aria-label="Search users" data-cy="search"
 						x-model="query" @keydown.escape="resetFilters()" />
@@ -166,6 +166,14 @@
 		</div>
 	{{ end }}
 	</div>{{/* .table-scope */}}
+
+	{{ if gt .Page.Pages 1 }}
+		<nav class="pagination" aria-label="User pages">
+			{{ if .Page.HasPrev }}<a class="button outline" href="{{ .Page.PrevURL }}">Previous</a>{{ end }}
+			<span>Page {{ .Page.Page }} of {{ .Page.Pages }}</span>
+			{{ if .Page.HasNext }}<a class="button outline" href="{{ .Page.NextURL }}">Next</a>{{ end }}
+		</nav>
+	{{ end }}
 
 	{{/* Create + invite dialog. */}}
 	<dialog x-ref="dialog" closedby="any">

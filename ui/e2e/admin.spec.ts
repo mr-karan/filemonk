@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test'
-import { login, createProject, deleteProject } from './helpers'
+import { login, createProject, deleteProject, uploadFile, TEST_USER } from './helpers'
 
 test.describe('Admin projects & quotas', () => {
   test('lists projects with usage and sets a quota', async ({ page }) => {
@@ -189,6 +189,18 @@ test.describe('User invitations', () => {
 test.describe('Audit log', () => {
   test('filters survive the URL and feed the export link', async ({ page }) => {
     await login(page)
+    const slug = await createProject(page, 'E2E Audit')
+    await page.goto(`/p/${slug}`)
+    await uploadFile(page, 'audit-source.txt', 'audited')
+    await deleteProject(page, slug)
+
+    // Persistence is asynchronous. Poll the rendered endpoint rather than
+    // relying on whichever unrelated test happened to run before this one.
+    await expect.poll(async () => {
+      const response = await page.request.get('/admin/audit?action=file')
+      return (await response.text()).includes('data-cy="audit-row"')
+    }).toBe(true)
+
     await page.goto('/admin/audit')
 
     await page.selectOption('#audit-action', 'file')
@@ -207,10 +219,10 @@ test.describe('Audit log', () => {
     await expect(page.locator('a:has-text("Export CSV")')).toHaveAttribute('href', /action=file/)
 
     // Text search narrows further and clears back to everything.
-    await page.fill('#audit-q', 'alex@example.com')
+    await page.fill('#audit-q', TEST_USER.email)
     await page.click('[data-cy="audit-filters"] button[type="submit"]')
-    await expect(page).toHaveURL(/q=alex/)
-    await expect(page.locator('[data-cy="audit-row"]').first()).toContainText('alex@example.com')
+    await expect(page).toHaveURL(new RegExp(`q=${encodeURIComponent(TEST_USER.email)}`))
+    await expect(page.locator('[data-cy="audit-row"]').first()).toContainText(TEST_USER.email)
 
     // A search with no hits renders the empty state, not an error.
     await page.fill('#audit-q', `nothing-matches-${Date.now()}`)

@@ -14,50 +14,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-type ActivityStatus string
-
-const (
-	ActivityStatusPending ActivityStatus = "pending"
-	ActivityStatusStarted ActivityStatus = "started"
-	ActivityStatusSuccess ActivityStatus = "success"
-	ActivityStatusFailed  ActivityStatus = "failed"
-)
-
-func (e *ActivityStatus) Scan(src interface{}) error {
-	switch s := src.(type) {
-	case []byte:
-		*e = ActivityStatus(s)
-	case string:
-		*e = ActivityStatus(s)
-	default:
-		return fmt.Errorf("unsupported scan type for ActivityStatus: %T", src)
-	}
-	return nil
-}
-
-type NullActivityStatus struct {
-	ActivityStatus ActivityStatus `json:"activity_status"`
-	Valid          bool           `json:"valid"` // Valid is true if ActivityStatus is not NULL
-}
-
-// Scan implements the Scanner interface.
-func (ns *NullActivityStatus) Scan(value interface{}) error {
-	if value == nil {
-		ns.ActivityStatus, ns.Valid = "", false
-		return nil
-	}
-	ns.Valid = true
-	return ns.ActivityStatus.Scan(value)
-}
-
-// Value implements the driver Valuer interface.
-func (ns NullActivityStatus) Value() (driver.Value, error) {
-	if !ns.Valid {
-		return nil, nil
-	}
-	return string(ns.ActivityStatus), nil
-}
-
 type JobStatus string
 
 const (
@@ -99,6 +55,49 @@ func (ns NullJobStatus) Value() (driver.Value, error) {
 		return nil, nil
 	}
 	return string(ns.JobStatus), nil
+}
+
+type RbacScope string
+
+const (
+	RbacScopeInstance RbacScope = "instance"
+	RbacScopeProject  RbacScope = "project"
+	RbacScopeShare    RbacScope = "share"
+)
+
+func (e *RbacScope) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = RbacScope(s)
+	case string:
+		*e = RbacScope(s)
+	default:
+		return fmt.Errorf("unsupported scan type for RbacScope: %T", src)
+	}
+	return nil
+}
+
+type NullRbacScope struct {
+	RbacScope RbacScope `json:"rbac_scope"`
+	Valid     bool      `json:"valid"` // Valid is true if RbacScope is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullRbacScope) Scan(value interface{}) error {
+	if value == nil {
+		ns.RbacScope, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.RbacScope.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullRbacScope) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.RbacScope), nil
 }
 
 type ResourceType string
@@ -397,27 +396,6 @@ func (ns NullUserTokenPurpose) Value() (driver.Value, error) {
 	return string(ns.UserTokenPurpose), nil
 }
 
-type Activity struct {
-	ID             uuid.UUID          `db:"id" json:"id"`
-	UserID         pgtype.UUID        `db:"user_id" json:"user_id"`
-	UserName       *string            `db:"user_name" json:"user_name"`
-	AffectedUserID pgtype.UUID        `db:"affected_user_id" json:"affected_user_id"`
-	ProjectID      pgtype.UUID        `db:"project_id" json:"project_id"`
-	ProjectName    *string            `db:"project_name" json:"project_name"`
-	Action         string             `db:"action" json:"action"`
-	Status         ActivityStatus     `db:"status" json:"status"`
-	ResourceType   *string            `db:"resource_type" json:"resource_type"`
-	ResourceID     pgtype.UUID        `db:"resource_id" json:"resource_id"`
-	ResourceName   *string            `db:"resource_name" json:"resource_name"`
-	Metadata       []byte             `db:"metadata" json:"metadata"`
-	ResultMessage  *string            `db:"result_message" json:"result_message"`
-	Acknowledged   *bool              `db:"acknowledged" json:"acknowledged"`
-	AcknowledgedAt pgtype.Timestamptz `db:"acknowledged_at" json:"acknowledged_at"`
-	CreatedAt      pgtype.Timestamptz `db:"created_at" json:"created_at"`
-	StartedAt      pgtype.Timestamptz `db:"started_at" json:"started_at"`
-	CompletedAt    pgtype.Timestamptz `db:"completed_at" json:"completed_at"`
-}
-
 type AuditLog struct {
 	ID           uuid.UUID          `db:"id" json:"id"`
 	ProjectID    pgtype.UUID        `db:"project_id" json:"project_id"`
@@ -431,15 +409,6 @@ type AuditLog struct {
 	CreatedAt    pgtype.Timestamptz `db:"created_at" json:"created_at"`
 	ProjectLabel *string            `db:"project_label" json:"project_label"`
 	ActorLabel   *string            `db:"actor_label" json:"actor_label"`
-}
-
-type AuthCode struct {
-	ID        uuid.UUID          `db:"id" json:"id"`
-	CodeHash  string             `db:"code_hash" json:"code_hash"`
-	UserID    uuid.UUID          `db:"user_id" json:"user_id"`
-	ExpiresAt pgtype.Timestamptz `db:"expires_at" json:"expires_at"`
-	UsedAt    pgtype.Timestamptz `db:"used_at" json:"used_at"`
-	CreatedAt pgtype.Timestamptz `db:"created_at" json:"created_at"`
 }
 
 type BackgroundJob struct {
@@ -529,6 +498,7 @@ type IncompleteUpload struct {
 	LeaseToken        pgtype.UUID        `db:"lease_token" json:"lease_token"`
 	LeaseExpiresAt    pgtype.Timestamptz `db:"lease_expires_at" json:"lease_expires_at"`
 	Status            string             `db:"status" json:"status"`
+	CleanupClaimedAt  pgtype.Timestamptz `db:"cleanup_claimed_at" json:"cleanup_claimed_at"`
 }
 
 type JobRun struct {
@@ -583,15 +553,55 @@ type ProjectMember struct {
 	UserID    uuid.UUID          `db:"user_id" json:"user_id"`
 	Role      UserRole           `db:"role" json:"role"`
 	CreatedAt pgtype.Timestamptz `db:"created_at" json:"created_at"`
+	RoleID    uuid.UUID          `db:"role_id" json:"role_id"`
+}
+
+type RbacPermission struct {
+	ID          uuid.UUID `db:"id" json:"id"`
+	Slug        string    `db:"slug" json:"slug"`
+	DisplayName string    `db:"display_name" json:"display_name"`
+	Description string    `db:"description" json:"description"`
+	CreatedAt   time.Time `db:"created_at" json:"created_at"`
+}
+
+type RbacPermissionScope struct {
+	PermissionID uuid.UUID `db:"permission_id" json:"permission_id"`
+	Scope        RbacScope `db:"scope" json:"scope"`
+}
+
+type RbacRole struct {
+	ID          uuid.UUID `db:"id" json:"id"`
+	Slug        string    `db:"slug" json:"slug"`
+	Scope       RbacScope `db:"scope" json:"scope"`
+	DisplayName string    `db:"display_name" json:"display_name"`
+	Description string    `db:"description" json:"description"`
+	Rank        int32     `db:"rank" json:"rank"`
+	IsBuiltin   bool      `db:"is_builtin" json:"is_builtin"`
+	CreatedAt   time.Time `db:"created_at" json:"created_at"`
+	UpdatedAt   time.Time `db:"updated_at" json:"updated_at"`
+}
+
+type RbacRolePermission struct {
+	RoleID       uuid.UUID `db:"role_id" json:"role_id"`
+	PermissionID uuid.UUID `db:"permission_id" json:"permission_id"`
+}
+
+type ReconciliationCursor struct {
+	Name          string             `db:"name" json:"name"`
+	LastCreatedAt pgtype.Timestamptz `db:"last_created_at" json:"last_created_at"`
+	LastID        pgtype.UUID        `db:"last_id" json:"last_id"`
+	UpdatedAt     time.Time          `db:"updated_at" json:"updated_at"`
 }
 
 type RefreshToken struct {
-	ID        uuid.UUID          `db:"id" json:"id"`
-	UserID    uuid.UUID          `db:"user_id" json:"user_id"`
-	TokenHash string             `db:"token_hash" json:"token_hash"`
-	ExpiresAt pgtype.Timestamptz `db:"expires_at" json:"expires_at"`
-	CreatedAt pgtype.Timestamptz `db:"created_at" json:"created_at"`
-	RevokedAt pgtype.Timestamptz `db:"revoked_at" json:"revoked_at"`
+	ID         uuid.UUID          `db:"id" json:"id"`
+	UserID     uuid.UUID          `db:"user_id" json:"user_id"`
+	TokenHash  string             `db:"token_hash" json:"token_hash"`
+	ExpiresAt  pgtype.Timestamptz `db:"expires_at" json:"expires_at"`
+	CreatedAt  pgtype.Timestamptz `db:"created_at" json:"created_at"`
+	RevokedAt  pgtype.Timestamptz `db:"revoked_at" json:"revoked_at"`
+	FamilyID   uuid.UUID          `db:"family_id" json:"family_id"`
+	ReplacedBy pgtype.UUID        `db:"replaced_by" json:"replaced_by"`
 }
 
 // Administrator-editable runtime settings; see internal/service/settings.go for defaults.
@@ -612,6 +622,7 @@ type ShareGrant struct {
 	Role         UserRole           `db:"role" json:"role"`
 	CreatedBy    uuid.UUID          `db:"created_by" json:"created_by"`
 	CreatedAt    pgtype.Timestamptz `db:"created_at" json:"created_at"`
+	RoleID       uuid.UUID          `db:"role_id" json:"role_id"`
 }
 
 type ShareLink struct {
@@ -683,6 +694,7 @@ type TeamProjectAccess struct {
 	ProjectID uuid.UUID `db:"project_id" json:"project_id"`
 	Role      UserRole  `db:"role" json:"role"`
 	CreatedAt time.Time `db:"created_at" json:"created_at"`
+	RoleID    uuid.UUID `db:"role_id" json:"role_id"`
 }
 
 type UploadPart struct {

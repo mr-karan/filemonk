@@ -10,7 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/mr-karan/filemonk/internal/database"
 	"github.com/mr-karan/filemonk/internal/database/sqlc"
@@ -250,31 +250,30 @@ const (
 // and clearing or setting an error belonging to neither. The owner predicate
 // makes the last writer the owner rather than whoever finished last.
 func (r *Runner) recordOutcome(ctx context.Context, jobID string, owner uuid.UUID, runErr *string, nextRun *time.Time, logger *slog.Logger) {
-	const success = `
-		UPDATE background_jobs
-		SET status = 'idle', last_run_at = NOW(), last_success_at = NOW(), last_error = NULL,
-		    run_count = run_count + 1, next_run_at = $3, updated_at = NOW()
-		WHERE id = $1 AND lease_owner = $2`
-
-	const failure = `
-		UPDATE background_jobs
-		SET status = 'idle', last_run_at = NOW(), last_error = $4,
-		    fail_count = fail_count + 1, next_run_at = $3, updated_at = NOW()
-		WHERE id = $1 AND lease_owner = $2`
-
-	var tag pgconn.CommandTag
+	ownerValue := database.UUIDToNullable(&owner)
+	nextRunValue := database.TimePtrToTimestamptz(nextRun)
+	var rows int64
 	var err error
 	if runErr == nil {
-		tag, err = r.pool.Exec(ctx, success, jobID, owner, nextRun)
+		rows, err = r.queries.RecordJobSuccess(ctx, sqlc.RecordJobSuccessParams{
+			NextRunAt:  nextRunValue,
+			JobID:      jobID,
+			LeaseOwner: ownerValue,
+		})
 	} else {
-		tag, err = r.pool.Exec(ctx, failure, jobID, owner, nextRun, *runErr)
+		rows, err = r.queries.RecordJobFailure(ctx, sqlc.RecordJobFailureParams{
+			LastError:  runErr,
+			NextRunAt:  nextRunValue,
+			JobID:      jobID,
+			LeaseOwner: ownerValue,
+		})
 	}
 
 	if err != nil {
 		logger.Error("failed to record job outcome", "error", err)
 		return
 	}
-	if tag.RowsAffected() == 0 {
+	if rows == 0 {
 		logger.Warn("discarded the result of a run that no longer held its lease",
 			"detail", "another instance owns this job; its result stands")
 	}
@@ -295,25 +294,11 @@ func (r *Runner) acquireLease(ctx context.Context, jobID string, owner uuid.UUID
 	// always 'running' and the lease always fresh — so the interesting value
 	// has to be captured before the write. The subquery does that, and locks
 	// the row so two schedulers cannot both read it as available.
-	const q = `
-		UPDATE background_jobs b
-		SET status = 'running',
-		    lease_owner = $2,
-		    lease_expires_at = NOW() + $3::interval,
-		    updated_at = NOW()
-		FROM (
-			SELECT id, status AS prev_status
-			FROM background_jobs
-			WHERE id = $1
-			FOR UPDATE
-		) prev
-		WHERE b.id = prev.id
-		  AND b.enabled = TRUE
-		  AND (b.lease_expires_at IS NULL OR b.lease_expires_at < NOW())
-		RETURNING prev.prev_status = 'running' AS was_stuck`
-
-	var wasStuck bool
-	err = r.pool.QueryRow(ctx, q, jobID, owner, r.leaseTTL.String()).Scan(&wasStuck)
+	wasStuck, err := r.queries.AcquireJobLease(ctx, sqlc.AcquireJobLeaseParams{
+		LeaseOwner: database.UUIDToNullable(&owner),
+		LeaseTtl:   pgtype.Interval{Microseconds: r.leaseTTL.Microseconds(), Valid: true},
+		JobID:      jobID,
+	})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return false, false, nil
@@ -328,17 +313,15 @@ func (r *Runner) acquireLease(ctx context.Context, jobID string, owner uuid.UUID
 // taken over after its lease lapsed cannot release the lease of whoever
 // displaced it.
 func (r *Runner) releaseLease(ctx context.Context, jobID string, owner uuid.UUID, logger *slog.Logger) {
-	const q = `
-		UPDATE background_jobs
-		SET lease_owner = NULL, lease_expires_at = NULL
-		WHERE id = $1 AND lease_owner = $2`
-
 	// A cancelled context is the shutdown path, which is exactly when the
 	// lease most needs clearing; use a fresh one so the release still lands.
 	releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 
-	if _, err := r.pool.Exec(releaseCtx, q, jobID, owner); err != nil {
+	if err := r.queries.ReleaseJobLease(releaseCtx, sqlc.ReleaseJobLeaseParams{
+		ID:         jobID,
+		LeaseOwner: database.UUIDToNullable(&owner),
+	}); err != nil {
 		// Not fatal: the lease expires on its own. It just means the next run
 		// waits for that instead of starting on schedule.
 		logger.Warn("failed to release job lease", "error", err)
@@ -363,19 +346,18 @@ func (r *Runner) renewLeaseUntilDone(ctx context.Context, jobID string, owner uu
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				const q = `
-					UPDATE background_jobs
-					SET lease_expires_at = NOW() + $3::interval, updated_at = NOW()
-					WHERE id = $1 AND lease_owner = $2`
-
-				tag, err := r.pool.Exec(ctx, q, jobID, owner, r.leaseTTL.String())
+				rows, err := r.queries.RenewJobLease(ctx, sqlc.RenewJobLeaseParams{
+					LeaseTtl:   pgtype.Interval{Microseconds: r.leaseTTL.Microseconds(), Valid: true},
+					JobID:      jobID,
+					LeaseOwner: database.UUIDToNullable(&owner),
+				})
 				if err != nil {
 					// Not conclusive: the database being unreachable says
 					// nothing about who owns the lease. Try again next tick.
 					logger.Warn("failed to renew job lease", "error", err)
 					continue
 				}
-				if tag.RowsAffected() == 0 {
+				if rows == 0 {
 					// Conclusive: the row exists and this owner is not on it,
 					// so another instance acquired the lapsed lease and is
 					// running this job now. Carrying on regardless was two live

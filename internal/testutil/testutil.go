@@ -21,6 +21,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/mr-karan/filemonk/internal/auth"
+	"github.com/mr-karan/filemonk/internal/authorization"
 	"github.com/mr-karan/filemonk/internal/database"
 	"github.com/mr-karan/filemonk/internal/handler"
 	"github.com/mr-karan/filemonk/internal/jobs"
@@ -55,6 +56,7 @@ type TestEnv struct {
 	ShareGrantRepo     *repository.ShareGrantRepository
 	ShareLinkRepo      *repository.ShareRepository
 	AuditRepo          *repository.AuditRepository
+	AuthorizationRepo  *repository.AuthorizationRepository
 	UploadRepo         *repository.IncompleteUploadRepository
 	PATRepo            *repository.PersonalAccessTokenRepository
 	TokenRepo          *repository.TokenRepository
@@ -121,6 +123,8 @@ func NewTestEnv(t *testing.T) *TestEnv {
 	tokenRepo := repository.NewTokenRepository(db)
 	uploadRepo := repository.NewIncompleteUploadRepository(db)
 	uploadPartRepo := repository.NewUploadPartRepository(db)
+	authorizationRepo := repository.NewAuthorizationRepository(db)
+	authorizer := authorization.NewEvaluator(authorizationRepo)
 
 	// One bucket shared by the JSON login endpoint and the HTML form.
 	loginAttempts := ratelimit.New(10, 5*time.Minute)
@@ -137,17 +141,18 @@ func NewTestEnv(t *testing.T) *TestEnv {
 	mailService := service.NewMailService(repository.NewSMTPRepository(db), testKeyring, testBaseURL, logger)
 
 	authMiddleware := middleware.NewAuthMiddleware(jwtManager, userRepo, patRepo)
-	projectMiddleware := middleware.NewProjectMiddleware(projectRepo, memberRepo)
+	projectMiddleware := middleware.NewProjectMiddleware(projectRepo, authorizer)
 
 	healthHandler := handler.NewHealthHandler(db, storageManager, "test")
 	authHandler := handler.NewAuthHandler(nil, jwtManager, userRepo, tokenRepo, auditService, "http://localhost:8080", loginAttempts, resetCooldown, mailService, logger)
 	userHandler := handler.NewUserHandler(userRepo, testBaseURL, mailService)
-	groupHandler := handler.NewGroupHandler(groupRepo, userRepo, teamRepo, projectRepo)
+	groupHandler := handler.NewGroupHandler(groupRepo, userRepo, teamRepo, projectRepo).WithRoles(authorizationRepo)
+	roleHandler := handler.NewRoleHandler(authorizationRepo, auditService)
 	projectHandler := handler.NewProjectHandler(projectRepo, memberRepo, folderRepo, userRepo, groupRepo, auditService, storageManager, objectDeletionRepo, logger)
-	memberHandler := handler.NewMemberHandler(memberRepo, userRepo, auditService)
+	memberHandler := handler.NewMemberHandler(memberRepo, userRepo, auditService).WithRoles(authorizationRepo)
 	folderHandler := handler.NewFolderHandler(folderRepo, fileRepo, trashRepo, auditService)
 	trashHandler := handler.NewTrashHandler(trashRepo, storageManager, auditService, objectDeletionRepo, logger)
-	shareGrantHandler := handler.NewShareGrantHandler(shareGrantRepo, fileRepo, folderRepo, userRepo, groupRepo, auditService)
+	shareGrantHandler := handler.NewShareGrantHandler(shareGrantRepo, fileRepo, folderRepo, userRepo, groupRepo, auditService).WithRoles(authorizationRepo)
 	shareLinkRepo := repository.NewShareRepository(db)
 	searchHandler := handler.NewSearchHandler(fileRepo, folderRepo)
 	auditHandler := handler.NewAuditHandler(auditRepo)
@@ -158,9 +163,9 @@ func NewTestEnv(t *testing.T) *TestEnv {
 	userRepo.WithEmailPolicy(settingsService.EmailPolicy())
 	fileHandler := handler.NewFileHandler(fileRepo, folderRepo, projectRepo, auditRepo, trashRepo, storageManager, auditService, settingsService)
 	limitsService := service.NewLimitsService(projectRepo, folderRepo, settingsService, logger)
-	webdavHandler := handler.NewWebDAVHandler(folderRepo, fileRepo, projectRepo, limitsService, trashRepo, storageManager, auditService, settingsService)
+	webdavHandler := handler.NewWebDAVHandler(folderRepo, fileRepo, projectRepo, limitsService, trashRepo, storageManager, auditService, settingsService, authorizer)
 	shareHandler := handler.NewShareHandler(shareLinkRepo, fileRepo, folderRepo, projectRepo, storageManager, auditService, settingsService, limitsService, dropLimiter, logger)
-	sharedHandler := handler.NewSharedHandler(shareGrantRepo, fileRepo, folderRepo, projectRepo, storageManager, auditService, trashRepo, limitsService, settingsService)
+	sharedHandler := handler.NewSharedHandler(shareGrantRepo, fileRepo, folderRepo, projectRepo, storageManager, auditService, trashRepo, limitsService, settingsService, authorizer)
 	uploadHandler := handler.NewUploadHandler(fileRepo, folderRepo, projectRepo, uploadRepo, uploadPartRepo, storageManager, auditService, settingsService, limitsService, 24*time.Hour, logger)
 	patHandler := handler.NewPersonalAccessTokenHandler(patRepo)
 	serviceAccountHandler := handler.NewServiceAccountHandler(userRepo, patRepo)
@@ -170,6 +175,8 @@ func NewTestEnv(t *testing.T) *TestEnv {
 	smtpHandler := handler.NewSMTPHandler(repository.NewSMTPRepository(db), userRepo, mailService, auditService)
 
 	r := chi.NewRouter()
+	r.Use(middleware.SecurityHeaders)
+	r.Use(middleware.RequestBodyLimit(1<<20, 30*time.Second))
 	r.Use(middleware.RequestInfo)
 	// Mounted as main.go mounts it. Without this the test router proved nothing
 	// about CSRF, which is how a fail-open bug in it went unnoticed.
@@ -242,6 +249,11 @@ func NewTestEnv(t *testing.T) *TestEnv {
 				jobHandler.RegisterRoutes(r)
 			})
 
+			r.Route("/admin/roles", func(r chi.Router) {
+				r.Use(authMiddleware.RequireAdmin)
+				roleHandler.RegisterRoutes(r)
+			})
+
 			r.Route("/admin/settings/smtp", func(r chi.Router) {
 				r.Use(authMiddleware.RequireAdmin)
 				smtpHandler.RegisterRoutes(r)
@@ -260,19 +272,19 @@ func NewTestEnv(t *testing.T) *TestEnv {
 					r.Get("/", projectHandler.Get)
 
 					r.Group(func(r chi.Router) {
-						r.Use(projectMiddleware.RequirePermission(middleware.CanUpload))
+						r.Use(projectMiddleware.RequireAction(authorization.ActionProjectUpdate))
 						r.Patch("/", projectHandler.Update)
 					})
 
 					r.Group(func(r chi.Router) {
-						r.Use(projectMiddleware.RequirePermission(middleware.CanDeleteProject))
+						r.Use(projectMiddleware.RequireAction(authorization.ActionProjectDelete))
 						r.Delete("/", projectHandler.Delete)
 					})
 
 					r.Route("/members", func(r chi.Router) {
-						r.Get("/", memberHandler.List)
+						r.With(projectMiddleware.RequireAction(authorization.ActionMemberRead)).Get("/", memberHandler.List)
 						r.Group(func(r chi.Router) {
-							r.Use(projectMiddleware.RequirePermission(middleware.CanManageMembers))
+							r.Use(projectMiddleware.RequireAction(authorization.ActionMemberManage))
 							r.Post("/", memberHandler.Add)
 							r.Patch("/{user_id}", memberHandler.UpdateRole)
 							r.Delete("/{user_id}", memberHandler.Remove)
@@ -280,56 +292,63 @@ func NewTestEnv(t *testing.T) *TestEnv {
 					})
 
 					r.Route("/folders", func(r chi.Router) {
-						r.Get("/", folderHandler.ListRoot)
-						r.Get("/tree", folderHandler.GetTree)
-						r.Get("/{id}", folderHandler.Get)
+						r.With(projectMiddleware.RequireAction(authorization.ActionFolderRead)).Get("/", folderHandler.ListRoot)
+						r.With(projectMiddleware.RequireAction(authorization.ActionFolderRead)).Get("/tree", folderHandler.GetTree)
+						r.With(projectMiddleware.RequireAction(authorization.ActionFolderRead)).Get("/{id}", folderHandler.Get)
 						r.Group(func(r chi.Router) {
-							r.Use(projectMiddleware.RequirePermission(middleware.CanCreateFolders))
+							r.Use(projectMiddleware.RequireAction(authorization.ActionFolderCreate))
 							r.Post("/", folderHandler.Create)
 						})
+						r.With(projectMiddleware.RequireAction(authorization.ActionFolderRename)).Patch("/{id}/name", folderHandler.Rename)
+						r.With(projectMiddleware.RequireAction(authorization.ActionFolderMove)).Patch("/{id}/move", folderHandler.Move)
+						r.With(projectMiddleware.RequireAction(authorization.ActionFolderRetentionEdit)).Patch("/{id}/retention", folderHandler.UpdateRetention)
+						r.With(
+							projectMiddleware.RequireAction(authorization.ActionFolderRename),
+							projectMiddleware.RequireAction(authorization.ActionFolderMove),
+							projectMiddleware.RequireAction(authorization.ActionFolderRetentionEdit),
+						).Patch("/{id}", folderHandler.Update)
 						r.Group(func(r chi.Router) {
-							r.Use(projectMiddleware.RequirePermission(middleware.CanRename))
-							r.Patch("/{id}", folderHandler.Update)
-						})
-						r.Group(func(r chi.Router) {
-							r.Use(projectMiddleware.RequirePermission(middleware.CanDelete))
+							r.Use(projectMiddleware.RequireAction(authorization.ActionFolderDelete))
 							r.Delete("/{id}", folderHandler.Delete)
 						})
 					})
 
 					r.Route("/files", func(r chi.Router) {
-						r.Get("/{id}", fileHandler.Get)
-						r.Get("/{id}/activity", fileHandler.Activity)
+						r.With(projectMiddleware.RequireAction(authorization.ActionFileRead)).Get("/{id}", fileHandler.Get)
 						r.Group(func(r chi.Router) {
-							r.Use(projectMiddleware.RequirePermission(middleware.CanDownload))
+							r.Use(projectMiddleware.RequireAction(authorization.ActionAuditRead))
+							r.Get("/{id}/activity", fileHandler.Activity)
+						})
+						r.Group(func(r chi.Router) {
+							r.Use(projectMiddleware.RequireAction(authorization.ActionFileDownload))
 							r.Get("/{id}/download", fileHandler.Download)
 						})
+						r.With(projectMiddleware.RequireAction(authorization.ActionFileRename)).Patch("/{id}/name", fileHandler.Rename)
+						r.With(projectMiddleware.RequireAction(authorization.ActionFileMove)).Patch("/{id}/move", fileHandler.Move)
+						r.With(projectMiddleware.RequireAction(authorization.ActionFileMetadataEdit)).Patch("/{id}/metadata", fileHandler.UpdateMetadata)
+						r.With(
+							projectMiddleware.RequireAction(authorization.ActionFileRename),
+							projectMiddleware.RequireAction(authorization.ActionFileMove),
+							projectMiddleware.RequireAction(authorization.ActionFileMetadataEdit),
+						).Patch("/{id}", fileHandler.Update)
 						r.Group(func(r chi.Router) {
-							r.Use(projectMiddleware.RequirePermission(middleware.CanRename))
-							r.Patch("/{id}", fileHandler.Update)
-						})
-						r.Group(func(r chi.Router) {
-							r.Use(projectMiddleware.RequirePermission(middleware.CanDelete))
+							r.Use(projectMiddleware.RequireAction(authorization.ActionFileDelete))
 							r.Delete("/{id}", fileHandler.Delete)
 						})
 					})
 
 					r.Route("/upload", func(r chi.Router) {
-						r.Use(projectMiddleware.RequirePermission(middleware.CanUpload))
+						r.Use(projectMiddleware.RequireAction(authorization.ActionFileUpload))
 						uploadHandler.RegisterRoutes(r)
 					})
 
-					r.Group(func(r chi.Router) {
-						r.Use(projectMiddleware.RequirePermission(middleware.CanUpload))
-					})
-
 					r.Route("/share-links", func(r chi.Router) {
-						r.Use(projectMiddleware.RequirePermission(middleware.CanCreateShares))
+						r.Use(projectMiddleware.RequireAction(authorization.ActionShareManage))
 						shareHandler.RegisterProjectRoutes(r)
 					})
 
 					r.Route("/shares", func(r chi.Router) {
-						r.Use(projectMiddleware.RequirePermission(middleware.CanCreateShares))
+						r.Use(projectMiddleware.RequireAction(authorization.ActionShareManage))
 						r.Get("/", shareGrantHandler.List)
 						r.Post("/", shareGrantHandler.Create)
 						r.Delete("/{id}", shareGrantHandler.Delete)
@@ -339,23 +358,26 @@ func NewTestEnv(t *testing.T) *TestEnv {
 					// restoring is a delete-level act, purging is admin-only.
 					r.Route("/trash", func(r chi.Router) {
 						r.Group(func(r chi.Router) {
-							r.Use(projectMiddleware.RequirePermission(middleware.CanView))
+							r.Use(projectMiddleware.RequireAction(authorization.ActionTrashRead))
 							r.Get("/", trashHandler.List)
 						})
 						r.Group(func(r chi.Router) {
-							r.Use(projectMiddleware.RequirePermission(middleware.CanDelete))
+							r.Use(projectMiddleware.RequireAction(authorization.ActionTrashRestore))
 							r.Post("/{id}/restore", trashHandler.Restore)
 						})
 						r.Group(func(r chi.Router) {
-							r.Use(projectMiddleware.RequirePermission(middleware.CanDeleteProject))
+							r.Use(projectMiddleware.RequireAction(authorization.ActionTrashPurge))
 							r.Delete("/{id}", trashHandler.Purge)
 						})
 					})
 
-					r.Get("/search", searchHandler.Search)
+					r.With(
+						projectMiddleware.RequireAction(authorization.ActionFolderRead),
+						projectMiddleware.RequireAction(authorization.ActionFileRead),
+					).Get("/search", searchHandler.Search)
 
 					r.Route("/audit", func(r chi.Router) {
-						r.Use(projectMiddleware.RequirePermission(middleware.CanViewAuditLogs))
+						r.Use(projectMiddleware.RequireAction(authorization.ActionAuditRead))
 						auditHandler.RegisterRoutes(r)
 					})
 				})
@@ -384,6 +406,7 @@ func NewTestEnv(t *testing.T) *TestEnv {
 		ShareGrantRepo:     shareGrantRepo,
 		ShareLinkRepo:      shareLinkRepo,
 		AuditRepo:          auditRepo,
+		AuthorizationRepo:  authorizationRepo,
 		UploadRepo:         uploadRepo,
 		PATRepo:            patRepo,
 		TokenRepo:          tokenRepo,
@@ -411,6 +434,7 @@ func cleanDatabase(ctx context.Context, db *repository.DB) {
 		refresh_tokens, audit_logs, users,
 		job_runs, background_jobs
 		RESTART IDENTITY CASCADE`)
+	_, _ = db.Pool.Exec(ctx, `DELETE FROM rbac_roles WHERE is_builtin = FALSE`)
 }
 
 func (e *TestEnv) CreateUser(email, name string, isAdmin bool) *model.User {
@@ -663,11 +687,9 @@ func (e *TestEnv) GetRootFolder(project *model.Project) *model.Folder {
 var (
 	testDBLockOnce sync.Once
 
-	// testDBLockConn is never read, on purpose: it holds the advisory-lock
-	// connection open. Without a reachable reference the GC's finalizer closes
-	// the socket and silently drops the lock between test binaries.
-	//
-	//nolint:unused
+	// testDBLockConn holds the advisory-lock connection open. Without a
+	// reachable reference the GC's finalizer closes the socket and silently
+	// drops the lock between test binaries.
 	testDBLockConn *pgx.Conn
 )
 
@@ -692,6 +714,9 @@ func lockTestDatabase(t *testing.T, connStr string) {
 
 		testDBLockConn = conn
 	})
+	if testDBLockConn == nil {
+		t.Fatal("test database lock connection was not initialized")
+	}
 }
 
 // ensureTestDatabase creates the test database if it is not there.

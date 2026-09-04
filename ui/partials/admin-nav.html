@@ -15,6 +15,9 @@
 	<a href="/admin/projects" {{ IsNav .PageID "admin.projects" }} data-cy="subnav-projects">
 		{{ Icon "database" }} Projects
 	</a>
+	<a href="/admin/roles" {{ IsNav .PageID "admin.roles" }} data-cy="subnav-roles">
+		{{ Icon "shield-check" }} Roles
+	</a>
 	{{/* A section rather than a page: it stays lit on every tab inside it. */}}
 	<a href="/admin/settings/files" {{ IsNavSection .PageID "admin.settings" }} data-cy="subnav-settings">
 		{{ Icon "settings" }} Settings

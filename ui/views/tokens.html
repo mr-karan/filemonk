@@ -4,7 +4,7 @@
 <section x-data="tokensView">
 	<header class="page-header">
 		<div>
-			<h1 class="page-title">Access tokens <span>({{ len .Tokens }})</span></h1>
+			<h1 class="page-title">Access tokens <span>({{ .Page.Total }})</span></h1>
 			<p class="page-subtitle">
 				Personal access tokens authenticate the CLI, scripts and WebDAV clients. They carry your full account access.
 			</p>
@@ -17,7 +17,7 @@
 	</header>
 
 	{{ if .Tokens }}
-		<div class="card page-content has-table" x-data="table({ sort: 'created', dir: 'desc' })">
+		<div class="card page-content has-table">
 			<table>
 				<thead>
 					<tr>
@@ -69,6 +69,13 @@
 				</tbody>
 			</table>
 		</div>
+		{{ if gt .Page.Pages 1 }}
+			<nav class="pagination" aria-label="Token pages">
+				{{ if .Page.HasPrev }}<a class="button outline" href="{{ .Page.PrevURL }}">Previous</a>{{ end }}
+				<span>Page {{ .Page.Page }} of {{ .Page.Pages }}</span>
+				{{ if .Page.HasNext }}<a class="button outline" href="{{ .Page.NextURL }}">Next</a>{{ end }}
+			</nav>
+		{{ end }}
 	{{ else }}
 		<div class="card">
 			<div class="empty">

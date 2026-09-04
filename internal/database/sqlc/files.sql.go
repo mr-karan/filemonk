@@ -34,6 +34,35 @@ func (q *Queries) CountSearchFiles(ctx context.Context, arg CountSearchFilesPara
 	return count, err
 }
 
+const countSearchFilesInFolder = `-- name: CountSearchFilesInFolder :one
+SELECT COUNT(f.id)
+FROM files f
+JOIN folders fo ON f.folder_id = fo.id
+WHERE fo.project_id = $1 AND f.name ILIKE $2
+  AND (fo.path = $3 OR fo.path LIKE $4::text ESCAPE '\')
+  AND f.deleted_at IS NULL AND fo.deleted_at IS NULL
+  AND (f.expires_at IS NULL OR f.expires_at > NOW())
+`
+
+type CountSearchFilesInFolderParams struct {
+	ProjectID uuid.UUID `db:"project_id" json:"project_id"`
+	Name      string    `db:"name" json:"name"`
+	Path      string    `db:"path" json:"path"`
+	Column4   string    `db:"column_4" json:"column_4"`
+}
+
+func (q *Queries) CountSearchFilesInFolder(ctx context.Context, arg CountSearchFilesInFolderParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countSearchFilesInFolder,
+		arg.ProjectID,
+		arg.Name,
+		arg.Path,
+		arg.Column4,
+	)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const createFile = `-- name: CreateFile :one
 
 INSERT INTO files (id, folder_id, name, size_bytes, mime_type, storage_key, checksum_sha256, metadata, expires_at, uploaded_by)
@@ -131,6 +160,42 @@ func (q *Queries) GetFileByID(ctx context.Context, id uuid.UUID) (File, error) {
 	return i, err
 }
 
+const getFileByIDForProject = `-- name: GetFileByIDForProject :one
+SELECT f.id, f.folder_id, f.name, f.size_bytes, f.mime_type, f.storage_key, f.checksum_sha256, f.metadata, f.expires_at, f.uploaded_by, f.created_at, f.updated_at, f.deleted_at, f.deleted_by
+FROM files f
+JOIN folders fo ON f.folder_id = fo.id
+WHERE f.id = $1 AND fo.project_id = $2
+  AND f.deleted_at IS NULL AND fo.deleted_at IS NULL
+  AND (f.expires_at IS NULL OR f.expires_at > NOW())
+`
+
+type GetFileByIDForProjectParams struct {
+	ID        uuid.UUID `db:"id" json:"id"`
+	ProjectID uuid.UUID `db:"project_id" json:"project_id"`
+}
+
+func (q *Queries) GetFileByIDForProject(ctx context.Context, arg GetFileByIDForProjectParams) (File, error) {
+	row := q.db.QueryRow(ctx, getFileByIDForProject, arg.ID, arg.ProjectID)
+	var i File
+	err := row.Scan(
+		&i.ID,
+		&i.FolderID,
+		&i.Name,
+		&i.SizeBytes,
+		&i.MimeType,
+		&i.StorageKey,
+		&i.ChecksumSha256,
+		&i.Metadata,
+		&i.ExpiresAt,
+		&i.UploadedBy,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.DeletedAt,
+		&i.DeletedBy,
+	)
+	return i, err
+}
+
 const getFileByNameInFolder = `-- name: GetFileByNameInFolder :one
 SELECT id, folder_id, name, size_bytes, mime_type, storage_key, checksum_sha256, metadata, expires_at, uploaded_by, created_at, updated_at, deleted_at, deleted_by FROM files
 WHERE folder_id = $1 AND name = $2 AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > NOW())
@@ -161,6 +226,96 @@ func (q *Queries) GetFileByNameInFolder(ctx context.Context, arg GetFileByNameIn
 		&i.DeletedBy,
 	)
 	return i, err
+}
+
+const getFileWithProject = `-- name: GetFileWithProject :one
+SELECT f.id AS file_id, f.folder_id AS file_folder_id, f.name AS file_name,
+       f.size_bytes AS file_size_bytes, f.mime_type AS file_mime_type,
+       f.storage_key AS file_storage_key, f.checksum_sha256 AS file_checksum_sha256,
+       f.metadata AS file_metadata, f.uploaded_by AS file_uploaded_by,
+       f.created_at AS file_created_at, f.updated_at AS file_updated_at,
+       f.expires_at AS file_expires_at,
+       p.id AS project_id, p.name AS project_name, p.slug AS project_slug,
+       p.description AS project_description, p.owner_id AS project_owner_id,
+       p.storage_backend AS project_storage_backend,
+       p.storage_quota_bytes AS project_storage_quota_bytes,
+       p.created_at AS project_created_at, p.updated_at AS project_updated_at
+FROM files f
+JOIN folders fo ON f.folder_id = fo.id
+JOIN projects p ON fo.project_id = p.id
+WHERE f.id = $1
+  AND f.deleted_at IS NULL AND fo.deleted_at IS NULL
+  AND (f.expires_at IS NULL OR f.expires_at > NOW())
+`
+
+type GetFileWithProjectRow struct {
+	FileID                   uuid.UUID          `db:"file_id" json:"file_id"`
+	FileFolderID             uuid.UUID          `db:"file_folder_id" json:"file_folder_id"`
+	FileName                 string             `db:"file_name" json:"file_name"`
+	FileSizeBytes            int64              `db:"file_size_bytes" json:"file_size_bytes"`
+	FileMimeType             string             `db:"file_mime_type" json:"file_mime_type"`
+	FileStorageKey           string             `db:"file_storage_key" json:"file_storage_key"`
+	FileChecksumSha256       string             `db:"file_checksum_sha256" json:"file_checksum_sha256"`
+	FileMetadata             []byte             `db:"file_metadata" json:"file_metadata"`
+	FileUploadedBy           uuid.UUID          `db:"file_uploaded_by" json:"file_uploaded_by"`
+	FileCreatedAt            pgtype.Timestamptz `db:"file_created_at" json:"file_created_at"`
+	FileUpdatedAt            pgtype.Timestamptz `db:"file_updated_at" json:"file_updated_at"`
+	FileExpiresAt            pgtype.Timestamptz `db:"file_expires_at" json:"file_expires_at"`
+	ProjectID                uuid.UUID          `db:"project_id" json:"project_id"`
+	ProjectName              string             `db:"project_name" json:"project_name"`
+	ProjectSlug              string             `db:"project_slug" json:"project_slug"`
+	ProjectDescription       string             `db:"project_description" json:"project_description"`
+	ProjectOwnerID           uuid.UUID          `db:"project_owner_id" json:"project_owner_id"`
+	ProjectStorageBackend    StorageBackend     `db:"project_storage_backend" json:"project_storage_backend"`
+	ProjectStorageQuotaBytes *int64             `db:"project_storage_quota_bytes" json:"project_storage_quota_bytes"`
+	ProjectCreatedAt         pgtype.Timestamptz `db:"project_created_at" json:"project_created_at"`
+	ProjectUpdatedAt         pgtype.Timestamptz `db:"project_updated_at" json:"project_updated_at"`
+}
+
+func (q *Queries) GetFileWithProject(ctx context.Context, id uuid.UUID) (GetFileWithProjectRow, error) {
+	row := q.db.QueryRow(ctx, getFileWithProject, id)
+	var i GetFileWithProjectRow
+	err := row.Scan(
+		&i.FileID,
+		&i.FileFolderID,
+		&i.FileName,
+		&i.FileSizeBytes,
+		&i.FileMimeType,
+		&i.FileStorageKey,
+		&i.FileChecksumSha256,
+		&i.FileMetadata,
+		&i.FileUploadedBy,
+		&i.FileCreatedAt,
+		&i.FileUpdatedAt,
+		&i.FileExpiresAt,
+		&i.ProjectID,
+		&i.ProjectName,
+		&i.ProjectSlug,
+		&i.ProjectDescription,
+		&i.ProjectOwnerID,
+		&i.ProjectStorageBackend,
+		&i.ProjectStorageQuotaBytes,
+		&i.ProjectCreatedAt,
+		&i.ProjectUpdatedAt,
+	)
+	return i, err
+}
+
+const getFolderPathForFileSearch = `-- name: GetFolderPathForFileSearch :one
+SELECT path FROM folders
+WHERE id = $1 AND project_id = $2 AND deleted_at IS NULL
+`
+
+type GetFolderPathForFileSearchParams struct {
+	ID        uuid.UUID `db:"id" json:"id"`
+	ProjectID uuid.UUID `db:"project_id" json:"project_id"`
+}
+
+func (q *Queries) GetFolderPathForFileSearch(ctx context.Context, arg GetFolderPathForFileSearchParams) (string, error) {
+	row := q.db.QueryRow(ctx, getFolderPathForFileSearch, arg.ID, arg.ProjectID)
+	var path string
+	err := row.Scan(&path)
+	return path, err
 }
 
 const getProjectIDForFile = `-- name: GetProjectIDForFile :one
@@ -296,6 +451,34 @@ func (q *Queries) ListFilesByFolderPath(ctx context.Context, arg ListFilesByFold
 	return items, nil
 }
 
+const listProjectStorageKeys = `-- name: ListProjectStorageKeys :many
+SELECT f.storage_key
+FROM files f
+JOIN folders fo ON fo.id = f.folder_id
+WHERE fo.project_id = $1
+`
+
+// trash-exempt: deletion/reconciliation must retain keys for expired and trashed rows.
+func (q *Queries) ListProjectStorageKeys(ctx context.Context, projectID uuid.UUID) ([]string, error) {
+	rows, err := q.db.Query(ctx, listProjectStorageKeys, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var storage_key string
+		if err := rows.Scan(&storage_key); err != nil {
+			return nil, err
+		}
+		items = append(items, storage_key)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const searchFiles = `-- name: SearchFiles :many
 SELECT f.id, f.folder_id, f.name, f.size_bytes, f.mime_type, f.storage_key, f.checksum_sha256, f.metadata, f.expires_at, f.uploaded_by, f.created_at, f.updated_at, f.deleted_at, f.deleted_by FROM files f
 JOIN folders fo ON f.folder_id = fo.id
@@ -319,6 +502,69 @@ func (q *Queries) SearchFiles(ctx context.Context, arg SearchFilesParams) ([]Fil
 	rows, err := q.db.Query(ctx, searchFiles,
 		arg.ProjectID,
 		arg.Name,
+		arg.Limit,
+		arg.Offset,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []File{}
+	for rows.Next() {
+		var i File
+		if err := rows.Scan(
+			&i.ID,
+			&i.FolderID,
+			&i.Name,
+			&i.SizeBytes,
+			&i.MimeType,
+			&i.StorageKey,
+			&i.ChecksumSha256,
+			&i.Metadata,
+			&i.ExpiresAt,
+			&i.UploadedBy,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.DeletedAt,
+			&i.DeletedBy,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const searchFilesInFolder = `-- name: SearchFilesInFolder :many
+SELECT f.id, f.folder_id, f.name, f.size_bytes, f.mime_type, f.storage_key, f.checksum_sha256, f.metadata, f.expires_at, f.uploaded_by, f.created_at, f.updated_at, f.deleted_at, f.deleted_by
+FROM files f
+JOIN folders fo ON f.folder_id = fo.id
+WHERE fo.project_id = $1 AND f.name ILIKE $2
+  AND (fo.path = $3 OR fo.path LIKE $4::text ESCAPE '\')
+  AND f.deleted_at IS NULL AND fo.deleted_at IS NULL
+  AND (f.expires_at IS NULL OR f.expires_at > NOW())
+ORDER BY f.name
+LIMIT $5 OFFSET $6
+`
+
+type SearchFilesInFolderParams struct {
+	ProjectID uuid.UUID `db:"project_id" json:"project_id"`
+	Name      string    `db:"name" json:"name"`
+	Path      string    `db:"path" json:"path"`
+	Column4   string    `db:"column_4" json:"column_4"`
+	Limit     int32     `db:"limit" json:"limit"`
+	Offset    int32     `db:"offset" json:"offset"`
+}
+
+func (q *Queries) SearchFilesInFolder(ctx context.Context, arg SearchFilesInFolderParams) ([]File, error) {
+	rows, err := q.db.Query(ctx, searchFilesInFolder,
+		arg.ProjectID,
+		arg.Name,
+		arg.Path,
+		arg.Column4,
 		arg.Limit,
 		arg.Offset,
 	)

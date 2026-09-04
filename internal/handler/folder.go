@@ -267,8 +267,34 @@ type UpdateFolderRequest struct {
 	ClearTTL       bool       `json:"clear_ttl,omitempty"`
 }
 
-// Update updates a folder (rename or move)
+type folderUpdateMode uint8
+
+const (
+	folderUpdateAll folderUpdateMode = iota
+	folderUpdateName
+	folderUpdateMove
+	folderUpdateRetention
+)
+
+func (h *FolderHandler) Rename(w http.ResponseWriter, r *http.Request) {
+	h.update(w, r, folderUpdateName)
+}
+
+func (h *FolderHandler) Move(w http.ResponseWriter, r *http.Request) {
+	h.update(w, r, folderUpdateMove)
+}
+
+func (h *FolderHandler) UpdateRetention(w http.ResponseWriter, r *http.Request) {
+	h.update(w, r, folderUpdateRetention)
+}
+
+// Update is the compatibility endpoint for clients that send one combined
+// update. Its route requires every update permission.
 func (h *FolderHandler) Update(w http.ResponseWriter, r *http.Request) {
+	h.update(w, r, folderUpdateAll)
+}
+
+func (h *FolderHandler) update(w http.ResponseWriter, r *http.Request, mode folderUpdateMode) {
 	project := middleware.GetProjectFromContext(r.Context())
 	if project == nil {
 		NotFound(w, "project not found")
@@ -303,6 +329,10 @@ func (h *FolderHandler) Update(w http.ResponseWriter, r *http.Request) {
 	var req UpdateFolderRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		BadRequest(w, "invalid request body")
+		return
+	}
+	if !validFolderUpdateForMode(req, mode) {
+		BadRequest(w, "request fields do not match this update endpoint")
 		return
 	}
 
@@ -377,6 +407,21 @@ func (h *FolderHandler) Update(w http.ResponseWriter, r *http.Request) {
 	})
 
 	Success(w, folder)
+}
+
+func validFolderUpdateForMode(req UpdateFolderRequest, mode folderUpdateMode) bool {
+	switch mode {
+	case folderUpdateName:
+		return req.Name != nil && req.ParentID == nil && req.DefaultTTLDays == nil && !req.ClearTTL
+	case folderUpdateMove:
+		return req.Name == nil && req.ParentID != nil && req.DefaultTTLDays == nil && !req.ClearTTL
+	case folderUpdateRetention:
+		return req.Name == nil && req.ParentID == nil && (req.DefaultTTLDays != nil || req.ClearTTL)
+	case folderUpdateAll:
+		return req.Name != nil || req.ParentID != nil || req.DefaultTTLDays != nil || req.ClearTTL
+	default:
+		return false
+	}
 }
 
 // Delete moves a folder and everything under it to the project's trash.

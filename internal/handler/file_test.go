@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/mr-karan/filemonk/internal/model"
 )
 
@@ -40,6 +42,32 @@ func TestIsValidFileName(t *testing.T) {
 			got := isValidFileName(tt.filename)
 			if got != tt.want {
 				t.Errorf("isValidFileName(%q) = %v, want %v", tt.filename, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestValidFileUpdateForMode(t *testing.T) {
+	name := "renamed.txt"
+	folderID := uuid.New()
+	expiresAt := time.Now().Add(time.Hour)
+	tests := []struct {
+		name string
+		req  UpdateFileRequest
+		mode fileUpdateMode
+		want bool
+	}{
+		{name: "rename", req: UpdateFileRequest{Name: &name}, mode: fileUpdateName, want: true},
+		{name: "rename rejects metadata", req: UpdateFileRequest{Name: &name, ExpiresAt: &expiresAt}, mode: fileUpdateName},
+		{name: "move", req: UpdateFileRequest{FolderID: &folderID}, mode: fileUpdateMove, want: true},
+		{name: "metadata", req: UpdateFileRequest{ExpiresAt: &expiresAt}, mode: fileUpdateMetadata, want: true},
+		{name: "metadata rejects move", req: UpdateFileRequest{FolderID: &folderID, ClearTTL: true}, mode: fileUpdateMetadata},
+		{name: "empty legacy update", req: UpdateFileRequest{}, mode: fileUpdateAll},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := validFileUpdateForMode(tt.req, tt.mode); got != tt.want {
+				t.Fatalf("validFileUpdateForMode() = %v, want %v", got, tt.want)
 			}
 		})
 	}

@@ -21,6 +21,7 @@
 # restore.sh measures it.
 
 set -euo pipefail
+umask 077
 
 DEST="${1:-}"
 if [[ -z "$DEST" ]]; then
@@ -34,6 +35,7 @@ fi
 : "${S3_BUCKET:=filemonk}"
 
 mkdir -p "$DEST"
+chmod 700 "$DEST"
 
 started_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 echo "backup started $started_at -> $DEST"
@@ -61,6 +63,7 @@ docker compose exec -T db pg_dump \
 	--clean \
 	--if-exists \
 	> "$DEST/filemonk.dump"
+chmod 600 "$DEST/filemonk.dump"
 
 db_done_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
@@ -130,6 +133,7 @@ bucket=$S3_BUCKET
 objects=$objects
 dump_bytes=$(stat -c%s "$DEST/filemonk.dump" 2>/dev/null || echo 0)
 EOF
+chmod 600 "$DEST/manifest.txt"
 
 echo "backup finished $finished_at"
 cat "$DEST/manifest.txt"

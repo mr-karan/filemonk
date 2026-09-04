@@ -12,7 +12,7 @@ import (
 // TestAuditRepositoryFillsDurableLabels covers routes such as shared-folder
 // access that know the project and actor IDs but do not carry a project in
 // request context. Their audit rows must still be filterable by the labels the
-// admin UI displays, and those labels must survive deletion of both references.
+// admin UI displays, and those labels must survive deletion of both subjects.
 func TestAuditRepositoryFillsDurableLabels(t *testing.T) {
 	env := testutil.NewTestEnv(t)
 	defer env.Close()
@@ -59,7 +59,10 @@ func TestAuditRepositoryFillsDurableLabels(t *testing.T) {
 	if got.ActorLabel != actor.Email {
 		t.Errorf("actor label = %q, want %q", got.ActorLabel, actor.Email)
 	}
-	if got.ProjectID != nil || got.UserID != nil {
-		t.Errorf("deleted references were not cleared: project=%v actor=%v", got.ProjectID, got.UserID)
+	// Audit project IDs are immutable historical identifiers, deliberately not
+	// foreign keys. User deletion still clears attribution as part of account
+	// erasure, while the captured actor label keeps the event readable.
+	if got.ProjectID == nil || *got.ProjectID != project.ID || got.UserID != nil {
+		t.Errorf("historical references = project %v, actor %v", got.ProjectID, got.UserID)
 	}
 }

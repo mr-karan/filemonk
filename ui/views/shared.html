@@ -50,7 +50,7 @@
 							<td class="hide-sm align-right num">
 								{{ if .IsFolder }}—{{ else }}{{ FormatBytes .Size }}{{ end }}
 							</td>
-							<td><span class="badge" data-role="{{ .Role }}">{{ Title (printf "%s" .Role) }}</span></td>
+							<td><span class="badge">{{ .RoleName }}</span></td>
 							<td class="actions">
 								<div class="row-actions">
 									{{ if .IsFolder }}

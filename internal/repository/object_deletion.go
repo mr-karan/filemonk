@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/mr-karan/filemonk/internal/database/sqlc"
 	"github.com/mr-karan/filemonk/internal/model"
 )
 
@@ -73,12 +74,7 @@ func (r *ObjectDeletionRepository) EnqueueAt(
 		return nil
 	}
 
-	const q = `
-		INSERT INTO pending_object_deletions (storage_key, storage_backend, delete_after)
-		SELECT k, $2, $3 FROM unnest($1::text[]) AS k
-		ON CONFLICT (storage_backend, storage_key) DO NOTHING`
-
-	if _, err := r.db.Pool.Exec(ctx, q, keys, string(backend), after); err != nil {
+	if err := r.db.Queries.EnqueueObjectDeletions(ctx, sqlc.EnqueueObjectDeletionsParams{Column1: keys, StorageBackend: string(backend), DeleteAfter: after}); err != nil {
 		return fmt.Errorf("failed to queue object deletions: %w", err)
 	}
 
@@ -99,12 +95,7 @@ func (r *ObjectDeletionRepository) EnqueueAtTx(
 		return nil
 	}
 
-	const q = `
-		INSERT INTO pending_object_deletions (storage_key, storage_backend, delete_after)
-		SELECT k, $2, $3 FROM unnest($1::text[]) AS k
-		ON CONFLICT (storage_backend, storage_key) DO NOTHING`
-
-	if _, err := tx.Exec(ctx, q, keys, string(backend), after); err != nil {
+	if err := sqlc.New(tx).EnqueueObjectDeletions(ctx, sqlc.EnqueueObjectDeletionsParams{Column1: keys, StorageBackend: string(backend), DeleteAfter: after}); err != nil {
 		return fmt.Errorf("failed to queue object deletions: %w", err)
 	}
 	return nil
@@ -112,35 +103,20 @@ func (r *ObjectDeletionRepository) EnqueueAtTx(
 
 // Due returns objects whose grace period has passed.
 func (r *ObjectDeletionRepository) Due(ctx context.Context, limit int) ([]PendingObjectDeletion, error) {
-	const q = `
-		SELECT id, storage_key, storage_backend, attempts
-		FROM pending_object_deletions
-		WHERE delete_after <= NOW()
-		ORDER BY delete_after
-		LIMIT $1`
-
-	rows, err := r.db.Pool.Query(ctx, q, limit)
+	rows, err := r.db.Queries.ListDueObjectDeletions(ctx, int32(limit))
 	if err != nil {
 		return nil, fmt.Errorf("failed to list due object deletions: %w", err)
 	}
-	defer rows.Close()
-
 	var out []PendingObjectDeletion
-	for rows.Next() {
-		var p PendingObjectDeletion
-		if err := rows.Scan(&p.ID, &p.StorageKey, &p.Backend, &p.Attempts); err != nil {
-			return nil, fmt.Errorf("failed to scan a pending object deletion: %w", err)
-		}
-		out = append(out, p)
+	for _, row := range rows {
+		out = append(out, PendingObjectDeletion{ID: row.ID, StorageKey: row.StorageKey, Backend: model.StorageBackend(row.StorageBackend), Attempts: int(row.Attempts)})
 	}
-
-	return out, rows.Err()
+	return out, nil
 }
 
 // Done removes a queue entry after its object is gone.
 func (r *ObjectDeletionRepository) Done(ctx context.Context, id uuid.UUID) error {
-	if _, err := r.db.Pool.Exec(ctx,
-		`DELETE FROM pending_object_deletions WHERE id = $1`, id); err != nil {
+	if err := r.db.Queries.DeletePendingObjectDeletion(ctx, id); err != nil {
 		return fmt.Errorf("failed to clear a pending object deletion: %w", err)
 	}
 	return nil
@@ -152,12 +128,7 @@ func (r *ObjectDeletionRepository) Done(ctx context.Context, id uuid.UUID) error
 // object, and the attempt count is what tells an operator that a key is stuck
 // rather than merely waiting.
 func (r *ObjectDeletionRepository) Failed(ctx context.Context, id uuid.UUID, cause string, retryAfter time.Time) error {
-	const q = `
-		UPDATE pending_object_deletions
-		SET attempts = attempts + 1, last_error = $2, delete_after = $3
-		WHERE id = $1`
-
-	if _, err := r.db.Pool.Exec(ctx, q, id, cause, retryAfter); err != nil {
+	if err := r.db.Queries.FailPendingObjectDeletion(ctx, sqlc.FailPendingObjectDeletionParams{ID: id, LastError: &cause, DeleteAfter: retryAfter}); err != nil {
 		return fmt.Errorf("failed to record a deletion failure: %w", err)
 	}
 	return nil
@@ -165,10 +136,9 @@ func (r *ObjectDeletionRepository) Failed(ctx context.Context, id uuid.UUID, cau
 
 // Pending counts what is waiting, for the metric an operator alerts on.
 func (r *ObjectDeletionRepository) Pending(ctx context.Context) (int, error) {
-	var n int
-	if err := r.db.Pool.QueryRow(ctx,
-		`SELECT COUNT(*) FROM pending_object_deletions`).Scan(&n); err != nil {
+	n, err := r.db.Queries.CountPendingObjectDeletions(ctx)
+	if err != nil {
 		return 0, fmt.Errorf("failed to count pending object deletions: %w", err)
 	}
-	return n, nil
+	return int(n), nil
 }

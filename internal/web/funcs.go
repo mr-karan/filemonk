@@ -13,17 +13,23 @@ import (
 
 // funcs returns the function map available to every template.
 func (r *Renderer) funcs() template.FuncMap {
+	currentSettings := func() service.Settings {
+		if r.settings == nil {
+			return service.DefaultSettings()
+		}
+		return r.settings.Get()
+	}
 	return template.FuncMap{
 		"BaseURL":      func() string { return r.baseURL },
 		"AssetVersion": func() string { return r.assetVersion },
 		// Limits, SharePolicy, and UploadPolicy are read per render so an administrator's
 		// change reaches the next page load without a restart.
 		"Limits": func() Limits {
-			cfg := r.settings.Get()
+			cfg := currentSettings()
 			return Limits{ChunkSize: cfg.ChunkSizeBytes, MaxFileSize: cfg.MaxFileSizeBytes}
 		},
 		"SharePolicy": func() SharePolicy {
-			cfg := r.settings.Get()
+			cfg := currentSettings()
 			return SharePolicy{
 				LinksEnabled:      cfg.ShareLinksEnabled,
 				RequirePassword:   cfg.ShareRequirePassword,
@@ -33,6 +39,13 @@ func (r *Renderer) funcs() template.FuncMap {
 			}
 		},
 		"UploadPolicy": func() service.UploadPolicy {
+			if r.settings == nil {
+				cfg := currentSettings()
+				return service.UploadPolicy{
+					AllowedExtensions:       append([]string(nil), cfg.AllowedFileExtensions...),
+					AllowExtensionlessFiles: cfg.AllowExtensionlessFiles,
+				}
+			}
 			return r.settings.UploadPolicy()
 		},
 

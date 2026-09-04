@@ -12,6 +12,37 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const acquireJobLease = `-- name: AcquireJobLease :one
+UPDATE background_jobs b
+SET status = 'running',
+    lease_owner = $1,
+    lease_expires_at = NOW() + $2::interval,
+    updated_at = NOW()
+FROM (
+    SELECT b.id, b.status AS prev_status
+    FROM background_jobs b
+    WHERE b.id = $3
+    FOR UPDATE
+) prev
+WHERE b.id = prev.id
+  AND b.enabled = TRUE
+  AND (b.lease_expires_at IS NULL OR b.lease_expires_at < NOW())
+RETURNING prev.prev_status = 'running' AS was_stuck
+`
+
+type AcquireJobLeaseParams struct {
+	LeaseOwner pgtype.UUID     `db:"lease_owner" json:"lease_owner"`
+	LeaseTtl   pgtype.Interval `db:"lease_ttl" json:"lease_ttl"`
+	JobID      string          `db:"job_id" json:"job_id"`
+}
+
+func (q *Queries) AcquireJobLease(ctx context.Context, arg AcquireJobLeaseParams) (bool, error) {
+	row := q.db.QueryRow(ctx, acquireJobLease, arg.LeaseOwner, arg.LeaseTtl, arg.JobID)
+	var was_stuck bool
+	err := row.Scan(&was_stuck)
+	return was_stuck, err
+}
+
 const cleanupOldJobRuns = `-- name: CleanupOldJobRuns :exec
 DELETE FROM job_runs WHERE started_at < $1
 `
@@ -30,6 +61,29 @@ func (q *Queries) CountJobRuns(ctx context.Context, jobID string) (int64, error)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
+}
+
+const countStalledUploads = `-- name: CountStalledUploads :one
+SELECT COUNT(*) FILTER (WHERE updated_at < $1) AS stalled,
+       COUNT(*) FILTER (WHERE status = 'finalizing' AND updated_at < $2) AS finalizing
+FROM incomplete_uploads
+`
+
+type CountStalledUploadsParams struct {
+	StalledBefore    pgtype.Timestamptz `db:"stalled_before" json:"stalled_before"`
+	FinalizingBefore pgtype.Timestamptz `db:"finalizing_before" json:"finalizing_before"`
+}
+
+type CountStalledUploadsRow struct {
+	Stalled    int64 `db:"stalled" json:"stalled"`
+	Finalizing int64 `db:"finalizing" json:"finalizing"`
+}
+
+func (q *Queries) CountStalledUploads(ctx context.Context, arg CountStalledUploadsParams) (CountStalledUploadsRow, error) {
+	row := q.db.QueryRow(ctx, countStalledUploads, arg.StalledBefore, arg.FinalizingBefore)
+	var i CountStalledUploadsRow
+	err := row.Scan(&i.Stalled, &i.Finalizing)
+	return i, err
 }
 
 const createJobRun = `-- name: CreateJobRun :one
@@ -92,6 +146,130 @@ func (q *Queries) GetJob(ctx context.Context, id string) (BackgroundJob, error) 
 		&i.LeaseExpiresAt,
 	)
 	return i, err
+}
+
+const listFilesForChecksumReconciliation = `-- name: ListFilesForChecksumReconciliation :many
+SELECT f.id, p.id AS project_id, f.name, f.storage_key, p.storage_backend,
+       f.checksum_sha256, f.created_at
+FROM files f
+JOIN folders fo ON fo.id = f.folder_id
+JOIN projects p ON p.id = fo.project_id
+LEFT JOIN reconciliation_cursors c ON c.name = $1
+WHERE f.created_at < $2
+  AND f.deleted_at IS NULL
+  AND fo.deleted_at IS NULL
+  AND f.checksum_sha256 <> ''
+  AND f.size_bytes BETWEEN 1 AND $3
+  AND (c.last_created_at IS NULL OR (f.created_at, f.id) > (c.last_created_at, c.last_id))
+ORDER BY f.created_at, f.id
+LIMIT $4
+`
+
+type ListFilesForChecksumReconciliationParams struct {
+	CursorName string             `db:"cursor_name" json:"cursor_name"`
+	Before     pgtype.Timestamptz `db:"before" json:"before"`
+	MaxSize    int64              `db:"max_size" json:"max_size"`
+	BatchSize  int32              `db:"batch_size" json:"batch_size"`
+}
+
+type ListFilesForChecksumReconciliationRow struct {
+	ID             uuid.UUID          `db:"id" json:"id"`
+	ProjectID      uuid.UUID          `db:"project_id" json:"project_id"`
+	Name           string             `db:"name" json:"name"`
+	StorageKey     string             `db:"storage_key" json:"storage_key"`
+	StorageBackend StorageBackend     `db:"storage_backend" json:"storage_backend"`
+	ChecksumSha256 string             `db:"checksum_sha256" json:"checksum_sha256"`
+	CreatedAt      pgtype.Timestamptz `db:"created_at" json:"created_at"`
+}
+
+func (q *Queries) ListFilesForChecksumReconciliation(ctx context.Context, arg ListFilesForChecksumReconciliationParams) ([]ListFilesForChecksumReconciliationRow, error) {
+	rows, err := q.db.Query(ctx, listFilesForChecksumReconciliation,
+		arg.CursorName,
+		arg.Before,
+		arg.MaxSize,
+		arg.BatchSize,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListFilesForChecksumReconciliationRow{}
+	for rows.Next() {
+		var i ListFilesForChecksumReconciliationRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ProjectID,
+			&i.Name,
+			&i.StorageKey,
+			&i.StorageBackend,
+			&i.ChecksumSha256,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listFilesForMissingObjectReconciliation = `-- name: ListFilesForMissingObjectReconciliation :many
+SELECT f.id, p.id AS project_id, f.name, f.storage_key, p.storage_backend,
+       f.created_at
+FROM files f
+JOIN folders fo ON fo.id = f.folder_id
+JOIN projects p ON p.id = fo.project_id
+LEFT JOIN reconciliation_cursors c ON c.name = $1
+WHERE f.created_at < $2
+  AND f.deleted_at IS NULL
+  AND fo.deleted_at IS NULL
+  AND (c.last_created_at IS NULL OR (f.created_at, f.id) > (c.last_created_at, c.last_id))
+ORDER BY f.created_at, f.id
+LIMIT $3
+`
+
+type ListFilesForMissingObjectReconciliationParams struct {
+	CursorName string             `db:"cursor_name" json:"cursor_name"`
+	Before     pgtype.Timestamptz `db:"before" json:"before"`
+	BatchSize  int32              `db:"batch_size" json:"batch_size"`
+}
+
+type ListFilesForMissingObjectReconciliationRow struct {
+	ID             uuid.UUID          `db:"id" json:"id"`
+	ProjectID      uuid.UUID          `db:"project_id" json:"project_id"`
+	Name           string             `db:"name" json:"name"`
+	StorageKey     string             `db:"storage_key" json:"storage_key"`
+	StorageBackend StorageBackend     `db:"storage_backend" json:"storage_backend"`
+	CreatedAt      pgtype.Timestamptz `db:"created_at" json:"created_at"`
+}
+
+func (q *Queries) ListFilesForMissingObjectReconciliation(ctx context.Context, arg ListFilesForMissingObjectReconciliationParams) ([]ListFilesForMissingObjectReconciliationRow, error) {
+	rows, err := q.db.Query(ctx, listFilesForMissingObjectReconciliation, arg.CursorName, arg.Before, arg.BatchSize)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListFilesForMissingObjectReconciliationRow{}
+	for rows.Next() {
+		var i ListFilesForMissingObjectReconciliationRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ProjectID,
+			&i.Name,
+			&i.StorageKey,
+			&i.StorageBackend,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listJobRuns = `-- name: ListJobRuns :many
@@ -175,6 +353,122 @@ func (q *Queries) ListJobs(ctx context.Context) ([]BackgroundJob, error) {
 		return nil, err
 	}
 	return items, nil
+}
+
+const recordJobFailure = `-- name: RecordJobFailure :execrows
+UPDATE background_jobs
+SET status = 'idle', last_run_at = NOW(), last_error = $1,
+    fail_count = fail_count + 1, next_run_at = $2, updated_at = NOW()
+WHERE id = $3 AND lease_owner = $4
+`
+
+type RecordJobFailureParams struct {
+	LastError  *string            `db:"last_error" json:"last_error"`
+	NextRunAt  pgtype.Timestamptz `db:"next_run_at" json:"next_run_at"`
+	JobID      string             `db:"job_id" json:"job_id"`
+	LeaseOwner pgtype.UUID        `db:"lease_owner" json:"lease_owner"`
+}
+
+func (q *Queries) RecordJobFailure(ctx context.Context, arg RecordJobFailureParams) (int64, error) {
+	result, err := q.db.Exec(ctx, recordJobFailure,
+		arg.LastError,
+		arg.NextRunAt,
+		arg.JobID,
+		arg.LeaseOwner,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const recordJobSuccess = `-- name: RecordJobSuccess :execrows
+UPDATE background_jobs
+SET status = 'idle', last_run_at = NOW(), last_success_at = NOW(), last_error = NULL,
+    run_count = run_count + 1, next_run_at = $1, updated_at = NOW()
+WHERE id = $2 AND lease_owner = $3
+`
+
+type RecordJobSuccessParams struct {
+	NextRunAt  pgtype.Timestamptz `db:"next_run_at" json:"next_run_at"`
+	JobID      string             `db:"job_id" json:"job_id"`
+	LeaseOwner pgtype.UUID        `db:"lease_owner" json:"lease_owner"`
+}
+
+func (q *Queries) RecordJobSuccess(ctx context.Context, arg RecordJobSuccessParams) (int64, error) {
+	result, err := q.db.Exec(ctx, recordJobSuccess, arg.NextRunAt, arg.JobID, arg.LeaseOwner)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const releaseJobLease = `-- name: ReleaseJobLease :exec
+UPDATE background_jobs
+SET lease_owner = NULL, lease_expires_at = NULL
+WHERE id = $1 AND lease_owner = $2
+`
+
+type ReleaseJobLeaseParams struct {
+	ID         string      `db:"id" json:"id"`
+	LeaseOwner pgtype.UUID `db:"lease_owner" json:"lease_owner"`
+}
+
+func (q *Queries) ReleaseJobLease(ctx context.Context, arg ReleaseJobLeaseParams) error {
+	_, err := q.db.Exec(ctx, releaseJobLease, arg.ID, arg.LeaseOwner)
+	return err
+}
+
+const renewJobLease = `-- name: RenewJobLease :execrows
+UPDATE background_jobs
+SET lease_expires_at = NOW() + $1::interval, updated_at = NOW()
+WHERE id = $2 AND lease_owner = $3
+`
+
+type RenewJobLeaseParams struct {
+	LeaseTtl   pgtype.Interval `db:"lease_ttl" json:"lease_ttl"`
+	JobID      string          `db:"job_id" json:"job_id"`
+	LeaseOwner pgtype.UUID     `db:"lease_owner" json:"lease_owner"`
+}
+
+func (q *Queries) RenewJobLease(ctx context.Context, arg RenewJobLeaseParams) (int64, error) {
+	result, err := q.db.Exec(ctx, renewJobLease, arg.LeaseTtl, arg.JobID, arg.LeaseOwner)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const resetReconciliationCursor = `-- name: ResetReconciliationCursor :exec
+INSERT INTO reconciliation_cursors (name, last_created_at, last_id)
+VALUES ($1, NULL, NULL)
+ON CONFLICT (name) DO UPDATE
+SET last_created_at = NULL, last_id = NULL, updated_at = NOW()
+`
+
+func (q *Queries) ResetReconciliationCursor(ctx context.Context, name string) error {
+	_, err := q.db.Exec(ctx, resetReconciliationCursor, name)
+	return err
+}
+
+const saveReconciliationCursor = `-- name: SaveReconciliationCursor :exec
+INSERT INTO reconciliation_cursors (name, last_created_at, last_id)
+VALUES ($1, $2, $3)
+ON CONFLICT (name) DO UPDATE
+SET last_created_at = EXCLUDED.last_created_at,
+    last_id = EXCLUDED.last_id,
+    updated_at = NOW()
+`
+
+type SaveReconciliationCursorParams struct {
+	Name          string             `db:"name" json:"name"`
+	LastCreatedAt pgtype.Timestamptz `db:"last_created_at" json:"last_created_at"`
+	LastID        pgtype.UUID        `db:"last_id" json:"last_id"`
+}
+
+func (q *Queries) SaveReconciliationCursor(ctx context.Context, arg SaveReconciliationCursorParams) error {
+	_, err := q.db.Exec(ctx, saveReconciliationCursor, arg.Name, arg.LastCreatedAt, arg.LastID)
+	return err
 }
 
 const setJobEnabled = `-- name: SetJobEnabled :exec

@@ -63,11 +63,23 @@ function defaultExpiry(limits) {
   return max > 0 ? String(max) : '7';
 }
 
-export function shareMixin({ slug, groups }) {
+function roleValue(role) {
+  return role.id || role.slug;
+}
+
+function rolePayload(roles, value) {
+  const role = roles.find((candidate) => roleValue(candidate) === value);
+  return role?.id ? { role_id: role.id } : { role: role?.slug || value };
+}
+
+export function shareMixin({ slug, groups, roles = [] }) {
   const limits = config.share || {};
+  const defaultRole = roleValue(roles[0] || { slug: 'viewer' });
 
   return {
     groups,
+    shareRoles: roles,
+    roleValue,
     // People are searched on demand rather than listed: the directory is
     // not something every sharer should receive.
     userResults: [],
@@ -79,7 +91,7 @@ export function shareMixin({ slug, groups }) {
     shareLoadID: 0,
     userSearchID: 0,
 
-    grantForm: { subject: '', role: 'viewer' },
+    grantForm: { subject: '', roleValue: defaultRole },
     linkForm: {
       password: '',
       expiry: defaultExpiry(limits),
@@ -209,7 +221,7 @@ export function shareMixin({ slug, groups }) {
       this.shareTarget = { id, name, isFolder };
       this.grants = [];
       this.links = [];
-      this.grantForm = { subject: '', role: 'viewer' };
+      this.grantForm = { subject: '', roleValue: defaultRole };
       this.userQuery = '';
       this.userSearchID += 1;
       this.userResults = [];
@@ -255,7 +267,7 @@ export function shareMixin({ slug, groups }) {
       await api('grants', `/projects/${slug}/shares`, 'POST', {
         resource_type: target.isFolder ? 'folder' : 'file',
         resource_id: target.id,
-        role: this.grantForm.role,
+        ...rolePayload(this.shareRoles, this.grantForm.roleValue),
         subjects: [{ type, id }],
       });
 

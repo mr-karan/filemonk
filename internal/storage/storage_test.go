@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"sync"
 	"testing"
 
 	"github.com/mr-karan/filemonk/internal/model"
@@ -18,6 +19,36 @@ func TestNewManager(t *testing.T) {
 	if m.defaultBackend != model.StorageBackendLocal {
 		t.Errorf("NewManager() defaultBackend = %v, want %v", m.defaultBackend, model.StorageBackendLocal)
 	}
+}
+
+func TestManagerConcurrentRegistryAccess(t *testing.T) {
+	m := NewManager(model.StorageBackendLocal)
+	backend, err := NewLocalBackend(t.TempDir(), "")
+	if err != nil {
+		t.Fatalf("failed to create local backend: %v", err)
+	}
+
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			for range 1_000 {
+				m.RegisterBackend(model.StorageBackendLocal, backend)
+			}
+		})
+	}
+	for range 8 {
+		wg.Go(func() {
+			project := &model.Project{StorageBackend: model.StorageBackendLocal}
+			for range 1_000 {
+				_ = m.GetBackend(model.StorageBackendLocal)
+				_ = m.GetDefaultBackend()
+				_ = m.GetBackendForProject(project)
+				_ = m.IsConfigured(model.StorageBackendLocal)
+				_ = m.Configured()
+			}
+		})
+	}
+	wg.Wait()
 }
 
 func TestManager_RegisterAndGetBackend(t *testing.T) {

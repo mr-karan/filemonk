@@ -31,3 +31,91 @@ LIMIT $2 OFFSET $3;
 SELECT COUNT(*) FROM job_runs WHERE job_id = $1;
 -- name: CleanupOldJobRuns :exec
 DELETE FROM job_runs WHERE started_at < $1;
+
+-- name: RecordJobSuccess :execrows
+UPDATE background_jobs
+SET status = 'idle', last_run_at = NOW(), last_success_at = NOW(), last_error = NULL,
+    run_count = run_count + 1, next_run_at = sqlc.narg('next_run_at'), updated_at = NOW()
+WHERE id = sqlc.arg('job_id') AND lease_owner = sqlc.arg('lease_owner');
+
+-- name: RecordJobFailure :execrows
+UPDATE background_jobs
+SET status = 'idle', last_run_at = NOW(), last_error = sqlc.arg('last_error'),
+    fail_count = fail_count + 1, next_run_at = sqlc.narg('next_run_at'), updated_at = NOW()
+WHERE id = sqlc.arg('job_id') AND lease_owner = sqlc.arg('lease_owner');
+
+-- name: AcquireJobLease :one
+UPDATE background_jobs b
+SET status = 'running',
+    lease_owner = sqlc.arg('lease_owner'),
+    lease_expires_at = NOW() + sqlc.arg('lease_ttl')::interval,
+    updated_at = NOW()
+FROM (
+    SELECT b.id, b.status AS prev_status
+    FROM background_jobs b
+    WHERE b.id = sqlc.arg('job_id')
+    FOR UPDATE
+) prev
+WHERE b.id = prev.id
+  AND b.enabled = TRUE
+  AND (b.lease_expires_at IS NULL OR b.lease_expires_at < NOW())
+RETURNING prev.prev_status = 'running' AS was_stuck;
+
+-- name: ReleaseJobLease :exec
+UPDATE background_jobs
+SET lease_owner = NULL, lease_expires_at = NULL
+WHERE id = $1 AND lease_owner = $2;
+
+-- name: RenewJobLease :execrows
+UPDATE background_jobs
+SET lease_expires_at = NOW() + sqlc.arg('lease_ttl')::interval, updated_at = NOW()
+WHERE id = sqlc.arg('job_id') AND lease_owner = sqlc.arg('lease_owner');
+
+-- name: ListFilesForMissingObjectReconciliation :many
+SELECT f.id, p.id AS project_id, f.name, f.storage_key, p.storage_backend,
+       f.created_at
+FROM files f
+JOIN folders fo ON fo.id = f.folder_id
+JOIN projects p ON p.id = fo.project_id
+LEFT JOIN reconciliation_cursors c ON c.name = sqlc.arg('cursor_name')
+WHERE f.created_at < sqlc.arg('before')
+  AND f.deleted_at IS NULL
+  AND fo.deleted_at IS NULL
+  AND (c.last_created_at IS NULL OR (f.created_at, f.id) > (c.last_created_at, c.last_id))
+ORDER BY f.created_at, f.id
+LIMIT sqlc.arg('batch_size');
+
+-- name: ListFilesForChecksumReconciliation :many
+SELECT f.id, p.id AS project_id, f.name, f.storage_key, p.storage_backend,
+       f.checksum_sha256, f.created_at
+FROM files f
+JOIN folders fo ON fo.id = f.folder_id
+JOIN projects p ON p.id = fo.project_id
+LEFT JOIN reconciliation_cursors c ON c.name = sqlc.arg('cursor_name')
+WHERE f.created_at < sqlc.arg('before')
+  AND f.deleted_at IS NULL
+  AND fo.deleted_at IS NULL
+  AND f.checksum_sha256 <> ''
+  AND f.size_bytes BETWEEN 1 AND sqlc.arg('max_size')
+  AND (c.last_created_at IS NULL OR (f.created_at, f.id) > (c.last_created_at, c.last_id))
+ORDER BY f.created_at, f.id
+LIMIT sqlc.arg('batch_size');
+
+-- name: SaveReconciliationCursor :exec
+INSERT INTO reconciliation_cursors (name, last_created_at, last_id)
+VALUES ($1, $2, $3)
+ON CONFLICT (name) DO UPDATE
+SET last_created_at = EXCLUDED.last_created_at,
+    last_id = EXCLUDED.last_id,
+    updated_at = NOW();
+
+-- name: ResetReconciliationCursor :exec
+INSERT INTO reconciliation_cursors (name, last_created_at, last_id)
+VALUES ($1, NULL, NULL)
+ON CONFLICT (name) DO UPDATE
+SET last_created_at = NULL, last_id = NULL, updated_at = NOW();
+
+-- name: CountStalledUploads :one
+SELECT COUNT(*) FILTER (WHERE updated_at < sqlc.arg('stalled_before')) AS stalled,
+       COUNT(*) FILTER (WHERE status = 'finalizing' AND updated_at < sqlc.arg('finalizing_before')) AS finalizing
+FROM incomplete_uploads;

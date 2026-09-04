@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mr-karan/filemonk/internal/database/sqlc"
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
 	"github.com/mr-karan/filemonk/internal/testutil"
@@ -53,6 +54,143 @@ func TestRedeemingATokenEndsExistingSessions(t *testing.T) {
 	rr = env.Request(http.MethodPost, "/api/v1/auth/refresh", map[string]any{"refresh_token": refresh}, "")
 	if rr.Code == http.StatusOK {
 		t.Fatal("the old refresh token still works after a password reset — whoever held it keeps the account")
+	}
+}
+
+func TestRefreshTokenRotationRejectsReplayAndRevokesFamily(t *testing.T) {
+	env := testutil.NewTestEnv(t)
+	defer env.Close()
+
+	user := env.CreateUser("rotation@test.com", "Rotation", false)
+	rr := env.Request(http.MethodPost, "/api/v1/auth/login",
+		map[string]any{"email": user.Email, "password": "password123"}, "")
+	env.AssertStatus(rr, http.StatusOK)
+	first := env.ParseResponse(rr)["data"].(map[string]interface{})["refresh_token"].(string)
+
+	rr = env.Request(http.MethodPost, "/api/v1/auth/refresh", map[string]any{"refresh_token": first}, "")
+	env.AssertStatus(rr, http.StatusOK)
+	second := env.ParseResponse(rr)["data"].(map[string]interface{})["refresh_token"].(string)
+	if second == "" || second == first {
+		t.Fatal("refresh endpoint did not issue a distinct replacement token")
+	}
+
+	// Move the spent token outside the narrow concurrency grace period. Reusing
+	// it after that point is a theft signal, so the valid replacement must
+	// die with it instead of leaving the attacker holding a live family member.
+	if _, err := env.DB.Pool.Exec(context.Background(),
+		`UPDATE refresh_tokens SET revoked_at = NOW() - INTERVAL '10 seconds' WHERE token_hash = $1`,
+		repository.HashToken(first)); err != nil {
+		t.Fatalf("failed to age spent refresh token: %v", err)
+	}
+	rr = env.Request(http.MethodPost, "/api/v1/auth/refresh", map[string]any{"refresh_token": first}, "")
+	env.AssertStatus(rr, http.StatusUnauthorized)
+	rr = env.Request(http.MethodPost, "/api/v1/auth/refresh", map[string]any{"refresh_token": second}, "")
+	env.AssertStatus(rr, http.StatusUnauthorized)
+}
+
+func TestRefreshTokenRotationAllowsConcurrentRetry(t *testing.T) {
+	env := testutil.NewTestEnv(t)
+	defer env.Close()
+
+	user := env.CreateUser("rotation-concurrent@test.com", "Concurrent Rotation", false)
+	rr := env.Request(http.MethodPost, "/api/v1/auth/login",
+		map[string]any{"email": user.Email, "password": "password123"}, "")
+	env.AssertStatus(rr, http.StatusOK)
+	first := env.ParseResponse(rr)["data"].(map[string]interface{})["refresh_token"].(string)
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	generate := func() (string, time.Time, error) {
+		close(entered)
+		<-release
+		return env.JWTManager.GenerateRefreshToken()
+	}
+
+	type result struct {
+		rotation *repository.RefreshRotation
+		err      error
+	}
+	results := make(chan result, 2)
+	go func() {
+		rotation, err := env.TokenRepo.RotateOrJoin(context.Background(), first, generate)
+		results <- result{rotation: rotation, err: err}
+	}()
+	<-entered
+	go func() {
+		rotation, err := env.TokenRepo.RotateOrJoin(context.Background(), first, env.JWTManager.GenerateRefreshToken)
+		results <- result{rotation: rotation, err: err}
+	}()
+	close(release)
+
+	one, two := <-results, <-results
+	if one.err != nil || two.err != nil {
+		t.Fatalf("coalesced refresh failed: first=%v second=%v", one.err, two.err)
+	}
+	if one.rotation.Token != two.rotation.Token || one.rotation.Stored.ID != two.rotation.Stored.ID {
+		t.Fatal("simultaneous refreshes created more than one successor")
+	}
+
+	rr = env.Request(http.MethodPost, "/api/v1/auth/refresh", map[string]any{"refresh_token": one.rotation.Token}, "")
+	env.AssertStatus(rr, http.StatusOK)
+
+	// Once the leader has returned, another use in the grace window gets no
+	// credential and does not revoke the winning successor.
+	rotation, err := env.TokenRepo.RotateOrJoin(context.Background(), first, env.JWTManager.GenerateRefreshToken)
+	if rotation != nil || !errors.Is(err, repository.ErrRefreshTokenRotating) {
+		t.Fatalf("recent duplicate = (%v, %v), want no token and retryable conflict", rotation, err)
+	}
+}
+
+func TestRefreshTokenRotationCannotOutracePasswordReset(t *testing.T) {
+	env := testutil.NewTestEnv(t)
+	defer env.Close()
+
+	ctx := context.Background()
+	user := env.CreateUser("refresh-reset-race@test.com", "Refresh Reset Race", false)
+	rr := env.Request(http.MethodPost, "/api/v1/auth/login",
+		map[string]any{"email": user.Email, "password": "password123"}, "")
+	env.AssertStatus(rr, http.StatusOK)
+	refresh := env.ParseResponse(rr)["data"].(map[string]interface{})["refresh_token"].(string)
+
+	// Hold the same account lock password redemption takes, then begin a
+	// refresh. Rotation must wait before it can create a successor.
+	tx, queries, err := env.DB.BeginTx(ctx)
+	if err != nil {
+		t.Fatalf("failed to begin reset transaction: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := queries.LockActiveUser(ctx, user.ID); err != nil {
+		t.Fatalf("failed to lock reset account: %v", err)
+	}
+
+	result := make(chan error, 1)
+	go func() {
+		_, err := env.TokenRepo.RotateOrJoin(ctx, refresh, env.JWTManager.GenerateRefreshToken)
+		result <- err
+	}()
+	select {
+	case err := <-result:
+		t.Fatalf("refresh did not wait for password reset: %v", err)
+	case <-time.After(250 * time.Millisecond):
+	}
+
+	if _, err := queries.UpdateUserPassword(ctx, sqlc.UpdateUserPasswordParams{ID: user.ID, PasswordHash: "reset-hash"}); err != nil {
+		t.Fatalf("failed to update password: %v", err)
+	}
+	if err := queries.RevokeAllRefreshTokensForUser(ctx, user.ID); err != nil {
+		t.Fatalf("failed to revoke sessions: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("failed to commit reset: %v", err)
+	}
+
+	select {
+	case err := <-result:
+		if !errors.Is(err, repository.ErrInvalidRefreshToken) {
+			t.Fatalf("refresh survived password reset: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("refresh stayed blocked after password reset committed")
 	}
 }
 

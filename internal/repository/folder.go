@@ -40,10 +40,7 @@ func (r *FolderRepository) Create(ctx context.Context, folder *model.Folder) err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	if _, err := tx.Exec(ctx,
-		`SELECT pg_advisory_xact_lock($1, hashtext($2::text))`,
-		advisoryLockFolderRelocate, folder.ProjectID,
-	); err != nil {
+	if err := r.db.Queries.WithTx(tx).LockProjectForFolderMutation(ctx, sqlc.LockProjectForFolderMutationParams{PgAdvisoryXactLock: advisoryLockFolderRelocate, Column2: folder.ProjectID.String()}); err != nil {
 		return fmt.Errorf("failed to lock project for create: %w", err)
 	}
 
@@ -52,9 +49,8 @@ func (r *FolderRepository) Create(ctx context.Context, folder *model.Folder) err
 		// against a relocation, and the row lock means the path this folder is
 		// built from cannot move between being read and being used.
 		var parentPath string
-		if err := tx.QueryRow(ctx,
-			`SELECT path FROM folders WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`, *folder.ParentID,
-		).Scan(&parentPath); err != nil {
+		parentPath, err := r.db.Queries.WithTx(tx).GetParentPathForCreate(ctx, *folder.ParentID)
+		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return fmt.Errorf("parent folder not found")
 			}
@@ -168,17 +164,11 @@ func isUniqueViolation(err error) bool {
 
 func (r *FolderRepository) ListByParent(ctx context.Context, projectID uuid.UUID, parentID *uuid.UUID) ([]*model.Folder, error) {
 	if parentID == nil {
-		query := `
-			SELECT id, project_id, parent_id, name, path, default_ttl_days, created_by, created_at, updated_at
-			FROM folders
-			WHERE project_id = $1 AND parent_id IS NULL AND name != '' AND deleted_at IS NULL
-			ORDER BY name`
-		rows, err := r.db.Pool.Query(ctx, query, projectID)
+		results, err := r.db.Queries.ListRootFolders(ctx, projectID)
 		if err != nil {
 			return nil, fmt.Errorf("failed to list folders: %w", err)
 		}
-		defer rows.Close()
-		return scanFolders(rows)
+		return database.FoldersToModels(results), nil
 	}
 
 	results, err := r.db.Queries.ListFoldersByParent(ctx, sqlc.ListFoldersByParentParams{
@@ -191,35 +181,10 @@ func (r *FolderRepository) ListByParent(ctx context.Context, projectID uuid.UUID
 	return database.FoldersToModels(results), nil
 }
 
-func scanFolders(rows pgx.Rows) ([]*model.Folder, error) {
-	var folders []*model.Folder
-	for rows.Next() {
-		var folder model.Folder
-		err := rows.Scan(
-			&folder.ID, &folder.ProjectID, &folder.ParentID, &folder.Name,
-			&folder.Path, &folder.DefaultTTLDays, &folder.CreatedBy, &folder.CreatedAt, &folder.UpdatedAt,
-		)
-		if err != nil {
-			return nil, fmt.Errorf("failed to scan folder: %w", err)
-		}
-		folders = append(folders, &folder)
-	}
-	return folders, nil
-}
-
 func (r *FolderRepository) Search(ctx context.Context, projectID uuid.UUID, query string, folderID *uuid.UUID, limit, offset int) ([]*model.Folder, int, error) {
 	searchPattern := "%" + escapeLike(query) + "%"
-
-	var countQuery string
-	var listQuery string
-	var args []interface{}
-
 	if folderID != nil {
-		var folderPath string
-		err := r.db.Pool.QueryRow(ctx, `
-			SELECT path
-			FROM folders
-			WHERE id = $1 AND project_id = $2 AND deleted_at IS NULL`, *folderID, projectID).Scan(&folderPath)
+		folderPath, err := r.db.Queries.GetFolderPathForSearch(ctx, sqlc.GetFolderPathForSearchParams{ID: *folderID, ProjectID: projectID})
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return []*model.Folder{}, 0, nil
@@ -231,62 +196,25 @@ func (r *FolderRepository) Search(ctx context.Context, projectID uuid.UUID, quer
 			pathPattern = "/%"
 		}
 
-		countQuery = `
-			SELECT COUNT(id)
-			FROM folders
-			WHERE project_id = $1 AND name != '' AND name ILIKE $2 AND deleted_at IS NULL
-				AND (path = $3 OR path LIKE $4 ESCAPE '\')`
-		args = []interface{}{projectID, searchPattern, folderPath, pathPattern}
-
-		listQuery = `
-			SELECT id, project_id, parent_id, name, path, default_ttl_days, created_by, created_at, updated_at
-			FROM folders
-			WHERE project_id = $1 AND name != '' AND name ILIKE $2 AND deleted_at IS NULL
-				AND (path = $3 OR path LIKE $4 ESCAPE '\')
-			ORDER BY name
-			LIMIT $5 OFFSET $6`
-		args = append(args, limit, offset)
-	} else {
-		countQuery = `
-			SELECT COUNT(id)
-			FROM folders
-			WHERE project_id = $1 AND name != '' AND name ILIKE $2 AND deleted_at IS NULL`
-		args = []interface{}{projectID, searchPattern}
-
-		listQuery = `
-			SELECT id, project_id, parent_id, name, path, default_ttl_days, created_by, created_at, updated_at
-			FROM folders
-			WHERE project_id = $1 AND name != '' AND name ILIKE $2 AND deleted_at IS NULL
-			ORDER BY name
-			LIMIT $3 OFFSET $4`
-		args = append(args, limit, offset)
-	}
-
-	var total int
-	if folderID != nil {
-		err := r.db.Pool.QueryRow(ctx, countQuery, args[:4]...).Scan(&total)
+		total, err := r.db.Queries.CountSearchFoldersInPath(ctx, sqlc.CountSearchFoldersInPathParams{ProjectID: projectID, Name: searchPattern, Path: folderPath, Column4: pathPattern})
 		if err != nil {
 			return nil, 0, fmt.Errorf("failed to count folder search results: %w", err)
 		}
-	} else {
-		err := r.db.Pool.QueryRow(ctx, countQuery, projectID, searchPattern).Scan(&total)
+		results, err := r.db.Queries.SearchFoldersInPath(ctx, sqlc.SearchFoldersInPathParams{ProjectID: projectID, Name: searchPattern, Path: folderPath, Column4: pathPattern, Limit: int32(limit), Offset: int32(offset)})
 		if err != nil {
-			return nil, 0, fmt.Errorf("failed to count folder search results: %w", err)
+			return nil, 0, fmt.Errorf("failed to search folders: %w", err)
 		}
+		return database.FoldersToModels(results), int(total), nil
 	}
-
-	rows, err := r.db.Pool.Query(ctx, listQuery, args...)
+	total, err := r.db.Queries.CountSearchFolders(ctx, sqlc.CountSearchFoldersParams{ProjectID: projectID, Name: searchPattern})
+	if err != nil {
+		return nil, 0, fmt.Errorf("failed to count folder search results: %w", err)
+	}
+	results, err := r.db.Queries.SearchFolders(ctx, sqlc.SearchFoldersParams{ProjectID: projectID, Name: searchPattern, Limit: int32(limit), Offset: int32(offset)})
 	if err != nil {
 		return nil, 0, fmt.Errorf("failed to search folders: %w", err)
 	}
-	defer rows.Close()
-
-	folders, err := scanFolders(rows)
-	if err != nil {
-		return nil, 0, err
-	}
-
-	return folders, total, nil
+	return database.FoldersToModels(results), int(total), nil
 }
 
 func (r *FolderRepository) GetByPath(ctx context.Context, projectID uuid.UUID, folderPath string) (*model.Folder, error) {
@@ -324,34 +252,16 @@ func (r *FolderRepository) GetFolderTree(ctx context.Context, projectID uuid.UUI
 		return nil, nil
 	}
 
-	query := `
-		WITH RECURSIVE folder_tree AS (
-			SELECT id, project_id, parent_id, name, path, default_ttl_days, created_at, updated_at, 1 as depth
-			FROM folders
-			WHERE project_id = $1 AND ($2::uuid IS NULL AND parent_id IS NULL OR parent_id = $2) AND deleted_at IS NULL
-			UNION ALL
-			SELECT f.id, f.project_id, f.parent_id, f.name, f.path, f.default_ttl_days, f.created_at, f.updated_at, ft.depth + 1
-			FROM folders f
-			INNER JOIN folder_tree ft ON f.parent_id = ft.id
-			WHERE f.project_id = $1 AND ft.depth < $3 AND f.deleted_at IS NULL
-		)
-		SELECT id, project_id, parent_id, name, path, default_ttl_days, created_at, updated_at
-		FROM folder_tree`
-
-	rows, err := r.db.Pool.Query(ctx, query, projectID, rootID, maxDepth)
+	results, err := r.db.Queries.GetFolderTree(ctx, sqlc.GetFolderTreeParams{RootID: database.UUIDToNullable(rootID), ProjectID: projectID, MaxDepth: int32(maxDepth)})
 	if err != nil {
 		return nil, fmt.Errorf("failed to get folder tree: %w", err)
 	}
-	defer rows.Close()
 
 	foldersByID := make(map[uuid.UUID]*FolderTreeNode)
 	var allFolders []*FolderTreeNode
 
-	for rows.Next() {
-		var f model.Folder
-		if err := rows.Scan(&f.ID, &f.ProjectID, &f.ParentID, &f.Name, &f.Path, &f.DefaultTTLDays, &f.CreatedAt, &f.UpdatedAt); err != nil {
-			return nil, fmt.Errorf("failed to scan folder: %w", err)
-		}
+	for _, row := range results {
+		f := model.Folder{ID: row.ID, ProjectID: row.ProjectID, ParentID: database.NullableToUUIDPtr(row.ParentID), Name: row.Name, Path: row.Path, DefaultTTLDays: database.Int32PtrToInt(row.DefaultTtlDays), CreatedAt: database.TimestamptzToTime(row.CreatedAt), UpdatedAt: database.TimestamptzToTime(row.UpdatedAt)}
 		node := &FolderTreeNode{Folder: &f}
 		foldersByID[f.ID] = node
 		allFolders = append(allFolders, node)
@@ -391,26 +301,15 @@ func (r *FolderRepository) GetAncestorIDs(ctx context.Context, projectID uuid.UU
 		paths = append(paths, currentPath)
 	}
 
-	query := `
-		SELECT id, path FROM folders
-		WHERE project_id = $1 AND path = ANY($2) AND deleted_at IS NULL
-		ORDER BY path`
-
-	rows, err := r.db.Pool.Query(ctx, query, projectID, paths)
+	results, err := r.db.Queries.GetAncestorFolders(ctx, sqlc.GetAncestorFoldersParams{ProjectID: projectID, Paths: paths})
 	if err != nil {
 		return nil, fmt.Errorf("failed to get ancestor IDs: %w", err)
 	}
-	defer rows.Close()
 
 	// Build a map of path -> id
 	pathToID := make(map[string]uuid.UUID)
-	for rows.Next() {
-		var id uuid.UUID
-		var p string
-		if err := rows.Scan(&id, &p); err != nil {
-			return nil, fmt.Errorf("failed to scan ancestor: %w", err)
-		}
-		pathToID[p] = id
+	for _, row := range results {
+		pathToID[row.Path] = row.ID
 	}
 
 	// Return IDs in path order
@@ -422,6 +321,31 @@ func (r *FolderRepository) GetAncestorIDs(ctx context.Context, projectID uuid.UU
 	}
 
 	return result, nil
+}
+
+// GetAncestorDetails returns the live ancestor folders in root-to-parent
+// order, including their names, so page breadcrumbs need one query rather
+// than fetching every ancestor separately.
+func (r *FolderRepository) GetAncestorDetails(ctx context.Context, projectID uuid.UUID, folderPath string) ([]*model.Folder, error) {
+	if folderPath == "/" || folderPath == "" {
+		return nil, nil
+	}
+	clean := path.Clean(folderPath)
+	parts := strings.Split(strings.TrimPrefix(clean, "/"), "/")
+	if len(parts) == 0 {
+		return nil, nil
+	}
+	paths := []string{"/"}
+	currentPath := ""
+	for i := 0; i < len(parts)-1; i++ {
+		currentPath += "/" + parts[i]
+		paths = append(paths, currentPath)
+	}
+	rows, err := r.db.Queries.GetAncestorFolderDetails(ctx, sqlc.GetAncestorFolderDetailsParams{ProjectID: projectID, Paths: paths})
+	if err != nil {
+		return nil, fmt.Errorf("failed to get ancestor folders: %w", err)
+	}
+	return database.FoldersToModels(rows), nil
 }
 
 // Relocate renames or moves a folder and rewrites its descendants' paths in
@@ -465,20 +389,15 @@ func (r *FolderRepository) Relocate(ctx context.Context, projectID uuid.UUID, fo
 	// costs nothing in practice and removes the cycle entirely. The lock is
 	// transaction-scoped, so it is released on commit or rollback without any
 	// unlock path to get wrong.
-	if _, err := tx.Exec(ctx,
-		`SELECT pg_advisory_xact_lock($1, hashtext($2::text))`,
-		advisoryLockFolderRelocate, projectID,
-	); err != nil {
+	if err := r.db.Queries.WithTx(tx).LockProjectForFolderMutation(ctx, sqlc.LockProjectForFolderMutationParams{PgAdvisoryXactLock: advisoryLockFolderRelocate, Column2: projectID.String()}); err != nil {
 		return fmt.Errorf("failed to lock project for relocate: %w", err)
 	}
 
 	// Re-read the folder under a lock: its path may have moved since the
 	// handler loaded it, and the rewrite below must start from the truth.
 	var oldPath string
-	if err := tx.QueryRow(ctx,
-		`SELECT path FROM folders WHERE id = $1 AND project_id = $2 AND deleted_at IS NULL FOR UPDATE`,
-		folder.ID, projectID,
-	).Scan(&oldPath); err != nil {
+	oldPath, err = r.db.Queries.WithTx(tx).GetParentPathForUpdate(ctx, sqlc.GetParentPathForUpdateParams{ID: folder.ID, ProjectID: projectID})
+	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("folder not found")
 		}
@@ -497,20 +416,8 @@ func (r *FolderRepository) Relocate(ctx context.Context, projectID uuid.UUID, fo
 		return fmt.Errorf("cannot move a folder into its own descendant")
 	}
 
-	var parentID any
-	if folder.ParentID != nil {
-		parentID = *folder.ParentID
-	}
-
-	const updateFolder = `
-		UPDATE folders
-		SET name = $2, path = $3, parent_id = $4, default_ttl_days = $5, updated_at = NOW()
-		WHERE id = $1 AND project_id = $6 AND deleted_at IS NULL
-		RETURNING updated_at`
-
-	if err := tx.QueryRow(ctx, updateFolder,
-		folder.ID, folder.Name, newPath, parentID, folder.DefaultTTLDays, projectID,
-	).Scan(&folder.UpdatedAt); err != nil {
+	updatedAt, err := r.db.Queries.WithTx(tx).UpdateFolderPath(ctx, sqlc.UpdateFolderPathParams{ID: folder.ID, Name: folder.Name, Path: newPath, ParentID: database.UUIDToNullable(folder.ParentID), DefaultTtlDays: database.IntPtrToInt32(folder.DefaultTTLDays), ProjectID: projectID})
+	if err != nil {
 		return fmt.Errorf("failed to update folder: %w", err)
 	}
 
@@ -520,12 +427,7 @@ func (r *FolderRepository) Relocate(ctx context.Context, projectID uuid.UUID, fo
 		// its paths behind would restore it later into a path its parent chain
 		// no longer has. The partial unique index only covers live rows, so
 		// dragging trashed ones along can never collide.
-		const updatePaths = `
-			UPDATE folders
-			SET path = $3 || SUBSTRING(path FROM LENGTH($2) + 1), updated_at = NOW()
-			WHERE project_id = $1 AND path LIKE $4 || '/%'`
-
-		if _, err := tx.Exec(ctx, updatePaths, projectID, oldPath, newPath, escapeLike(oldPath)); err != nil {
+		if err := r.db.Queries.WithTx(tx).UpdateDescendantFolderPaths(ctx, sqlc.UpdateDescendantFolderPathsParams{NewPath: newPath, OldPath: oldPath, ProjectID: projectID, OldPathEscaped: escapeLike(oldPath)}); err != nil {
 			return fmt.Errorf("failed to update descendant paths: %w", err)
 		}
 	}
@@ -535,6 +437,7 @@ func (r *FolderRepository) Relocate(ctx context.Context, projectID uuid.UUID, fo
 	}
 
 	folder.Path = newPath
+	folder.UpdatedAt = database.TimestamptzToTime(updatedAt)
 
 	return nil
 }
@@ -546,11 +449,8 @@ func (r *FolderRepository) derivePath(ctx context.Context, tx pgx.Tx, projectID 
 		return "/" + folder.Name, nil
 	}
 
-	var parentPath string
-	if err := tx.QueryRow(ctx,
-		`SELECT path FROM folders WHERE id = $1 AND project_id = $2 AND deleted_at IS NULL FOR UPDATE`,
-		*folder.ParentID, projectID,
-	).Scan(&parentPath); err != nil {
+	parentPath, err := r.db.Queries.WithTx(tx).GetParentPathForUpdate(ctx, sqlc.GetParentPathForUpdateParams{ID: *folder.ParentID, ProjectID: projectID})
+	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return "", fmt.Errorf("parent folder not found")
 		}

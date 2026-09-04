@@ -40,3 +40,119 @@ FROM users
 WHERE is_service_account = TRUE AND deleted_at IS NULL
 ORDER BY created_at DESC
 LIMIT $1 OFFSET $2;
+
+-- name: CountServiceAccounts :one
+SELECT COUNT(*) FROM users WHERE is_service_account = TRUE AND deleted_at IS NULL;
+
+-- name: GetActiveUserByID :one
+SELECT id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject,
+       is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at
+FROM users
+WHERE id = $1 AND deleted_at IS NULL;
+
+-- name: GetActiveUserByEmail :one
+SELECT id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject,
+       is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at
+FROM users
+WHERE lower(email) = lower($1) AND deleted_at IS NULL;
+
+-- name: CountActiveUsers :one
+SELECT COUNT(*) FROM users WHERE deleted_at IS NULL;
+
+-- name: CountActiveUsersBySearch :one
+SELECT COUNT(*) FROM users
+WHERE deleted_at IS NULL AND (email ILIKE $1 OR name ILIKE $1);
+
+-- name: ListActiveUsers :many
+SELECT id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject,
+       is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at
+FROM users
+WHERE deleted_at IS NULL
+ORDER BY email
+LIMIT $1 OFFSET $2;
+
+-- name: ListActiveUsersBySearch :many
+SELECT id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject,
+       is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at
+FROM users
+WHERE deleted_at IS NULL AND (email ILIKE $1 OR name ILIKE $1)
+ORDER BY email
+LIMIT $2 OFFSET $3;
+
+-- name: ListMailableAdmins :many
+SELECT id, email, name
+FROM users
+WHERE deleted_at IS NULL
+  AND is_admin AND NOT is_service_account AND password_hash <> ''
+ORDER BY email;
+
+-- name: LinkUserOIDC :execrows
+UPDATE users
+SET oidc_provider = $2, oidc_subject = $3, updated_at = NOW()
+WHERE id = $1 AND deleted_at IS NULL
+  AND oidc_provider IS NULL AND oidc_subject IS NULL;
+
+-- name: LockActiveUser :one
+SELECT TRUE FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE;
+
+-- name: LockActiveUserPassword :one
+SELECT password_hash FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE;
+
+-- name: ClearDeletedUserAttribution :exec
+WITH
+cleared_audit_actor AS (UPDATE audit_logs SET user_id = NULL WHERE user_id = $1 RETURNING 1),
+cleared_settings_actor AS (UPDATE settings SET updated_by = NULL WHERE updated_by = $1 RETURNING 1),
+cleared_invite_actor AS (UPDATE user_invites SET created_by = NULL WHERE created_by = $1 RETURNING 1),
+cleared_file_deleter AS (UPDATE files SET deleted_by = NULL WHERE deleted_by = $1 RETURNING 1),
+cleared_folder_deleter AS (UPDATE folders SET deleted_by = NULL WHERE deleted_by = $1 RETURNING 1),
+cleared_storage_actor AS (UPDATE storage_locations SET created_by = NULL WHERE created_by = $1 RETURNING 1),
+cleared_credentials_actor AS (UPDATE storage_credentials SET updated_by = NULL WHERE updated_by = $1 RETURNING 1)
+UPDATE smtp_config SET updated_by = NULL WHERE smtp_config.updated_by = $1;
+
+-- name: SoftDeleteUser :execrows
+WITH
+removed_project_access AS (DELETE FROM project_members WHERE user_id = $1 RETURNING 1),
+removed_group_access AS (DELETE FROM group_members WHERE user_id = $1 RETURNING 1),
+removed_share_grants AS (
+  DELETE FROM share_grants WHERE (subject_type = 'user' AND subject_id = $1) OR created_by = $1 RETURNING 1
+),
+removed_share_links AS (DELETE FROM share_links WHERE created_by = $1 RETURNING 1),
+removed_refresh_tokens AS (DELETE FROM refresh_tokens WHERE user_id = $1 RETURNING 1),
+removed_access_tokens AS (DELETE FROM personal_access_tokens WHERE user_id = $1 RETURNING 1),
+removed_invites AS (DELETE FROM user_invites WHERE user_id = $1 RETURNING 1)
+UPDATE users
+SET email = 'deleted+' || id::text || '@filemonk.invalid', name = 'Deleted user', avatar_url = NULL,
+    password_hash = '', oidc_provider = NULL, oidc_subject = NULL, is_admin = FALSE,
+    deleted_at = NOW(), last_sign_in_at = NULL, updated_at = NOW()
+WHERE users.id = $1 AND users.deleted_at IS NULL;
+
+-- name: ExpireOutstandingInvitesForPurpose :exec
+UPDATE user_invites SET expires_at = NOW()
+WHERE user_id = $1 AND purpose = $2 AND redeemed_at IS NULL AND expires_at > NOW();
+
+-- name: CreateUserInvite :one
+INSERT INTO user_invites (user_id, token_hash, created_by, expires_at, purpose)
+VALUES ($1, $2, $3, $4, $5)
+RETURNING id, expires_at, created_at;
+
+-- name: IsUserInviteRedeemable :one
+SELECT EXISTS (
+  SELECT 1 FROM user_invites
+  WHERE token_hash = $1 AND redeemed_at IS NULL AND expires_at > NOW()
+);
+
+-- name: LockUserForInviteRedemption :one
+SELECT ui.user_id
+FROM user_invites ui
+JOIN users u ON u.id = ui.user_id
+WHERE ui.token_hash = $1 AND ui.redeemed_at IS NULL AND ui.expires_at > NOW() AND u.deleted_at IS NULL
+FOR UPDATE OF u;
+
+-- name: RedeemUserInvite :one
+UPDATE user_invites SET redeemed_at = NOW()
+WHERE token_hash = $1 AND user_id = $2 AND redeemed_at IS NULL AND expires_at > NOW()
+RETURNING id, purpose;
+
+-- name: ExpireOtherOutstandingInvites :exec
+UPDATE user_invites SET expires_at = NOW()
+WHERE user_id = $1 AND id <> $2 AND redeemed_at IS NULL AND expires_at > NOW();

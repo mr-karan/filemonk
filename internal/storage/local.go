@@ -57,7 +57,13 @@ func (b *LocalBackend) Put(_ context.Context, key string, reader io.Reader, size
 	if err != nil {
 		return err
 	}
-	f, err := b.createUnderDir(dest)
+	root, err := os.OpenRoot(b.rootDir)
+	if err != nil {
+		return fmt.Errorf("failed to open local storage root: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+
+	f, err := b.createUnderDir(root, dest)
 	if err != nil {
 		return fmt.Errorf("failed to create file %q: %w", key, err)
 	}
@@ -69,11 +75,11 @@ func (b *LocalBackend) Put(_ context.Context, key string, reader io.Reader, size
 	sizeMismatch := size > 0 && written != size
 	closeErr := f.Close()
 	if copyErr != nil {
-		_ = os.Remove(dest)
+		_ = root.Remove(dest)
 		return fmt.Errorf("failed to write file %q: %w", key, copyErr)
 	}
 	if closeErr != nil {
-		_ = os.Remove(dest)
+		_ = root.Remove(dest)
 		return fmt.Errorf("failed to close file %q after writing: %w", key, closeErr)
 	}
 
@@ -81,7 +87,7 @@ func (b *LocalBackend) Put(_ context.Context, key string, reader io.Reader, size
 	// the stream disagree. Keeping the file would record a length the bytes
 	// do not support, so the partial write is discarded.
 	if sizeMismatch {
-		_ = os.Remove(dest)
+		_ = root.Remove(dest)
 		return fmt.Errorf("size mismatch writing %q: declared %d, wrote %d", key, size, written)
 	}
 
@@ -95,7 +101,12 @@ func (b *LocalBackend) Get(_ context.Context, key string) (io.ReadCloser, error)
 		return nil, err
 	}
 
-	f, err := os.Open(path)
+	root, err := os.OpenRoot(b.rootDir)
+	if err != nil {
+		return nil, fmt.Errorf("failed to open local storage root: %w", err)
+	}
+	f, err := root.Open(path)
+	_ = root.Close()
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, fmt.Errorf("file %q not found: %w", key, err)
@@ -112,11 +123,17 @@ func (b *LocalBackend) Delete(_ context.Context, key string) error {
 		return err
 	}
 
-	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+	root, err := os.OpenRoot(b.rootDir)
+	if err != nil {
+		return fmt.Errorf("failed to open local storage root: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+
+	if err := root.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("failed to delete file %q: %w", key, err)
 	}
 
-	b.pruneEmptyDirs(filepath.Dir(path))
+	b.pruneEmptyDirs(root, filepath.Dir(path))
 
 	return nil
 }
@@ -128,7 +145,12 @@ func (b *LocalBackend) GetRange(_ context.Context, key string, offset, length in
 		return nil, err
 	}
 
-	f, err := os.Open(path)
+	root, err := os.OpenRoot(b.rootDir)
+	if err != nil {
+		return nil, fmt.Errorf("failed to open local storage root: %w", err)
+	}
+	f, err := root.Open(path)
+	_ = root.Close()
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, fmt.Errorf("file %q not found: %w", key, err)
@@ -184,7 +206,13 @@ func (b *LocalBackend) Exists(_ context.Context, key string) (bool, error) {
 		return false, err
 	}
 
-	_, err = os.Stat(path)
+	root, err := os.OpenRoot(b.rootDir)
+	if err != nil {
+		return false, fmt.Errorf("failed to open local storage root: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+
+	_, err = root.Stat(path)
 	if err == nil {
 		return true, nil
 	}
@@ -205,13 +233,19 @@ func (b *LocalBackend) Copy(_ context.Context, srcKey, dstKey string) error {
 		return err
 	}
 
-	src, err := os.Open(srcPath)
+	root, err := os.OpenRoot(b.rootDir)
+	if err != nil {
+		return fmt.Errorf("failed to open local storage root: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+
+	src, err := root.Open(srcPath)
 	if err != nil {
 		return fmt.Errorf("failed to open source file %q: %w", srcKey, err)
 	}
 	defer func() { _ = src.Close() }()
 
-	dst, err := b.createUnderDir(dest)
+	dst, err := b.createUnderDir(root, dest)
 	if err != nil {
 		return fmt.Errorf("failed to create destination file %q: %w", dstKey, err)
 	}
@@ -221,11 +255,11 @@ func (b *LocalBackend) Copy(_ context.Context, srcKey, dstKey string) error {
 	_, copyErr := io.Copy(dst, src)
 	closeErr := dst.Close()
 	if copyErr != nil {
-		_ = os.Remove(dest)
+		_ = root.Remove(dest)
 		return fmt.Errorf("failed to copy file from %q to %q: %w", srcKey, dstKey, copyErr)
 	}
 	if closeErr != nil {
-		_ = os.Remove(dest)
+		_ = root.Remove(dest)
 		return fmt.Errorf("failed to close destination file %q: %w", dstKey, closeErr)
 	}
 	return nil
@@ -236,22 +270,22 @@ func (b *LocalBackend) Copy(_ context.Context, srcKey, dstKey string) error {
 // Held against the pruner for the whole MkdirAll-then-Create, which is the only
 // way to be sure the directory still exists when the file lands in it. See the
 // prune mutex on LocalBackend.
-func (b *LocalBackend) createUnderDir(dest string) (*os.File, error) {
+func (b *LocalBackend) createUnderDir(root *os.Root, dest string) (*os.File, error) {
 	b.prune.RLock()
 	defer b.prune.RUnlock()
 
-	if err := os.MkdirAll(filepath.Dir(dest), 0750); err != nil {
+	if err := root.MkdirAll(filepath.Dir(dest), 0750); err != nil {
 		return nil, fmt.Errorf("failed to create directory: %w", err)
 	}
 
-	return os.Create(dest)
+	return root.OpenFile(dest, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0640)
 }
 
 // ErrPathTraversal is returned for a key that tries to escape the storage
 // root.
 var ErrPathTraversal = errors.New("path traversal in storage key")
 
-// keyPath converts a storage key to an absolute filesystem path.
+// keyPath converts a storage key to a clean path relative to the storage root.
 //
 // A key containing a ".." element is rejected rather than normalised.
 // Cleaning first would be no safer but far less honest: "../../etc/passwd"
@@ -265,30 +299,35 @@ func (b *LocalBackend) keyPath(key string) (string, error) {
 		}
 	}
 
-	full := filepath.Join(b.rootDir, filepath.Clean("/"+key))
-
-	// Belt and braces: an absolute or symlinked key must still land inside.
-	rel, err := filepath.Rel(b.rootDir, full)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+	rel := filepath.Clean(filepath.FromSlash(strings.TrimLeft(filepath.ToSlash(key), "/")))
+	if rel == "." || filepath.IsAbs(rel) || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return "", fmt.Errorf("%w: %q", ErrPathTraversal, key)
 	}
 
-	return full, nil
+	return rel, nil
 }
 
 // pruneEmptyDirs removes now-empty directories left behind by a delete,
 // walking up towards the root. Without this the tree keeps a skeleton of
 // every folder that ever held a file.
-func (b *LocalBackend) pruneEmptyDirs(dir string) {
+func (b *LocalBackend) pruneEmptyDirs(root *os.Root, dir string) {
 	b.prune.Lock()
 	defer b.prune.Unlock()
 
-	for dir != b.rootDir && strings.HasPrefix(dir, b.rootDir) {
-		entries, err := os.ReadDir(dir)
-		if err != nil || len(entries) > 0 {
+	for dir != "." && dir != "" {
+		f, err := root.Open(dir)
+		if err != nil {
 			return
 		}
-		if err := os.Remove(dir); err != nil {
+		_, readErr := f.Readdirnames(1)
+		_ = f.Close()
+		if readErr == nil {
+			return
+		}
+		if !errors.Is(readErr, io.EOF) {
+			return
+		}
+		if err := root.Remove(dir); err != nil {
 			return
 		}
 		dir = filepath.Dir(dir)

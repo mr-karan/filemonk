@@ -12,6 +12,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"github.com/mr-karan/filemonk/internal/authorization"
 	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
@@ -30,8 +31,9 @@ type SharedHandler struct {
 	trashRepo      *repository.TrashRepository
 	// limits resolves the ceiling and the retention default in force for the
 	// project, which a team may have set lower than the instance.
-	limits   *service.LimitsService
-	settings *service.SettingsService
+	limits     *service.LimitsService
+	settings   *service.SettingsService
+	authorizer *authorization.Evaluator
 }
 
 // NewSharedHandler creates a new SharedHandler
@@ -45,6 +47,7 @@ func NewSharedHandler(
 	trashRepo *repository.TrashRepository,
 	limits *service.LimitsService,
 	settings *service.SettingsService,
+	authorizer *authorization.Evaluator,
 ) *SharedHandler {
 	return &SharedHandler{
 		shareRepo:      shareRepo,
@@ -56,15 +59,15 @@ func NewSharedHandler(
 		trashRepo:      trashRepo,
 		limits:         limits,
 		settings:       settings,
+		authorizer:     authorizer,
 	}
 }
 
 // RegisterRoutes registers shared routes
 //
-// Every route here authorises from the grant alone, because a grantee is by
-// definition not a project member and never passes through the project
-// middleware that guards /projects/{slug}. Each handler therefore has to do
-// its own permission check; there is no middleware standing in front of them.
+// Share routes resolve the target grant themselves because a grantee does not
+// pass through /projects/{slug}; the typed evaluator then makes the actual
+// permission decision for the resolved folder or file.
 func (h *SharedHandler) RegisterRoutes(r chi.Router) {
 	r.Get("/", h.List)
 	r.Get("/files/{id}", h.GetFile)
@@ -207,6 +210,12 @@ func (h *SharedHandler) GetFolder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = role
+	if !h.authorize(w, r, user, authorization.ActionFolderRead, authorization.FolderResource(folder.ProjectID, folder.ID)) {
+		return
+	}
+	if !h.authorize(w, r, user, authorization.ActionFileRead, authorization.FolderResource(folder.ProjectID, folder.ID)) {
+		return
+	}
 
 	folders, err := h.folderRepo.ListByParent(r.Context(), folder.ProjectID, &folder.ID)
 	if err != nil {
@@ -269,6 +278,9 @@ func (h *SharedHandler) GetFile(w http.ResponseWriter, r *http.Request) {
 		Forbidden(w, "access denied")
 		return
 	}
+	if !h.authorize(w, r, user, authorization.ActionFileRead, authorization.FileResource(folder.ProjectID, file.ID)) {
+		return
+	}
 
 	Success(w, file)
 }
@@ -313,6 +325,9 @@ func (h *SharedHandler) DownloadFile(w http.ResponseWriter, r *http.Request) {
 		Forbidden(w, "access denied")
 		return
 	}
+	if !h.authorize(w, r, user, authorization.ActionFileDownload, authorization.FileResource(folder.ProjectID, file.ID)) {
+		return
+	}
 
 	project, err := h.projectRepo.GetByID(r.Context(), folder.ProjectID)
 	if err != nil || project == nil {
@@ -333,7 +348,7 @@ func (h *SharedHandler) DownloadFile(w http.ResponseWriter, r *http.Request) {
 	// local files because their URL may be permanent.
 	backend := h.storageManager.GetBackendForProject(project)
 	url := ""
-	if storage.CanExpirePresignedURLs(backend) {
+	if r.URL.Query().Get("preview") != "1" && storage.CanExpirePresignedURLs(backend) {
 		url, err = backend.GetPresignedURL(r.Context(), file.StorageKey, file.Name, sharePresignTTL)
 		if err != nil {
 			url = ""
@@ -357,15 +372,25 @@ func (h *SharedHandler) DownloadFile(w http.ResponseWriter, r *http.Request) {
 func serveFileDownload(w http.ResponseWriter, r *http.Request, file *model.File, reader io.ReadCloser) {
 	defer func() { _ = reader.Close() }()
 
+	w.Header().Set("Content-Type", file.MimeType)
+	w.Header().Set("Content-Disposition", storage.AttachmentDisposition(file.Name))
+	w.Header().Set("Content-Length", strconv.FormatInt(file.SizeBytes, 10))
+
 	seeker, ok := reader.(io.ReadSeeker)
 	if !ok {
+		// S3 response bodies are sequential streams. Normal downloads use a
+		// presigned redirect, but same-origin bounded previews deliberately proxy
+		// through this handler and do not require range seeking.
+		if r.URL.Query().Get("preview") == "1" {
+			if _, err := io.Copy(w, reader); err != nil {
+				return
+			}
+			return
+		}
 		InternalError(w, "storage backend returned a non-seekable file")
 		return
 	}
 
-	w.Header().Set("Content-Type", file.MimeType)
-	w.Header().Set("Content-Disposition", storage.AttachmentDisposition(file.Name))
-	w.Header().Set("Content-Length", strconv.FormatInt(file.SizeBytes, 10))
 	http.ServeContent(w, r, file.Name, file.UpdatedAt, seeker)
 }
 
@@ -402,8 +427,7 @@ func (h *SharedHandler) UploadFile(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !model.GetPermissions(role).CanUpload {
-		Forbidden(w, "access denied")
+	if !h.authorize(w, r, user, authorization.ActionFileUpload, authorization.FolderResource(folder.ProjectID, folder.ID)) {
 		return
 	}
 
@@ -518,8 +542,7 @@ func (h *SharedHandler) CreateFolder(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !model.GetPermissions(role).CanCreateFolders {
-		Forbidden(w, "access denied")
+	if !h.authorize(w, r, user, authorization.ActionFolderCreate, authorization.FolderResource(parent.ProjectID, parent.ID)) {
 		return
 	}
 
@@ -585,8 +608,7 @@ func (h *SharedHandler) UpdateFile(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !model.GetPermissions(role).CanRename {
-		Forbidden(w, "access denied")
+	if !h.authorize(w, r, user, authorization.ActionFileRename, authorization.FileResource(folder.ProjectID, file.ID)) {
 		return
 	}
 
@@ -643,8 +665,7 @@ func (h *SharedHandler) DeleteFile(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !model.GetPermissions(role).CanDelete {
-		Forbidden(w, "access denied")
+	if !h.authorize(w, r, user, authorization.ActionFileDelete, authorization.FileResource(folder.ProjectID, file.ID)) {
 		return
 	}
 
@@ -754,9 +775,9 @@ func (h *SharedHandler) sharedFile(w http.ResponseWriter, r *http.Request, user 
 	return file, folder, role, true
 }
 
-// getFileShareRole resolves the highest role userID holds over a file,
-// whether granted on the file itself or inherited from a folder above it.
-// Both lookups are scoped to the folder's project.
+// getFileShareRole confirms that a file or one of its parent folders has a
+// grant. The returned slug is compatibility metadata only; authorization
+// unions all matching normalized roles in the evaluator.
 func (h *SharedHandler) getFileShareRole(ctx context.Context, userID uuid.UUID, file *model.File, folder *model.Folder) (model.Role, bool, error) {
 	role, ok, err := h.shareRepo.GetMaxRoleForFile(ctx, userID, folder.ProjectID, file.ID)
 	if err != nil {
@@ -768,9 +789,26 @@ func (h *SharedHandler) getFileShareRole(ctx context.Context, userID uuid.UUID, 
 		return "", false, err
 	}
 
-	if folderOk && (!ok || folderRole.Rank() > role.Rank()) {
+	if folderOk {
 		return folderRole, true, nil
 	}
 
 	return role, ok, nil
+}
+
+// authorize is the authoritative permission check for a shared resource.
+// The legacy role returned by sharedFile/sharedFolder remains only for
+// response and audit compatibility; it never decides whether a write is
+// allowed.
+func (h *SharedHandler) authorize(w http.ResponseWriter, r *http.Request, user *model.User, action authorization.Action, resource authorization.Resource) bool {
+	decision, err := h.authorizer.Authorize(r.Context(), middleware.PrincipalFromUser(user), action, resource)
+	if err != nil {
+		InternalError(w, "authorization unavailable")
+		return false
+	}
+	if !decision.Allow {
+		Forbidden(w, "access denied")
+		return false
+	}
+	return true
 }

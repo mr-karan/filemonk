@@ -1,6 +1,10 @@
 package handler
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/google/uuid"
+)
 
 func TestIsValidFolderName(t *testing.T) {
 	tests := []struct {
@@ -29,6 +33,32 @@ func TestIsValidFolderName(t *testing.T) {
 			got := isValidFolderName(tt.folderName)
 			if got != tt.want {
 				t.Errorf("isValidFolderName(%q) = %v, want %v", tt.folderName, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestValidFolderUpdateForMode(t *testing.T) {
+	name := "renamed"
+	parentID := uuid.New()
+	days := 30
+	tests := []struct {
+		name string
+		req  UpdateFolderRequest
+		mode folderUpdateMode
+		want bool
+	}{
+		{name: "rename", req: UpdateFolderRequest{Name: &name}, mode: folderUpdateName, want: true},
+		{name: "rename rejects retention", req: UpdateFolderRequest{Name: &name, DefaultTTLDays: &days}, mode: folderUpdateName},
+		{name: "move", req: UpdateFolderRequest{ParentID: &parentID}, mode: folderUpdateMove, want: true},
+		{name: "retention", req: UpdateFolderRequest{DefaultTTLDays: &days}, mode: folderUpdateRetention, want: true},
+		{name: "retention rejects move", req: UpdateFolderRequest{ParentID: &parentID, ClearTTL: true}, mode: folderUpdateRetention},
+		{name: "empty legacy update", req: UpdateFolderRequest{}, mode: folderUpdateAll},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := validFolderUpdateForMode(tt.req, tt.mode); got != tt.want {
+				t.Fatalf("validFolderUpdateForMode() = %v, want %v", got, tt.want)
 			}
 		})
 	}

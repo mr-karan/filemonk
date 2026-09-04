@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/mr-karan/filemonk/internal/authorization"
 	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
@@ -107,7 +108,7 @@ func TestWebDAVOptions(t *testing.T) {
 	mgr.RegisterBackend(model.StorageBackendLocal, backend)
 
 	// We can construct a handler with nil repos since OPTIONS doesn't use them.
-	h := NewWebDAVHandler(nil, nil, nil, nil, nil, mgr, nil, nil)
+	h := NewWebDAVHandler(nil, nil, nil, nil, nil, mgr, nil, nil, nil)
 
 	project := testProject()
 	user := testAdminUser()
@@ -130,10 +131,36 @@ func TestWebDAVOptions(t *testing.T) {
 	}
 }
 
+func TestWebDAVFolderGETEscapesPathAndIsolatedFromActiveContent(t *testing.T) {
+	path := `<img src=x onerror=alert(1)>`
+	page := folderPage(path)
+	if strings.Contains(page, path) {
+		t.Fatalf("folder page contains unescaped path: %q", page)
+	}
+	if !strings.Contains(page, "&lt;img src=x onerror=alert(1)&gt;") {
+		t.Fatalf("folder page did not escape path: %q", page)
+	}
+}
+
+func TestWebDAVFileHeadersForceDownload(t *testing.T) {
+	h := &WebDAVHandler{}
+	w := httptest.NewRecorder()
+	h.setFileHeaders(w, &model.File{Name: "untrusted.html", MimeType: "text/html"})
+	if got := w.Header().Get("Content-Disposition"); !strings.HasPrefix(got, "attachment;") {
+		t.Fatalf("Content-Disposition = %q, want attachment", got)
+	}
+}
+
+func TestWebDAVMetricMethodIsBounded(t *testing.T) {
+	if got := webDAVMetricMethod("attacker-method"); got != "OTHER" {
+		t.Fatalf("webDAVMetricMethod() = %q, want OTHER", got)
+	}
+}
+
 // TestWebDAVLockReturns501 verifies LOCK and UNLOCK return 501.
 func TestWebDAVLockReturns501(t *testing.T) {
 	mgr := storage.NewManager(model.StorageBackendLocal)
-	h := NewWebDAVHandler(nil, nil, nil, nil, nil, mgr, nil, nil)
+	h := NewWebDAVHandler(nil, nil, nil, nil, nil, mgr, nil, nil, nil)
 
 	project := testProject()
 	user := testAdminUser()
@@ -151,7 +178,7 @@ func TestWebDAVLockReturns501(t *testing.T) {
 // TestWebDAVPropfindInfinityForbidden verifies that Depth: infinity → 403.
 func TestWebDAVPropfindInfinityForbidden(t *testing.T) {
 	mgr := storage.NewManager(model.StorageBackendLocal)
-	h := NewWebDAVHandler(nil, nil, nil, nil, nil, mgr, nil, nil)
+	h := NewWebDAVHandler(nil, nil, nil, nil, nil, mgr, nil, nil, nil)
 
 	project := testProject()
 	user := testAdminUser()
@@ -295,7 +322,7 @@ func TestPropfindXMLWellFormed(t *testing.T) {
 // TestWebDAVNoProject verifies that missing project context → 404.
 func TestWebDAVNoProject(t *testing.T) {
 	mgr := storage.NewManager(model.StorageBackendLocal)
-	h := NewWebDAVHandler(nil, nil, nil, nil, nil, mgr, nil, nil)
+	h := NewWebDAVHandler(nil, nil, nil, nil, nil, mgr, nil, nil, nil)
 
 	// Request with no project in context.
 	r := httptest.NewRequest("GET", "/dav/missing-project/", nil)
@@ -314,7 +341,7 @@ func TestWebDAVNoProject(t *testing.T) {
 // TestWebDAVNoUser verifies that missing user context → 401.
 func TestWebDAVNoUser(t *testing.T) {
 	mgr := storage.NewManager(model.StorageBackendLocal)
-	h := NewWebDAVHandler(nil, nil, nil, nil, nil, mgr, nil, nil)
+	h := NewWebDAVHandler(nil, nil, nil, nil, nil, mgr, nil, nil, nil)
 
 	project := testProject()
 	r := httptest.NewRequest("GET", "/dav/test-project/file.txt", nil)
@@ -332,26 +359,28 @@ func TestWebDAVNoUser(t *testing.T) {
 	}
 }
 
-// TestWebDAVViewerCannotPUT verifies that a viewer cannot upload.
-func TestWebDAVViewerCannotPUT(t *testing.T) {
-	mgr := storage.NewManager(model.StorageBackendLocal)
-	h := NewWebDAVHandler(nil, nil, nil, nil, nil, mgr, nil, nil)
+func TestWebDAVAuthorizationFailsClosedWithoutPolicyStore(t *testing.T) {
+	projectID := uuid.New()
+	h := NewWebDAVHandler(nil, nil, nil, nil, nil, storage.NewManager(model.StorageBackendLocal), nil, nil, authorization.NewEvaluator(nil))
+	request := httptest.NewRequest(http.MethodPut, "/dav/project/file.txt", nil)
+	response := httptest.NewRecorder()
 
-	project := testProject()
-	viewer := &model.User{
-		ID:    uuid.New(),
-		Email: "viewer@example.com",
+	if h.authorize(response, request, &model.User{ID: uuid.New()}, authorization.ActionFileUpload, authorization.FolderResource(projectID, uuid.New())) {
+		t.Fatal("authorize() succeeded without a policy store")
 	}
+	if response.Code != http.StatusInternalServerError {
+		t.Errorf("status = %d, want %d", response.Code, http.StatusInternalServerError)
+	}
+}
 
-	r := newTestRequest(http.MethodPut, "/dav/test-project/file.txt",
-		strings.NewReader("hello"), project, viewer, model.RoleViewer)
-	r.ContentLength = 5
-	w := httptest.NewRecorder()
+func TestWebDAVAuthorizationAllowsInstanceAdminWithoutPolicyStore(t *testing.T) {
+	projectID := uuid.New()
+	h := NewWebDAVHandler(nil, nil, nil, nil, nil, storage.NewManager(model.StorageBackendLocal), nil, nil, authorization.NewEvaluator(nil))
+	request := httptest.NewRequest(http.MethodPut, "/dav/project/file.txt", nil)
+	response := httptest.NewRecorder()
 
-	h.ServeHTTP(w, r)
-
-	if w.Code != http.StatusForbidden {
-		t.Errorf("expected 403 for viewer PUT, got %d", w.Code)
+	if !h.authorize(response, request, &model.User{ID: uuid.New(), IsAdmin: true}, authorization.ActionFileUpload, authorization.FolderResource(projectID, uuid.New())) {
+		t.Fatal("instance admin was denied")
 	}
 }
 

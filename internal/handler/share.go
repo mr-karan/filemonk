@@ -383,7 +383,7 @@ func (h *ShareHandler) Revoke(w http.ResponseWriter, r *http.Request) {
 		ResourceType: string(share.ResourceType),
 		ResourceID:   share.ResourceID,
 		ProjectID:    project.ID,
-		Metadata:     model.JSONB{"token": token},
+		Metadata:     model.JSONB{"has_password": share.PasswordHash != nil},
 	})
 
 	NoContent(w)
@@ -572,7 +572,7 @@ func (h *ShareHandler) Download(w http.ResponseWriter, r *http.Request) {
 	project := result.Project
 
 	h.serveSharedFile(w, r, share, token, file, project, "file", file.ID,
-		model.JSONB{"token": token, "file_name": file.Name})
+		model.JSONB{"file_name": file.Name})
 }
 
 // ListContents lists the contents of a shared folder
@@ -697,7 +697,7 @@ func (h *ShareHandler) DownloadFile(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.serveSharedFile(w, r, share, token, file, project, "file", file.ID,
-		model.JSONB{"token": token, "file_name": file.Name})
+		model.JSONB{"file_name": file.Name})
 }
 
 // sharePresignTTL bounds how long a redirect handed to an anonymous visitor
@@ -908,7 +908,7 @@ func (h *ShareHandler) downloadFolder(w http.ResponseWriter, r *http.Request, sh
 				return
 			}
 			h.logShareAccess(r, share, project, "folder", targetFolder.ID,
-				model.JSONB{"token": token, "folder_id": targetFolder.ID.String(), "folder_name": targetFolder.Name})
+				model.JSONB{"folder_id": targetFolder.ID.String(), "folder_name": targetFolder.Name})
 		}
 
 		relativeDir := strings.TrimPrefix(file.FolderPath, targetFolder.Path)

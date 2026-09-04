@@ -38,6 +38,51 @@ function extOf(name) {
   return (name.split('.').pop() || '').toLowerCase();
 }
 
+function sameOriginPreviewURL(url) {
+  const preview = new URL(url, window.location.href);
+  if (preview.origin !== window.location.origin) {
+    throw new Error('preview URL is not same-origin');
+  }
+  preview.searchParams.set('preview', '1');
+  return preview.toString();
+}
+
+async function readBoundedText(resp, maxBytes, signal) {
+  const contentLength = Number(resp.headers.get('Content-Length'));
+  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+    throw new Error('preview exceeds the text size limit');
+  }
+
+  if (!resp.body) {
+    const text = await resp.text();
+    if (new TextEncoder().encode(text).byteLength > maxBytes) {
+      throw new Error('preview exceeds the text size limit');
+    }
+    return text;
+  }
+
+  const reader = resp.body.getReader();
+  const decoder = new TextDecoder();
+  let bytes = 0;
+  let text = '';
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > maxBytes) {
+        await reader.cancel();
+        throw new Error('preview exceeds the text size limit');
+      }
+      text += decoder.decode(value, { stream: true });
+      if (signal.aborted) return '';
+    }
+    return text + decoder.decode();
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 // Extension first, MIME as fallback: the MIME column comes from whatever the
 // uploading client claimed, while the extension is what the user sees.
 function previewKind(name, mime = '') {
@@ -156,11 +201,15 @@ export function previewMixin() {
       const { signal } = textFetch;
 
       try {
-        const resp = await fetch(f.url, { signal });
+        const resp = await fetch(sameOriginPreviewURL(f.url), { signal });
         if (!resp.ok) {
           throw new Error(`preview fetch failed with ${resp.status}`);
         }
-        const text = await resp.text();
+        const responseURL = new URL(resp.url, window.location.href);
+        if (responseURL.origin !== window.location.origin) {
+          throw new Error('preview redirected off this site');
+        }
+        const text = await readBoundedText(resp, MAX_TEXT_BYTES, signal);
         if (signal.aborted) {
           return;
         }

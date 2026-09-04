@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/url"
 	"time"
@@ -85,6 +86,11 @@ func SessionAuth(jwtMgr *auth.JWTManager, userRepo *repository.UserRepository, t
 			if user == nil {
 				var err error
 				user, err = renewSession(w, r, jwtMgr, userRepo, tokenRepo, baseURL)
+				if errors.Is(err, repository.ErrRefreshTokenRotating) {
+					w.Header().Set("Retry-After", "1")
+					http.Error(w, "session refresh already in progress", http.StatusConflict)
+					return
+				}
 				if err != nil || user == nil {
 					redirectToLogin(w, r)
 					return
@@ -152,19 +158,21 @@ func renewSession(w http.ResponseWriter, r *http.Request, jwtMgr *auth.JWTManage
 		return nil, nil
 	}
 
-	stored, err := tokenRepo.GetByToken(r.Context(), c.Value)
+	rotation, err := tokenRepo.RotateOrJoin(r.Context(), c.Value, jwtMgr.GenerateRefreshToken)
 	if err != nil {
-		return nil, err
-	}
-
-	if stored == nil || stored.RevokedAt != nil || stored.ExpiresAt.Before(time.Now()) {
+		if errors.Is(err, repository.ErrRefreshTokenRotating) {
+			return nil, err
+		}
+		if !errors.Is(err, repository.ErrInvalidRefreshToken) && !errors.Is(err, repository.ErrRefreshTokenReplay) {
+			return nil, err
+		}
 		// The refresh token is spent, revoked or bogus; drop the cookies so
 		// the browser stops sending them.
 		ClearSession(w, baseURL)
 		return nil, nil
 	}
 
-	user, err := userRepo.GetByID(r.Context(), stored.UserID)
+	user, err := userRepo.GetByID(r.Context(), rotation.Stored.UserID)
 	if err != nil || user == nil {
 		ClearSession(w, baseURL)
 		return nil, err
@@ -175,7 +183,7 @@ func renewSession(w http.ResponseWriter, r *http.Request, jwtMgr *auth.JWTManage
 		return nil, err
 	}
 
-	SetSession(w, baseURL, accessToken, "", jwtMgr.GetAccessExpiry(), 0)
+	SetSession(w, baseURL, accessToken, rotation.Token, jwtMgr.GetAccessExpiry(), time.Until(rotation.ExpiresAt))
 
 	return user, nil
 }

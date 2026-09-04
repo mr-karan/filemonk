@@ -1,7 +1,7 @@
 {{ define "page-admin-groups" }}
 {{ template "header" . }}
 
-<section x-data="groupsView({ users: {{ ToJSON .AllUsers }} })">
+<section x-data="groupsView">
 	<header class="page-header">
 		<div>
 			<h1 class="page-title">Groups <span>({{ .Total }})</span></h1>
@@ -176,6 +176,7 @@
 
 			<label data-field>
 				Add a member
+				<input type="search" x-model="userSearch" @input.debounce.250ms="searchUsers" placeholder="Search name or email" aria-label="Search users" />
 				<select x-model="addUserID">
 					<option value="">Choose someone…</option>
 					<template x-for="u in addableUsers" :key="u.id">

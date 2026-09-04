@@ -7,6 +7,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/mr-karan/filemonk/internal/auth"
+	"github.com/mr-karan/filemonk/internal/authorization"
 	"github.com/mr-karan/filemonk/internal/jobs"
 	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/model"
@@ -23,23 +24,24 @@ type Server struct {
 	logger   *slog.Logger
 	baseURL  string
 
-	jwtManager  *auth.JWTManager
-	userRepo    *repository.UserRepository
-	tokenRepo   *repository.TokenRepository
-	projectRepo *repository.ProjectRepository
-	memberRepo  *repository.MemberRepository
-	folderRepo  *repository.FolderRepository
-	fileRepo    *repository.FileRepository
-	trashRepo   *repository.TrashRepository
-	patRepo     *repository.PersonalAccessTokenRepository
-	shareRepo   *repository.ShareGrantRepository
-	linkRepo    *repository.ShareRepository
-	groupRepo   *repository.GroupRepository
-	teamRepo    *repository.TeamRepository
-	auditRepo   *repository.AuditRepository
-	jobRunner   *jobs.Runner
-	settings    *service.SettingsService
-	limits      *service.LimitsService
+	jwtManager        *auth.JWTManager
+	userRepo          *repository.UserRepository
+	tokenRepo         *repository.TokenRepository
+	projectRepo       *repository.ProjectRepository
+	memberRepo        *repository.MemberRepository
+	folderRepo        *repository.FolderRepository
+	fileRepo          *repository.FileRepository
+	trashRepo         *repository.TrashRepository
+	patRepo           *repository.PersonalAccessTokenRepository
+	shareRepo         *repository.ShareGrantRepository
+	linkRepo          *repository.ShareRepository
+	groupRepo         *repository.GroupRepository
+	teamRepo          *repository.TeamRepository
+	authorizationRepo *repository.AuthorizationRepository
+	auditRepo         *repository.AuditRepository
+	jobRunner         *jobs.Runner
+	settings          *service.SettingsService
+	limits            *service.LimitsService
 
 	// loginAttempts is shared with the JSON login endpoint — the same password
 	// check behind a different door.
@@ -58,23 +60,24 @@ type Deps struct {
 	BaseURL      string
 	AssetVersion string
 
-	JWTManager  *auth.JWTManager
-	UserRepo    *repository.UserRepository
-	TokenRepo   *repository.TokenRepository
-	ProjectRepo *repository.ProjectRepository
-	MemberRepo  *repository.MemberRepository
-	FolderRepo  *repository.FolderRepository
-	FileRepo    *repository.FileRepository
-	TrashRepo   *repository.TrashRepository
-	PATRepo     *repository.PersonalAccessTokenRepository
-	ShareRepo   *repository.ShareGrantRepository
-	LinkRepo    *repository.ShareRepository
-	GroupRepo   *repository.GroupRepository
-	TeamRepo    *repository.TeamRepository
-	AuditRepo   *repository.AuditRepository
-	JobRunner   *jobs.Runner
-	Settings    *service.SettingsService
-	Limits      *service.LimitsService
+	JWTManager        *auth.JWTManager
+	UserRepo          *repository.UserRepository
+	TokenRepo         *repository.TokenRepository
+	ProjectRepo       *repository.ProjectRepository
+	MemberRepo        *repository.MemberRepository
+	FolderRepo        *repository.FolderRepository
+	FileRepo          *repository.FileRepository
+	TrashRepo         *repository.TrashRepository
+	PATRepo           *repository.PersonalAccessTokenRepository
+	ShareRepo         *repository.ShareGrantRepository
+	LinkRepo          *repository.ShareRepository
+	GroupRepo         *repository.GroupRepository
+	TeamRepo          *repository.TeamRepository
+	AuthorizationRepo *repository.AuthorizationRepository
+	AuditRepo         *repository.AuditRepository
+	JobRunner         *jobs.Runner
+	Settings          *service.SettingsService
+	Limits            *service.LimitsService
 
 	// LoginAttempts is shared with the JSON login endpoint — the same password
 	// check behind a different door.
@@ -92,26 +95,27 @@ func NewServer(d Deps) (*Server, error) {
 	}
 
 	return &Server{
-		renderer:    renderer,
-		logger:      d.Logger,
-		baseURL:     d.BaseURL,
-		jwtManager:  d.JWTManager,
-		userRepo:    d.UserRepo,
-		tokenRepo:   d.TokenRepo,
-		projectRepo: d.ProjectRepo,
-		memberRepo:  d.MemberRepo,
-		folderRepo:  d.FolderRepo,
-		fileRepo:    d.FileRepo,
-		trashRepo:   d.TrashRepo,
-		patRepo:     d.PATRepo,
-		shareRepo:   d.ShareRepo,
-		linkRepo:    d.LinkRepo,
-		groupRepo:   d.GroupRepo,
-		teamRepo:    d.TeamRepo,
-		auditRepo:   d.AuditRepo,
-		jobRunner:   d.JobRunner,
-		settings:    d.Settings,
-		limits:      d.Limits,
+		renderer:          renderer,
+		logger:            d.Logger,
+		baseURL:           d.BaseURL,
+		jwtManager:        d.JWTManager,
+		userRepo:          d.UserRepo,
+		tokenRepo:         d.TokenRepo,
+		projectRepo:       d.ProjectRepo,
+		memberRepo:        d.MemberRepo,
+		folderRepo:        d.FolderRepo,
+		fileRepo:          d.FileRepo,
+		trashRepo:         d.TrashRepo,
+		patRepo:           d.PATRepo,
+		shareRepo:         d.ShareRepo,
+		linkRepo:          d.LinkRepo,
+		groupRepo:         d.GroupRepo,
+		teamRepo:          d.TeamRepo,
+		authorizationRepo: d.AuthorizationRepo,
+		auditRepo:         d.AuditRepo,
+		jobRunner:         d.JobRunner,
+		settings:          d.Settings,
+		limits:            d.Limits,
 
 		loginAttempts: d.LoginAttempts,
 		mail:          d.Mail,
@@ -172,6 +176,7 @@ func (s *Server) Routes() http.Handler {
 			r.Get("/groups/{id}", s.AdminGroupPage)
 			r.Get("/service-accounts", s.AdminServiceAccountsPage)
 			r.Get("/projects", s.AdminProjectsPage)
+			r.Get("/roles", s.AdminRolesPage)
 			// Settings is a section with pages inside it. The bare path
 			// redirects rather than rendering, so there is one URL per subject
 			// and a link into any of them survives.
@@ -257,27 +262,41 @@ func derefAll[T any](in []*T) []T {
 }
 
 // projectContext resolves the {slug} route param and the viewer's role in it.
-func (s *Server) projectContext(r *http.Request) (*model.Project, model.Role, error) {
+func (s *Server) projectContext(r *http.Request) (*model.Project, model.Role, authorization.Capabilities, error) {
 	user := middleware.GetUserFromContext(r.Context())
 	if user == nil {
-		return nil, "", errUnauthorized
+		return nil, "", authorization.Capabilities{}, errUnauthorized
 	}
 
 	project, err := s.projectRepo.GetBySlug(r.Context(), chi.URLParam(r, "slug"))
 	if err != nil {
-		return nil, "", err
+		return nil, "", authorization.Capabilities{}, err
 	}
 	if project == nil {
-		return nil, "", errNotFound
+		return nil, "", authorization.Capabilities{}, errNotFound
+	}
+
+	if user.IsAdmin {
+		return project, model.RoleAdmin, authorization.ProjectAdminCapabilities(), nil
 	}
 
 	role, ok, err := middleware.EffectiveProjectRole(r.Context(), s.memberRepo, user, project.ID)
 	if err != nil {
-		return nil, "", err
+		return nil, "", authorization.Capabilities{}, err
 	}
 	if !ok {
-		return nil, "", errForbidden
+		return nil, "", authorization.Capabilities{}, errForbidden
 	}
 
-	return project, role, nil
+	access, err := s.authorizationRepo.ResolveEffectiveAccess(
+		r.Context(), user.ID, project.ID, string(authorization.ResourceProject), nil,
+	)
+	if err != nil {
+		return nil, "", authorization.Capabilities{}, err
+	}
+	if !access.HasBinding {
+		return nil, "", authorization.Capabilities{}, errForbidden
+	}
+
+	return project, role, authorization.FromPermissionCodes(access.PermissionCodes), nil
 }

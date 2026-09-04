@@ -13,7 +13,15 @@ import (
 )
 
 const cleanupExpiredRefreshTokens = `-- name: CleanupExpiredRefreshTokens :exec
-DELETE FROM refresh_tokens WHERE expires_at < NOW() OR revoked_at IS NOT NULL
+DELETE FROM refresh_tokens rt
+WHERE (rt.revoked_at IS NOT NULL AND rt.replaced_by IS NULL)
+   OR (
+     rt.expires_at < NOW()
+     AND NOT EXISTS (
+       SELECT 1 FROM refresh_tokens live
+       WHERE live.family_id = rt.family_id AND live.expires_at > NOW()
+     )
+   )
 `
 
 func (q *Queries) CleanupExpiredRefreshTokens(ctx context.Context) error {
@@ -22,7 +30,7 @@ func (q *Queries) CleanupExpiredRefreshTokens(ctx context.Context) error {
 }
 
 const countPATsByUser = `-- name: CountPATsByUser :one
-SELECT COUNT(*) FROM personal_access_tokens WHERE user_id = $1 AND revoked_at IS NULL
+SELECT COUNT(*) FROM personal_access_tokens WHERE user_id = $1
 `
 
 func (q *Queries) CountPATsByUser(ctx context.Context, userID uuid.UUID) (int64, error) {
@@ -69,9 +77,9 @@ func (q *Queries) CreatePAT(ctx context.Context, arg CreatePATParams) (PersonalA
 }
 
 const createRefreshToken = `-- name: CreateRefreshToken :one
-INSERT INTO refresh_tokens (id, user_id, token_hash, expires_at)
-VALUES ($1, $2, $3, $4)
-RETURNING id, user_id, token_hash, expires_at, created_at, revoked_at
+INSERT INTO refresh_tokens (id, user_id, token_hash, expires_at, family_id)
+VALUES ($1, $2, $3, $4, $5)
+RETURNING id, user_id, token_hash, expires_at, created_at, revoked_at, family_id, replaced_by
 `
 
 type CreateRefreshTokenParams struct {
@@ -79,6 +87,7 @@ type CreateRefreshTokenParams struct {
 	UserID    uuid.UUID          `db:"user_id" json:"user_id"`
 	TokenHash string             `db:"token_hash" json:"token_hash"`
 	ExpiresAt pgtype.Timestamptz `db:"expires_at" json:"expires_at"`
+	FamilyID  uuid.UUID          `db:"family_id" json:"family_id"`
 }
 
 func (q *Queries) CreateRefreshToken(ctx context.Context, arg CreateRefreshTokenParams) (RefreshToken, error) {
@@ -87,6 +96,7 @@ func (q *Queries) CreateRefreshToken(ctx context.Context, arg CreateRefreshToken
 		arg.UserID,
 		arg.TokenHash,
 		arg.ExpiresAt,
+		arg.FamilyID,
 	)
 	var i RefreshToken
 	err := row.Scan(
@@ -96,6 +106,8 @@ func (q *Queries) CreateRefreshToken(ctx context.Context, arg CreateRefreshToken
 		&i.ExpiresAt,
 		&i.CreatedAt,
 		&i.RevokedAt,
+		&i.FamilyID,
+		&i.ReplacedBy,
 	)
 	return i, err
 }
@@ -142,7 +154,7 @@ func (q *Queries) GetPATByID(ctx context.Context, id uuid.UUID) (PersonalAccessT
 }
 
 const getRefreshToken = `-- name: GetRefreshToken :one
-SELECT id, user_id, token_hash, expires_at, created_at, revoked_at FROM refresh_tokens
+SELECT id, user_id, token_hash, expires_at, created_at, revoked_at, family_id, replaced_by FROM refresh_tokens
 WHERE token_hash = $1 AND revoked_at IS NULL AND expires_at > NOW()
 `
 
@@ -156,8 +168,41 @@ func (q *Queries) GetRefreshToken(ctx context.Context, tokenHash string) (Refres
 		&i.ExpiresAt,
 		&i.CreatedAt,
 		&i.RevokedAt,
+		&i.FamilyID,
+		&i.ReplacedBy,
 	)
 	return i, err
+}
+
+const getRefreshTokenForUpdate = `-- name: GetRefreshTokenForUpdate :one
+SELECT id, user_id, token_hash, expires_at, created_at, revoked_at, family_id, replaced_by FROM refresh_tokens WHERE token_hash = $1 FOR UPDATE
+`
+
+func (q *Queries) GetRefreshTokenForUpdate(ctx context.Context, tokenHash string) (RefreshToken, error) {
+	row := q.db.QueryRow(ctx, getRefreshTokenForUpdate, tokenHash)
+	var i RefreshToken
+	err := row.Scan(
+		&i.ID,
+		&i.UserID,
+		&i.TokenHash,
+		&i.ExpiresAt,
+		&i.CreatedAt,
+		&i.RevokedAt,
+		&i.FamilyID,
+		&i.ReplacedBy,
+	)
+	return i, err
+}
+
+const getRefreshTokenUser = `-- name: GetRefreshTokenUser :one
+SELECT user_id FROM refresh_tokens WHERE token_hash = $1
+`
+
+func (q *Queries) GetRefreshTokenUser(ctx context.Context, tokenHash string) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, getRefreshTokenUser, tokenHash)
+	var user_id uuid.UUID
+	err := row.Scan(&user_id)
+	return user_id, err
 }
 
 const listPATsByUser = `-- name: ListPATsByUser :many
@@ -199,6 +244,25 @@ func (q *Queries) ListPATsByUser(ctx context.Context, arg ListPATsByUserParams) 
 	return items, nil
 }
 
+const markRefreshTokenReplaced = `-- name: MarkRefreshTokenReplaced :execrows
+UPDATE refresh_tokens
+SET revoked_at = NOW(), replaced_by = $2
+WHERE id = $1 AND revoked_at IS NULL AND expires_at > NOW()
+`
+
+type MarkRefreshTokenReplacedParams struct {
+	ID         uuid.UUID   `db:"id" json:"id"`
+	ReplacedBy pgtype.UUID `db:"replaced_by" json:"replaced_by"`
+}
+
+func (q *Queries) MarkRefreshTokenReplaced(ctx context.Context, arg MarkRefreshTokenReplacedParams) (int64, error) {
+	result, err := q.db.Exec(ctx, markRefreshTokenReplaced, arg.ID, arg.ReplacedBy)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const revokeAllRefreshTokensForUser = `-- name: RevokeAllRefreshTokensForUser :exec
 UPDATE refresh_tokens SET revoked_at = NOW()
 WHERE user_id = $1 AND revoked_at IS NULL
@@ -233,6 +297,16 @@ func (q *Queries) RevokeRefreshToken(ctx context.Context, tokenHash string) erro
 	return err
 }
 
+const revokeRefreshTokenFamily = `-- name: RevokeRefreshTokenFamily :exec
+UPDATE refresh_tokens SET revoked_at = NOW()
+WHERE family_id = $1 AND revoked_at IS NULL
+`
+
+func (q *Queries) RevokeRefreshTokenFamily(ctx context.Context, familyID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, revokeRefreshTokenFamily, familyID)
+	return err
+}
+
 const updatePATLastUsed = `-- name: UpdatePATLastUsed :exec
 UPDATE personal_access_tokens
 SET last_used_at = NOW()
@@ -243,4 +317,21 @@ WHERE id = $1
 func (q *Queries) UpdatePATLastUsed(ctx context.Context, id uuid.UUID) error {
 	_, err := q.db.Exec(ctx, updatePATLastUsed, id)
 	return err
+}
+
+const updateUserLastSignIn = `-- name: UpdateUserLastSignIn :execrows
+UPDATE users SET last_sign_in_at = $2 WHERE id = $1 AND deleted_at IS NULL
+`
+
+type UpdateUserLastSignInParams struct {
+	ID           uuid.UUID          `db:"id" json:"id"`
+	LastSignInAt pgtype.Timestamptz `db:"last_sign_in_at" json:"last_sign_in_at"`
+}
+
+func (q *Queries) UpdateUserLastSignIn(ctx context.Context, arg UpdateUserLastSignInParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateUserLastSignIn, arg.ID, arg.LastSignInAt)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }

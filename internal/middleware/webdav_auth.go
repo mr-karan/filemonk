@@ -18,6 +18,7 @@ const webDAVRealm = `Basic realm="FileMonk WebDAV", charset="UTF-8"`
 // via WithUser so that downstream middleware (e.g. LoadProject) can use it.
 // On failure it responds with 401 and a WWW-Authenticate header.
 func WebDAVAuth(userRepo *repository.UserRepository, patRepo *repository.PersonalAccessTokenRepository) func(http.Handler) http.Handler {
+	usage := newPATUsageTracker()
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			email, token, ok := r.BasicAuth()
@@ -76,8 +77,7 @@ func WebDAVAuth(userRepo *repository.UserRepository, patRepo *repository.Persona
 				return
 			}
 
-			// Best-effort: update last-used timestamp without blocking the request.
-			touchPATLastUsed(patRepo, pat.ID)
+			touchPATLastUsed(r.Context(), patRepo, usage, pat.ID)
 
 			ctx := WithUser(r.Context(), user)
 			next.ServeHTTP(w, r.WithContext(ctx))

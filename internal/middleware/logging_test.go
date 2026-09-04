@@ -65,3 +65,21 @@ func TestLoggingUsesBoundedRouteLabels(t *testing.T) {
 		t.Fatalf("metrics contain the raw unmatched path")
 	}
 }
+
+func TestLoggingBoundsUnknownMethodMetricLabels(t *testing.T) {
+	r := chi.NewRouter()
+	r.Use(Logging(slog.New(slog.NewTextHandler(io.Discard, nil))))
+	r.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+
+	req := httptest.NewRequest("ATTACKER-METHOD", "/", nil)
+	r.ServeHTTP(httptest.NewRecorder(), req)
+
+	var buf bytes.Buffer
+	vm.WritePrometheus(&buf, false)
+	if !strings.Contains(buf.String(), `filemonk_http_requests_total{method="OTHER",path="unmatched",status="4xx"}`) {
+		t.Fatalf("unknown method did not use the bounded OTHER label: %s", buf.String())
+	}
+	if strings.Contains(buf.String(), "ATTACKER-METHOD") {
+		t.Fatal("raw unknown request method was emitted as a metric label")
+	}
+}

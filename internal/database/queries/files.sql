@@ -72,3 +72,61 @@ WHERE fo.project_id = $1
   AND fo.deleted_at IS NULL
   AND (f.expires_at IS NULL OR f.expires_at > NOW())
 ORDER BY fo.path, f.name;
+
+-- name: GetFileByIDForProject :one
+SELECT f.*
+FROM files f
+JOIN folders fo ON f.folder_id = fo.id
+WHERE f.id = $1 AND fo.project_id = $2
+  AND f.deleted_at IS NULL AND fo.deleted_at IS NULL
+  AND (f.expires_at IS NULL OR f.expires_at > NOW());
+
+-- name: GetFileWithProject :one
+SELECT f.id AS file_id, f.folder_id AS file_folder_id, f.name AS file_name,
+       f.size_bytes AS file_size_bytes, f.mime_type AS file_mime_type,
+       f.storage_key AS file_storage_key, f.checksum_sha256 AS file_checksum_sha256,
+       f.metadata AS file_metadata, f.uploaded_by AS file_uploaded_by,
+       f.created_at AS file_created_at, f.updated_at AS file_updated_at,
+       f.expires_at AS file_expires_at,
+       p.id AS project_id, p.name AS project_name, p.slug AS project_slug,
+       p.description AS project_description, p.owner_id AS project_owner_id,
+       p.storage_backend AS project_storage_backend,
+       p.storage_quota_bytes AS project_storage_quota_bytes,
+       p.created_at AS project_created_at, p.updated_at AS project_updated_at
+FROM files f
+JOIN folders fo ON f.folder_id = fo.id
+JOIN projects p ON fo.project_id = p.id
+WHERE f.id = $1
+  AND f.deleted_at IS NULL AND fo.deleted_at IS NULL
+  AND (f.expires_at IS NULL OR f.expires_at > NOW());
+
+-- name: GetFolderPathForFileSearch :one
+SELECT path FROM folders
+WHERE id = $1 AND project_id = $2 AND deleted_at IS NULL;
+
+-- name: CountSearchFilesInFolder :one
+SELECT COUNT(f.id)
+FROM files f
+JOIN folders fo ON f.folder_id = fo.id
+WHERE fo.project_id = $1 AND f.name ILIKE $2
+  AND (fo.path = $3 OR fo.path LIKE $4::text ESCAPE '\')
+  AND f.deleted_at IS NULL AND fo.deleted_at IS NULL
+  AND (f.expires_at IS NULL OR f.expires_at > NOW());
+
+-- name: SearchFilesInFolder :many
+SELECT f.*
+FROM files f
+JOIN folders fo ON f.folder_id = fo.id
+WHERE fo.project_id = $1 AND f.name ILIKE $2
+  AND (fo.path = $3 OR fo.path LIKE $4::text ESCAPE '\')
+  AND f.deleted_at IS NULL AND fo.deleted_at IS NULL
+  AND (f.expires_at IS NULL OR f.expires_at > NOW())
+ORDER BY f.name
+LIMIT $5 OFFSET $6;
+
+-- name: ListProjectStorageKeys :many
+-- trash-exempt: deletion/reconciliation must retain keys for expired and trashed rows.
+SELECT f.storage_key
+FROM files f
+JOIN folders fo ON fo.id = f.folder_id
+WHERE fo.project_id = $1;

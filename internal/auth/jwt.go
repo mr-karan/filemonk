@@ -77,11 +77,11 @@ func (m *JWTManager) GenerateRefreshToken() (string, time.Time, error) {
 // ValidateAccessToken validates an access token and returns the claims
 func (m *JWTManager) ValidateAccessToken(tokenString string) (*Claims, error) {
 	token, err := jwt.ParseWithClaims(tokenString, &Claims{}, func(token *jwt.Token) (interface{}, error) {
-		if _, ok := token.Method.(*jwt.SigningMethodHMAC); !ok {
+		if token.Method != jwt.SigningMethodHS256 {
 			return nil, fmt.Errorf("unexpected signing method: %v", token.Header["alg"])
 		}
 		return m.secret, nil
-	})
+	}, jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}), jwt.WithIssuer("filemonk"))
 
 	if err != nil {
 		if errors.Is(err, jwt.ErrTokenExpired) {

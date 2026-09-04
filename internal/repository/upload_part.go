@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/google/uuid"
+	"github.com/mr-karan/filemonk/internal/database/sqlc"
 	"github.com/mr-karan/filemonk/internal/model"
 )
 
@@ -21,15 +22,7 @@ func NewUploadPartRepository(db *DB) *UploadPartRepository {
 // Upsert inserts or updates a single upload part record.
 // If a row with (upload_id, part_number) already exists it is replaced.
 func (r *UploadPartRepository) Upsert(ctx context.Context, part *model.UploadPart) error {
-	q := `
-		INSERT INTO upload_parts (upload_id, part_number, size_bytes, etag)
-		VALUES ($1, $2, $3, $4)
-		ON CONFLICT (upload_id, part_number)
-		DO UPDATE SET size_bytes = EXCLUDED.size_bytes, etag = EXCLUDED.etag`
-
-	if _, err := r.db.Pool.Exec(ctx, q,
-		part.UploadID, part.PartNumber, part.SizeBytes, part.ETag,
-	); err != nil {
+	if err := r.db.Queries.UpsertUploadPart(ctx, sqlc.UpsertUploadPartParams{UploadID: part.UploadID, PartNumber: int32(part.PartNumber), SizeBytes: part.SizeBytes, Etag: part.ETag}); err != nil {
 		return fmt.Errorf("failed to upsert upload part: %w", err)
 	}
 	return nil
@@ -37,29 +30,13 @@ func (r *UploadPartRepository) Upsert(ctx context.Context, part *model.UploadPar
 
 // ListByUploadID returns all parts for a given incomplete upload, ordered by part number.
 func (r *UploadPartRepository) ListByUploadID(ctx context.Context, uploadID uuid.UUID) ([]*model.UploadPart, error) {
-	q := `
-		SELECT upload_id, part_number, size_bytes, etag
-		FROM upload_parts
-		WHERE upload_id = $1
-		ORDER BY part_number ASC`
-
-	rows, err := r.db.Pool.Query(ctx, q, uploadID)
+	rows, err := r.db.Queries.ListUploadParts(ctx, uploadID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list upload parts: %w", err)
 	}
-	defer rows.Close()
-
 	var parts []*model.UploadPart
-	for rows.Next() {
-		var p model.UploadPart
-		if err := rows.Scan(&p.UploadID, &p.PartNumber, &p.SizeBytes, &p.ETag); err != nil {
-			return nil, fmt.Errorf("failed to scan upload part: %w", err)
-		}
-		parts = append(parts, &p)
+	for _, row := range rows {
+		parts = append(parts, &model.UploadPart{UploadID: row.UploadID, PartNumber: int(row.PartNumber), SizeBytes: row.SizeBytes, ETag: row.Etag})
 	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("failed to iterate upload parts: %w", err)
-	}
-
 	return parts, nil
 }

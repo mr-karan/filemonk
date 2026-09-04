@@ -9,7 +9,10 @@
 			isFolder: {{ .IsFolder }},
 			allowUpload: {{ .AllowUpload }},
 			name: {{ ToJSON .Name }},
-			size: {{ .Size }}
+			size: {{ .Size }},
+			initialFolders: {{ ToJSON .InitialFolders }},
+			initialFiles: {{ ToJSON .InitialFiles }},
+			initialListing: {{ .InitialListing }}
 			})">
 		<h1 class="sr-only">Shared link</h1>
 
@@ -146,6 +149,31 @@
 					</button>
 				</div>
 			</header>
+
+			{{ if .InitialListing }}
+				<div class="card page-content has-table" data-ssr-listing>
+					{{ if .InitialEntries }}
+						<table>
+							<thead><tr><th>Name</th><th class="hide-sm align-right">Size</th><th class="hide-md">Modified</th><th class="actions"><span class="sr-only">Actions</span></th></tr></thead>
+							<tbody>
+								{{ range .InitialEntries }}
+									<tr data-cy="entry-row" data-name="{{ .Name }}">
+										<td><div class="entry"><span class="entry-icon" data-type="{{ .Kind }}">{{ Icon (FileKindIcon .Kind) }}</span>
+											{{ if .IsFolder }}<button type="button" class="entry-name entry-action" @click="open({{ ToJSON .ID }}, {{ ToJSON .Name }})" data-cy="folder-link">{{ .Name }}</button>
+											{{ else }}<a class="entry-name" href="{{ .URL }}" data-cy="file-link">{{ .Name }}</a>{{ end }}
+										</div></td>
+										<td class="hide-sm align-right num">{{ if .IsFolder }}—{{ else }}{{ FormatBytes .Size }}{{ end }}</td>
+										<td class="hide-md num">{{ TimeAgo .Modified }}</td>
+										<td class="actions"></td>
+									</tr>
+								{{ end }}
+							</tbody>
+						</table>
+					{{ else }}
+						<div class="empty"><span>{{ Icon "inbox" }}</span><h2>This folder is empty</h2><p>Nothing has been shared inside it.</p></div>
+					{{ end }}
+				</div>
+			{{ end }}
 
 			<template x-if="listingError">
 				<div role="alert" data-variant="error" x-text="listingError"></div>

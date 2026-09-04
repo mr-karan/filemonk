@@ -143,10 +143,10 @@ key. Copy the key names exactly, underscores and all.
 | `host` | string | `"0.0.0.0"` | Bind address. |
 | `port` | int | `8080` | |
 | `base_url` | string | none (required) | Absolute URL browsers reach. Drives CSRF and share links; decides whether session cookies are marked `Secure`. |
-| `read_timeout` | duration | `"30s"` | |
-| `write_timeout` | duration | `"120s"` | |
+| `read_timeout` | duration | `"30s"` | Bounds request headers and ordinary request-body reads. Streaming uploads use it as an idle timeout and transfer-rate grace period. |
+| `write_timeout` | duration | `"120s"` | Retained for config compatibility; streamed responses are not cut off by a global deadline. |
 | `idle_timeout` | duration | `"120s"` | |
-| `max_request_body_bytes` | int | `0` | `0` = unlimited. |
+| `max_request_body_bytes` | int | `1048576` | 1 MiB default for ordinary JSON and form requests. TUS, WebDAV, and upload routes use their route-specific limits. |
 | `trusted_proxies` | list of CIDRs | none | See section 5. |
 
 ### `database`

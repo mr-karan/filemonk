@@ -1,16 +1,30 @@
 import { api } from '../main.js';
 import * as u from '../utils.js';
 
-function component({ group, members, users, projects }) {
+function roleValue(role) {
+  return role.id || role.slug;
+}
+
+function rolePayload(roles, value) {
+  const role = roles.find((candidate) => roleValue(candidate) === value);
+  return role?.id ? { role_id: role.id } : { role: role?.slug || value };
+}
+
+function component({ group, members, projects, projectRoles = [] }) {
   return {
     group,
     members,
-    users,
+    users: [],
+    userSearch: '',
+    usersLoading: false,
     projects,
+    projectRoles,
 
     addUserID: '',
     grantProjectID: '',
-    grantRole: 'editor',
+    grantRoleValue: roleValue(projectRoles.find((role) => role.slug === 'editor') || projectRoles[0] || { slug: 'editor' }),
+
+    roleValue,
 
     limits: { quotaGiB: '', maxFileGiB: '', ttlDays: '' },
 
@@ -18,6 +32,21 @@ function component({ group, members, users, projects }) {
     get addableUsers() {
       const inTeam = new Set(this.members.map((m) => m.id));
       return this.users.filter((usr) => !inTeam.has(usr.id));
+    },
+
+    async searchUsers() {
+      const query = this.userSearch.trim();
+      if (!query) {
+        this.users = [];
+        return;
+      }
+      this.usersLoading = true;
+      try {
+        const result = await api('users', `/search?q=${encodeURIComponent(query)}&limit=20`, 'GET', null, { silent: true });
+        this.users = Array.isArray(result?.data) ? result.data : [];
+      } finally {
+        this.usersLoading = false;
+      }
     },
 
     openLimits() {
@@ -63,7 +92,7 @@ function component({ group, members, users, projects }) {
     async grant() {
       await api('team', `/groups/${this.group.id}/projects`, 'POST', {
         project_id: this.grantProjectID,
-        role: this.grantRole,
+        ...rolePayload(this.projectRoles, this.grantRoleValue),
       });
 
       u.reload('Access granted');

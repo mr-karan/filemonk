@@ -70,9 +70,10 @@ func Logging(logger *slog.Logger) func(http.Handler) http.Handler {
 			duration := time.Since(start)
 			path := routePattern(r)
 
-			metrics.HTTPRequestsTotal.WithLabelValues(r.Method, path, statusBucket(rw.status)).Inc()
-			metrics.HTTPRequestDuration.WithLabelValues(r.Method, path).Update(duration.Seconds())
-			metrics.HTTPResponseSize.WithLabelValues(r.Method, path).Update(float64(rw.size))
+			method := metricMethod(r.Method)
+			metrics.HTTPRequestsTotal.WithLabelValues(method, path, statusBucket(rw.status)).Inc()
+			metrics.HTTPRequestDuration.WithLabelValues(method, path).Update(duration.Seconds())
+			metrics.HTTPResponseSize.WithLabelValues(method, path).Update(float64(rw.size))
 
 			logLevel := slog.LevelInfo
 			if rw.status >= 500 {
@@ -92,6 +93,20 @@ func Logging(logger *slog.Logger) func(http.Handler) http.Handler {
 				"user_agent", truncate(r.UserAgent(), 200),
 			)
 		})
+	}
+}
+
+// metricMethod keeps a hostile request method from creating a new Prometheus
+// time series. HTTP permits extension methods, but FileMonk only exposes this
+// bounded set (including the WebDAV methods it registers).
+func metricMethod(method string) string {
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut,
+		http.MethodPatch, http.MethodDelete, http.MethodOptions,
+		"PROPFIND", "MKCOL", "MOVE", "COPY", "LOCK", "UNLOCK":
+		return method
+	default:
+		return "OTHER"
 	}
 }
 

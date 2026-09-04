@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"fmt"
 	"io"
 	"net/http"
 	"time"
@@ -190,7 +189,7 @@ func (h *ShareHandler) UploadToLink(w http.ResponseWriter, r *http.Request) {
 
 	h.auditService.LogWithRequest(r, &service.AuditEntry{
 		// No UserID: the uploader is anonymous by design.
-		ActorLabel:   fmt.Sprintf("anonymous via share link %s…", token[:8]),
+		ActorLabel:   "anonymous via share link",
 		Action:       "share.upload",
 		ResourceType: "file",
 		ResourceID:   record.ID,

@@ -40,7 +40,7 @@
 							data-backend="{{ .StorageBackend }}"
 							data-files="{{ .FileCount }}"
 							data-used="{{ .StorageUsed }}"
-							data-role="{{ .Role }}">
+							data-role="{{ .RoleName }}">
 							<td>
 								<div class="entry">
 									<span class="entry-icon" data-type="folder">{{ Icon "folder" }}</span>
@@ -58,7 +58,7 @@
 							<td class="hide-sm align-right num">{{ .FileCount }}</td>
 							<td class="hide-md align-right num">{{ FormatBytes .StorageUsed }}</td>
 							<td class="hide-md">
-								{{ with .Role }}<span class="badge" data-role="{{ . }}">{{ Title (printf "%s" .) }}</span>{{ end }}
+								{{ with .RoleName }}<span class="badge">{{ . }}</span>{{ end }}
 							</td>
 							<td class="actions">
 								<div class="row-actions">

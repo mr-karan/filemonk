@@ -15,6 +15,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"mime"
 	"net/http"
@@ -27,6 +28,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/google/uuid"
+	"github.com/mr-karan/filemonk/internal/authorization"
 	"github.com/mr-karan/filemonk/internal/metrics"
 	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/model"
@@ -186,6 +188,7 @@ type WebDAVHandler struct {
 	auditService   *service.AuditService
 	pathResolver   *service.PathResolver
 	settings       *service.SettingsService
+	authorizer     *authorization.Evaluator
 }
 
 // NewWebDAVHandler creates a new WebDAVHandler.
@@ -198,6 +201,7 @@ func NewWebDAVHandler(
 	storageManager *storage.Manager,
 	auditService *service.AuditService,
 	settings *service.SettingsService,
+	authorizer *authorization.Evaluator,
 ) *WebDAVHandler {
 	return &WebDAVHandler{
 		folderRepo:     folderRepo,
@@ -209,6 +213,7 @@ func NewWebDAVHandler(
 		auditService:   auditService,
 		pathResolver:   service.NewPathResolver(folderRepo, fileRepo),
 		settings:       settings,
+		authorizer:     authorizer,
 	}
 }
 
@@ -253,7 +258,17 @@ func (h *WebDAVHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	elapsed := time.Since(start)
-	metrics.WebDAVRequestDuration.WithLabelValues(r.Method).Update(elapsed.Seconds())
+	metrics.WebDAVRequestDuration.WithLabelValues(webDAVMetricMethod(r.Method)).Update(elapsed.Seconds())
+}
+
+func webDAVMetricMethod(method string) string {
+	switch method {
+	case http.MethodOptions, http.MethodHead, http.MethodGet, "PROPFIND", http.MethodPut,
+		http.MethodDelete, "MKCOL", "MOVE", "COPY", "LOCK", "UNLOCK":
+		return method
+	default:
+		return "OTHER"
+	}
 }
 
 // ─── OPTIONS ─────────────────────────────────────────────────────────────────
@@ -276,6 +291,9 @@ func (h *WebDAVHandler) handleHead(w http.ResponseWriter, r *http.Request) {
 	result, err := h.pathResolver.Resolve(r.Context(), project, h.resourcePath(r), user.ID)
 	if err != nil {
 		h.internalError(w, "failed to resolve path", err)
+		return
+	}
+	if !h.authorizeResult(w, r, user, project, result, authorization.ActionFileRead, authorization.ActionFolderRead) {
 		return
 	}
 
@@ -309,14 +327,18 @@ func (h *WebDAVHandler) handleGet(w http.ResponseWriter, r *http.Request) {
 		h.internalError(w, "failed to resolve path", err)
 		return
 	}
+	if !h.authorizeResult(w, r, user, project, result, authorization.ActionFileDownload, authorization.ActionFolderRead) {
+		return
+	}
 
 	switch result.Kind {
 	case service.ResourceRoot, service.ResourceFolder:
 		// Respond with a minimal directory listing for folder GETs.
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; base-uri 'none'; frame-ancestors 'none'")
 		w.Header().Set("ETag", folderETag(result.Folder))
 		w.WriteHeader(http.StatusOK)
-		_, _ = fmt.Fprintf(w, "<html><body><pre>Directory: %s</pre></body></html>", result.Folder.Path)
+		_, _ = io.WriteString(w, folderPage(result.Folder.Path))
 		metrics.WebDAVRequestsTotal.WithLabelValues("GET", "200").Inc()
 
 	case service.ResourceFile:
@@ -381,6 +403,10 @@ func (h *WebDAVHandler) handleGet(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func folderPage(folderPath string) string {
+	return "<html><body><pre>Directory: " + html.EscapeString(folderPath) + "</pre></body></html>"
+}
+
 func (h *WebDAVHandler) setFileHeaders(w http.ResponseWriter, file *model.File) {
 	ct := file.MimeType
 	if ct == "" {
@@ -390,6 +416,9 @@ func (h *WebDAVHandler) setFileHeaders(w http.ResponseWriter, file *model.File) 
 		ct = "application/octet-stream"
 	}
 	w.Header().Set("Content-Type", ct)
+	// WebDAV serves user-controlled bytes from the application origin. Make a
+	// browser download them rather than executing an uploaded HTML/SVG file.
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": file.Name}))
 	w.Header().Set("Content-Length", strconv.FormatInt(file.SizeBytes, 10))
 	w.Header().Set("ETag", fileETag(file))
 	w.Header().Set("Last-Modified", file.UpdatedAt.UTC().Format(httpDateFormat))
@@ -426,6 +455,9 @@ func (h *WebDAVHandler) handlePropfind(w http.ResponseWriter, r *http.Request) {
 	if result.Kind == service.ResourceNotFound {
 		http.Error(w, "not found", http.StatusNotFound)
 		metrics.WebDAVRequestsTotal.WithLabelValues("PROPFIND", "404").Inc()
+		return
+	}
+	if !h.authorizeResult(w, r, user, project, result, authorization.ActionFileRead, authorization.ActionFolderRead) {
 		return
 	}
 
@@ -494,10 +526,6 @@ func (h *WebDAVHandler) handlePut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !h.checkPermission(w, r, func(p model.Permission) bool { return p.CanUpload }) {
-		return
-	}
-
 	resourcePath := h.resourcePath(r)
 	parentFolder, filename, err := h.pathResolver.ResolveParent(r.Context(), project, resourcePath, user.ID)
 	if err != nil {
@@ -507,6 +535,9 @@ func (h *WebDAVHandler) handlePut(w http.ResponseWriter, r *http.Request) {
 	if parentFolder == nil {
 		http.Error(w, "parent collection does not exist", http.StatusConflict)
 		metrics.WebDAVRequestsTotal.WithLabelValues("PUT", "409").Inc()
+		return
+	}
+	if !h.authorize(w, r, user, authorization.ActionFileUpload, authorization.FolderResource(project.ID, parentFolder.ID)) {
 		return
 	}
 
@@ -563,7 +594,7 @@ func (h *WebDAVHandler) handlePut(w http.ResponseWriter, r *http.Request) {
 		// same-named file into a mounted drive, which is the thing the tier
 		// exists to prevent. Every other entrance answers 409 on a name
 		// collision; WebDAV overwrites because that is what a drive must do.
-		if !h.checkPermission(w, r, func(p model.Permission) bool { return p.CanDelete }) {
+		if !h.authorize(w, r, user, authorization.ActionFileDelete, authorization.FileResource(project.ID, existing.ID)) {
 			return
 		}
 
@@ -703,10 +734,6 @@ func (h *WebDAVHandler) handleDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !h.checkPermission(w, r, func(p model.Permission) bool { return p.CanDelete }) {
-		return
-	}
-
 	result, err := h.pathResolver.Resolve(r.Context(), project, h.resourcePath(r), user.ID)
 	if err != nil {
 		h.internalError(w, "failed to resolve path", err)
@@ -724,6 +751,9 @@ func (h *WebDAVHandler) handleDelete(w http.ResponseWriter, r *http.Request) {
 
 	case service.ResourceFolder:
 		folder := result.Folder
+		if !h.authorize(w, r, user, authorization.ActionFolderDelete, authorization.FolderResource(project.ID, folder.ID)) {
+			return
+		}
 
 		// To the trash, as the same act through the web interface has always
 		// been. This used to collect objects from the *live* file listing and
@@ -751,6 +781,9 @@ func (h *WebDAVHandler) handleDelete(w http.ResponseWriter, r *http.Request) {
 
 	case service.ResourceFile:
 		file := result.File
+		if !h.authorize(w, r, user, authorization.ActionFileDelete, authorization.FileResource(project.ID, file.ID)) {
+			return
+		}
 
 		// To the trash, not destroyed. A mounted drive was the one place where
 		// deleting was permanent, and nothing at the keyboard distinguished it
@@ -783,10 +816,6 @@ func (h *WebDAVHandler) handleMkcol(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !h.checkPermission(w, r, func(p model.Permission) bool { return p.CanCreateFolders }) {
-		return
-	}
-
 	// MKCOL MUST NOT have a request body per RFC 4918 §9.3.
 	if r.ContentLength > 0 {
 		http.Error(w, "MKCOL request body not supported", http.StatusUnsupportedMediaType)
@@ -803,6 +832,9 @@ func (h *WebDAVHandler) handleMkcol(w http.ResponseWriter, r *http.Request) {
 	if parentFolder == nil {
 		http.Error(w, "parent collection does not exist", http.StatusConflict)
 		metrics.WebDAVRequestsTotal.WithLabelValues("MKCOL", "409").Inc()
+		return
+	}
+	if !h.authorize(w, r, user, authorization.ActionFolderCreate, authorization.FolderResource(project.ID, parentFolder.ID)) {
 		return
 	}
 
@@ -863,10 +895,6 @@ func (h *WebDAVHandler) handleMove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !h.checkPermission(w, r, func(p model.Permission) bool { return p.CanRename }) {
-		return
-	}
-
 	destPath, err := h.destinationPath(r, project)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -895,6 +923,16 @@ func (h *WebDAVHandler) handleMove(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "cannot move the project root", http.StatusForbidden)
 		metrics.WebDAVRequestsTotal.WithLabelValues("MOVE", "403").Inc()
 		return
+	}
+	switch src.Kind {
+	case service.ResourceFile:
+		if !h.authorize(w, r, user, authorization.ActionFileMove, authorization.FileResource(project.ID, src.File.ID)) {
+			return
+		}
+	case service.ResourceFolder:
+		if !h.authorize(w, r, user, authorization.ActionFolderMove, authorization.FolderResource(project.ID, src.Folder.ID)) {
+			return
+		}
 	}
 
 	destParent, destName, err := h.pathResolver.ResolveParent(r.Context(), project, destPath, user.ID)
@@ -933,8 +971,15 @@ func (h *WebDAVHandler) handleMove(w http.ResponseWriter, r *http.Request) {
 			metrics.WebDAVRequestsTotal.WithLabelValues("MOVE", "412").Inc()
 			return
 		}
-		if !h.checkPermission(w, r, func(p model.Permission) bool { return p.CanDelete }) {
-			return
+		switch dst.Kind {
+		case service.ResourceFile:
+			if !h.authorize(w, r, user, authorization.ActionFileDelete, authorization.FileResource(project.ID, dst.File.ID)) {
+				return
+			}
+		case service.ResourceFolder:
+			if !h.authorize(w, r, user, authorization.ActionFolderDelete, authorization.FolderResource(project.ID, dst.Folder.ID)) {
+				return
+			}
 		}
 		if err := h.deleteResource(r.Context(), project, user.ID, dst); err != nil {
 			h.internalError(w, "failed to remove destination", err)
@@ -1015,10 +1060,6 @@ func (h *WebDAVHandler) handleCopy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !h.checkPermission(w, r, func(p model.Permission) bool { return p.CanUpload }) {
-		return
-	}
-
 	destPath, err := h.destinationPath(r, project)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -1049,6 +1090,9 @@ func (h *WebDAVHandler) handleCopy(w http.ResponseWriter, r *http.Request) {
 		metrics.WebDAVRequestsTotal.WithLabelValues("COPY", "400").Inc()
 		return
 	}
+	if !h.authorize(w, r, user, authorization.ActionFileRead, authorization.FileResource(project.ID, src.File.ID)) {
+		return
+	}
 
 	destParent, destName, err := h.pathResolver.ResolveParent(r.Context(), project, destPath, user.ID)
 	if err != nil {
@@ -1058,6 +1102,9 @@ func (h *WebDAVHandler) handleCopy(w http.ResponseWriter, r *http.Request) {
 	if destParent == nil {
 		http.Error(w, "destination parent does not exist", http.StatusConflict)
 		metrics.WebDAVRequestsTotal.WithLabelValues("COPY", "409").Inc()
+		return
+	}
+	if !h.authorize(w, r, user, authorization.ActionFileUpload, authorization.FolderResource(project.ID, destParent.ID)) {
 		return
 	}
 
@@ -1085,8 +1132,15 @@ func (h *WebDAVHandler) handleCopy(w http.ResponseWriter, r *http.Request) {
 			metrics.WebDAVRequestsTotal.WithLabelValues("COPY", "412").Inc()
 			return
 		}
-		if !h.checkPermission(w, r, func(p model.Permission) bool { return p.CanDelete }) {
-			return
+		switch dst.Kind {
+		case service.ResourceFile:
+			if !h.authorize(w, r, user, authorization.ActionFileDelete, authorization.FileResource(project.ID, dst.File.ID)) {
+				return
+			}
+		case service.ResourceFolder:
+			if !h.authorize(w, r, user, authorization.ActionFolderDelete, authorization.FolderResource(project.ID, dst.Folder.ID)) {
+				return
+			}
 		}
 		if err := h.deleteResource(r.Context(), project, user.ID, dst); err != nil {
 			h.internalError(w, "failed to remove destination", err)
@@ -1179,19 +1233,40 @@ func (h *WebDAVHandler) projectAndUser(w http.ResponseWriter, r *http.Request) (
 	return project, user
 }
 
-// checkPermission verifies that the current user holds the required permission
-// in the project. Returns true on success, false after writing a 403.
-func (h *WebDAVHandler) checkPermission(w http.ResponseWriter, r *http.Request, check func(model.Permission) bool) bool {
-	role := middleware.GetRoleFromContext(r.Context())
-	user := middleware.GetUserFromContext(r.Context())
-	if user != nil && user.IsAdmin {
-		return true
+// authorize evaluates a typed operation on an already-resolved resource.
+// Policy-store errors fail closed rather than falling back to legacy roles.
+func (h *WebDAVHandler) authorize(w http.ResponseWriter, r *http.Request, user *model.User, action authorization.Action, resource authorization.Resource) bool {
+	decision, err := h.authorizer.Authorize(r.Context(), middleware.PrincipalFromUser(user), action, resource)
+	if err != nil {
+		http.Error(w, "authorization unavailable", http.StatusInternalServerError)
+		return false
 	}
-	if !check(model.GetPermissions(role)) {
+	if !decision.Allow {
 		http.Error(w, "insufficient permissions", http.StatusForbidden)
 		return false
 	}
 	return true
+}
+
+// authorizeResult maps a path resolver result to its concrete authorization
+// resource. Callers must still handle ResourceNotFound with the DAV-specific
+// status they want to return.
+func (h *WebDAVHandler) authorizeResult(
+	w http.ResponseWriter,
+	r *http.Request,
+	user *model.User,
+	project *model.Project,
+	result *service.ResolveResult,
+	fileAction, folderAction authorization.Action,
+) bool {
+	switch result.Kind {
+	case service.ResourceRoot, service.ResourceFolder:
+		return h.authorize(w, r, user, folderAction, authorization.FolderResource(project.ID, result.Folder.ID))
+	case service.ResourceFile:
+		return h.authorize(w, r, user, fileAction, authorization.FileResource(project.ID, result.File.ID))
+	default:
+		return true
+	}
 }
 
 // resourcePath extracts the path segment after the project slug from the

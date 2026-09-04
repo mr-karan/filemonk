@@ -9,7 +9,20 @@ import (
 	"context"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 )
+
+const addAllHumanUsersToGroup = `-- name: AddAllHumanUsersToGroup :exec
+INSERT INTO group_members (group_id, user_id)
+SELECT $1, u.id FROM users u
+WHERE u.is_service_account = FALSE
+ON CONFLICT DO NOTHING
+`
+
+func (q *Queries) AddAllHumanUsersToGroup(ctx context.Context, groupID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, addAllHumanUsersToGroup, groupID)
+	return err
+}
 
 const addGroupMember = `-- name: AddGroupMember :exec
 INSERT INTO group_members (group_id, user_id) VALUES ($1, $2)
@@ -23,6 +36,41 @@ type AddGroupMemberParams struct {
 func (q *Queries) AddGroupMember(ctx context.Context, arg AddGroupMemberParams) error {
 	_, err := q.db.Exec(ctx, addGroupMember, arg.GroupID, arg.UserID)
 	return err
+}
+
+const countGroups = `-- name: CountGroups :one
+SELECT COUNT(*) FROM groups
+`
+
+func (q *Queries) CountGroups(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, countGroups)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countGroupsByName = `-- name: CountGroupsByName :one
+SELECT COUNT(*) FROM groups WHERE name ILIKE $1
+`
+
+func (q *Queries) CountGroupsByName(ctx context.Context, name string) (int64, error) {
+	row := q.db.QueryRow(ctx, countGroupsByName, name)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const createEveryoneGroup = `-- name: CreateEveryoneGroup :one
+INSERT INTO groups (name, description, created_by)
+VALUES ('Everyone', 'Everybody with an account on this instance.', $1)
+RETURNING id
+`
+
+func (q *Queries) CreateEveryoneGroup(ctx context.Context, createdBy uuid.UUID) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, createEveryoneGroup, createdBy)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
 }
 
 const createGroup = `-- name: CreateGroup :one
@@ -90,6 +138,51 @@ func (q *Queries) GetGroupByID(ctx context.Context, id uuid.UUID) (Group, error)
 	return i, err
 }
 
+const getGroupIDByName = `-- name: GetGroupIDByName :one
+SELECT id FROM groups WHERE name = $1
+`
+
+func (q *Queries) GetGroupIDByName(ctx context.Context, name string) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, getGroupIDByName, name)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
+const grantTeamProjectAccess = `-- name: GrantTeamProjectAccess :exec
+INSERT INTO team_project_access (group_id, project_id, role)
+VALUES ($1, $2, $3)
+ON CONFLICT (group_id, project_id) DO UPDATE SET role = EXCLUDED.role
+`
+
+type GrantTeamProjectAccessParams struct {
+	GroupID   uuid.UUID `db:"group_id" json:"group_id"`
+	ProjectID uuid.UUID `db:"project_id" json:"project_id"`
+	Role      UserRole  `db:"role" json:"role"`
+}
+
+func (q *Queries) GrantTeamProjectAccess(ctx context.Context, arg GrantTeamProjectAccessParams) error {
+	_, err := q.db.Exec(ctx, grantTeamProjectAccess, arg.GroupID, arg.ProjectID, arg.Role)
+	return err
+}
+
+const grantTeamProjectAccessWithRoleID = `-- name: GrantTeamProjectAccessWithRoleID :exec
+INSERT INTO team_project_access (group_id, project_id, role_id)
+VALUES ($1, $2, $3)
+ON CONFLICT (group_id, project_id) DO UPDATE SET role_id = EXCLUDED.role_id
+`
+
+type GrantTeamProjectAccessWithRoleIDParams struct {
+	GroupID   uuid.UUID `db:"group_id" json:"group_id"`
+	ProjectID uuid.UUID `db:"project_id" json:"project_id"`
+	RoleID    uuid.UUID `db:"role_id" json:"role_id"`
+}
+
+func (q *Queries) GrantTeamProjectAccessWithRoleID(ctx context.Context, arg GrantTeamProjectAccessWithRoleIDParams) error {
+	_, err := q.db.Exec(ctx, grantTeamProjectAccessWithRoleID, arg.GroupID, arg.ProjectID, arg.RoleID)
+	return err
+}
+
 const listGroupMembers = `-- name: ListGroupMembers :many
 SELECT u.id, u.email, u.name, u.avatar_url, u.password_hash,
        u.oidc_provider, u.oidc_subject, u.is_admin, u.is_service_account,
@@ -134,6 +227,216 @@ func (q *Queries) ListGroupMembers(ctx context.Context, groupID uuid.UUID) ([]Us
 	return items, nil
 }
 
+const listGroupMembersForGroups = `-- name: ListGroupMembersForGroups :many
+SELECT gm.group_id, u.id, u.email, u.name, u.avatar_url, u.password_hash,
+       u.oidc_provider, u.oidc_subject, u.is_admin, u.is_service_account,
+       u.created_at, u.updated_at, u.last_sign_in_at, u.deleted_at
+FROM users u
+JOIN group_members gm ON u.id = gm.user_id
+WHERE gm.group_id = ANY($1::uuid[]) AND u.deleted_at IS NULL
+ORDER BY gm.group_id, u.name
+`
+
+type ListGroupMembersForGroupsRow struct {
+	GroupID          uuid.UUID          `db:"group_id" json:"group_id"`
+	ID               uuid.UUID          `db:"id" json:"id"`
+	Email            string             `db:"email" json:"email"`
+	Name             string             `db:"name" json:"name"`
+	AvatarUrl        *string            `db:"avatar_url" json:"avatar_url"`
+	PasswordHash     string             `db:"password_hash" json:"password_hash"`
+	OidcProvider     *string            `db:"oidc_provider" json:"oidc_provider"`
+	OidcSubject      *string            `db:"oidc_subject" json:"oidc_subject"`
+	IsAdmin          bool               `db:"is_admin" json:"is_admin"`
+	IsServiceAccount bool               `db:"is_service_account" json:"is_service_account"`
+	CreatedAt        pgtype.Timestamptz `db:"created_at" json:"created_at"`
+	UpdatedAt        pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
+	LastSignInAt     pgtype.Timestamptz `db:"last_sign_in_at" json:"last_sign_in_at"`
+	DeletedAt        pgtype.Timestamptz `db:"deleted_at" json:"deleted_at"`
+}
+
+func (q *Queries) ListGroupMembersForGroups(ctx context.Context, dollar_1 []uuid.UUID) ([]ListGroupMembersForGroupsRow, error) {
+	rows, err := q.db.Query(ctx, listGroupMembersForGroups, dollar_1)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListGroupMembersForGroupsRow{}
+	for rows.Next() {
+		var i ListGroupMembersForGroupsRow
+		if err := rows.Scan(
+			&i.GroupID,
+			&i.ID,
+			&i.Email,
+			&i.Name,
+			&i.AvatarUrl,
+			&i.PasswordHash,
+			&i.OidcProvider,
+			&i.OidcSubject,
+			&i.IsAdmin,
+			&i.IsServiceAccount,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.LastSignInAt,
+			&i.DeletedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listGroups = `-- name: ListGroups :many
+SELECT id, name, description, created_by, created_at, updated_at, storage_quota_bytes, max_file_size_bytes, default_ttl_days FROM groups
+ORDER BY name
+LIMIT $1 OFFSET $2
+`
+
+type ListGroupsParams struct {
+	Limit  int32 `db:"limit" json:"limit"`
+	Offset int32 `db:"offset" json:"offset"`
+}
+
+func (q *Queries) ListGroups(ctx context.Context, arg ListGroupsParams) ([]Group, error) {
+	rows, err := q.db.Query(ctx, listGroups, arg.Limit, arg.Offset)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Group{}
+	for rows.Next() {
+		var i Group
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.Description,
+			&i.CreatedBy,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.StorageQuotaBytes,
+			&i.MaxFileSizeBytes,
+			&i.DefaultTtlDays,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listGroupsByName = `-- name: ListGroupsByName :many
+SELECT id, name, description, created_by, created_at, updated_at, storage_quota_bytes, max_file_size_bytes, default_ttl_days FROM groups
+WHERE name ILIKE $1
+ORDER BY name
+LIMIT $2 OFFSET $3
+`
+
+type ListGroupsByNameParams struct {
+	Name   string `db:"name" json:"name"`
+	Limit  int32  `db:"limit" json:"limit"`
+	Offset int32  `db:"offset" json:"offset"`
+}
+
+func (q *Queries) ListGroupsByName(ctx context.Context, arg ListGroupsByNameParams) ([]Group, error) {
+	rows, err := q.db.Query(ctx, listGroupsByName, arg.Name, arg.Limit, arg.Offset)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Group{}
+	for rows.Next() {
+		var i Group
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.Description,
+			&i.CreatedBy,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.StorageQuotaBytes,
+			&i.MaxFileSizeBytes,
+			&i.DefaultTtlDays,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listTeamProjects = `-- name: ListTeamProjects :many
+SELECT p.id, p.name, p.slug, p.description, p.owner_id, p.storage_backend, p.storage_quota_bytes, p.created_at, p.updated_at, p.owner_group_id, p.created_by_user_id, p.owner_group_id = $1::uuid AS owned,
+       tpa.role_id, rr.slug AS role_slug, rr.display_name AS role_name
+FROM projects p
+LEFT JOIN team_project_access tpa ON tpa.project_id = p.id AND tpa.group_id = $1::uuid
+LEFT JOIN rbac_roles rr ON rr.id = tpa.role_id
+WHERE p.owner_group_id = $1::uuid OR tpa.group_id = $1::uuid
+ORDER BY p.name
+`
+
+type ListTeamProjectsRow struct {
+	ID                uuid.UUID          `db:"id" json:"id"`
+	Name              string             `db:"name" json:"name"`
+	Slug              string             `db:"slug" json:"slug"`
+	Description       string             `db:"description" json:"description"`
+	OwnerID           uuid.UUID          `db:"owner_id" json:"owner_id"`
+	StorageBackend    StorageBackend     `db:"storage_backend" json:"storage_backend"`
+	StorageQuotaBytes *int64             `db:"storage_quota_bytes" json:"storage_quota_bytes"`
+	CreatedAt         pgtype.Timestamptz `db:"created_at" json:"created_at"`
+	UpdatedAt         pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
+	OwnerGroupID      pgtype.UUID        `db:"owner_group_id" json:"owner_group_id"`
+	CreatedByUserID   pgtype.UUID        `db:"created_by_user_id" json:"created_by_user_id"`
+	Owned             bool               `db:"owned" json:"owned"`
+	RoleID            pgtype.UUID        `db:"role_id" json:"role_id"`
+	RoleSlug          *string            `db:"role_slug" json:"role_slug"`
+	RoleName          *string            `db:"role_name" json:"role_name"`
+}
+
+func (q *Queries) ListTeamProjects(ctx context.Context, dollar_1 uuid.UUID) ([]ListTeamProjectsRow, error) {
+	rows, err := q.db.Query(ctx, listTeamProjects, dollar_1)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListTeamProjectsRow{}
+	for rows.Next() {
+		var i ListTeamProjectsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.Slug,
+			&i.Description,
+			&i.OwnerID,
+			&i.StorageBackend,
+			&i.StorageQuotaBytes,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.OwnerGroupID,
+			&i.CreatedByUserID,
+			&i.Owned,
+			&i.RoleID,
+			&i.RoleSlug,
+			&i.RoleName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const removeGroupMember = `-- name: RemoveGroupMember :exec
 DELETE FROM group_members WHERE group_id = $1 AND user_id = $2
 `
@@ -146,6 +449,37 @@ type RemoveGroupMemberParams struct {
 func (q *Queries) RemoveGroupMember(ctx context.Context, arg RemoveGroupMemberParams) error {
 	_, err := q.db.Exec(ctx, removeGroupMember, arg.GroupID, arg.UserID)
 	return err
+}
+
+const revokeTeamProjectAccess = `-- name: RevokeTeamProjectAccess :exec
+DELETE FROM team_project_access WHERE group_id = $1 AND project_id = $2
+`
+
+type RevokeTeamProjectAccessParams struct {
+	GroupID   uuid.UUID `db:"group_id" json:"group_id"`
+	ProjectID uuid.UUID `db:"project_id" json:"project_id"`
+}
+
+func (q *Queries) RevokeTeamProjectAccess(ctx context.Context, arg RevokeTeamProjectAccessParams) error {
+	_, err := q.db.Exec(ctx, revokeTeamProjectAccess, arg.GroupID, arg.ProjectID)
+	return err
+}
+
+const setProjectOwnerGroup = `-- name: SetProjectOwnerGroup :execrows
+UPDATE projects SET owner_group_id = $2, updated_at = NOW() WHERE id = $1
+`
+
+type SetProjectOwnerGroupParams struct {
+	ID           uuid.UUID   `db:"id" json:"id"`
+	OwnerGroupID pgtype.UUID `db:"owner_group_id" json:"owner_group_id"`
+}
+
+func (q *Queries) SetProjectOwnerGroup(ctx context.Context, arg SetProjectOwnerGroupParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setProjectOwnerGroup, arg.ID, arg.OwnerGroupID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const updateGroup = `-- name: UpdateGroup :one

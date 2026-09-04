@@ -7,6 +7,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/mr-karan/filemonk/internal/database"
+	"github.com/mr-karan/filemonk/internal/database/sqlc"
 	"github.com/mr-karan/filemonk/internal/model"
 )
 
@@ -28,7 +30,9 @@ type TeamProject struct {
 	Owned bool
 	// Role is the access the team confers on its members. Ownership alone
 	// confers none, so this is empty for an owned project with no access row.
-	Role model.Role
+	Role     model.Role
+	RoleID   *uuid.UUID
+	RoleName string
 }
 
 // TeamRepository handles the relationships between groups and projects.
@@ -46,57 +50,56 @@ func NewTeamRepository(db *DB) *TeamRepository {
 // Ownership and access are separate rows and a team can hold both, so the two
 // are folded into one entry per project rather than listed twice.
 func (r *TeamRepository) ListProjectsForGroup(ctx context.Context, groupID uuid.UUID) ([]TeamProject, error) {
-	query := `
-		SELECT p.id, p.name, p.slug, p.description, p.owner_id, p.storage_backend,
-		       p.storage_quota_bytes, p.owner_group_id, p.created_by_user_id,
-		       p.created_at, p.updated_at,
-		       p.owner_group_id = $1 AS owned, tpa.role
-		FROM projects p
-		LEFT JOIN team_project_access tpa ON tpa.project_id = p.id AND tpa.group_id = $1
-		WHERE p.owner_group_id = $1 OR tpa.group_id = $1
-		ORDER BY p.name`
-
-	rows, err := r.db.Pool.Query(ctx, query, groupID)
+	rows, err := r.db.Queries.ListTeamProjects(ctx, groupID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list projects for group: %w", err)
 	}
-	defer rows.Close()
 
-	out := make([]TeamProject, 0)
-	for rows.Next() {
-		var (
-			item  TeamProject
-			owned *bool
-			role  *model.Role
-		)
-		if err := rows.Scan(
-			&item.Project.ID, &item.Project.Name, &item.Project.Slug, &item.Project.Description,
-			&item.Project.OwnerID, &item.Project.StorageBackend, &item.Project.StorageQuotaBytes,
-			&item.Project.OwnerGroupID, &item.Project.CreatedByUserID,
-			&item.Project.CreatedAt, &item.Project.UpdatedAt,
-			&owned, &role,
-		); err != nil {
-			return nil, fmt.Errorf("failed to scan team project: %w", err)
+	out := make([]TeamProject, 0, len(rows))
+	for _, row := range rows {
+		item := TeamProject{
+			Project: model.Project{
+				ID:                row.ID,
+				Name:              row.Name,
+				Slug:              row.Slug,
+				Description:       row.Description,
+				OwnerID:           row.OwnerID,
+				StorageBackend:    model.StorageBackend(row.StorageBackend),
+				StorageQuotaBytes: row.StorageQuotaBytes,
+				OwnerGroupID:      database.NullableToUUIDPtr(row.OwnerGroupID),
+				CreatedByUserID:   database.NullableToUUIDPtr(row.CreatedByUserID),
+				CreatedAt:         database.TimestamptzToTime(row.CreatedAt),
+				UpdatedAt:         database.TimestamptzToTime(row.UpdatedAt),
+			},
+			Owned: row.Owned,
 		}
-		item.Owned = owned != nil && *owned
-		if role != nil {
-			item.Role = *role
+		if row.RoleSlug != nil {
+			item.Role = model.Role(*row.RoleSlug)
+			item.RoleID = database.NullableToUUIDPtr(row.RoleID)
+			item.RoleName = *row.RoleName
 		}
 		out = append(out, item)
 	}
-
-	return out, rows.Err()
+	return out, nil
 }
 
 // GrantAccess gives a team a role over a project, replacing any role it already
 // had there.
 func (r *TeamRepository) GrantAccess(ctx context.Context, groupID, projectID uuid.UUID, role model.Role) error {
-	_, err := r.db.Pool.Exec(ctx, `
-		INSERT INTO team_project_access (group_id, project_id, role)
-		VALUES ($1, $2, $3)
-		ON CONFLICT (group_id, project_id) DO UPDATE SET role = EXCLUDED.role`,
-		groupID, projectID, role,
-	)
+	err := r.db.Queries.GrantTeamProjectAccess(ctx, sqlc.GrantTeamProjectAccessParams{GroupID: groupID, ProjectID: projectID, Role: sqlc.UserRole(role)})
+	if err != nil {
+		return fmt.Errorf("failed to grant team access: %w", err)
+	}
+	return nil
+}
+
+// GrantAccessWithRoleID gives a team a normalized project role.
+func (r *TeamRepository) GrantAccessWithRoleID(ctx context.Context, groupID, projectID, roleID uuid.UUID) error {
+	err := r.db.Queries.GrantTeamProjectAccessWithRoleID(ctx, sqlc.GrantTeamProjectAccessWithRoleIDParams{
+		GroupID:   groupID,
+		ProjectID: projectID,
+		RoleID:    roleID,
+	})
 	if err != nil {
 		return fmt.Errorf("failed to grant team access: %w", err)
 	}
@@ -105,10 +108,7 @@ func (r *TeamRepository) GrantAccess(ctx context.Context, groupID, projectID uui
 
 // RevokeAccess removes a team's access to a project. Ownership is untouched.
 func (r *TeamRepository) RevokeAccess(ctx context.Context, groupID, projectID uuid.UUID) error {
-	_, err := r.db.Pool.Exec(ctx,
-		`DELETE FROM team_project_access WHERE group_id = $1 AND project_id = $2`,
-		groupID, projectID,
-	)
+	err := r.db.Queries.RevokeTeamProjectAccess(ctx, sqlc.RevokeTeamProjectAccessParams{GroupID: groupID, ProjectID: projectID})
 	if err != nil {
 		return fmt.Errorf("failed to revoke team access: %w", err)
 	}
@@ -118,14 +118,11 @@ func (r *TeamRepository) RevokeAccess(ctx context.Context, groupID, projectID uu
 // SetOwnerGroup makes a team the owner of a project, or clears the owner when
 // groupID is nil.
 func (r *TeamRepository) SetOwnerGroup(ctx context.Context, projectID uuid.UUID, groupID *uuid.UUID) error {
-	tag, err := r.db.Pool.Exec(ctx,
-		`UPDATE projects SET owner_group_id = $2, updated_at = NOW() WHERE id = $1`,
-		projectID, groupID,
-	)
+	updated, err := r.db.Queries.SetProjectOwnerGroup(ctx, sqlc.SetProjectOwnerGroupParams{ID: projectID, OwnerGroupID: database.UUIDToNullable(groupID)})
 	if err != nil {
 		return fmt.Errorf("failed to set owning team: %w", err)
 	}
-	if tag.RowsAffected() == 0 {
+	if updated == 0 {
 		return fmt.Errorf("project not found")
 	}
 	return nil

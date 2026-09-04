@@ -7,6 +7,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"github.com/mr-karan/filemonk/internal/authorization"
 	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
@@ -22,6 +23,12 @@ type ShareGrantHandler struct {
 	userRepo     *repository.UserRepository
 	groupRepo    *repository.GroupRepository
 	auditService *service.AuditService
+	roles        *repository.AuthorizationRepository
+}
+
+func (h *ShareGrantHandler) WithRoles(roles *repository.AuthorizationRepository) *ShareGrantHandler {
+	h.roles = roles
+	return h
 }
 
 // NewShareGrantHandler creates a new ShareGrantHandler
@@ -54,6 +61,7 @@ type CreateShareGrantRequest struct {
 	ResourceType model.ResourceType  `json:"resource_type"`
 	ResourceID   uuid.UUID           `json:"resource_id"`
 	Role         model.Role          `json:"role"`
+	RoleID       *uuid.UUID          `json:"role_id,omitempty"`
 	Subjects     []ShareGrantSubject `json:"subjects"`
 }
 
@@ -78,15 +86,18 @@ func (h *ShareGrantHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	role := req.Role
-	if role == "" {
-		role = model.RoleViewer
-	}
-	// An allowlist, not "anything but admin": the set of roles a grant may
-	// delegate is its own decision, and a role added elsewhere in the system
-	// should not become shareable merely by existing.
-	if !role.IsValidShareRole() {
+	role, err := resolveRoleSelection(r.Context(), h.roles, authorization.ScopeShare, req.RoleID, req.Role, "viewer")
+	if err != nil {
 		BadRequest(w, "invalid role")
+		return
+	}
+	allowed, err := canAssignRole(r.Context(), h.roles, user, project.ID, role)
+	if err != nil {
+		InternalError(w, "failed to validate role assignment")
+		return
+	}
+	if !allowed {
+		Forbidden(w, "cannot grant permissions you do not have")
 		return
 	}
 
@@ -154,7 +165,9 @@ func (h *ShareGrantHandler) Create(w http.ResponseWriter, r *http.Request) {
 			ResourceID:   req.ResourceID,
 			SubjectType:  subject.Type,
 			SubjectID:    subject.ID,
-			Role:         role,
+			RoleID:       role.ID,
+			Role:         model.Role(role.Slug),
+			RoleName:     role.DisplayName,
 			CreatedBy:    user.ID,
 		})
 		subjectMeta = append(subjectMeta, map[string]string{
@@ -175,7 +188,8 @@ func (h *ShareGrantHandler) Create(w http.ResponseWriter, r *http.Request) {
 		ResourceID:   req.ResourceID,
 		ProjectID:    project.ID,
 		Metadata: model.JSONB{
-			"role":     role,
+			"role":     role.Slug,
+			"role_id":  role.ID.String(),
 			"subjects": subjectMeta,
 		},
 	})
@@ -195,7 +209,9 @@ type ShareGrantResponse struct {
 	ID           uuid.UUID                 `json:"id"`
 	ResourceType model.ResourceType        `json:"resource_type"`
 	ResourceID   uuid.UUID                 `json:"resource_id"`
+	RoleID       uuid.UUID                 `json:"role_id"`
 	Role         model.Role                `json:"role"`
+	RoleName     string                    `json:"role_name,omitempty"`
 	Subject      ShareGrantSubjectResponse `json:"subject"`
 	CreatedAt    time.Time                 `json:"created_at"`
 }
@@ -265,7 +281,9 @@ func (h *ShareGrantHandler) List(w http.ResponseWriter, r *http.Request) {
 			ID:           grant.ID,
 			ResourceType: grant.ResourceType,
 			ResourceID:   grant.ResourceID,
+			RoleID:       grant.RoleID,
 			Role:         grant.Role,
+			RoleName:     grant.RoleName,
 			CreatedAt:    grant.CreatedAt,
 			Subject:      ShareGrantSubjectResponse{Type: grant.SubjectType},
 		}

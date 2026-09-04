@@ -113,11 +113,9 @@ func (h *TrashHandler) Purge(w http.ResponseWriter, r *http.Request) {
 	}
 	id := entry.ID
 
-	// The rows go first. If the object delete fails afterwards the key is
-	// logged and the reconciler's counterpart problem — an object with no row —
-	// is at least visible; if the rows had gone second, a failed row delete
-	// would leave a trash entry whose restore hands back a broken file.
-	keys, err := h.trashRepo.Purge(r.Context(), project.ID, id, entry.Kind)
+	keys, err := h.trashRepo.PurgeWithCleanup(
+		r.Context(), project.ID, id, entry.Kind, project.StorageBackend, h.deletions,
+	)
 	if err != nil {
 		if errors.Is(err, repository.ErrTrashEntryNotFound) {
 			NotFound(w, "trash entry not found")
@@ -138,19 +136,6 @@ func (h *TrashHandler) Purge(w http.ResponseWriter, r *http.Request) {
 			"objects":       len(keys),
 		},
 	})
-
-	// Queued rather than deleted here. The rows are committed, so the objects
-	// are already unreferenced — but a goroutine that dies with the process
-	// loses both the deletes and any record of them, and an object removed
-	// during a backup's object-copy step is missing from a backup whose dump
-	// still references it. The queue is durable and holds the bytes past any
-	// reasonable backup window.
-	if len(keys) > 0 {
-		if err := h.deletions.Enqueue(r.Context(), project.StorageBackend, keys); err != nil {
-			h.logger.Error("failed to queue object deletions after a purge",
-				"project", project.ID, "objects", len(keys), "error", err)
-		}
-	}
 
 	NoContent(w)
 }

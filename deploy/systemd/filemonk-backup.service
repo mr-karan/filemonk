@@ -17,6 +17,7 @@ Requires=docker.service
 Type=oneshot
 User=filemonk
 WorkingDirectory=/opt/filemonk
+UMask=0077
 
 # Dated, so a bad backup does not overwrite the last good one. Nothing here
 # prunes old backups: deciding how many to keep is a retention policy, and one

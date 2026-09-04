@@ -2,6 +2,8 @@ package web
 
 import (
 	"net/http"
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -25,6 +27,13 @@ type shareView struct {
 	AllowUpload   bool
 	ExpiresAt     *time.Time
 	DownloadsLeft *int
+	// InitialEntries is populated for an unlocked folder so its first paint is
+	// useful even before Alpine starts. The API remains the source of truth for
+	// subsequent navigation.
+	InitialEntries []entry
+	InitialFolders []*model.Folder
+	InitialFiles   []*model.File
+	InitialListing bool
 }
 
 // SharePage renders a public share link.
@@ -112,6 +121,39 @@ func (s *Server) SharePage(w http.ResponseWriter, r *http.Request) {
 			}
 			data.Name = folder.Name
 			data.Kind = "folder"
+
+			folders, err := s.folderRepo.ListByParent(r.Context(), folder.ProjectID, &folder.ID)
+			if err != nil {
+				s.handleError(w, r, err)
+				return
+			}
+			files, err := s.fileRepo.ListByFolder(r.Context(), folder.ID)
+			if err != nil {
+				s.handleError(w, r, err)
+				return
+			}
+			data.InitialFolders = folders
+			data.InitialFiles = files
+			data.InitialListing = true
+			for _, child := range folders {
+				data.InitialEntries = append(data.InitialEntries, entry{
+					ID: child.ID, Name: child.Name, IsFolder: true, Kind: "folder",
+					URL: "/api/v1/s/" + token + "/contents?folder_id=" + child.ID.String(), Modified: child.UpdatedAt,
+				})
+			}
+			for _, child := range files {
+				data.InitialEntries = append(data.InitialEntries, entry{
+					ID: child.ID, Name: child.Name, Size: child.SizeBytes, MimeType: child.MimeType,
+					Kind: FileKind(child.MimeType, child.Name),
+					URL:  "/api/v1/s/" + token + "/files/" + child.ID.String() + "/download", Modified: child.UpdatedAt,
+				})
+			}
+			sort.SliceStable(data.InitialEntries, func(i, j int) bool {
+				if data.InitialEntries[i].IsFolder != data.InitialEntries[j].IsFolder {
+					return data.InitialEntries[i].IsFolder
+				}
+				return strings.ToLower(data.InitialEntries[i].Name) < strings.ToLower(data.InitialEntries[j].Name)
+			})
 		}
 
 		data.Title = data.Name

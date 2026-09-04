@@ -243,28 +243,12 @@ func (h *ProjectHandler) Create(w http.ResponseWriter, r *http.Request) {
 		CreatedByUserID: &user.ID,
 	}
 
-	if err := h.projectRepo.Create(r.Context(), project); err != nil {
+	if err := h.projectRepo.CreateWithOwnerSetup(r.Context(), project); err != nil {
 		if errors.Is(err, repository.ErrProjectSlugExists) {
 			Conflict(w, "project with this slug already exists")
 			return
 		}
 		InternalError(w, "failed to create project")
-		return
-	}
-
-	if err := h.memberRepo.Add(r.Context(), &model.ProjectMember{
-		ProjectID: project.ID,
-		UserID:    user.ID,
-		Role:      model.RoleAdmin,
-	}); err != nil {
-		InternalError(w, "failed to create project membership")
-		return
-	}
-
-	// Create root folder for the project
-	_, err = h.folderRepo.GetRootFolder(r.Context(), project.ID, user.ID)
-	if err != nil {
-		InternalError(w, "failed to create root folder")
 		return
 	}
 
@@ -290,13 +274,16 @@ func (h *ProjectHandler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	fileCount, _ := h.projectRepo.GetFileCount(r.Context(), project.ID)
-	storageUsed, _ := h.projectRepo.GetStorageUsed(r.Context(), project.ID)
+	stats, err := h.projectRepo.GetStats(r.Context(), project.ID)
+	if err != nil {
+		InternalError(w, "failed to get project statistics")
+		return
+	}
 
 	result := &ProjectWithStats{
 		Project:     project,
-		FileCount:   fileCount,
-		StorageUsed: storageUsed,
+		FileCount:   stats.FileCount,
+		StorageUsed: stats.StorageUsed,
 	}
 
 	Success(w, result)

@@ -13,6 +13,7 @@
 	data-size="{{ if $e.IsFolder }}{{ else }}{{ $e.Size }}{{ end }}"
 	data-modified="{{ SortDate $e.Modified }}">
 	<td class="col-check">
+		{{ if or (and $e.IsFolder $perms.CanDeleteFolders) (and (not $e.IsFolder) $perms.CanDeleteFiles) }}
 		<label class="check-hit">
 			<input
 				type="checkbox"
@@ -21,6 +22,7 @@
 				data-kind="{{ if $e.IsFolder }}folder{{ else }}file{{ end }}"
 				aria-label="Select {{ $e.Name }}" />
 		</label>
+		{{ end }}
 	</td>
 
 	<td>
@@ -96,14 +98,14 @@
 						{{ end }}
 					{{ end }}
 
-					{{ if $perms.CanRename }}
+					{{ if or (and $e.IsFolder $perms.CanRenameFolders) (and (not $e.IsFolder) $perms.CanRenameFiles) }}
 						<button type="button" role="menuitem" class="ghost"
 							@click="openRename({{ ToJSON $e.ID }}, {{ ToJSON $e.Name }}, {{ ToJSON $e.IsFolder }})">
 							{{ Icon "pencil" }} Rename
 						</button>
 					{{ end }}
 
-					{{ if $perms.CanEditMetadata }}
+					{{ if or (and $e.IsFolder $perms.CanEditFolderRetention) (and (not $e.IsFolder) $perms.CanEditFileMetadata) }}
 						<button type="button" role="menuitem" class="ghost"
 							@click="openExpiry({{ ToJSON $e.ID }}, {{ ToJSON $e.Name }}, {{ ToJSON $e.IsFolder }}, {{ ToJSON $e.TTLDays }}, {{ ToJSON $e.ExpiresAt }})"
 							data-cy="btn-expiry">
@@ -119,7 +121,7 @@
 						</button>
 					{{ end }}
 
-					{{ if $perms.CanDelete }}
+					{{ if or (and $e.IsFolder $perms.CanDeleteFolders) (and (not $e.IsFolder) $perms.CanDeleteFiles) }}
 						<hr />
 						<button type="button" role="menuitem" class="ghost" data-variant="danger"
 							@click="remove({{ ToJSON $e.ID }}, {{ ToJSON $e.Name }}, {{ ToJSON $e.IsFolder }})"

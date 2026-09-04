@@ -7,9 +7,62 @@ package sqlc
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 )
+
+const clearDeletedUserAttribution = `-- name: ClearDeletedUserAttribution :exec
+WITH
+cleared_audit_actor AS (UPDATE audit_logs SET user_id = NULL WHERE user_id = $1 RETURNING 1),
+cleared_settings_actor AS (UPDATE settings SET updated_by = NULL WHERE updated_by = $1 RETURNING 1),
+cleared_invite_actor AS (UPDATE user_invites SET created_by = NULL WHERE created_by = $1 RETURNING 1),
+cleared_file_deleter AS (UPDATE files SET deleted_by = NULL WHERE deleted_by = $1 RETURNING 1),
+cleared_folder_deleter AS (UPDATE folders SET deleted_by = NULL WHERE deleted_by = $1 RETURNING 1),
+cleared_storage_actor AS (UPDATE storage_locations SET created_by = NULL WHERE created_by = $1 RETURNING 1),
+cleared_credentials_actor AS (UPDATE storage_credentials SET updated_by = NULL WHERE updated_by = $1 RETURNING 1)
+UPDATE smtp_config SET updated_by = NULL WHERE smtp_config.updated_by = $1
+`
+
+func (q *Queries) ClearDeletedUserAttribution(ctx context.Context, updatedBy pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, clearDeletedUserAttribution, updatedBy)
+	return err
+}
+
+const countActiveUsers = `-- name: CountActiveUsers :one
+SELECT COUNT(*) FROM users WHERE deleted_at IS NULL
+`
+
+func (q *Queries) CountActiveUsers(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, countActiveUsers)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countActiveUsersBySearch = `-- name: CountActiveUsersBySearch :one
+SELECT COUNT(*) FROM users
+WHERE deleted_at IS NULL AND (email ILIKE $1 OR name ILIKE $1)
+`
+
+func (q *Queries) CountActiveUsersBySearch(ctx context.Context, email string) (int64, error) {
+	row := q.db.QueryRow(ctx, countActiveUsersBySearch, email)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countServiceAccounts = `-- name: CountServiceAccounts :one
+SELECT COUNT(*) FROM users WHERE is_service_account = TRUE AND deleted_at IS NULL
+`
+
+func (q *Queries) CountServiceAccounts(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, countServiceAccounts)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
 
 const createUser = `-- name: CreateUser :one
 INSERT INTO users (id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject, is_admin, is_service_account)
@@ -42,6 +95,125 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (User, e
 		arg.IsAdmin,
 		arg.IsServiceAccount,
 	)
+	var i User
+	err := row.Scan(
+		&i.ID,
+		&i.Email,
+		&i.Name,
+		&i.AvatarUrl,
+		&i.PasswordHash,
+		&i.OidcProvider,
+		&i.OidcSubject,
+		&i.IsAdmin,
+		&i.IsServiceAccount,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.LastSignInAt,
+		&i.DeletedAt,
+	)
+	return i, err
+}
+
+const createUserInvite = `-- name: CreateUserInvite :one
+INSERT INTO user_invites (user_id, token_hash, created_by, expires_at, purpose)
+VALUES ($1, $2, $3, $4, $5)
+RETURNING id, expires_at, created_at
+`
+
+type CreateUserInviteParams struct {
+	UserID    uuid.UUID        `db:"user_id" json:"user_id"`
+	TokenHash string           `db:"token_hash" json:"token_hash"`
+	CreatedBy pgtype.UUID      `db:"created_by" json:"created_by"`
+	ExpiresAt time.Time        `db:"expires_at" json:"expires_at"`
+	Purpose   UserTokenPurpose `db:"purpose" json:"purpose"`
+}
+
+type CreateUserInviteRow struct {
+	ID        uuid.UUID `db:"id" json:"id"`
+	ExpiresAt time.Time `db:"expires_at" json:"expires_at"`
+	CreatedAt time.Time `db:"created_at" json:"created_at"`
+}
+
+func (q *Queries) CreateUserInvite(ctx context.Context, arg CreateUserInviteParams) (CreateUserInviteRow, error) {
+	row := q.db.QueryRow(ctx, createUserInvite,
+		arg.UserID,
+		arg.TokenHash,
+		arg.CreatedBy,
+		arg.ExpiresAt,
+		arg.Purpose,
+	)
+	var i CreateUserInviteRow
+	err := row.Scan(&i.ID, &i.ExpiresAt, &i.CreatedAt)
+	return i, err
+}
+
+const expireOtherOutstandingInvites = `-- name: ExpireOtherOutstandingInvites :exec
+UPDATE user_invites SET expires_at = NOW()
+WHERE user_id = $1 AND id <> $2 AND redeemed_at IS NULL AND expires_at > NOW()
+`
+
+type ExpireOtherOutstandingInvitesParams struct {
+	UserID uuid.UUID `db:"user_id" json:"user_id"`
+	ID     uuid.UUID `db:"id" json:"id"`
+}
+
+func (q *Queries) ExpireOtherOutstandingInvites(ctx context.Context, arg ExpireOtherOutstandingInvitesParams) error {
+	_, err := q.db.Exec(ctx, expireOtherOutstandingInvites, arg.UserID, arg.ID)
+	return err
+}
+
+const expireOutstandingInvitesForPurpose = `-- name: ExpireOutstandingInvitesForPurpose :exec
+UPDATE user_invites SET expires_at = NOW()
+WHERE user_id = $1 AND purpose = $2 AND redeemed_at IS NULL AND expires_at > NOW()
+`
+
+type ExpireOutstandingInvitesForPurposeParams struct {
+	UserID  uuid.UUID        `db:"user_id" json:"user_id"`
+	Purpose UserTokenPurpose `db:"purpose" json:"purpose"`
+}
+
+func (q *Queries) ExpireOutstandingInvitesForPurpose(ctx context.Context, arg ExpireOutstandingInvitesForPurposeParams) error {
+	_, err := q.db.Exec(ctx, expireOutstandingInvitesForPurpose, arg.UserID, arg.Purpose)
+	return err
+}
+
+const getActiveUserByEmail = `-- name: GetActiveUserByEmail :one
+SELECT id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject,
+       is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at
+FROM users
+WHERE lower(email) = lower($1) AND deleted_at IS NULL
+`
+
+func (q *Queries) GetActiveUserByEmail(ctx context.Context, lower string) (User, error) {
+	row := q.db.QueryRow(ctx, getActiveUserByEmail, lower)
+	var i User
+	err := row.Scan(
+		&i.ID,
+		&i.Email,
+		&i.Name,
+		&i.AvatarUrl,
+		&i.PasswordHash,
+		&i.OidcProvider,
+		&i.OidcSubject,
+		&i.IsAdmin,
+		&i.IsServiceAccount,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.LastSignInAt,
+		&i.DeletedAt,
+	)
+	return i, err
+}
+
+const getActiveUserByID = `-- name: GetActiveUserByID :one
+SELECT id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject,
+       is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at
+FROM users
+WHERE id = $1 AND deleted_at IS NULL
+`
+
+func (q *Queries) GetActiveUserByID(ctx context.Context, id uuid.UUID) (User, error) {
+	row := q.db.QueryRow(ctx, getActiveUserByID, id)
 	var i User
 	err := row.Scan(
 		&i.ID,
@@ -125,6 +297,172 @@ func (q *Queries) GetUsersByIDs(ctx context.Context, dollar_1 []uuid.UUID) ([]Us
 			&i.LastSignInAt,
 			&i.DeletedAt,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const isUserInviteRedeemable = `-- name: IsUserInviteRedeemable :one
+SELECT EXISTS (
+  SELECT 1 FROM user_invites
+  WHERE token_hash = $1 AND redeemed_at IS NULL AND expires_at > NOW()
+)
+`
+
+func (q *Queries) IsUserInviteRedeemable(ctx context.Context, tokenHash string) (bool, error) {
+	row := q.db.QueryRow(ctx, isUserInviteRedeemable, tokenHash)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const linkUserOIDC = `-- name: LinkUserOIDC :execrows
+UPDATE users
+SET oidc_provider = $2, oidc_subject = $3, updated_at = NOW()
+WHERE id = $1 AND deleted_at IS NULL
+  AND oidc_provider IS NULL AND oidc_subject IS NULL
+`
+
+type LinkUserOIDCParams struct {
+	ID           uuid.UUID `db:"id" json:"id"`
+	OidcProvider *string   `db:"oidc_provider" json:"oidc_provider"`
+	OidcSubject  *string   `db:"oidc_subject" json:"oidc_subject"`
+}
+
+func (q *Queries) LinkUserOIDC(ctx context.Context, arg LinkUserOIDCParams) (int64, error) {
+	result, err := q.db.Exec(ctx, linkUserOIDC, arg.ID, arg.OidcProvider, arg.OidcSubject)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const listActiveUsers = `-- name: ListActiveUsers :many
+SELECT id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject,
+       is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at
+FROM users
+WHERE deleted_at IS NULL
+ORDER BY email
+LIMIT $1 OFFSET $2
+`
+
+type ListActiveUsersParams struct {
+	Limit  int32 `db:"limit" json:"limit"`
+	Offset int32 `db:"offset" json:"offset"`
+}
+
+func (q *Queries) ListActiveUsers(ctx context.Context, arg ListActiveUsersParams) ([]User, error) {
+	rows, err := q.db.Query(ctx, listActiveUsers, arg.Limit, arg.Offset)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []User{}
+	for rows.Next() {
+		var i User
+		if err := rows.Scan(
+			&i.ID,
+			&i.Email,
+			&i.Name,
+			&i.AvatarUrl,
+			&i.PasswordHash,
+			&i.OidcProvider,
+			&i.OidcSubject,
+			&i.IsAdmin,
+			&i.IsServiceAccount,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.LastSignInAt,
+			&i.DeletedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listActiveUsersBySearch = `-- name: ListActiveUsersBySearch :many
+SELECT id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject,
+       is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at
+FROM users
+WHERE deleted_at IS NULL AND (email ILIKE $1 OR name ILIKE $1)
+ORDER BY email
+LIMIT $2 OFFSET $3
+`
+
+type ListActiveUsersBySearchParams struct {
+	Email  string `db:"email" json:"email"`
+	Limit  int32  `db:"limit" json:"limit"`
+	Offset int32  `db:"offset" json:"offset"`
+}
+
+func (q *Queries) ListActiveUsersBySearch(ctx context.Context, arg ListActiveUsersBySearchParams) ([]User, error) {
+	rows, err := q.db.Query(ctx, listActiveUsersBySearch, arg.Email, arg.Limit, arg.Offset)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []User{}
+	for rows.Next() {
+		var i User
+		if err := rows.Scan(
+			&i.ID,
+			&i.Email,
+			&i.Name,
+			&i.AvatarUrl,
+			&i.PasswordHash,
+			&i.OidcProvider,
+			&i.OidcSubject,
+			&i.IsAdmin,
+			&i.IsServiceAccount,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.LastSignInAt,
+			&i.DeletedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listMailableAdmins = `-- name: ListMailableAdmins :many
+SELECT id, email, name
+FROM users
+WHERE deleted_at IS NULL
+  AND is_admin AND NOT is_service_account AND password_hash <> ''
+ORDER BY email
+`
+
+type ListMailableAdminsRow struct {
+	ID    uuid.UUID `db:"id" json:"id"`
+	Email string    `db:"email" json:"email"`
+	Name  string    `db:"name" json:"name"`
+}
+
+func (q *Queries) ListMailableAdmins(ctx context.Context) ([]ListMailableAdminsRow, error) {
+	rows, err := q.db.Query(ctx, listMailableAdmins)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListMailableAdminsRow{}
+	for rows.Next() {
+		var i ListMailableAdminsRow
+		if err := rows.Scan(&i.ID, &i.Email, &i.Name); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -229,6 +567,92 @@ func (q *Queries) ListUsers(ctx context.Context, arg ListUsersParams) ([]User, e
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockActiveUser = `-- name: LockActiveUser :one
+SELECT TRUE FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE
+`
+
+func (q *Queries) LockActiveUser(ctx context.Context, id uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, lockActiveUser, id)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const lockActiveUserPassword = `-- name: LockActiveUserPassword :one
+SELECT password_hash FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE
+`
+
+func (q *Queries) LockActiveUserPassword(ctx context.Context, id uuid.UUID) (string, error) {
+	row := q.db.QueryRow(ctx, lockActiveUserPassword, id)
+	var password_hash string
+	err := row.Scan(&password_hash)
+	return password_hash, err
+}
+
+const lockUserForInviteRedemption = `-- name: LockUserForInviteRedemption :one
+SELECT ui.user_id
+FROM user_invites ui
+JOIN users u ON u.id = ui.user_id
+WHERE ui.token_hash = $1 AND ui.redeemed_at IS NULL AND ui.expires_at > NOW() AND u.deleted_at IS NULL
+FOR UPDATE OF u
+`
+
+func (q *Queries) LockUserForInviteRedemption(ctx context.Context, tokenHash string) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, lockUserForInviteRedemption, tokenHash)
+	var user_id uuid.UUID
+	err := row.Scan(&user_id)
+	return user_id, err
+}
+
+const redeemUserInvite = `-- name: RedeemUserInvite :one
+UPDATE user_invites SET redeemed_at = NOW()
+WHERE token_hash = $1 AND user_id = $2 AND redeemed_at IS NULL AND expires_at > NOW()
+RETURNING id, purpose
+`
+
+type RedeemUserInviteParams struct {
+	TokenHash string    `db:"token_hash" json:"token_hash"`
+	UserID    uuid.UUID `db:"user_id" json:"user_id"`
+}
+
+type RedeemUserInviteRow struct {
+	ID      uuid.UUID        `db:"id" json:"id"`
+	Purpose UserTokenPurpose `db:"purpose" json:"purpose"`
+}
+
+func (q *Queries) RedeemUserInvite(ctx context.Context, arg RedeemUserInviteParams) (RedeemUserInviteRow, error) {
+	row := q.db.QueryRow(ctx, redeemUserInvite, arg.TokenHash, arg.UserID)
+	var i RedeemUserInviteRow
+	err := row.Scan(&i.ID, &i.Purpose)
+	return i, err
+}
+
+const softDeleteUser = `-- name: SoftDeleteUser :execrows
+WITH
+removed_project_access AS (DELETE FROM project_members WHERE user_id = $1 RETURNING 1),
+removed_group_access AS (DELETE FROM group_members WHERE user_id = $1 RETURNING 1),
+removed_share_grants AS (
+  DELETE FROM share_grants WHERE (subject_type = 'user' AND subject_id = $1) OR created_by = $1 RETURNING 1
+),
+removed_share_links AS (DELETE FROM share_links WHERE created_by = $1 RETURNING 1),
+removed_refresh_tokens AS (DELETE FROM refresh_tokens WHERE user_id = $1 RETURNING 1),
+removed_access_tokens AS (DELETE FROM personal_access_tokens WHERE user_id = $1 RETURNING 1),
+removed_invites AS (DELETE FROM user_invites WHERE user_id = $1 RETURNING 1)
+UPDATE users
+SET email = 'deleted+' || id::text || '@filemonk.invalid', name = 'Deleted user', avatar_url = NULL,
+    password_hash = '', oidc_provider = NULL, oidc_subject = NULL, is_admin = FALSE,
+    deleted_at = NOW(), last_sign_in_at = NULL, updated_at = NOW()
+WHERE users.id = $1 AND users.deleted_at IS NULL
+`
+
+func (q *Queries) SoftDeleteUser(ctx context.Context, id uuid.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, softDeleteUser, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const updateUser = `-- name: UpdateUser :one

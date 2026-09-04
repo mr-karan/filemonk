@@ -33,6 +33,13 @@ test.describe('Table sorting', () => {
 
   test('keeps accounts that never signed in at the bottom either way', async ({ page }) => {
     await login(page)
+    const email = `e2e-never-signed-${Date.now()}@example.com`
+    const created = await page.request.post('/api/v1/users', {
+      data: { name: 'Never Signed In', email, is_admin: false },
+    })
+    expect(created.ok(), await created.text()).toBeTruthy()
+    const userID = (await created.json()).data.user.id
+
     await page.goto('/admin/users')
 
     const signed = page.locator('th button[data-sort="signed"]')
@@ -52,6 +59,8 @@ test.describe('Table sorting', () => {
     await signed.click()
     const desc = await keys()
     expect(desc.indexOf('')).toBe(desc.filter(Boolean).length)
+
+    await page.request.delete(`/api/v1/users/${userID}`)
   })
 
   test('keeps folders above files however the browser is sorted', async ({ page }) => {

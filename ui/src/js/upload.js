@@ -172,9 +172,10 @@ function encodeMetadata(pairs) {
 
 // PATCH one chunk and return the server's new offset. Uses XHR rather than
 // fetch because only XHR reports upload progress.
-function sendChunk(url, offset, blob, onProgress) {
+function sendChunk(url, offset, blob, onProgress, signal) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
+    const abort = () => xhr.abort();
     xhr.open('PATCH', url, true);
     xhr.setRequestHeader('Tus-Resumable', TUS_VERSION);
     xhr.setRequestHeader('Upload-Offset', String(offset));
@@ -193,18 +194,64 @@ function sendChunk(url, offset, blob, onProgress) {
       }
 
       const next = Number(xhr.getResponseHeader('Upload-Offset'));
-      resolve(Number.isFinite(next) ? next : offset + blob.size);
+      const resolved = Number.isFinite(next) ? next : offset + blob.size;
+      if (!Number.isSafeInteger(resolved) || resolved <= offset) {
+        reject(new Error('The server returned an invalid upload offset'));
+        return;
+      }
+      resolve(resolved);
     });
 
     xhr.addEventListener('error', () => reject(uploadError('', 0, 'Network error during upload')));
-    xhr.addEventListener('abort', () => reject(new Error('Upload cancelled')));
+    xhr.addEventListener('abort', () => {
+      const err = new Error(signal?.aborted ? 'Upload cancelled' : 'Upload interrupted');
+      err.code = signal?.aborted ? 'upload_cancelled' : 'upload_interrupted';
+      reject(err);
+    });
+
+    if (signal) {
+      if (signal.aborted) {
+        xhr.abort();
+        return;
+      }
+      signal.addEventListener('abort', abort, { once: true });
+      xhr.addEventListener('loadend', () => signal.removeEventListener('abort', abort), { once: true });
+    }
 
     xhr.send(blob);
   });
 }
 
+async function getOffset(url, signal) {
+  const resp = await fetch(url, {
+    method: 'HEAD',
+    headers: { 'Tus-Resumable': TUS_VERSION },
+    signal,
+  });
+  if (!resp.ok) {
+    throw uploadError(await resp.text(), resp.status, 'Could not resume the upload', resp.headers.get('Content-Type'));
+  }
+  const offset = Number(resp.headers.get('Upload-Offset'));
+  if (!Number.isSafeInteger(offset) || offset < 0) {
+    throw new Error('The server returned an invalid upload offset');
+  }
+  return offset;
+}
+
+async function terminateUpload(url) {
+  try {
+    await fetch(url, {
+      method: 'DELETE',
+      headers: { 'Tus-Resumable': TUS_VERSION },
+      keepalive: true,
+    });
+  } catch {
+    // Expiry cleanup remains the final safety net when the connection is gone.
+  }
+}
+
 // Upload one file. onProgress receives 0-100.
-export async function uploadFile({ endpoint, file, metadata = {}, onProgress = () => {} }) {
+export async function uploadFile({ endpoint, file, metadata = {}, onProgress = () => {}, signal }) {
   let createResp;
   try {
     createResp = await fetch(endpoint, {
@@ -221,8 +268,14 @@ export async function uploadFile({ endpoint, file, metadata = {}, onProgress = (
           ...metadata,
         }),
       },
+      signal,
     });
   } catch {
+    if (signal?.aborted) {
+      const cancelled = new Error('Upload cancelled');
+      cancelled.code = 'upload_cancelled';
+      throw cancelled;
+    }
     throw uploadError('', 0, 'Network error during upload');
   }
 
@@ -243,13 +296,36 @@ export async function uploadFile({ endpoint, file, metadata = {}, onProgress = (
   const size = chunkSize();
 
   let offset = 0;
-  while (offset < file.size) {
-    const end = Math.min(offset + size, file.size);
-    // eslint-disable-next-line no-await-in-loop -- chunks are strictly ordered.
-    offset = await sendChunk(location, offset, file.slice(offset, end), (sent) => {
-      onProgress(Math.round((sent / file.size) * 100));
-    });
+  let completed = false;
+  try {
+    let recoveries = 0;
+    while (offset < file.size) {
+      const end = Math.min(offset + size, file.size);
+      try {
+        // eslint-disable-next-line no-await-in-loop -- chunks are strictly ordered.
+        offset = await sendChunk(location, offset, file.slice(offset, end), (sent) => {
+          onProgress(Math.round((sent / file.size) * 100));
+        }, signal);
+      } catch (err) {
+        if (signal?.aborted || err?.code === 'upload_cancelled' || recoveries >= 2) {
+          throw err;
+        }
+        recoveries += 1;
+        // A dropped response can mean the server committed the chunk. HEAD
+        // makes retrying idempotent and repairs a stale client offset.
+        // eslint-disable-next-line no-await-in-loop -- recovery is serialized.
+        const serverOffset = await getOffset(location, signal);
+        if (serverOffset > file.size) {
+          throw new Error('The server returned an offset beyond the file size');
+        }
+        offset = serverOffset;
+      }
+    }
+    completed = true;
+    onProgress(100);
+  } finally {
+    if (!completed) {
+      await terminateUpload(location);
+    }
   }
-
-  onProgress(100);
 }

@@ -8,6 +8,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
+	"github.com/mr-karan/filemonk/internal/authorization"
 	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/model"
 )
@@ -20,7 +21,7 @@ type sharedFolderView struct {
 	Role   model.Role
 	// Perms is what Role permits, resolved once here so the template asks
 	// about capabilities rather than re-deriving them from the role name.
-	Perms   model.Permission
+	Perms   authorization.Capabilities
 	Crumbs  []crumb
 	Entries []entry
 	// ProjectName labels where the folder lives, without implying the viewer
@@ -60,6 +61,23 @@ func (s *Server) SharedFolderPage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		// Not shared with them, and not a member either — say "not found"
 		// rather than "forbidden", so folder ids can't be probed.
+		s.handleError(w, r, errNotFound)
+		return
+	}
+
+	access, err := s.authorizationRepo.ResolveEffectiveAccess(
+		r.Context(), user.ID, folder.ProjectID, string(authorization.ResourceFolder), &folder.ID,
+	)
+	if err != nil {
+		s.handleError(w, r, err)
+		return
+	}
+	if !access.HasBinding {
+		s.handleError(w, r, errNotFound)
+		return
+	}
+	capabilities := authorization.FromPermissionCodes(access.PermissionCodes)
+	if !capabilities.CanReadFolders || !capabilities.CanReadFiles {
 		s.handleError(w, r, errNotFound)
 		return
 	}
@@ -118,7 +136,7 @@ func (s *Server) SharedFolderPage(w http.ResponseWriter, r *http.Request) {
 		View:    s.view(w, r, folder.Name, "shared"),
 		Folder:  folder,
 		Role:    role,
-		Perms:   model.GetPermissions(role),
+		Perms:   capabilities,
 		Entries: entries,
 		Crumbs:  s.sharedCrumbs(r, user.ID, folder),
 	}
@@ -136,20 +154,28 @@ func (s *Server) SharedFolderPage(w http.ResponseWriter, r *http.Request) {
 func (s *Server) sharedCrumbs(r *http.Request, userID uuid.UUID, folder *model.Folder) []crumb {
 	crumbs := []crumb{{Name: "Shared with me", URL: "/shared"}}
 
-	ancestorIDs, err := s.folderRepo.GetAncestorIDs(r.Context(), folder.ProjectID, folder.Path)
+	ancestors, err := s.folderRepo.GetAncestorDetails(r.Context(), folder.ProjectID, folder.Path)
 	if err != nil {
 		s.logger.Warn("failed to load shared breadcrumb", "error", err)
-		ancestorIDs = nil
+		ancestors = nil
+	}
+	paths := make([]string, 0, len(ancestors))
+	for _, f := range ancestors {
+		paths = append(paths, f.Path)
+	}
+	roles, err := s.shareRepo.GetMaxRolesForFolderPaths(r.Context(), userID, folder.ProjectID, paths)
+	if err != nil {
+		s.logger.Warn("failed to load shared breadcrumb roles", "error", err)
+		roles = nil
 	}
 
-	for _, id := range ancestorIDs {
-		f, err := s.folderRepo.GetByID(r.Context(), id)
-		if err != nil || f == nil || f.ParentID == nil {
+	for _, f := range ancestors {
+		if f == nil || f.ParentID == nil {
 			continue
 		}
 
 		// Only include ancestors the viewer can actually open.
-		if _, ok, err := s.shareRepo.GetMaxRoleForFolderPath(r.Context(), userID, f.ProjectID, f.Path); err != nil || !ok {
+		if _, ok := roles[f.Path]; !ok {
 			continue
 		}
 

@@ -16,51 +16,32 @@ web UI without three copies to keep in step.
 
 ---
 
-## 1. The roles
+## 1. Roles and permissions
 
-Four tiers exist. Three of them can be held as project membership; the fourth
-exists only on a share grant. The matrix below is exactly what
-`model.GetPermissions` returns; there is no other definition.
+A role is a reusable named set of typed permissions, not a hard-coded level.
+The built-in project roles are `viewer`, `editor`, and `admin`; the built-in
+share roles are `viewer`, `uploader`, and `editor`. Instance administrators can
+create custom roles under Administration -> Roles.
 
-| Capability | viewer | uploader | editor | admin |
-|---|:-:|:-:|:-:|:-:|
-| View files, folders, project | ✓ | ✓ | ✓ | ✓ |
-| Download | ✓ | ✓ | ✓ | ✓ |
-| Upload | | ✓ | ✓ | ✓ |
-| Create folders | | ✓ | ✓ | ✓ |
-| Rename | | | ✓ | ✓ |
-| Delete (files, folders) | | | ✓ | ✓ |
-| Edit file metadata | | | ✓ | ✓ |
-| Create share grants and links | | | ✓ | ✓ |
-| Manage members | | | | ✓ |
-| View audit log | | | | ✓ |
-| Delete the project | | | | ✓ |
-| Purge from trash | | | | ✓ |
+Project permissions independently cover project metadata, members, folder
+creation/rename/move/retention/deletion, file read/download/upload/rename/move/
+metadata/deletion, sharing, audit, and trash. Share roles contain only actions
+implemented by the shared-resource API. A project role must include
+`project.read`, because every project route establishes that boundary first.
 
-### `uploader` is a grant tier, not a membership tier
+`rbac_roles`, `rbac_permissions`, `rbac_permission_scopes`, and
+`rbac_role_permissions` are authoritative. Membership, team access, and share
+grants reference a role by `role_id`. Database triggers reject cross-scope
+assignments. The legacy enum column is synchronized only for compatibility.
 
-The role exists so a team can hand another team a **drop-box folder**: add to
-it, read from it, but never make an existing file disappear. No delete and no
-rename, since either one lets the holder remove something its owner left
-there. That is a coherent thing to say about one folder. Across a whole
-project it is not a level anyone has asked for, so the API keeps the two
-vocabularies apart with separate allowlists:
+### The built-in uploader
 
-- `POST /api/v1/projects/{slug}/members` accepts `viewer`, `editor`, `admin`.
-  Sending `uploader` returns `400 invalid role`.
-- `POST /api/v1/projects/{slug}/shares` accepts `viewer`, `uploader`,
-  `editor`. Sending `admin` returns `400 invalid role`: a grant delegates one
-  file or folder, and the admin tier is about the project: members, deletion,
-  audit. Nothing a grant covers could use it.
+The share-scoped uploader is a drop-box role: it can read and add files and
+folders, but cannot rename or delete files. It is not a project role. Custom
+roles replace the old need to squeeze every policy into four enum values.
 
-Team access rows (`POST /api/v1/groups/{id}/projects`) use the membership
-allowlist, defaulting to `editor`. Share grants default to `viewer`.
-
-!!! warning
-    The database enum `user_role` contains all four values, and the validation
-    above lives in the handlers. A hand-written `INSERT INTO project_members
-    ... VALUES (..., 'uploader')` will be stored, not rejected. Only the API
-    enforces the context rules; do not "fix" a role by editing rows.
+Role assignment accepts either `role_id` or a built-in slug during the
+compatibility period. New clients use `role_id`.
 
 Share grants and links themselves are covered in [Sharing](sharing.md); the
 part that matters here is that a grant confers **no project role at all**. An
@@ -72,43 +53,40 @@ exists purely to keep it that way.
 
 ## 2. Where the checks run
 
-In middleware, not in handlers. Two pieces do all of it:
+`authorization.Evaluator` is the single policy engine. `LoadProject` requires
+`project.read`, then `RequireAction(...)` gates each project route with a typed
+operation. Resource-aware WebDAV and shared handlers evaluate the loaded file
+or folder against the same engine.
 
-- **`LoadProject`** resolves the `{slug}` URL param to a project, then the
-  caller's role in it, and puts both into the request context. Unknown slug is
-  404, no session is 401, no role is 403.
-- **`RequirePermission(...)`** wraps a route group and checks one capability
-  from the role in context.
-
-The role itself is resolved by `middleware.EffectiveProjectRole`: the stronger
-of the caller's own membership row and the roles their teams hold, plus one
-policy on top, covered in the next section.
+Effective permissions are the union of project ownership, direct membership,
+every matching team role, exact resource grants, and inherited grants on
+ancestor folders. Role rank is presentation metadata only; it never grants
+authority.
 
 The gates, as wired in `cmd/server/main.go`:
 
 | Route group under `/api/v1/projects/{slug}` | Gate |
 |---|---|
-| `GET /` (project), `GET /folders`, `GET /files/{id}`, search, member list | any access |
-| `PATCH /` (name, description) | upload |
-| `POST /upload/…`, share-link and grant management | upload / create-shares |
-| Create folders, upload files | upload |
-| Rename, delete, restore from trash | rename / delete |
-| `DELETE /` (project), purge from trash, audit log | delete-project / view-audit |
-| Add, change, remove members | manage-members |
+| `GET /`, folders, files, search, member list | `project.read` plus the relevant read action |
+| `PATCH /` (name, description) | `project.update` |
+| Create folders, upload files | `folder.create` / `file.upload` |
+| Rename, move, metadata, retention | one field-specific action for each operation |
+| Delete and restore from trash | resource delete / `trash.restore` |
+| `DELETE /`, purge, audit | `project.delete` / `trash.purge` / `audit.read` |
+| Add, change, remove members | `member.manage` |
+| Share grants and public links | `share.manage` |
 
 Three surfaces, one rulebook:
 
-- **WebDAV** (`/dav/{slug}`) runs the same `LoadProject` middleware, so a
-  mounted drive and the browser cannot disagree about who may write.
-- **The server-rendered pages** resolve the role through the same
-  `EffectiveProjectRole` call and hand templates a `Perms` set derived from
-  `GetPermissions`. Templates only decide whether a control is *drawn*; the
-  enforcement is the API behind it.
-- **`/api/v1/shared/*`** is the deliberate exception: a grantee is by
-  definition not a project member and never passes through `LoadProject`, so
-  each handler there authorizes from the grant alone: a grant on the file
-  itself, or on any folder at or above it, strongest wins, scoped to the
-  project the file actually lives in.
+- **WebDAV** maps each method to the same typed actions used by the JSON API.
+- **Server-rendered pages** project persisted permission codes into capability
+  flags. Templates hide unavailable controls, while the API enforces again.
+- **`/api/v1/shared/*`** resolves exact and inherited grants for the requested
+  resource without turning them into project-wide access.
+
+When assigning a role, every permission in the target role must also be in the
+caller's effective project permissions. This closes privilege escalation via
+a newly created membership or share grant.
 
 ---
 
@@ -122,11 +100,10 @@ Two different things that share a word:
 | Who sets it | A project admin | Another instance admin, or `-create-admin` |
 | Reaches | That project | Every project, plus users, teams, settings |
 
-An instance administrator is an administrator of every project, **but only
-where they hold no membership of their own**. An admin who was also added to a
-project as `viewer` stays a viewer there, deliberately, so the audit log
-records what the project says about them rather than flattening every admin
-visit to `admin`.
+An instance administrator is the explicit root bypass for every project. This
+rule lives once in the evaluator, not in each handler. The flag remains the
+bootstrap and recovery authority created by `-create-admin`; project and share
+roles are the configurable day-to-day policy.
 
 Beyond the whole admin surface (user and team management, service accounts,
 jobs, settings, the `/admin` pages), two checks that look like project powers
@@ -156,21 +133,18 @@ Two separate relationships between a team and a project:
   cannot be deleted; the API answers `409 group still owns projects` until
   the projects are transferred. This is a decision someone must make, not a
   side effect of deleting a team.
-- **Access** (`team_project_access`): any number of teams, each with a role
-  (`viewer` / `editor` / `admin`, default `editor`). Losing access is not
-  losing the project, so deleting a team with only access rows is fine; the
-  rows cascade away.
+- **Access** (`team_project_access`): any number of teams, each with a built-in
+  or custom project role. Losing access is not losing the project, so deleting
+  a team with only access rows is fine; the rows cascade away.
 
 !!! note
     Ownership confers **no role** by itself. A team can own a project and be
     unable to open it. Access rows are what let people in.
 
 A member of a team can reach every project the team has access to, without a
-membership row of their own. The project shows up in their listing, and they
-act with the role the team confers. Where a person reaches a project both
-ways, **the strongest role wins**: a direct `viewer` who sits in an
-`editor` team is an editor; an `admin` member inside a `viewer` team is not
-demoted.
+membership row of their own. Where a person reaches a project through several
+bindings, the permission sets are unioned. There is no "strongest role" rule,
+which allows useful non-hierarchical custom roles without hidden escalation.
 
 ---
 

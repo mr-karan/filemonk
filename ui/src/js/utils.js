@@ -156,13 +156,31 @@ export function formatBytes(n) {
   return `${size >= 10 || Number.isInteger(size) ? Math.round(size) : size.toFixed(1)} ${units[i]}`;
 }
 
-// Download by fetching and re-anchoring a blob. Navigating to a download
-// endpoint instead would follow its redirect onto the storage backend's
-// presigned URL — a cross-origin page the `download` attribute cannot touch —
-// and dump the user there. Fetch follows the same redirect quietly and the
-// page never moves. The cost is that the file is buffered in the browser
-// before saving.
+// Start a native download. Download endpoints send Content-Disposition, so
+// the browser handles the stream without buffering the whole file in memory.
+// The endpoint may redirect to a storage origin; the attachment disposition
+// means that redirect is still treated as a download rather than a page visit.
+export function nativeDownload(url, filename = '') {
+  const a = document.createElement('a');
+  a.href = url;
+  if (filename) {
+    a.download = filename;
+  }
+  a.rel = 'noreferrer';
+  a.hidden = true;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+}
+
+// Credentialed downloads still need fetch because a plain navigation cannot
+// attach X-Share-Password. Keep this fallback bounded to that case.
 export async function fetchAndSave(url, filename, headers = {}) {
+  if (Object.keys(headers).length === 0) {
+    nativeDownload(url, filename);
+    return;
+  }
+
   let resp;
   try {
     resp = await fetch(url, { headers });

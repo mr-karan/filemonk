@@ -12,6 +12,36 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const countAccessibleProjects = `-- name: CountAccessibleProjects :one
+SELECT COUNT(*)
+FROM projects p
+WHERE p.owner_id = $1
+   OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = p.id AND pm.user_id = $1)
+   OR EXISTS (
+     SELECT 1 FROM team_project_access tpa
+     JOIN group_members gm ON gm.group_id = tpa.group_id
+     WHERE tpa.project_id = p.id AND gm.user_id = $1
+   )
+`
+
+func (q *Queries) CountAccessibleProjects(ctx context.Context, ownerID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countAccessibleProjects, ownerID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countProjects = `-- name: CountProjects :one
+SELECT COUNT(*) FROM projects
+`
+
+func (q *Queries) CountProjects(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, countProjects)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const createProject = `-- name: CreateProject :one
 INSERT INTO projects (id, name, slug, description, owner_id, storage_backend, storage_quota_bytes, owner_group_id, created_by_user_id)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
@@ -114,6 +144,306 @@ func (q *Queries) GetProjectBySlug(ctx context.Context, slug string) (Project, e
 	return i, err
 }
 
+const getProjectFileCount = `-- name: GetProjectFileCount :one
+SELECT COUNT(f.id)
+FROM files f
+JOIN folders fo ON f.folder_id = fo.id
+WHERE fo.project_id = $1 AND f.deleted_at IS NULL
+`
+
+func (q *Queries) GetProjectFileCount(ctx context.Context, projectID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, getProjectFileCount, projectID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const getProjectStats = `-- name: GetProjectStats :one
+SELECT COUNT(f.id) AS file_count, COALESCE(SUM(f.size_bytes), 0)::bigint AS storage_used
+FROM folders fo
+LEFT JOIN files f ON f.folder_id = fo.id AND f.deleted_at IS NULL
+WHERE fo.project_id = $1 AND fo.deleted_at IS NULL
+`
+
+type GetProjectStatsRow struct {
+	FileCount   int64 `db:"file_count" json:"file_count"`
+	StorageUsed int64 `db:"storage_used" json:"storage_used"`
+}
+
+func (q *Queries) GetProjectStats(ctx context.Context, projectID uuid.UUID) (GetProjectStatsRow, error) {
+	row := q.db.QueryRow(ctx, getProjectStats, projectID)
+	var i GetProjectStatsRow
+	err := row.Scan(&i.FileCount, &i.StorageUsed)
+	return i, err
+}
+
+const getProjectStorageUsed = `-- name: GetProjectStorageUsed :one
+SELECT COALESCE(SUM(f.size_bytes), 0)::bigint AS storage_used
+FROM files f
+JOIN folders fo ON f.folder_id = fo.id
+WHERE fo.project_id = $1 AND f.deleted_at IS NULL
+`
+
+func (q *Queries) GetProjectStorageUsed(ctx context.Context, projectID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, getProjectStorageUsed, projectID)
+	var storage_used int64
+	err := row.Scan(&storage_used)
+	return storage_used, err
+}
+
+const listAccessibleProjects = `-- name: ListAccessibleProjects :many
+SELECT p.id, p.name, p.slug, p.description, p.owner_id, p.storage_backend, p.storage_quota_bytes, p.created_at, p.updated_at, p.owner_group_id, p.created_by_user_id
+FROM projects p
+WHERE p.owner_id = $1
+   OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = p.id AND pm.user_id = $1)
+   OR EXISTS (
+     SELECT 1 FROM team_project_access tpa
+     JOIN group_members gm ON gm.group_id = tpa.group_id
+     WHERE tpa.project_id = p.id AND gm.user_id = $1
+   )
+ORDER BY p.name ASC, p.id ASC
+LIMIT $2 OFFSET $3
+`
+
+type ListAccessibleProjectsParams struct {
+	OwnerID uuid.UUID `db:"owner_id" json:"owner_id"`
+	Limit   int32     `db:"limit" json:"limit"`
+	Offset  int32     `db:"offset" json:"offset"`
+}
+
+func (q *Queries) ListAccessibleProjects(ctx context.Context, arg ListAccessibleProjectsParams) ([]Project, error) {
+	rows, err := q.db.Query(ctx, listAccessibleProjects, arg.OwnerID, arg.Limit, arg.Offset)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Project{}
+	for rows.Next() {
+		var i Project
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.Slug,
+			&i.Description,
+			&i.OwnerID,
+			&i.StorageBackend,
+			&i.StorageQuotaBytes,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.OwnerGroupID,
+			&i.CreatedByUserID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAccessibleProjectsWithRoles = `-- name: ListAccessibleProjectsWithRoles :many
+SELECT p.id, p.name, p.slug, p.description, p.owner_id, p.storage_backend, p.storage_quota_bytes, p.created_at, p.updated_at, p.owner_group_id, p.created_by_user_id, selected.slug AS role, selected.display_name AS role_name
+FROM projects p
+JOIN LATERAL (
+  SELECT role_id, rr.slug, rr.display_name
+  FROM (
+    SELECT rr.id AS role_id
+    FROM rbac_roles rr
+    WHERE p.owner_id = $1 AND rr.scope = 'project' AND rr.slug = 'admin'
+    UNION ALL
+    SELECT pm.role_id FROM project_members pm WHERE pm.project_id = p.id AND pm.user_id = $1
+    UNION ALL
+    SELECT tpa.role_id FROM team_project_access tpa
+    JOIN group_members gm ON gm.group_id = tpa.group_id
+    WHERE tpa.project_id = p.id AND gm.user_id = $1
+  ) AS bindings
+  JOIN rbac_roles rr ON rr.id = bindings.role_id
+  ORDER BY rr.rank DESC, rr.display_name, rr.id
+  LIMIT 1
+) selected ON TRUE
+WHERE p.owner_id = $1
+   OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = p.id AND pm.user_id = $1)
+   OR EXISTS (
+     SELECT 1 FROM team_project_access tpa
+     JOIN group_members gm ON gm.group_id = tpa.group_id
+     WHERE tpa.project_id = p.id AND gm.user_id = $1
+   )
+ORDER BY p.name ASC, p.id ASC
+LIMIT $2 OFFSET $3
+`
+
+type ListAccessibleProjectsWithRolesParams struct {
+	OwnerID uuid.UUID `db:"owner_id" json:"owner_id"`
+	Limit   int32     `db:"limit" json:"limit"`
+	Offset  int32     `db:"offset" json:"offset"`
+}
+
+type ListAccessibleProjectsWithRolesRow struct {
+	Project  Project `db:"project" json:"project"`
+	Role     string  `db:"role" json:"role"`
+	RoleName string  `db:"role_name" json:"role_name"`
+}
+
+func (q *Queries) ListAccessibleProjectsWithRoles(ctx context.Context, arg ListAccessibleProjectsWithRolesParams) ([]ListAccessibleProjectsWithRolesRow, error) {
+	rows, err := q.db.Query(ctx, listAccessibleProjectsWithRoles, arg.OwnerID, arg.Limit, arg.Offset)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListAccessibleProjectsWithRolesRow{}
+	for rows.Next() {
+		var i ListAccessibleProjectsWithRolesRow
+		if err := rows.Scan(
+			&i.Project.ID,
+			&i.Project.Name,
+			&i.Project.Slug,
+			&i.Project.Description,
+			&i.Project.OwnerID,
+			&i.Project.StorageBackend,
+			&i.Project.StorageQuotaBytes,
+			&i.Project.CreatedAt,
+			&i.Project.UpdatedAt,
+			&i.Project.OwnerGroupID,
+			&i.Project.CreatedByUserID,
+			&i.Role,
+			&i.RoleName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listProjectFileStorageKeys = `-- name: ListProjectFileStorageKeys :many
+SELECT f.storage_key
+FROM files f
+JOIN folders fo ON fo.id = f.folder_id
+WHERE fo.project_id = $1
+`
+
+func (q *Queries) ListProjectFileStorageKeys(ctx context.Context, projectID uuid.UUID) ([]string, error) {
+	rows, err := q.db.Query(ctx, listProjectFileStorageKeys, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var storage_key string
+		if err := rows.Scan(&storage_key); err != nil {
+			return nil, err
+		}
+		items = append(items, storage_key)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listProjectIncompleteUploads = `-- name: ListProjectIncompleteUploads :many
+SELECT storage_key, multipart_upload_id
+FROM incomplete_uploads
+WHERE project_id = $1
+`
+
+type ListProjectIncompleteUploadsRow struct {
+	StorageKey        string  `db:"storage_key" json:"storage_key"`
+	MultipartUploadID *string `db:"multipart_upload_id" json:"multipart_upload_id"`
+}
+
+func (q *Queries) ListProjectIncompleteUploads(ctx context.Context, projectID uuid.UUID) ([]ListProjectIncompleteUploadsRow, error) {
+	rows, err := q.db.Query(ctx, listProjectIncompleteUploads, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListProjectIncompleteUploadsRow{}
+	for rows.Next() {
+		var i ListProjectIncompleteUploadsRow
+		if err := rows.Scan(&i.StorageKey, &i.MultipartUploadID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listProjectStats = `-- name: ListProjectStats :many
+SELECT fo.project_id, COUNT(f.id), COALESCE(SUM(f.size_bytes), 0)::bigint AS storage_used
+FROM folders fo
+LEFT JOIN files f ON f.folder_id = fo.id AND f.deleted_at IS NULL
+WHERE fo.project_id = ANY($1::uuid[]) AND fo.deleted_at IS NULL
+GROUP BY fo.project_id
+`
+
+type ListProjectStatsRow struct {
+	ProjectID   uuid.UUID `db:"project_id" json:"project_id"`
+	Count       int64     `db:"count" json:"count"`
+	StorageUsed int64     `db:"storage_used" json:"storage_used"`
+}
+
+func (q *Queries) ListProjectStats(ctx context.Context, dollar_1 []uuid.UUID) ([]ListProjectStatsRow, error) {
+	rows, err := q.db.Query(ctx, listProjectStats, dollar_1)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListProjectStatsRow{}
+	for rows.Next() {
+		var i ListProjectStatsRow
+		if err := rows.Scan(&i.ProjectID, &i.Count, &i.StorageUsed); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listProjectStorageBackendSummary = `-- name: ListProjectStorageBackendSummary :many
+SELECT storage_backend, COUNT(*), MIN(slug)::text AS example
+FROM projects
+GROUP BY storage_backend
+`
+
+type ListProjectStorageBackendSummaryRow struct {
+	StorageBackend StorageBackend `db:"storage_backend" json:"storage_backend"`
+	Count          int64          `db:"count" json:"count"`
+	Example        string         `db:"example" json:"example"`
+}
+
+func (q *Queries) ListProjectStorageBackendSummary(ctx context.Context) ([]ListProjectStorageBackendSummaryRow, error) {
+	rows, err := q.db.Query(ctx, listProjectStorageBackendSummary)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListProjectStorageBackendSummaryRow{}
+	for rows.Next() {
+		var i ListProjectStorageBackendSummaryRow
+		if err := rows.Scan(&i.StorageBackend, &i.Count, &i.Example); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listProjects = `-- name: ListProjects :many
 SELECT id, name, slug, description, owner_id, storage_backend, storage_quota_bytes, created_at, updated_at, owner_group_id, created_by_user_id FROM projects ORDER BY created_at DESC LIMIT $1 OFFSET $2
 `
@@ -144,6 +474,119 @@ func (q *Queries) ListProjects(ctx context.Context, arg ListProjectsParams) ([]P
 			&i.UpdatedAt,
 			&i.OwnerGroupID,
 			&i.CreatedByUserID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listProjectsByName = `-- name: ListProjectsByName :many
+SELECT id, name, slug, description, owner_id, storage_backend, storage_quota_bytes, created_at, updated_at, owner_group_id, created_by_user_id FROM projects ORDER BY name LIMIT $1 OFFSET $2
+`
+
+type ListProjectsByNameParams struct {
+	Limit  int32 `db:"limit" json:"limit"`
+	Offset int32 `db:"offset" json:"offset"`
+}
+
+func (q *Queries) ListProjectsByName(ctx context.Context, arg ListProjectsByNameParams) ([]Project, error) {
+	rows, err := q.db.Query(ctx, listProjectsByName, arg.Limit, arg.Offset)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Project{}
+	for rows.Next() {
+		var i Project
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.Slug,
+			&i.Description,
+			&i.OwnerID,
+			&i.StorageBackend,
+			&i.StorageQuotaBytes,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.OwnerGroupID,
+			&i.CreatedByUserID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockProjectStorageBackend = `-- name: LockProjectStorageBackend :one
+SELECT storage_backend FROM projects WHERE id = $1 FOR UPDATE
+`
+
+func (q *Queries) LockProjectStorageBackend(ctx context.Context, id uuid.UUID) (StorageBackend, error) {
+	row := q.db.QueryRow(ctx, lockProjectStorageBackend, id)
+	var storage_backend StorageBackend
+	err := row.Scan(&storage_backend)
+	return storage_backend, err
+}
+
+const resolveProjectLimits = `-- name: ResolveProjectLimits :many
+SELECT p.id,
+       COALESCE(p.storage_quota_bytes, t.storage_quota_bytes, 0)::bigint AS storage_quota_bytes,
+       COALESCE((p.storage_quota_bytes IS NOT NULL OR t.storage_quota_bytes IS NOT NULL), FALSE)::boolean AS has_storage_quota_bytes,
+       COALESCE(t.max_file_size_bytes, 0)::bigint AS max_file_size_bytes,
+       COALESCE(t.max_file_size_bytes IS NOT NULL, FALSE)::boolean AS has_max_file_size_bytes,
+       COALESCE(t.default_ttl_days, 0)::integer AS default_ttl_days,
+       COALESCE(t.default_ttl_days IS NOT NULL, FALSE)::boolean AS has_default_ttl_days
+FROM projects p
+LEFT JOIN LATERAL (
+    SELECT MIN(g.storage_quota_bytes) AS storage_quota_bytes,
+           MIN(g.max_file_size_bytes) AS max_file_size_bytes,
+           MIN(g.default_ttl_days) AS default_ttl_days
+    FROM groups g
+    WHERE g.id = p.owner_group_id
+       OR g.id IN (
+           SELECT tpa.group_id FROM team_project_access tpa
+           WHERE tpa.project_id = p.id
+       )
+) t ON TRUE
+WHERE p.id = ANY($1::uuid[])
+`
+
+type ResolveProjectLimitsRow struct {
+	ID                   uuid.UUID `db:"id" json:"id"`
+	StorageQuotaBytes    int64     `db:"storage_quota_bytes" json:"storage_quota_bytes"`
+	HasStorageQuotaBytes bool      `db:"has_storage_quota_bytes" json:"has_storage_quota_bytes"`
+	MaxFileSizeBytes     int64     `db:"max_file_size_bytes" json:"max_file_size_bytes"`
+	HasMaxFileSizeBytes  bool      `db:"has_max_file_size_bytes" json:"has_max_file_size_bytes"`
+	DefaultTtlDays       int32     `db:"default_ttl_days" json:"default_ttl_days"`
+	HasDefaultTtlDays    bool      `db:"has_default_ttl_days" json:"has_default_ttl_days"`
+}
+
+func (q *Queries) ResolveProjectLimits(ctx context.Context, dollar_1 []uuid.UUID) ([]ResolveProjectLimitsRow, error) {
+	rows, err := q.db.Query(ctx, resolveProjectLimits, dollar_1)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ResolveProjectLimitsRow{}
+	for rows.Next() {
+		var i ResolveProjectLimitsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.StorageQuotaBytes,
+			&i.HasStorageQuotaBytes,
+			&i.MaxFileSizeBytes,
+			&i.HasMaxFileSizeBytes,
+			&i.DefaultTtlDays,
+			&i.HasDefaultTtlDays,
 		); err != nil {
 			return nil, err
 		}

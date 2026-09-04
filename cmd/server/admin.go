@@ -10,9 +10,8 @@ import (
 
 	"golang.org/x/crypto/bcrypt"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/mr-karan/filemonk/internal/config"
 	"github.com/mr-karan/filemonk/internal/database"
@@ -140,14 +139,10 @@ const adminPasswordEnv = "FILEMONK_ADMIN_PASSWORD"
 // ensureEveryoneGroup creates the default team if it is missing and puts every
 // account in it. Idempotent: re-running -create-admin must not duplicate it.
 func ensureEveryoneGroup(ctx context.Context, db *repository.DB, createdBy uuid.UUID, logger *slog.Logger) error {
-	var id uuid.UUID
-	err := db.Pool.QueryRow(ctx, `SELECT id FROM groups WHERE name = 'Everyone'`).Scan(&id)
+	id, err := db.Queries.GetGroupIDByName(ctx, "Everyone")
 
 	if errors.Is(err, pgx.ErrNoRows) {
-		if err := db.Pool.QueryRow(ctx, `
-			INSERT INTO groups (name, description, created_by)
-			VALUES ('Everyone', 'Everybody with an account on this instance.', $1)
-			RETURNING id`, createdBy).Scan(&id); err != nil {
+		if id, err = db.Queries.CreateEveryoneGroup(ctx, createdBy); err != nil {
 			return fmt.Errorf("failed to create the Everyone group: %w", err)
 		}
 		logger.Info("created the Everyone group")
@@ -157,11 +152,7 @@ func ensureEveryoneGroup(ctx context.Context, db *repository.DB, createdBy uuid.
 
 	// Membership is topped up rather than replaced, so an administrator who has
 	// deliberately removed someone does not get them back on the next run.
-	if _, err := db.Pool.Exec(ctx, `
-		INSERT INTO group_members (group_id, user_id)
-		SELECT $1, u.id FROM users u
-		WHERE u.is_service_account = FALSE
-		ON CONFLICT DO NOTHING`, id); err != nil {
+	if err := db.Queries.AddAllHumanUsersToGroup(ctx, id); err != nil {
 		return fmt.Errorf("failed to add users to the Everyone group: %w", err)
 	}
 

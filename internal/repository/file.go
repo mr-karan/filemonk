@@ -65,27 +65,14 @@ func (r *FileRepository) GetByID(ctx context.Context, id uuid.UUID) (*model.File
 }
 
 func (r *FileRepository) GetByIDForProject(ctx context.Context, id uuid.UUID, projectID uuid.UUID) (*model.File, error) {
-	query := `
-		SELECT f.id, f.folder_id, f.name, f.size_bytes, f.mime_type, f.storage_key, f.checksum_sha256, f.metadata, f.uploaded_by, f.created_at, f.updated_at, f.expires_at
-		FROM files f
-		JOIN folders fo ON f.folder_id = fo.id
-		WHERE f.id = $1 AND fo.project_id = $2
-		  AND f.deleted_at IS NULL AND fo.deleted_at IS NULL
-		  AND (f.expires_at IS NULL OR f.expires_at > NOW())`
-
-	var file model.File
-	err := r.db.Pool.QueryRow(ctx, query, id, projectID).Scan(
-		&file.ID, &file.FolderID, &file.Name, &file.SizeBytes, &file.MimeType,
-		&file.StorageKey, &file.ChecksumSHA256, &file.Metadata, &file.UploadedBy,
-		&file.CreatedAt, &file.UpdatedAt, &file.ExpiresAt,
-	)
+	result, err := r.db.Queries.GetFileByIDForProject(ctx, sqlc.GetFileByIDForProjectParams{ID: id, ProjectID: projectID})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, nil
 		}
 		return nil, fmt.Errorf("failed to get file for project: %w", err)
 	}
-	return &file, nil
+	return database.FileToModel(result), nil
 }
 
 type FileWithProject struct {
@@ -94,34 +81,16 @@ type FileWithProject struct {
 }
 
 func (r *FileRepository) GetFileWithProject(ctx context.Context, fileID uuid.UUID) (*FileWithProject, error) {
-	query := `
-		SELECT 
-			f.id, f.folder_id, f.name, f.size_bytes, f.mime_type, f.storage_key, f.checksum_sha256, f.metadata, f.uploaded_by, f.created_at, f.updated_at, f.expires_at,
-			p.id, p.name, p.slug, p.description, p.owner_id, p.storage_backend, p.storage_quota_bytes, p.created_at, p.updated_at
-		FROM files f
-		JOIN folders fo ON f.folder_id = fo.id
-		JOIN projects p ON fo.project_id = p.id
-		WHERE f.id = $1
-		  AND f.deleted_at IS NULL AND fo.deleted_at IS NULL
-		  AND (f.expires_at IS NULL OR f.expires_at > NOW())`
-
-	var file model.File
-	var project model.Project
-	err := r.db.Pool.QueryRow(ctx, query, fileID).Scan(
-		&file.ID, &file.FolderID, &file.Name, &file.SizeBytes, &file.MimeType,
-		&file.StorageKey, &file.ChecksumSHA256, &file.Metadata, &file.UploadedBy,
-		&file.CreatedAt, &file.UpdatedAt, &file.ExpiresAt,
-		&project.ID, &project.Name, &project.Slug, &project.Description,
-		&project.OwnerID, &project.StorageBackend, &project.StorageQuotaBytes,
-		&project.CreatedAt, &project.UpdatedAt,
-	)
+	result, err := r.db.Queries.GetFileWithProject(ctx, fileID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, nil
 		}
 		return nil, fmt.Errorf("failed to get file with project: %w", err)
 	}
-	return &FileWithProject{File: &file, Project: &project}, nil
+	file := &model.File{ID: result.FileID, FolderID: result.FileFolderID, Name: result.FileName, SizeBytes: result.FileSizeBytes, MimeType: result.FileMimeType, StorageKey: result.FileStorageKey, ChecksumSHA256: result.FileChecksumSha256, Metadata: database.BytesToJSONB(result.FileMetadata), UploadedBy: result.FileUploadedBy, CreatedAt: database.TimestamptzToTime(result.FileCreatedAt), UpdatedAt: database.TimestamptzToTime(result.FileUpdatedAt), ExpiresAt: database.TimestamptzToTimePtr(result.FileExpiresAt)}
+	project := &model.Project{ID: result.ProjectID, Name: result.ProjectName, Slug: result.ProjectSlug, Description: result.ProjectDescription, OwnerID: result.ProjectOwnerID, StorageBackend: model.StorageBackend(result.ProjectStorageBackend), StorageQuotaBytes: result.ProjectStorageQuotaBytes, CreatedAt: database.TimestamptzToTime(result.ProjectCreatedAt), UpdatedAt: database.TimestamptzToTime(result.ProjectUpdatedAt)}
+	return &FileWithProject{File: file, Project: project}, nil
 }
 
 func (r *FileRepository) Update(ctx context.Context, file *model.File) error {
@@ -198,17 +167,8 @@ func (r *FileRepository) ListByFolderPath(ctx context.Context, projectID uuid.UU
 
 func (r *FileRepository) Search(ctx context.Context, projectID uuid.UUID, query string, folderID *uuid.UUID, limit, offset int) ([]*model.File, int, error) {
 	searchPattern := "%" + escapeLike(query) + "%"
-
-	var countQuery string
-	var listQuery string
-	var args []interface{}
-
 	if folderID != nil {
-		var folderPath string
-		err := r.db.Pool.QueryRow(ctx, `
-			SELECT path
-			FROM folders
-			WHERE id = $1 AND project_id = $2 AND deleted_at IS NULL`, *folderID, projectID).Scan(&folderPath)
+		folderPath, err := r.db.Queries.GetFolderPathForFileSearch(ctx, sqlc.GetFolderPathForFileSearchParams{ID: *folderID, ProjectID: projectID})
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return []*model.File{}, 0, nil
@@ -220,81 +180,25 @@ func (r *FileRepository) Search(ctx context.Context, projectID uuid.UUID, query 
 			pathPattern = "/%"
 		}
 
-		countQuery = `
-			SELECT COUNT(f.id)
-			FROM files f
-			JOIN folders fo ON f.folder_id = fo.id
-			WHERE fo.project_id = $1 AND f.name ILIKE $2
-			AND (fo.path = $3 OR fo.path LIKE $4 ESCAPE '\')
-			AND f.deleted_at IS NULL AND fo.deleted_at IS NULL
-			AND (f.expires_at IS NULL OR f.expires_at > NOW())`
-		args = []interface{}{projectID, searchPattern, folderPath, pathPattern}
-
-		listQuery = `
-			SELECT f.id, f.folder_id, f.name, f.size_bytes, f.mime_type, f.storage_key, f.checksum_sha256, f.metadata, f.expires_at, f.uploaded_by, f.created_at, f.updated_at
-			FROM files f
-			JOIN folders fo ON f.folder_id = fo.id
-			WHERE fo.project_id = $1 AND f.name ILIKE $2
-			AND (fo.path = $3 OR fo.path LIKE $4 ESCAPE '\')
-			AND f.deleted_at IS NULL AND fo.deleted_at IS NULL
-			AND (f.expires_at IS NULL OR f.expires_at > NOW())
-			ORDER BY f.name
-			LIMIT $5 OFFSET $6`
-		args = append(args, limit, offset)
-	} else {
-		total, err := r.db.Queries.CountSearchFiles(ctx, sqlc.CountSearchFilesParams{
-			ProjectID: projectID,
-			Name:      searchPattern,
-		})
+		total, err := r.db.Queries.CountSearchFilesInFolder(ctx, sqlc.CountSearchFilesInFolderParams{ProjectID: projectID, Name: searchPattern, Path: folderPath, Column4: pathPattern})
 		if err != nil {
 			return nil, 0, fmt.Errorf("failed to count search results: %w", err)
 		}
-
-		results, err := r.db.Queries.SearchFiles(ctx, sqlc.SearchFilesParams{
-			ProjectID: projectID,
-			Name:      searchPattern,
-			Limit:     int32(limit),
-			Offset:    int32(offset),
-		})
+		results, err := r.db.Queries.SearchFilesInFolder(ctx, sqlc.SearchFilesInFolderParams{ProjectID: projectID, Name: searchPattern, Path: folderPath, Column4: pathPattern, Limit: int32(limit), Offset: int32(offset)})
 		if err != nil {
 			return nil, 0, fmt.Errorf("failed to search files: %w", err)
 		}
-
 		return database.FilesToModels(results), int(total), nil
 	}
-
-	var total int
-	var err error
-	if folderID != nil {
-		err = r.db.Pool.QueryRow(ctx, countQuery, args[:4]...).Scan(&total)
-	} else {
-		err = r.db.Pool.QueryRow(ctx, countQuery, projectID, searchPattern).Scan(&total)
-	}
+	total, err := r.db.Queries.CountSearchFiles(ctx, sqlc.CountSearchFilesParams{ProjectID: projectID, Name: searchPattern})
 	if err != nil {
 		return nil, 0, fmt.Errorf("failed to count search results: %w", err)
 	}
-
-	rows, err := r.db.Pool.Query(ctx, listQuery, args...)
+	results, err := r.db.Queries.SearchFiles(ctx, sqlc.SearchFilesParams{ProjectID: projectID, Name: searchPattern, Limit: int32(limit), Offset: int32(offset)})
 	if err != nil {
 		return nil, 0, fmt.Errorf("failed to search files: %w", err)
 	}
-	defer rows.Close()
-
-	var files []*model.File
-	for rows.Next() {
-		var file model.File
-		err := rows.Scan(
-			&file.ID, &file.FolderID, &file.Name, &file.SizeBytes, &file.MimeType,
-			&file.StorageKey, &file.ChecksumSHA256, &file.Metadata, &file.ExpiresAt, &file.UploadedBy,
-			&file.CreatedAt, &file.UpdatedAt,
-		)
-		if err != nil {
-			return nil, 0, fmt.Errorf("failed to scan file: %w", err)
-		}
-		files = append(files, &file)
-	}
-
-	return files, total, nil
+	return database.FilesToModels(results), int(total), nil
 }
 
 func (r *FileRepository) GetByNameInFolder(ctx context.Context, folderID uuid.UUID, name string) (*model.File, error) {
