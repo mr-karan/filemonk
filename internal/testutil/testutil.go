@@ -139,7 +139,7 @@ func NewTestEnv(t *testing.T) *TestEnv {
 	authMiddleware := middleware.NewAuthMiddleware(jwtManager, userRepo, patRepo)
 	projectMiddleware := middleware.NewProjectMiddleware(projectRepo, memberRepo)
 
-	healthHandler := handler.NewHealthHandler(db, storageManager)
+	healthHandler := handler.NewHealthHandler(db, storageManager, "test")
 	authHandler := handler.NewAuthHandler(nil, jwtManager, userRepo, tokenRepo, auditService, "http://localhost:8080", loginAttempts, resetCooldown, mailService, logger)
 	userHandler := handler.NewUserHandler(userRepo, testBaseURL, mailService)
 	groupHandler := handler.NewGroupHandler(groupRepo, userRepo, teamRepo, projectRepo)

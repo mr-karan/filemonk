@@ -35,6 +35,7 @@ want a load balancer to know.
 ```json
 {
   "status": "ready",
+  "version": "v0.1.0",
   "uptime": "72h15m3s",
   "checks": { "database": "healthy", "storage": "healthy" },
   "timestamp": "2026-08-20T09:41:12Z"
@@ -42,6 +43,10 @@ want a load balancer to know.
 ```
 
 Unready is `503` with the failing check named in `checks`.
+
+`version` is the git describe string the image was built with (`dev` in a
+plain `go build`), so confirming which build is actually serving is one curl
+rather than a log read.
 
 ---
 

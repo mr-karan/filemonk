@@ -20,6 +20,9 @@ func TestHealthEndpoint(t *testing.T) {
 	if resp["status"] != "ok" {
 		t.Errorf("Expected ok status, got %v", resp["status"])
 	}
+	if resp["version"] != "test" {
+		t.Errorf("Expected build version in health response, got %v", resp["version"])
+	}
 
 	ready := env.Request("GET", "/health/ready", nil, "")
 	env.AssertStatus(ready, http.StatusOK)

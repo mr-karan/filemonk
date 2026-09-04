@@ -17,20 +17,25 @@ type HealthHandler struct {
 	db             *repository.DB
 	storageManager *storage.Manager
 	startTime      time.Time
+	version        string
 }
 
-// NewHealthHandler creates a new HealthHandler
-func NewHealthHandler(db *repository.DB, storageManager *storage.Manager) *HealthHandler {
+// NewHealthHandler creates a new HealthHandler. The version is the build's
+// ldflags-injected git describe string; carrying it here means a deploy can
+// be verified with one request instead of by reading allocation logs.
+func NewHealthHandler(db *repository.DB, storageManager *storage.Manager, version string) *HealthHandler {
 	return &HealthHandler{
 		db:             db,
 		storageManager: storageManager,
 		startTime:      time.Now(),
+		version:        version,
 	}
 }
 
 // HealthResponse represents the health check response
 type HealthResponse struct {
 	Status    string            `json:"status"`
+	Version   string            `json:"version"`
 	Uptime    string            `json:"uptime"`
 	Checks    map[string]string `json:"checks,omitempty"`
 	Timestamp time.Time         `json:"timestamp"`
@@ -80,6 +85,7 @@ func (h *HealthHandler) Readiness(w http.ResponseWriter, r *http.Request) {
 func (h *HealthHandler) writeResponse(w http.ResponseWriter, status int, state string, checks map[string]string) {
 	response := HealthResponse{
 		Status:    state,
+		Version:   h.version,
 		Uptime:    time.Since(h.startTime).String(),
 		Checks:    checks,
 		Timestamp: time.Now(),

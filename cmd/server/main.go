@@ -442,7 +442,7 @@ func run() error {
 	r.Use(middleware.Logging(logger))
 	r.Use(chimw.Recoverer)
 
-	healthHandler := handler.NewHealthHandler(db, storageMgr)
+	healthHandler := handler.NewHealthHandler(db, storageMgr, version)
 	r.Get("/health", healthHandler.Health)
 	r.Get("/health/live", healthHandler.Health)
 	r.Get("/health/ready", healthHandler.Readiness)
