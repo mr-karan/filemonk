@@ -136,5 +136,5 @@ and System. `/admin/settings` redirects to the first.
 
 ### Schema
 
-23 migrations under `internal/database/migrations/`, from `000001_init` to
-`000023_user_deletion`.
+22 migrations under `internal/database/migrations/`, numbered `000001_init` to
+`000023_user_deletion`. The sequence skips `000009`, which was never used.
