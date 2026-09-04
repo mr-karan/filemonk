@@ -32,9 +32,11 @@ jobs:
           path: docs/site
 
   # Only main publishes. A pull request builds to prove the site still compiles
-  # and stops there.
+  # and stops there. Publishing also needs a public repository: Pages is not
+  # available on a private repo on this plan, so skip the deploy there rather
+  # than failing every docs change while private.
   deploy:
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push' && github.event.repository.visibility == 'public'
     needs: build
     runs-on: ubuntu-latest
     environment:
