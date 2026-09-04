@@ -50,12 +50,11 @@
 				Add files to this folder. You won't be able to see what's already here, or what
 				anyone else has sent.
 			</p>
-			<p class="upload-policy-hint" x-cloak x-show="hasUploadPolicy" x-text="uploadPolicyHint"></p>
 
 			<div class="dropzone" :data-dragging="isDragging || null"
 				@dragenter.prevent="isDragging = true" @dragover.prevent
 				@dragleave.prevent="isDragging = false" @drop.prevent="onDrop">
-				<div class="dropzone-overlay">{{ Icon "upload" }} <span class="fine-pointer-only">Drop to send</span></div>
+				<div class="dropzone-overlay">{{ Icon "upload" }} <span class="fine-pointer-only">Drop to send</span><p class="upload-policy-hint" x-cloak x-show="hasUploadPolicy" x-text="uploadPolicyHint"></p></div>
 
 				<div class="empty" style="padding: var(--space-8) var(--space-4);">
 					{{ Icon "upload" }}

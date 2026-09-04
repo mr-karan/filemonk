@@ -55,8 +55,8 @@
 			<div class="dropzone-overlay">
 				{{ Icon "upload" }}
 				<span class="fine-pointer-only">Drop files to upload here</span>
+				<p class="upload-policy-hint" x-cloak x-show="hasUploadPolicy" x-text="uploadPolicyHint"></p>
 			</div>
-			<p class="upload-policy-hint" x-cloak x-show="hasUploadPolicy" x-text="uploadPolicyHint"></p>
 		{{ end }}
 
 		{{ if .Entries }}
