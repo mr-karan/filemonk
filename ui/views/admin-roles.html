@@ -24,14 +24,14 @@
 
 	{{ template "admin-nav" . }}
 
-	<div class="settings">
+	<div class="settings roles-settings">
 		<article class="card settings-section">
 			<header>
 				<h2 class="card-title">{{ Icon "folder" }} Project roles</h2>
 				<p class="section-hint">Applied to project members and teams. The project owner always has full access.</p>
 			</header>
 			<div class="has-table">
-				<table data-cy="project-roles-table">
+				<table class="role-table" data-cy="project-roles-table">
 					<thead><tr><th>Role</th><th>Permissions</th><th class="actions"><span class="sr-only">Actions</span></th></tr></thead>
 					<tbody>
 						<template x-for="role in projectRoles" :key="role.id || role.slug">
@@ -40,7 +40,24 @@
 									<div class="entry-name" x-text="role.display_name"></div>
 									<div class="entry-meta" x-text="role.description || role.slug"></div>
 								</td>
-								<td><span class="badge outline" x-text="permissionSummary(role)"></span></td>
+								<td>
+									<details class="role-permissions" data-cy="role-permissions">
+										<summary>
+											<span class="badge outline" x-text="permissionSummary(role)"></span>
+										</summary>
+										<ul class="role-permission-list">
+											<template x-for="permission in permissionDetails(role)" :key="permission.slug">
+												<li :data-permission="permission.slug">
+													<div>
+														<div class="entry-name" x-text="permission.display_name"></div>
+														<div class="entry-meta" x-text="permission.description"></div>
+													</div>
+													<code x-text="permission.slug"></code>
+												</li>
+											</template>
+										</ul>
+									</details>
+								</td>
 								<td class="actions">
 									<template x-if="role.built_in"><span class="entry-meta">Built in</span></template>
 									<template x-if="!role.built_in">
@@ -63,7 +80,7 @@
 				<p class="section-hint">Applied only to a named person or group on one file or folder.</p>
 			</header>
 			<div class="has-table">
-				<table data-cy="share-roles-table">
+				<table class="role-table" data-cy="share-roles-table">
 					<thead><tr><th>Role</th><th>Permissions</th><th class="actions"><span class="sr-only">Actions</span></th></tr></thead>
 					<tbody>
 						<template x-for="role in shareRoles" :key="role.id || role.slug">
@@ -72,7 +89,24 @@
 									<div class="entry-name" x-text="role.display_name"></div>
 									<div class="entry-meta" x-text="role.description || role.slug"></div>
 								</td>
-								<td><span class="badge outline" x-text="permissionSummary(role)"></span></td>
+								<td>
+									<details class="role-permissions" data-cy="role-permissions">
+										<summary>
+											<span class="badge outline" x-text="permissionSummary(role)"></span>
+										</summary>
+										<ul class="role-permission-list">
+											<template x-for="permission in permissionDetails(role)" :key="permission.slug">
+												<li :data-permission="permission.slug">
+													<div>
+														<div class="entry-name" x-text="permission.display_name"></div>
+														<div class="entry-meta" x-text="permission.description"></div>
+													</div>
+													<code x-text="permission.slug"></code>
+												</li>
+											</template>
+										</ul>
+									</details>
+								</td>
 								<td class="actions">
 									<template x-if="role.built_in"><span class="entry-meta">Built in</span></template>
 									<template x-if="!role.built_in">

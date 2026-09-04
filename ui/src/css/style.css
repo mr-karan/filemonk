@@ -1245,6 +1245,68 @@ a:hover {
     gap: var(--space-4);
   }
 
+  .roles-settings {
+    max-width: 64rem;
+  }
+
+  .role-table td {
+    vertical-align: top;
+  }
+
+  .role-permissions {
+    min-width: 18rem;
+    border: 0;
+    overflow: visible;
+  }
+
+  .role-permissions summary {
+    justify-content: flex-start;
+    width: fit-content;
+    padding: var(--space-1) 0;
+    font-weight: var(--font-normal);
+  }
+
+  .role-permissions summary:hover {
+    color: var(--primary);
+    background: transparent;
+  }
+
+  .role-permissions[open] summary {
+    border-bottom: 0;
+  }
+
+  .role-permissions > .role-permission-list {
+    display: grid;
+    gap: 0;
+    padding: 0;
+    margin: var(--space-2) 0 0;
+    list-style: none;
+  }
+
+  .role-permission-list li {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: var(--space-2);
+    align-items: start;
+    padding-block: var(--space-2);
+    margin: 0;
+    border-top: 1px solid var(--border);
+  }
+
+  .role-permission-list .entry-name {
+    min-height: 0;
+    white-space: normal;
+  }
+
+  .role-permission-list .entry-meta {
+    margin-block-start: calc(var(--space-1) / 2);
+    white-space: normal;
+  }
+
+  .role-permission-list code {
+    white-space: nowrap;
+  }
+
   .settings-section > header {
     margin-block-end: var(--space-4);
     padding-block-end: var(--space-3);

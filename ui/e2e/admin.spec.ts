@@ -59,6 +59,24 @@ test.describe('Admin projects & quotas', () => {
   })
 })
 
+test.describe('Admin roles', () => {
+  test('shows the permissions granted by built-in roles', async ({ page }) => {
+    await login(page)
+    await page.goto('/admin/roles')
+
+    const projectViewer = page.locator('[data-cy="project-role-row"]', { hasText: 'Viewer' })
+    await projectViewer.locator('[data-cy="role-permissions"] summary').click()
+    await expect(projectViewer.locator('[data-permission="project.read"]')).toContainText('View project')
+    await expect(projectViewer.locator('[data-permission="file.download"]')).toContainText('Download files')
+    await expect(projectViewer.locator('[data-permission="project.delete"]')).toHaveCount(0)
+
+    const shareEditor = page.locator('[data-cy="share-role-row"]', { hasText: 'Editor' })
+    await shareEditor.locator('[data-cy="role-permissions"] summary').click()
+    await expect(shareEditor.locator('[data-permission="file.upload"]')).toContainText('Upload files')
+    await expect(shareEditor.locator('[data-permission="file.delete"]')).toContainText('Delete files')
+  })
+})
+
 test.describe('Project members', () => {
   test('adds, re-roles and removes a member', async ({ page }) => {
     await login(page)
@@ -73,14 +91,14 @@ test.describe('Project members', () => {
     await expect(dialog.locator('[data-cy="member-row"]').first()).toContainText('Owner')
 
     await dialog.locator('[data-cy="member-email"]').fill('sam@example.com')
-    await dialog.locator('[data-cy="member-new-role"]').selectOption('viewer')
+    await dialog.locator('[data-cy="member-new-role"]').selectOption({ label: 'Viewer' })
     await dialog.locator('[data-cy="btn-add-member"]').click()
 
     const added = dialog.locator('[data-cy="member-row"]', { hasText: 'sam@example.com' })
     await expect(added).toBeVisible()
 
-    await added.locator('[data-cy="member-role"]').selectOption('editor')
-    await expect(added.locator('[data-cy="member-role"]')).toHaveValue('editor')
+    await added.locator('[data-cy="member-role"]').selectOption({ label: 'Editor' })
+    await expect(added.locator('[data-cy="member-role"] option:checked')).toHaveText('Editor')
 
     await added.locator('[data-cy="btn-remove-member"]').click()
     await page.locator('dialog[open] [data-confirm-ok]').click()

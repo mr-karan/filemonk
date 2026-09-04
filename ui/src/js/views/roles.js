@@ -33,6 +33,16 @@ function component({ projectRoles, shareRoles, projectPermissions, sharePermissi
       return `${count} permission${count === 1 ? '' : 's'}`;
     },
 
+    permissionDetails(role) {
+      const catalogue = role.scope === 'share' ? this.sharePermissions : this.projectPermissions;
+      const definitions = new Map(catalogue.map((permission) => [permission.slug, permission]));
+      return (role.permissions || []).map((slug) => definitions.get(slug) || {
+        slug,
+        display_name: slug,
+        description: 'Permission definition unavailable.',
+      });
+    },
+
     openCreate(scope) {
       this.form = emptyRole(scope);
       this.$refs.roleDialog.showModal();
