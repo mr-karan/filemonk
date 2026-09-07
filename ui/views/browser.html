@@ -7,6 +7,7 @@
 	x-data="browserView({
 		slug: {{ ToJSON $p.Slug }},
 		folderID: {{ ToJSON .Folder.ID }},
+		userID: {{ ToJSON .User.ID }},
 		canUpload: {{ $perms.CanUpload }},
 		groups: {{ ToJSON .ShareGroups }},
 		projectRoles: {{ ToJSON .ProjectRoles }},
@@ -166,14 +167,21 @@
 		</header>
 		<ul class="upload-list">
 			<template x-for="up in uploads" :key="up.id">
-				<li class="upload-item" :data-state="up.state">
+				<li class="upload-item" :data-state="up.state" :data-name="up.name" data-cy="upload-item">
 					<span class="entry-icon">{{ Icon "file" }}</span>
 					<span class="name" x-text="up.name"></span>
 					<span class="status" role="status" aria-live="polite" x-text="up.statusText"></span>
 					<progress :value="up.progress" max="100" x-show="up.state === 'uploading'"
 						:aria-label="`Upload progress for ${up.name}`"></progress>
-					<button type="button" class="ghost small" x-show="up.state === 'uploading' || up.state === 'queued'"
+					<div class="upload-controls" x-show="['uploading', 'queued', 'paused'].includes(up.state)">
+					<button type="button" class="outline small" x-show="up.state === 'uploading'" @click="up.controller?.abort()" data-cy="upload-pause">Pause</button>
+					<label x-show="up.state === 'paused'">
+						Reselect file
+						<input type="file" :disabled="isUploading" @change="resumeUpload(up, $event.target.files[0]); $event.target.value = ''" data-cy="upload-resume">
+					</label>
+					<button type="button" class="ghost small" x-show="['uploading', 'queued', 'paused'].includes(up.state)"
 						@click="cancelUpload(up)" :aria-label="`Cancel upload of ${up.name}`">{{ Icon "x" }}</button>
+					</div>
 				</li>
 			</template>
 		</ul>

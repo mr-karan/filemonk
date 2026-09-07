@@ -499,6 +499,7 @@ type IncompleteUpload struct {
 	LeaseExpiresAt    pgtype.Timestamptz `db:"lease_expires_at" json:"lease_expires_at"`
 	Status            string             `db:"status" json:"status"`
 	CleanupClaimedAt  pgtype.Timestamptz `db:"cleanup_claimed_at" json:"cleanup_claimed_at"`
+	Staged            bool               `db:"staged" json:"staged"`
 }
 
 type JobRun struct {
@@ -697,11 +698,28 @@ type TeamProjectAccess struct {
 	RoleID    uuid.UUID `db:"role_id" json:"role_id"`
 }
 
+type UploadBlock struct {
+	StorageKey     string    `db:"storage_key" json:"storage_key"`
+	UploadID       uuid.UUID `db:"upload_id" json:"upload_id"`
+	BlockOffset    int64     `db:"block_offset" json:"block_offset"`
+	SizeBytes      int64     `db:"size_bytes" json:"size_bytes"`
+	StorageBackend string    `db:"storage_backend" json:"storage_backend"`
+	Committed      bool      `db:"committed" json:"committed"`
+}
+
 type UploadPart struct {
 	UploadID   uuid.UUID `db:"upload_id" json:"upload_id"`
 	PartNumber int32     `db:"part_number" json:"part_number"`
 	SizeBytes  int64     `db:"size_bytes" json:"size_bytes"`
 	Etag       string    `db:"etag" json:"etag"`
+}
+
+type UploadReceipt struct {
+	ID          uuid.UUID `db:"id" json:"id"`
+	ProjectID   uuid.UUID `db:"project_id" json:"project_id"`
+	UploadedBy  uuid.UUID `db:"uploaded_by" json:"uploaded_by"`
+	SizeBytes   int64     `db:"size_bytes" json:"size_bytes"`
+	CompletedAt time.Time `db:"completed_at" json:"completed_at"`
 }
 
 type User struct {

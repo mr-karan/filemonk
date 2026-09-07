@@ -15,8 +15,10 @@ control over who can reach them.
   SHA-256 checksums verified in the background.
 - [File previews](docs/content/features/previews.md), including CSV/TSV tables,
   rendered Markdown, collapsible JSON, and ZIP entry browsing and downloads.
-- Resumable uploads over [TUS](https://tus.io). An interrupted 10GB transfer
-  resumes from the last byte, not from zero.
+- [TUS 1.0 uploads](docs/content/features/uploads.md) with durable backend
+  staging and browser reload recovery. Reselect the original file to resume
+  from the server-confirmed offset. Completed uploads remain queryable for
+  seven days, including after a lost final response.
 - Two ways to share: public share links (optional password, expiry, download
   limit) and share grants to specific users or teams, with no public URL.
 - Role-based access per project (viewer, editor, admin), plus teams that

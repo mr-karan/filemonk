@@ -45,11 +45,32 @@ func (r *ProjectRepository) CreateFileWithinQuota(
 	file *model.File,
 	fileRepo *FileRepository,
 ) error {
+	return r.createFileWithinQuota(ctx, projectID, file, fileRepo, nil)
+}
+
+// PublishUpload checks the writer's lease and commits the file, completion
+// receipt, and staging cleanup in the same quota transaction.
+func (r *ProjectRepository) PublishUpload(ctx context.Context, projectID uuid.UUID, file *model.File, fileRepo *FileRepository, lease uuid.UUID) error {
+	return r.createFileWithinQuota(ctx, projectID, file, fileRepo, &lease)
+}
+
+func (r *ProjectRepository) createFileWithinQuota(ctx context.Context, projectID uuid.UUID, file *model.File, fileRepo *FileRepository, lease *uuid.UUID) error {
 	tx, err := r.db.Pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to begin quota transaction: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if lease != nil {
+		var id uuid.UUID
+		if err := tx.QueryRow(ctx, `SELECT id FROM incomplete_uploads
+			WHERE id = $1 AND lease_token = $2 AND lease_expires_at > NOW()
+			AND offset_bytes = size_bytes FOR UPDATE`, file.ID, *lease).Scan(&id); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrOffsetConflict
+			}
+			return fmt.Errorf("locking completed upload: %w", err)
+		}
+	}
 
 	// One statement: it takes the row lock and resolves the effective quota
 	// under it, so the figure the decision uses cannot have been read before
@@ -85,6 +106,15 @@ func (r *ProjectRepository) CreateFileWithinQuota(
 
 	if err := fileRepo.createTx(ctx, tx, file); err != nil {
 		return err
+	}
+	if lease != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO upload_receipts (id, project_id, uploaded_by, size_bytes)
+			VALUES ($1, $2, $3, $4)`, file.ID, projectID, file.UploadedBy, file.SizeBytes); err != nil {
+			return fmt.Errorf("recording upload completion: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM incomplete_uploads WHERE id = $1`, file.ID); err != nil {
+			return fmt.Errorf("removing completed upload: %w", err)
+		}
 	}
 
 	if err := tx.Commit(ctx); err != nil {

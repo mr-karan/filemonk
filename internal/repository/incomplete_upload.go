@@ -45,6 +45,7 @@ func (r *IncompleteUploadRepository) Create(ctx context.Context, upload *model.I
 		ChecksumState:     upload.ChecksumState,
 		TtlDays:           database.IntPtrToInt32(upload.TTLDays),
 		UploadedBy:        upload.UploadedBy,
+		Staged:            upload.Staged,
 	})
 	if err != nil {
 		return fmt.Errorf("failed to create incomplete upload: %w", err)
@@ -70,6 +71,7 @@ func (r *IncompleteUploadRepository) GetByID(ctx context.Context, id uuid.UUID) 
 
 func incompleteUploadToModel(upload sqlc.IncompleteUpload) *model.IncompleteUpload {
 	return &model.IncompleteUpload{
+		Staged:            upload.Staged,
 		ID:                upload.ID,
 		ProjectID:         upload.ProjectID,
 		FolderID:          upload.FolderID,

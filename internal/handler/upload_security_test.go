@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -102,5 +103,23 @@ func TestSanitizeFilename(t *testing.T) {
 				t.Errorf("sanitizeFilename() = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestUploadMetadataValidation(t *testing.T) {
+	metadata, err := parseUploadMetadata("filename YS50eHQ=,optional")
+	if err != nil || metadata["filename"] != "a.txt" || metadata["optional"] != "" {
+		t.Fatalf("valid metadata rejected: %v, %v", metadata, err)
+	}
+	for _, input := range []string{
+		"filename YQ==,filename Yg==",
+		"filename not-base64",
+		"bad\tkey YQ==",
+		"filename YQ==,",
+		strings.Repeat("x", 8193),
+	} {
+		if _, err := parseUploadMetadata(input); err == nil {
+			t.Errorf("invalid metadata accepted: %.80q", input)
+		}
 	}
 }

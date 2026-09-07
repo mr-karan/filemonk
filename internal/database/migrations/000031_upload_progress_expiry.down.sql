@@ -1,0 +1,4 @@
+DROP TRIGGER update_incomplete_uploads_updated_at ON incomplete_uploads;
+CREATE TRIGGER update_incomplete_uploads_updated_at
+BEFORE UPDATE ON incomplete_uploads
+FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();

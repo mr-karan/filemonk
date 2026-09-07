@@ -223,6 +223,7 @@ type ShareGrant struct {
 
 // IncompleteUpload tracks an in-progress TUS upload.
 type IncompleteUpload struct {
+	Staged            bool      `json:"-"`
 	ID                uuid.UUID `json:"id"`
 	ProjectID         uuid.UUID `json:"project_id"`
 	FolderID          uuid.UUID `json:"folder_id"`

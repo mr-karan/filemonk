@@ -3,19 +3,21 @@ import { register as registerTable } from '../table.js';
 import { membersMixin } from '../members.js';
 import { previewMixin } from '../preview.js';
 import { mixin, shareMixin } from '../share.js';
-import { preflightUpload, uploadAccept, uploadFile, uploadPolicy, uploadPolicyLabel, uploadStatusText } from '../upload.js';
+import { preflightUpload, terminateUpload, uploadAccept, uploadFile, uploadPolicy, uploadPolicyLabel, uploadStatusText } from '../upload.js';
+import { forgetUpload, savedUploads } from '../upload-recovery.js';
 import * as u from '../utils.js';
 
 // Uploads are sequential. A file manager's bottleneck is usually the link,
 // not request concurrency, and one at a time keeps progress honest and the
 // server's per-upload state simple.
-function component({ slug, folderID, canUpload, groups = [], projectRoles = [], shareRoles = [], ownerID = null }) {
+function component({ slug, folderID, userID, canUpload, groups = [], projectRoles = [], shareRoles = [], ownerID = null }) {
   // mixin(), not spread: spreading would freeze the share manager's computed
   // properties at their construction-time values.
   return mixin(shareMixin({ slug, groups, roles: shareRoles }), previewMixin(), membersMixin({ slug, ownerID, roles: projectRoles }), {
     slug,
     folderID,
     canUpload,
+    uploadScope: { slug, folderID, userID },
     uploadPolicy: uploadPolicy(),
 
     isDragging: false,
@@ -44,9 +46,32 @@ function component({ slug, folderID, canUpload, groups = [], projectRoles = [], 
 
 
     init() {
+      this.onUploadLogout = () => {
+        for (const upload of this.uploads) upload.controller?.abort();
+      };
+      window.addEventListener('uploads:logout', this.onUploadLogout);
+      this.onRecoveryRemoved = event => {
+        if (event.newValue !== null) return;
+        for (const upload of this.uploads) {
+          if (upload.record?.key === event.key || event.key === null) upload.controller?.abort();
+        }
+      };
+      window.addEventListener('storage', this.onRecoveryRemoved);
+      if (this.canUpload) {
+        this.uploads = savedUploads(this.uploadScope).map(record => ({
+          id: record.key, name: record.name, record, file: null, progress: 0,
+          state: 'paused', statusText: 'Interrupted. Reselect the original file to resume.', controller: null,
+        }));
+      }
       // Bulk delete is dispatched from the selection toolbar, which lives in
       // a nested x-data scope.
       this.$el.addEventListener('bulk-delete', (e) => this.removeMany(e.detail.ids));
+    },
+
+    destroy() {
+      window.removeEventListener('uploads:logout', this.onUploadLogout);
+      window.removeEventListener('storage', this.onRecoveryRemoved);
+      for (const upload of this.uploads) upload.controller?.abort();
     },
 
     // ===============
@@ -115,6 +140,7 @@ function component({ slug, folderID, canUpload, groups = [], projectRoles = [], 
           state: preflight.allowed ? 'queued' : 'error',
           statusText: preflight.allowed ? 'Queued' : preflight.statusText,
           controller: null,
+          record: null,
         });
       });
 
@@ -136,16 +162,22 @@ function component({ slug, folderID, canUpload, groups = [], projectRoles = [], 
         }
 
         up.state = 'uploading';
-        up.statusText = 'Uploading…';
+        up.statusText = 'Checking file…';
         up.controller = new AbortController();
 
         try {
           // eslint-disable-next-line no-await-in-loop -- deliberately serial.
           await uploadFile({
-            endpoint: `${urls.api}/projects/${this.slug}/upload`,
+            endpoint: `${urls.api}/projects/${this.slug}/upload/`,
+            scope: this.uploadScope,
+            resume: up.record,
             file: up.file,
             metadata: { folder_id: this.folderID },
             signal: up.controller.signal,
+            onSession: (record, persisted) => {
+              up.record = record;
+              if (!persisted) u.toast('Browser storage is unavailable. Keep this page open to resume this upload.', 'warning');
+            },
             onProgress: (pct) => {
               up.progress = pct;
               up.statusText = `${pct}%`;
@@ -156,14 +188,18 @@ function component({ slug, folderID, canUpload, groups = [], projectRoles = [], 
           up.statusText = 'Uploaded';
           uploaded += 1;
         } catch (err) {
-          up.state = err?.code === 'upload_cancelled' ? 'cancelled' : 'error';
-          up.statusText = uploadStatusText(err);
-          if (up.state === 'error') {
+          if (err.code === 'upload_session_gone') up.record = null;
+          up.state = up.record ? 'paused' : 'error';
+          up.statusText = up.controller.signal.aborted ? 'Paused. Reselect the original file to resume.' : uploadStatusText(err);
+          if (up.cancelRequested) {
+            await this.cancelUpload(up);
+          } else {
             failed += 1;
             firstError = firstError || err;
           }
         } finally {
           up.controller = null;
+          up.file = null;
         }
       }
 
@@ -183,16 +219,40 @@ function component({ slug, folderID, canUpload, groups = [], projectRoles = [], 
     },
 
     clearFinished() {
-      this.uploads = this.uploads.filter((up) => up.state === 'uploading' || up.state === 'queued');
+      this.uploads = this.uploads.filter((up) => ['uploading', 'queued', 'paused'].includes(up.state));
     },
 
-    cancelUpload(up) {
+    async cancelUpload(up) {
       if (up.state === 'uploading') {
+        up.cancelRequested = true;
         up.controller?.abort();
-      } else if (up.state === 'queued') {
+        return;
+      }
+      try {
+        if (up.record) {
+          await navigator.locks.request(up.record.key, { ifAvailable: true }, async lock => {
+            if (!lock) throw new Error('This upload is active in another tab.');
+            await terminateUpload(up.record.location);
+            forgetUpload(up.record);
+          });
+        }
         up.state = 'cancelled';
         up.statusText = 'Cancelled';
+        up.record = null;
+      } catch (err) {
+        up.state = 'paused';
+        up.statusText = uploadStatusText(err);
+      } finally {
+        up.cancelRequested = false;
       }
+    },
+
+    resumeUpload(up, file) {
+      if (!file || this.isUploading) return;
+      up.file = file;
+      up.state = 'queued';
+      up.statusText = 'Queued';
+      this.drain();
     },
 
     // ===============

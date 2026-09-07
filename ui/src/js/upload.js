@@ -1,17 +1,13 @@
 // Minimal TUS 1.0.0 client for FileMonk's resumable upload endpoint.
 //
-// The server speaks creation + PATCH; that's all we need, so this replaces a
-// full upload library with ~80 lines. Chunked PATCHes give us real progress
-// and let an interrupted transfer resume from the server's offset.
+// Creation, offset recovery, and termination with durable browser metadata.
 
 import { config } from './main.js';
+import { fingerprintFile, forgetUpload, recoveryKey, savedUploads, saveUpload, uploadLocation } from './upload-recovery.js';
 
 const TUS_VERSION = '1.0.0';
 
-// The server rejects any PATCH body larger than its configured chunk size
-// (413 "chunk exceeds max chunk size"), so this must not be guessed — it is
-// read from the limits the server injects into the page. The fallback matches
-// the S3 multipart minimum, which is the smallest the server can be set to.
+// Chunk size is a browser transfer preference, independent of storage blocks.
 const FALLBACK_CHUNK_SIZE = 5 * 1024 * 1024;
 const MAX_POLICY_EXTENSIONS = 100;
 const MAX_VISIBLE_EXTENSIONS = 8;
@@ -177,6 +173,7 @@ function sendChunk(url, offset, blob, onProgress, signal) {
     const xhr = new XMLHttpRequest();
     const abort = () => xhr.abort();
     xhr.open('PATCH', url, true);
+    xhr.timeout = 120000;
     xhr.setRequestHeader('Tus-Resumable', TUS_VERSION);
     xhr.setRequestHeader('Upload-Offset', String(offset));
     xhr.setRequestHeader('Content-Type', 'application/offset+octet-stream');
@@ -193,9 +190,9 @@ function sendChunk(url, offset, blob, onProgress, signal) {
         return;
       }
 
-      const next = Number(xhr.getResponseHeader('Upload-Offset'));
-      const resolved = Number.isFinite(next) ? next : offset + blob.size;
-      if (!Number.isSafeInteger(resolved) || resolved <= offset) {
+      const header = xhr.getResponseHeader('Upload-Offset');
+      const resolved = header === null ? NaN : Number(header);
+      if (!Number.isSafeInteger(resolved) || resolved !== offset + blob.size) {
         reject(new Error('The server returned an invalid upload offset'));
         return;
       }
@@ -203,6 +200,7 @@ function sendChunk(url, offset, blob, onProgress, signal) {
     });
 
     xhr.addEventListener('error', () => reject(uploadError('', 0, 'Network error during upload')));
+    xhr.addEventListener('timeout', () => reject(uploadError('', 0, 'Upload request timed out')));
     xhr.addEventListener('abort', () => {
       const err = new Error(signal?.aborted ? 'Upload cancelled' : 'Upload interrupted');
       err.code = signal?.aborted ? 'upload_cancelled' : 'upload_interrupted';
@@ -211,7 +209,7 @@ function sendChunk(url, offset, blob, onProgress, signal) {
 
     if (signal) {
       if (signal.aborted) {
-        xhr.abort();
+        reject(new DOMException('Upload paused', 'AbortError'));
         return;
       }
       signal.addEventListener('abort', abort, { once: true });
@@ -222,36 +220,60 @@ function sendChunk(url, offset, blob, onProgress, signal) {
   });
 }
 
-async function getOffset(url, signal) {
+async function getOffset(url, fileSize, signal) {
   const resp = await fetch(url, {
     method: 'HEAD',
     headers: { 'Tus-Resumable': TUS_VERSION },
-    signal,
+    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(20000)]) : AbortSignal.timeout(20000),
+    redirect: 'error',
   });
   if (!resp.ok) {
     throw uploadError(await resp.text(), resp.status, 'Could not resume the upload', resp.headers.get('Content-Type'));
   }
-  const offset = Number(resp.headers.get('Upload-Offset'));
-  if (!Number.isSafeInteger(offset) || offset < 0) {
+  const header = resp.headers.get('Upload-Offset');
+  const offset = header === null ? NaN : Number(header);
+  if (!Number.isSafeInteger(offset) || offset < 0 || offset > fileSize
+    || resp.headers.get('Upload-Length') !== String(fileSize)) {
     throw new Error('The server returned an invalid upload offset');
   }
   return offset;
 }
 
-async function terminateUpload(url) {
-  try {
-    await fetch(url, {
-      method: 'DELETE',
-      headers: { 'Tus-Resumable': TUS_VERSION },
-      keepalive: true,
-    });
-  } catch {
-    // Expiry cleanup remains the final safety net when the connection is gone.
+export async function terminateUpload(url) {
+  const response = await fetch(url, {
+    method: 'DELETE',
+    headers: { 'Tus-Resumable': TUS_VERSION },
+    keepalive: true,
+    redirect: 'error',
+    signal: AbortSignal.timeout(20000),
+  });
+  if (!response.ok && response.status !== 404 && response.status !== 410) {
+    throw uploadError(await response.text(), response.status, 'Could not cancel the upload');
   }
 }
 
 // Upload one file. onProgress receives 0-100.
-export async function uploadFile({ endpoint, file, metadata = {}, onProgress = () => {}, signal }) {
+export async function uploadFile(options) {
+  const { scope, file, signal } = options;
+  if (!scope) return transferFile(options);
+  const fingerprint = await fingerprintFile(file, signal);
+  const key = recoveryKey(scope) + fingerprint + '.' + encodeURIComponent(file.name);
+  const run = async () => {
+    const record = options.resume || savedUploads(scope).find(item => item.key === key);
+    if (record && (record.fingerprint !== fingerprint || record.name !== file.name
+      || record.size !== file.size)) {
+      throw new Error('This is not the original file. Reselect the file used to start this upload.');
+    }
+    return transferFile({ ...options, resume: record, fingerprint, key });
+  };
+  if (!navigator.locks) throw new Error('This browser does not support safe upload recovery. Use a current browser over HTTPS.');
+  return navigator.locks.request(key, { ifAvailable: true }, lock => {
+    if (!lock) throw new Error('This upload is active in another tab.');
+    return run();
+  });
+}
+
+async function createUpload(endpoint, file, metadata, signal) {
   let createResp;
   try {
     createResp = await fetch(endpoint, {
@@ -269,6 +291,7 @@ export async function uploadFile({ endpoint, file, metadata = {}, onProgress = (
         }),
       },
       signal,
+      redirect: 'error',
     });
   } catch {
     if (signal?.aborted) {
@@ -288,16 +311,32 @@ export async function uploadFile({ endpoint, file, metadata = {}, onProgress = (
     );
   }
 
-  const location = createResp.headers.get('Location');
-  if (!location) {
+  const returnedLocation = createResp.headers.get('Location');
+  if (!returnedLocation) {
     throw uploadError('', createResp.status, 'The server did not return an upload location');
+  }
+  return uploadLocation(returnedLocation, endpoint);
+}
+
+async function transferFile({ endpoint, file, metadata = {}, onProgress = () => {}, onSession = () => {}, signal, resume, fingerprint, key }) {
+  let record = resume;
+  let location = record ? uploadLocation(record.location, endpoint) : null;
+  if (!location) {
+    location = await createUpload(endpoint, file, metadata, signal);
+    if (key) {
+      record = { key, location, name: file.name, size: file.size, lastModified: file.lastModified, fingerprint, savedAt: Date.now() };
+      const persisted = saveUpload(record);
+      onSession(record, persisted);
+    }
+  } else {
+    onSession(record, true);
   }
 
   const size = chunkSize();
 
-  let offset = 0;
-  let completed = false;
   try {
+    let offset = await getOffset(location, file.size, signal);
+    onProgress(file.size ? Math.floor(offset / file.size * 100) : 100);
     let recoveries = 0;
     while (offset < file.size) {
       const end = Math.min(offset + size, file.size);
@@ -307,25 +346,28 @@ export async function uploadFile({ endpoint, file, metadata = {}, onProgress = (
           onProgress(Math.round((sent / file.size) * 100));
         }, signal);
       } catch (err) {
-        if (signal?.aborted || err?.code === 'upload_cancelled' || recoveries >= 2) {
+        if (signal?.aborted || err?.code === 'upload_cancelled' || recoveries >= 2
+          || (err.status && ![409, 423, 429, 500, 502, 503, 504].includes(err.status))) {
           throw err;
         }
         recoveries += 1;
         // A dropped response can mean the server committed the chunk. HEAD
         // makes retrying idempotent and repairs a stale client offset.
         // eslint-disable-next-line no-await-in-loop -- recovery is serialized.
-        const serverOffset = await getOffset(location, signal);
-        if (serverOffset > file.size) {
-          throw new Error('The server returned an offset beyond the file size');
-        }
+        const serverOffset = await getOffset(location, file.size, signal);
         offset = serverOffset;
       }
     }
-    completed = true;
+    forgetUpload(record);
     onProgress(100);
-  } finally {
-    if (!completed) {
-      await terminateUpload(location);
+  } catch (err) {
+    // A failed response may follow a committed write. Keep the session until
+    // HEAD proves completion or the user explicitly cancels it.
+    if ([404, 410].includes(err.status)) {
+      forgetUpload(record);
+      err.code = 'upload_session_gone';
+      err.message = 'This upload expired or is unavailable. Start a new upload.';
     }
+    throw err;
   }
 }

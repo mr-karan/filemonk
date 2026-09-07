@@ -73,6 +73,9 @@ func (b *LocalBackend) Put(_ context.Context, key string, reader io.Reader, size
 	// whose bytes never landed.
 	written, copyErr := io.Copy(f, reader)
 	sizeMismatch := size > 0 && written != size
+	if copyErr == nil && !sizeMismatch {
+		copyErr = f.Sync()
+	}
 	closeErr := f.Close()
 	if copyErr != nil {
 		_ = root.Remove(dest)
@@ -89,6 +92,22 @@ func (b *LocalBackend) Put(_ context.Context, key string, reader io.Reader, size
 	if sizeMismatch {
 		_ = root.Remove(dest)
 		return fmt.Errorf("size mismatch writing %q: declared %d, wrote %d", key, size, written)
+	}
+	// Persist directory entries as well as file contents before acknowledging
+	// an upload offset. New ancestor directories must survive a reboot too.
+	for dir := filepath.Dir(dest); ; dir = filepath.Dir(dir) {
+		directory, err := root.Open(dir)
+		if err != nil {
+			return fmt.Errorf("opening storage directory for sync: %w", err)
+		}
+		syncErr := directory.Sync()
+		closeErr := directory.Close()
+		if err := errors.Join(syncErr, closeErr); err != nil {
+			return fmt.Errorf("syncing storage directory: %w", err)
+		}
+		if dir == "." {
+			break
+		}
 	}
 
 	return nil

@@ -28,20 +28,25 @@ without advancing the offset.
 
 ## The protocol
 
-FileMonk speaks TUS 1.0.0 (the `creation` and `termination` extensions) under
+FileMonk implements TUS 1.0.0 with `creation`, `termination`, and (when enabled)
+`expiration` under
 `/api/v1/projects/{slug}/upload/`. The route requires the `upload` permission,
 so viewers cannot start a session.
 
 | Request | Purpose |
 |---|---|
+| `OPTIONS /upload/` | Discover the supported TUS version, extensions, and maximum file size. |
 | `POST /upload/` | Create a session. Sends `Upload-Length` and `Upload-Metadata`. |
 | `HEAD /upload/{id}` | Recover the current offset after an interruption. |
 | `PATCH /upload/{id}` | Send one chunk at the offset the server last reported. |
 | `DELETE /upload/{id}` | Cancel and discard everything the session holds. |
 
-Every request and response carries `Tus-Resumable: 1.0.0`; anything else is a
-`412 Precondition Failed`. When an instance-wide maximum file size is set, the
-server also advertises it as `Tus-Max-Size`.
+Except for `OPTIONS`, requests must carry `Tus-Resumable: 1.0.0`; other versions
+or a missing header receive `412 Precondition Failed`. TUS responses include
+the version header and disable caching. `OPTIONS` advertises the project's
+effective maximum file size as `Tus-Max-Size` when a limit is configured.
+Session operations require both current upload permission and the original
+uploader's identity. Knowing another uploader's session ID does not grant access.
 
 A minimal exchange:
 
@@ -73,7 +78,10 @@ curl -I -X HEAD https://files.example.com/api/v1/projects/marketing/upload/<uplo
 # → 200 OK, Upload-Offset: 5242880, Upload-Length: 10485760
 ```
 
-The final `PATCH` returns the created file's id in an `X-File-Id` header.
+The final `PATCH` returns the created file's ID in an `X-File-Id` header.
+For seven days after completion, `HEAD` on the same upload URL returns the full
+offset, length, and file ID. A lost final response therefore does not require
+another upload.
 
 ---
 
@@ -90,7 +98,7 @@ keys FileMonk reads:
 | `ttl_days` | Per-upload expiry, a positive number. |
 | `clear_ttl` | `true` means keep this file indefinitely, overriding any folder or project default. |
 
-Three limits are checked before the session exists:
+These limits are checked before the session exists:
 
 - **File size** (`413`): resolved per project. A team's ceiling overrides the
   instance setting in either direction, so a project can allow more or less
@@ -99,46 +107,35 @@ Three limits are checked before the session exists:
   project's quota. A quota that cannot be *read* is a `500`, not a pass:
   admitting the upload on a database hiccup would turn the hiccup into an
   unenforced quota.
-- **Multipart part count** (`413`): on S3-compatible storage the session is a
-  native multipart upload, with a part size of at least 5 MiB (the larger of
-  the configured chunk size and S3's minimum). More than 10,000 parts is
-  refused outright.
 - **File extension policy** (`415`): when enabled, the filename must end in a
   configured extension. The response code is `file_type_not_allowed`; an empty
   extension list disables this check exactly as older installations expect.
 
-On the local-filesystem backend there is no multipart; chunks assemble into a
-scratch file on the server's disk (see [Interruption and
-resume](#interruption-and-resume)).
+New sessions stage data in the configured storage backend. S3 uploads do not
+require a full-file local scratch area. Local uploads use the configured
+storage root rather than the operating system's temporary directory.
 
 ### Empty files
 
 An `Upload-Length: 0` is published at creation time: the file row, the empty
-object, the checksum of nothing. There is no session to resume and nothing to
-send. A client that sees offset 0 equal to length 0 is already done. This is
-deliberate; marker files and untouched documents are ordinary files, and every
-other path in the system handles them.
+object, and the checksum of nothing. There is nothing to send. The completion
+receipt lets `HEAD` confirm this result just as it does for a nonempty file.
 
 ---
 
 ## Sending chunks
 
 A `PATCH` must carry `Upload-Offset` exactly equal to the session's current
-offset, `Content-Type: application/offset+octet-stream`, and a `Content-Length`
-(the body is not read as a stream of unknown length). Violations:
+offset and `Content-Type: application/offset+octet-stream`. New sessions accept
+arbitrary PATCH sizes, including empty bodies and unknown-length streams.
+The configured browser chunk size does not constrain storage block boundaries.
 
 | Condition | Status |
 |---|---|
 | Offset does not match the session | `409`, recover with `HEAD` |
 | Wrong content type | `415` |
-| Missing `Content-Length` | `400` |
-| Chunk larger than the configured chunk size (or the multipart part size) | `413` |
-| Chunk would pass the end of the file | `400` |
-
-Multipart sessions add two rules: the offset must be part-aligned, and every
-chunk except the last must be a full part. In practice that means "send
-part-sized chunks and a short tail", which is what TUS clients configured with
-the server's chunk size do anyway.
+| Declared chunk would pass the end of the file | `413` |
+| Interrupted body or a declared length that does not match the body | `400`; recover with `HEAD` |
 
 Success is `204 No Content` with the new `Upload-Offset`.
 
@@ -169,107 +166,99 @@ from zero, or give up because the session is gone.
 
 ## Interruption and resume
 
-Resumption is server-side state, not client heroics:
+The offset and checksum state live in PostgreSQL. The bytes live in immutable
+storage objects, grouped into blocks of at most 5 MiB. A short PATCH replaces
+the current tail with a new immutable object. The database records a block
+before its write starts, then advances the offset only after storage confirms
+the write. A lease-fenced transaction selects which block belongs to the
+acknowledged prefix. An expired writer cannot overwrite another writer's bytes.
 
-- The offset lives in Postgres (`incomplete_uploads`).
-- On multipart backends, each chunk is a stored part with its ETag recorded.
-- On the local backend, chunks append to a scratch file at
-  `$TMPDIR/filemonk_uploads/{upload-id}`.
+Local writes sync file contents and directory entries before acknowledging
+progress. Multiple local-backend replicas need access to the same durable
+storage root. S3-backed replicas use the same bucket and database.
 
-A resumed client `HEAD`s the offset and continues from there. Two things can
-make that impossible:
+### Browser reload recovery
 
-**The scratch file no longer matches the offset.** The database and the disk
-have different lifetimes: a container redeploy mid-upload, a reboot with
-`/tmp` on tmpfs, a tmp-reaper aging out a paused upload, or a second replica
-taking the next chunk all leave Postgres claiming progress the disk cannot
-account for. The server detects a scratch file *shorter* than the recorded
-offset, rewinds the session to zero, and answers the next `PATCH` with `409
-upload must restart: the partial upload is no longer on the server`. The
-client re-sends from the beginning. Silently continuing instead would publish
-a file of exactly the right length with zeros where the prefix was, which is
-why the check exists. A scratch file *longer* than the offset is fine; that is
-what a failed finalization leaves, and the retry overwrites from the offset.
+The project browser saves session metadata scoped to the signed-in user,
+project, and folder. It stores the URL, filename, size, modification time, and
+a fingerprint, but no credentials or file contents.
 
-!!! warning
-    Local-backend uploads are pinned to the machine holding the scratch file.
-    Behind a load balancer, route one upload session to one replica, or expect
-    the rewind-and-restart path to fire whenever a chunk lands elsewhere.
+After an interruption or reload, reselect the original file in the upload
+panel. FileMonk hashes every byte in bounded buffers before accepting the file,
+then asks the server for the offset. A different file cannot silently replace
+the remainder of an upload. A browser lock prevents two tabs from writing the
+same saved transfer. This needs a current browser over HTTPS or localhost.
 
-**The session expired.** Sessions live 24 hours without progress. `HEAD` and
+**Pause** retains the session. **Cancel** terminates it and removes the saved
+metadata after the server confirms cancellation. Network errors retain the
+session for retry. Logout clears browser recovery metadata. Expired or missing
+sessions require a new upload. If browser storage is unavailable, the upload
+panel warns that reload recovery is unavailable.
+
+Sessions live 24 hours without progress. `HEAD` and
 `PATCH` check inline and return `404 upload expired` (after cleaning up); a
 background sweep, triggered at most every five minutes from session creations,
 removes the rest.
+Active sessions advertise their expiry in `Upload-Expires`. Checking an offset
+or acquiring a lease does not count as progress and does not extend expiry.
+
+Sessions created before the staging migration retain their legacy storage
+path until they finish or expire. Those S3 sessions still need part-aligned
+PATCHes; legacy local sessions still depend on their original scratch files.
 
 ---
 
 ## Finalization
 
-The last chunk is where the two-phase nature shows. This is the ordering, and
-the reason for it:
+After all blocks are staged, FileMonk streams them into a new final object and
+checks its SHA-256 digest against the persisted checksum state. Each publication
+attempt has a distinct object key, so an expired writer cannot damage a file
+published by another request.
 
 ```mermaid
 stateDiagram-v2
     [*] --> uploading: POST creates session
     uploading --> uploading: chunk lands (offset CAS)
-    uploading --> finalizing: final chunk — BeginFinalizing
-    finalizing --> published: object complete + file row written
-    finalizing --> finalizing: retry re-sends the final chunk
-    published --> [*]: session deleted
+    uploading --> finalizing: all blocks stored
+    finalizing --> published: object verified and publication committed
+    finalizing --> finalizing: HEAD retries publication
+    published --> [*]: completion receipt retained
 ```
 
-When the final chunk's bytes are safely stored, the session moves to
-`finalizing`, but **the offset stays where the last chunk started**. It only
-reaches the full size when the object is complete *and* the file row exists.
-If the offset were advanced first, a failure below would strand the session at
-a terminal offset: the client would have nothing left to send and no way to
-recover.
+The quota transaction checks the upload lease, inserts the file and completion
+receipt, and removes the session. If publication fails after all bytes arrive,
+`HEAD` retries publication before returning a successful full-size offset.
+It returns an error if the file still cannot be published. No retransmission is
+needed after all blocks have reached storage.
 
-What a retry looks like from there:
-
-- **The client re-`HEAD`s, re-sends the final chunk.** For local-backend
-  sessions the scratch file is intact; the chunk is re-written from the offset
-  and the object re-`Put`.
-- **Multipart is different, and harder.** Completing a multipart upload spends
-  its upload id; nothing can be added to it afterwards. A session in
-  `finalizing` whose object already exists takes a special path: the resent
-  chunk is read purely to finish the checksum, its bytes discarded, and the
-  file row is written from the object that is already in the bucket. Without
-  this, an upload one database write from finished could never be finished at
-  all.
-- **A crash after the row was published** leaves a live file and a stale
-  session pointing at it. The retry collides with its own earlier success; the
-  handler recognizes that, deletes the session, and returns success with the
-  existing file's id. Finalization is idempotent by construction: the file
-  row carries the upload's own id.
+Staging trades storage I/O for recovery: publication reads the staged data and
+writes the final object. Staged data and replaced tails remain during the
+existing two-hour object-deletion grace period. Plan for this temporary storage
+overhead in addition to the published file's size.
 
 ### Duplicate names
 
-Publishing a file into a folder that already holds that name is a `409 a file
-with that name already exists`, not a `500`, because it is the one thing the
-caller can act on. The session is kept so the conflict can be cleared (delete
-or rename the other file) and the final chunk re-sent, rather than paying for
-the whole upload again.
+Publishing a file into a folder that already holds that name returns `409`
+Conflict. The session is kept so the conflict can be cleared by deleting or
+renaming the other file, then retrying with `HEAD`. The existing file is never
+replaced by this upload path.
 
 ### Orphan cleanup
 
 A session that dies without publishing must not leave debris, and debris must
 not be mistaken for a file:
 
-- `DELETE` (termination) discards the session, aborts any multipart upload,
-  and removes the scratch file.
-- A `finalizing` session that expires without a file row has a complete object
-  nothing references. Expiry deletes that object too, because the multipart
-  id is spent and aborting it no longer does anything.
-- A `finalizing` session whose file row *did* land (the crash window above) is
-  a live file, not debris. Cleanup checks before deleting.
+- Deleting a session queues its staging objects in the durable object-deletion
+  queue. This also covers cancellation, expiry, and cascading project deletion.
+- A block registered before a crash is still tracked even if its write did not
+  finish or its offset was never committed.
+- A final object referenced by the published file is excluded from staging cleanup.
 
 ---
 
 ## Checksums
 
-Every upload is SHA-256 hashed as it streams, without a second pass over the
-bytes:
+Every upload is SHA-256 hashed as it arrives and verified again during assembly:
 
 - The hash state itself is persisted with each chunk (`checksum_state`), so a
   resumed session continues hashing from where it stopped. The invariant is
@@ -279,11 +268,9 @@ bytes:
   WebDAV reads, and verified later by the reconciler, which re-hashes a sample
   of stored objects against it.
 
-The invariant is why a failed finalization's retry re-sends the final chunk
-rather than "just finishing": the persisted state deliberately stops before
-it, and the resent bytes are what completes the hash. Hashing the final chunk
-twice (once before the failure was known, once on retry) would record a digest
-that condemns an intact file.
+Rewriting a short tail hashes only the newly received bytes. Previously
+acknowledged bytes are not counted twice. Publication verifies the assembled
+bytes before it creates the file record.
 
 ---
 

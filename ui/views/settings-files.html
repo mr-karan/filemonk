@@ -44,8 +44,8 @@
 					<span class="text-light">MiB</span>
 				</div>
 				<small data-hint>
-					How much is sent per request. Minimum 5 MiB &mdash; below that, multipart uploads to S3 fail.
-					Larger chunks mean fewer round trips but coarser progress.
+					Browser upload size per request (minimum setting: 5 MiB).
+					Other TUS clients can use different PATCH sizes. Larger browser chunks mean fewer round trips.
 				</small>
 			</label>
 

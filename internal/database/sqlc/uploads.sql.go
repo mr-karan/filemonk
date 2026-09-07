@@ -161,13 +161,13 @@ func (q *Queries) ClaimExpiredUploads(ctx context.Context, arg ClaimExpiredUploa
 const createIncompleteUpload = `-- name: CreateIncompleteUpload :one
 INSERT INTO incomplete_uploads (
     id, project_id, folder_id, filename, size_bytes, offset_bytes, mime_type,
-    storage_key, multipart_upload_id, part_size, checksum_state, ttl_days, uploaded_by
+    storage_key, multipart_upload_id, part_size, checksum_state, ttl_days, uploaded_by, staged
 )
 VALUES (
     $1, $2, $3, $4,
     $5, $6, $7, $8,
     $9, $10, $11,
-    $12, $13
+    $12, $13, $14
 )
 RETURNING created_at, updated_at
 `
@@ -186,6 +186,7 @@ type CreateIncompleteUploadParams struct {
 	ChecksumState     []byte    `db:"checksum_state" json:"checksum_state"`
 	TtlDays           *int32    `db:"ttl_days" json:"ttl_days"`
 	UploadedBy        uuid.UUID `db:"uploaded_by" json:"uploaded_by"`
+	Staged            bool      `db:"staged" json:"staged"`
 }
 
 type CreateIncompleteUploadRow struct {
@@ -208,6 +209,7 @@ func (q *Queries) CreateIncompleteUpload(ctx context.Context, arg CreateIncomple
 		arg.ChecksumState,
 		arg.TtlDays,
 		arg.UploadedBy,
+		arg.Staged,
 	)
 	var i CreateIncompleteUploadRow
 	err := row.Scan(&i.CreatedAt, &i.UpdatedAt)
@@ -247,7 +249,7 @@ func (q *Queries) DeleteIncompleteUpload(ctx context.Context, id uuid.UUID) (int
 }
 
 const getIncompleteUploadByID = `-- name: GetIncompleteUploadByID :one
-SELECT id, project_id, folder_id, filename, size_bytes, offset_bytes, mime_type, storage_key, multipart_upload_id, part_size, checksum_state, ttl_days, uploaded_by, created_at, updated_at, lease_token, lease_expires_at, status, cleanup_claimed_at FROM incomplete_uploads WHERE id = $1
+SELECT id, project_id, folder_id, filename, size_bytes, offset_bytes, mime_type, storage_key, multipart_upload_id, part_size, checksum_state, ttl_days, uploaded_by, created_at, updated_at, lease_token, lease_expires_at, status, cleanup_claimed_at, staged FROM incomplete_uploads WHERE id = $1
 `
 
 func (q *Queries) GetIncompleteUploadByID(ctx context.Context, id uuid.UUID) (IncompleteUpload, error) {
@@ -273,6 +275,7 @@ func (q *Queries) GetIncompleteUploadByID(ctx context.Context, id uuid.UUID) (In
 		&i.LeaseExpiresAt,
 		&i.Status,
 		&i.CleanupClaimedAt,
+		&i.Staged,
 	)
 	return i, err
 }

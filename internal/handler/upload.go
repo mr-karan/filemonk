@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding"
@@ -158,6 +157,9 @@ func NewUploadHandler(
 
 // RegisterRoutes registers upload routes
 func (h *UploadHandler) RegisterRoutes(r chi.Router) {
+	r.Use(h.tusProtocol)
+	r.Options("/", h.Options)
+	r.Options("/{id}", h.Options)
 	r.Post("/", h.Create)
 	r.Head("/{id}", h.GetOffset)
 	r.Patch("/{id}", h.Upload)
@@ -214,6 +216,9 @@ func (h *UploadHandler) maybeCleanupExpiredUploads(ctx context.Context) {
 }
 
 func (h *UploadHandler) cleanupExpiredUploads(ctx context.Context) {
+	if err := h.uploadRepo.CleanupReceipts(ctx); err != nil {
+		h.logger.Error("failed to clean upload receipts", "error", err)
+	}
 	if h.uploadTTL <= 0 {
 		return
 	}
@@ -351,7 +356,7 @@ func (h *UploadHandler) maxFileSize() int64 {
 	return h.settings.Get().MaxFileSizeBytes
 }
 
-// chunkSize is the largest body one TUS PATCH may carry.
+// chunkSize is the browser's preferred PATCH size and the legacy-session cap.
 func (h *UploadHandler) chunkSize() int64 {
 	return h.settings.Get().ChunkSizeBytes
 }
@@ -396,6 +401,10 @@ func (h *UploadHandler) Create(w http.ResponseWriter, r *http.Request) {
 	}
 
 	user := middleware.GetUserFromContext(r.Context())
+	if user == nil {
+		Unauthorized(w, "not authenticated")
+		return
+	}
 	h.maybeCleanupExpiredUploads(r.Context())
 
 	// Validate TUS headers
@@ -434,7 +443,11 @@ func (h *UploadHandler) Create(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Parse upload metadata
-	metadata := parseUploadMetadata(r.Header.Get("Upload-Metadata"))
+	metadata, err := parseUploadMetadata(r.Header.Get("Upload-Metadata"))
+	if err != nil {
+		http.Error(w, "invalid Upload-Metadata", http.StatusBadRequest)
+		return
+	}
 
 	filename := metadata["filename"]
 	if filename == "" {
@@ -511,137 +524,53 @@ func (h *UploadHandler) Create(w http.ResponseWriter, r *http.Request) {
 
 	backend := h.storageManager.GetBackendForProject(project)
 
-	// An empty file is published here and now, because it has no chunk to
-	// arrive later.
-	//
-	// A session was created for it like any other, but every PATCH rejects a
-	// zero-length body — so the row could never be written. A TUS client sees
-	// offset 0 equal to length 0, calls the upload complete without ever
-	// sending a PATCH, and reports success; the file existed nowhere, and the
-	// session sat until the 24-hour cleanup. Empty files are ordinary — marker
-	// files, touched placeholders, a document someone has not typed into yet —
-	// and WebDAV has always handled them.
-	if uploadLength == 0 {
-		if err := backend.Put(r.Context(), storageKey, bytes.NewReader(nil), 0, mimeType); err != nil {
-			http.Error(w, "failed to store file", http.StatusInternalServerError)
-			return
-		}
-
-		empty := sha256.Sum256(nil)
-		file := &model.File{
-			ID:             uploadID,
-			FolderID:       folderID,
-			Name:           filename,
-			SizeBytes:      0,
-			MimeType:       mimeType,
-			StorageKey:     storageKey,
-			ChecksumSHA256: hex.EncodeToString(empty[:]),
-			Metadata:       model.JSONB{},
-			UploadedBy:     user.ID,
-			ExpiresAt:      h.limits.ExpiresAt(r.Context(), project.ID, folderID, ttlDays),
-		}
-
-		if err := h.projectRepo.CreateFileWithinQuota(r.Context(), project.ID, file, h.fileRepo); err != nil {
-			_ = backend.Delete(context.Background(), storageKey)
-			if isDuplicateError(err) {
-				http.Error(w, "a file with that name already exists", http.StatusConflict)
-				return
-			}
-			http.Error(w, "failed to record upload", http.StatusInternalServerError)
-			return
-		}
-
-		h.metrics.completed(uploadID, file.SizeBytes)
-		h.metrics.forget(uploadID)
-
-		h.auditService.LogWithRequest(r, &service.AuditEntry{
-			UserID:       &user.ID,
-			Action:       "file.upload",
-			ResourceType: "file",
-			ResourceID:   file.ID,
-			ProjectID:    project.ID,
-			Metadata:     model.JSONB{"name": file.Name, "size_bytes": int64(0)},
-		})
-
-		// No session is left behind, which is the same terminal state a
-		// completed upload reaches — a client that HEADs the location gets 404
-		// either way.
-		h.setTusHeaders(w)
-		w.Header().Set("Location", fmt.Sprintf("/api/v1/projects/%s/upload/%s", project.Slug, uploadID))
-		w.Header().Set("Upload-Offset", "0")
-		w.Header().Set("X-File-Id", file.ID.String())
-		w.WriteHeader(http.StatusCreated)
-		return
-	}
-
-	var multipartID *string
-	var partSize *int64
-	if multipartBackend, ok := backend.(storage.MultipartBackend); ok {
-		partSizeValue := h.multipartPartSize()
-		maxParts := (uploadLength + partSizeValue - 1) / partSizeValue
-		if maxParts > 10000 {
-			http.Error(w, "file exceeds multipart limits", http.StatusRequestEntityTooLarge)
-			return
-		}
-		uploadIDValue, err := multipartBackend.CreateMultipartUpload(r.Context(), storageKey, mimeType)
-		if err != nil {
-			http.Error(w, "failed to create multipart upload", http.StatusInternalServerError)
-			return
-		}
-		multipartID = &uploadIDValue
-		partSize = &partSizeValue
-	}
-
 	upload := &model.IncompleteUpload{
-		ID:                uploadID,
-		ProjectID:         project.ID,
-		FolderID:          folderID,
-		Filename:          filename,
-		SizeBytes:         uploadLength,
-		OffsetBytes:       0,
-		MimeType:          mimeType,
-		StorageKey:        storageKey,
-		MultipartUploadID: multipartID,
-		PartSize:          partSize,
-		TTLDays:           ttlDays,
-		UploadedBy:        user.ID,
+		Staged:      true,
+		ID:          uploadID,
+		ProjectID:   project.ID,
+		FolderID:    folderID,
+		Filename:    filename,
+		SizeBytes:   uploadLength,
+		OffsetBytes: 0,
+		MimeType:    mimeType,
+		StorageKey:  storageKey,
+		TTLDays:     ttlDays,
+		UploadedBy:  user.ID,
 	}
 
 	if err := h.uploadRepo.Create(r.Context(), upload); err != nil {
-		// The multipart upload was created a few lines up. Without the row
-		// nothing records that it exists, so nothing will ever abort it — and
-		// S3 bills for the parts of an abandoned multipart upload indefinitely
-		// unless a lifecycle rule happens to be configured. Use a fresh context
-		// so the abort still runs when the failure was the request being
-		// cancelled.
-		if multipartID != nil {
-			if multipartBackend, ok := backend.(storage.MultipartBackend); ok {
-				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-				defer cancel()
-
-				if abortErr := multipartBackend.AbortMultipartUpload(ctx, storageKey, *multipartID); abortErr != nil {
-					h.logger.Error("failed to abort orphaned multipart upload",
-						"trace_id", middleware.GetTraceID(r.Context()),
-						"storage_key", storageKey,
-						"multipart_id", *multipartID,
-						"error", abortErr,
-					)
-				}
-			}
-		}
-
 		http.Error(w, "failed to create upload", http.StatusInternalServerError)
 		return
 	}
 
 	h.metrics.created(uploadID)
+	if uploadLength == 0 {
+		lease, err := h.uploadRepo.AcquireLease(r.Context(), uploadID, uploadLeaseTTL)
+		if err != nil {
+			InternalError(w, "failed to lock empty upload")
+			return
+		}
+		defer func() { _ = h.uploadRepo.ReleaseLease(context.Background(), uploadID, lease) }()
+		if err := h.publishStagedUpload(r.Context(), project, upload, lease, backend); err != nil {
+			h.respondUploadPublicationError(w, err)
+			return
+		}
+		w.Header().Set("X-File-Id", uploadID.String())
+		w.Header().Set("Upload-Offset", "0")
+	}
 	h.setTusHeaders(w)
 	w.Header().Set("Location", fmt.Sprintf("/api/v1/projects/%s/upload/%s", project.Slug, uploadID))
+	h.setUploadExpiry(w, upload)
 	w.WriteHeader(http.StatusCreated)
 }
 
 // GetOffset returns the current upload offset
 func (h *UploadHandler) GetOffset(w http.ResponseWriter, r *http.Request) {
+	user := middleware.GetUserFromContext(r.Context())
+	if user == nil {
+		Unauthorized(w, "not authenticated")
+		return
+	}
 	project := middleware.GetProjectFromContext(r.Context())
 	if project == nil {
 		http.Error(w, "project not found", http.StatusNotFound)
@@ -663,7 +592,10 @@ func (h *UploadHandler) GetOffset(w http.ResponseWriter, r *http.Request) {
 	// unchecked, so knowing a UUID revealed another project's upload offset
 	// and size — and an expired one was deleted using the wrong project's
 	// storage backend.
-	if upload == nil || upload.ProjectID != project.ID {
+	if upload == nil && h.serveUploadReceipt(w, r, uploadID, project.ID, user.ID) {
+		return
+	}
+	if upload == nil || upload.ProjectID != project.ID || upload.UploadedBy != user.ID {
 		http.Error(w, "upload not found", http.StatusNotFound)
 		return
 	}
@@ -692,9 +624,24 @@ func (h *UploadHandler) GetOffset(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if upload.Staged && upload.OffsetBytes == upload.SizeBytes {
+		lease, err := h.uploadRepo.AcquireLease(r.Context(), uploadID, uploadLeaseTTL)
+		if err != nil {
+			http.Error(w, "upload is being finalized", http.StatusConflict)
+			return
+		}
+		defer func() { _ = h.uploadRepo.ReleaseLease(context.Background(), uploadID, lease) }()
+		if err := h.publishStagedUpload(r.Context(), project, upload, lease, h.storageManager.GetBackendForProject(project)); err != nil {
+			h.respondUploadPublicationError(w, err)
+			return
+		}
+		w.Header().Set("X-File-Id", uploadID.String())
+	}
 	h.setTusHeaders(w)
+	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Upload-Offset", strconv.FormatInt(upload.OffsetBytes, 10))
 	w.Header().Set("Upload-Length", strconv.FormatInt(upload.SizeBytes, 10))
+	h.setUploadExpiry(w, upload)
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -707,6 +654,10 @@ func (h *UploadHandler) Upload(w http.ResponseWriter, r *http.Request) {
 	}
 
 	user := middleware.GetUserFromContext(r.Context())
+	if user == nil {
+		Unauthorized(w, "not authenticated")
+		return
+	}
 
 	uploadID, err := uuid.Parse(chi.URLParam(r, "id"))
 	if err != nil {
@@ -719,11 +670,14 @@ func (h *UploadHandler) Upload(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to get upload", http.StatusInternalServerError)
 		return
 	}
+	if upload == nil && h.serveUploadReceipt(w, r, uploadID, project.ID, user.ID) {
+		return
+	}
 	if upload == nil {
 		http.Error(w, "upload not found", http.StatusNotFound)
 		return
 	}
-	if upload.ProjectID != project.ID {
+	if upload.ProjectID != project.ID || upload.UploadedBy != user.ID {
 		http.Error(w, "upload not found", http.StatusNotFound)
 		return
 	}
@@ -793,6 +747,10 @@ func (h *UploadHandler) Upload(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid content type", http.StatusUnsupportedMediaType)
 		return
 	}
+	if upload.Staged {
+		h.uploadStaged(w, r, project, upload, lease)
+		return
+	}
 
 	contentLength := r.ContentLength
 	if contentLength <= 0 {
@@ -828,6 +786,9 @@ func (h *UploadHandler) Upload(w http.ResponseWriter, r *http.Request) {
 			}
 			h.setTusHeaders(w)
 			w.Header().Set("Upload-Offset", strconv.FormatInt(result.newOffset, 10))
+			upload.OffsetBytes = result.newOffset
+			upload.UpdatedAt = time.Now()
+			h.setUploadExpiry(w, upload)
 			if result.file != nil {
 				w.Header().Set("X-File-Id", result.file.ID.String())
 			}
@@ -845,6 +806,9 @@ func (h *UploadHandler) Upload(w http.ResponseWriter, r *http.Request) {
 
 	h.setTusHeaders(w)
 	w.Header().Set("Upload-Offset", strconv.FormatInt(result.newOffset, 10))
+	upload.OffsetBytes = result.newOffset
+	upload.UpdatedAt = time.Now()
+	h.setUploadExpiry(w, upload)
 	if result.file != nil {
 		w.Header().Set("X-File-Id", result.file.ID.String())
 	}
@@ -1289,6 +1253,11 @@ func (h *UploadHandler) handleTempChunk(
 
 // Cancel cancels an upload
 func (h *UploadHandler) Cancel(w http.ResponseWriter, r *http.Request) {
+	user := middleware.GetUserFromContext(r.Context())
+	if user == nil {
+		Unauthorized(w, "not authenticated")
+		return
+	}
 	project := middleware.GetProjectFromContext(r.Context())
 	if project == nil {
 		http.Error(w, "project not found", http.StatusNotFound)
@@ -1310,7 +1279,7 @@ func (h *UploadHandler) Cancel(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "upload not found", http.StatusNotFound)
 		return
 	}
-	if upload.ProjectID != project.ID {
+	if upload.ProjectID != project.ID || upload.UploadedBy != user.ID {
 		http.Error(w, "upload not found", http.StatusNotFound)
 		return
 	}
@@ -1367,33 +1336,51 @@ func (h *UploadHandler) setTusHeaders(w http.ResponseWriter) {
 		w.Header().Set("Tus-Max-Size", strconv.FormatInt(max, 10))
 	}
 	w.Header().Set("Tus-Extension", "creation,termination")
+	if h.uploadTTL > 0 {
+		w.Header().Set("Tus-Extension", "creation,termination,expiration")
+	}
+}
+
+func (h *UploadHandler) setUploadExpiry(w http.ResponseWriter, upload *model.IncompleteUpload) {
+	if h.uploadTTL > 0 && upload.OffsetBytes < upload.SizeBytes {
+		w.Header().Set("Upload-Expires", upload.UpdatedAt.Add(h.uploadTTL).UTC().Format(http.TimeFormat))
+	}
 }
 
 // parseUploadMetadata parses the Upload-Metadata header
-func parseUploadMetadata(header string) map[string]string {
+func parseUploadMetadata(header string) (map[string]string, error) {
 	metadata := make(map[string]string)
 	if header == "" {
-		return metadata
+		return metadata, nil
+	}
+	if len(header) > 8192 {
+		return nil, fmt.Errorf("upload metadata exceeds 8 KiB")
 	}
 
 	pairs := strings.Split(header, ",")
 	for _, pair := range pairs {
 		pair = strings.TrimSpace(pair)
 		parts := strings.SplitN(pair, " ", 2)
-		if len(parts) != 2 {
-			continue
-		}
-
 		key := parts[0]
-		value, err := base64.StdEncoding.DecodeString(parts[1])
+		if key == "" || strings.IndexFunc(key, func(r rune) bool { return r <= 32 || r >= 127 }) >= 0 {
+			return nil, fmt.Errorf("invalid metadata key")
+		}
+		if _, exists := metadata[key]; exists {
+			return nil, fmt.Errorf("duplicate metadata key")
+		}
+		encoded := ""
+		if len(parts) == 2 {
+			encoded = parts[1]
+		}
+		value, err := base64.StdEncoding.Strict().DecodeString(encoded)
 		if err != nil {
-			continue
+			return nil, fmt.Errorf("decoding upload metadata: %w", err)
 		}
 
 		metadata[key] = string(value)
 	}
 
-	return metadata
+	return metadata, nil
 }
 
 // recordUploadFailure counts an upload the server could not accept.

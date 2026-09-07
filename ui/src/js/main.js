@@ -2,6 +2,16 @@
 // store, the app-level component bound to <body>, and the api() helper.
 
 import * as u from './utils.js';
+import { clearUploadRecovery } from './upload-recovery.js';
+
+if (typeof document !== 'undefined') {
+  document.addEventListener('submit', event => {
+    if (event.target instanceof HTMLFormElement && new URL(event.target.action).pathname === '/logout') {
+      window.dispatchEvent(new Event('uploads:logout'));
+      clearUploadRecovery();
+    }
+  });
+}
 
 const STORE = 'fm';
 

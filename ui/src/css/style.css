@@ -958,11 +958,25 @@ a:hover {
     white-space: nowrap;
   }
 
-  .upload-item[data-state="error"] .status {
+  .upload-item:is([data-state="error"], [data-state="paused"]) .status {
     grid-column: 2 / -1;
     color: var(--danger);
     white-space: normal;
     overflow-wrap: anywhere;
+  }
+  .upload-item[data-state="paused"] .status { color: var(--muted-foreground); }
+
+  .upload-controls {
+    grid-column: 2 / -1;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+  }
+
+  .upload-controls label {
+    min-width: 0;
+    flex: 1;
   }
   .upload-item[data-state="done"] .status { color: var(--success); }
 }
