@@ -13,7 +13,9 @@
   },
   "dependencies": {
     "@knadh/oat": "0.7.2",
-    "alpinejs": "3.17.1"
+    "alpinejs": "3.17.1",
+    "markdown-it": "15.0.1",
+    "papaparse": "5.7.0"
   },
   "devDependencies": {
     "@playwright/test": "^1.62.1"

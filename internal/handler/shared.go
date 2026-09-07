@@ -335,6 +335,21 @@ func (h *SharedHandler) DownloadFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	backend := h.storageManager.GetBackendForProject(project)
+	if serveArchive(w, r, file, backend, func(entry string) bool {
+		h.auditService.Log(r.Context(), &service.AuditEntry{
+			UserID:       &user.ID,
+			Action:       "file.download",
+			ResourceType: "file",
+			ResourceID:   file.ID,
+			ProjectID:    project.ID,
+			Metadata:     model.JSONB{"name": file.Name, "shared": true, "entry_path": entry},
+		})
+		return true
+	}) {
+		return
+	}
+
 	h.auditService.Log(r.Context(), &service.AuditEntry{
 		UserID:       &user.ID,
 		Action:       "file.download",
@@ -346,7 +361,6 @@ func (h *SharedHandler) DownloadFile(w http.ResponseWriter, r *http.Request) {
 
 	// Redirect only when the backend can expire the URL. The handler must stream
 	// local files because their URL may be permanent.
-	backend := h.storageManager.GetBackendForProject(project)
 	url := ""
 	if r.URL.Query().Get("preview") != "1" && storage.CanExpirePresignedURLs(backend) {
 		url, err = backend.GetPresignedURL(r.Context(), file.StorageKey, file.Name, sharePresignTTL)

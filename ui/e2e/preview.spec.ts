@@ -40,18 +40,79 @@ test.describe('File preview and download', () => {
     await expect(dialog).not.toBeVisible()
   })
 
-  test('a markdown file with markup previews as source, not as HTML', async ({ page }) => {
-    // If this ever renders as HTML the <img onerror> would execute — the
-    // assertion is that the markup stays literal text.
-    const payload = '# heading\n<img src=x onerror="document.title=\'xss\'">\n'
+  test('Markdown renders formatting without executing uploaded HTML or fetching images', async ({ page }) => {
+    const requests: string[] = []
+    page.on('request', request => requests.push(request.url()))
+    const payload = '# heading\n<img src=x onerror="document.title=\'xss\'">\n\n<div x-init="document.title=\'xss\'">raw</div>\n\n![tracker](https://example.com/preview-tracker)\n\n[bad](javascript:alert%281%29)\n\n[relative](/logout)\n\n[web](https://example.com)'
     await uploadFile(page, 'evil.md', payload)
 
     await page.locator('tr[data-name="evil.md"] a[data-cy="file-link"]').click()
 
-    const text = page.locator('dialog[data-cy="preview-dialog"] [data-cy="preview-text"]')
-    await expect(text).toContainText('<img src=x onerror=')
+    const document = page.locator('[data-cy="preview-document"]')
+    await expect(document.locator('h1')).toHaveText('heading')
+    await expect(document).toContainText('<img src=x onerror=')
+    await expect(document.locator('a')).toHaveCount(1)
+    await expect(document.locator('a')).toHaveAttribute('rel', 'noopener noreferrer')
     await expect(page.locator('dialog[data-cy="preview-dialog"] .preview-body img')).toHaveCount(0)
     expect(await page.title()).not.toBe('xss')
+    expect(requests.some(url => url.includes('preview-tracker'))).toBe(false)
+    await page.locator('[data-cy="preview-source-toggle"]').click()
+    await expect(page.locator('[data-cy="preview-text"]')).toHaveText(payload)
+    await page.locator('[data-cy="preview-source-toggle"]').click()
+    await expect(document.locator('h1')).toHaveText('heading')
+  })
+
+  test('CSV previews preserve cells, sort the sample, and support headerless files', async ({ page }) => {
+    const payload = 'Name,Name,Count\r\n"line one\nline two","<img src=x onerror=alert(1)>",10\r\nother,plain,2'
+    await uploadFile(page, 'table.csv', payload, 'text/csv')
+    await page.locator('tr[data-name="table.csv"] [data-cy="file-link"]').click()
+    const table = page.locator('[data-cy="preview-table"]')
+    await expect(table.locator('tbody tr')).toHaveCount(2)
+    await expect(table.locator('tbody tr').first().locator('td').first()).toHaveText('line one\nline two')
+    await expect(table.locator('img')).toHaveCount(0)
+    await table.locator('[data-cy="preview-sort"]').nth(2).click()
+    await expect(table.locator('tbody tr').first()).toContainText('other')
+    await table.locator('[data-cy="preview-sort"]').nth(2).click()
+    await expect(table.locator('tbody tr').first()).toContainText('line one')
+    await page.locator('[data-cy="preview-header-toggle"]').uncheck()
+    await expect(table.locator('tbody tr')).toHaveCount(3)
+    await page.locator('[data-cy="preview-source-toggle"]').click()
+    await expect(page.locator('[data-cy="preview-text"]')).toContainText('Name,Name,Count')
+  })
+
+  test('JSON previews retain large integers and allow nested objects to collapse', async ({ page }) => {
+    await uploadFile(page, 'data.json', '{"id":9007199254740993,"nested":{"text":"<script>alert(1)</script>"}}', 'application/json')
+    await page.locator('tr[data-name="data.json"] [data-cy="file-link"]').click()
+    const document = page.locator('[data-cy="preview-document"]')
+    await expect(document).toContainText('9007199254740993')
+    await expect(document.locator('script')).toHaveCount(0)
+    const nested = document.locator('details details')
+    await expect(nested).toHaveAttribute('open', '')
+    await nested.locator('summary').click()
+    await expect(nested).not.toHaveAttribute('open', '')
+  })
+
+  test('invalid JSON falls back to source with a parse error', async ({ page }) => {
+    await uploadFile(page, 'broken.json', '{"key":}', 'application/json')
+    await page.locator('tr[data-name="broken.json"] [data-cy="file-link"]').click()
+    await expect(page.locator('[data-cy="preview-notice"]')).toContainText('Invalid JSON')
+    await expect(page.locator('[data-cy="preview-text"]')).toHaveText('{"key":}')
+    await expect(page.locator('[data-cy="preview-source-toggle"]')).toBeDisabled()
+  })
+
+  test('public text preview requests stay on the authorized server endpoint', async ({ page }) => {
+    await uploadFile(page, 'public.txt', 'Same-origin preview bytes')
+    const id = await page.locator('tr[data-name="public.txt"] [data-cy="file-link"]').getAttribute('data-id')
+    if (!id) throw new Error('Uploaded file has no identity')
+    const response = await page.request.post(`/api/v1/projects/${slug}/share-links`, {
+      data: { resource_type: 'file', resource_id: id },
+    })
+    expect(response.status()).toBe(201)
+    const result = await response.json()
+    if (typeof result.data?.token !== 'string') throw new Error('Share creation returned no token')
+    const preview = await page.request.get(`/api/v1/s/${result.data.token}/download?preview=1`, { maxRedirects: 0 })
+    expect(preview.status()).toBe(200)
+    expect(await preview.text()).toBe('Same-origin preview bytes')
   })
 
   test('previewing an image shows the image', async ({ page }) => {
@@ -81,7 +142,7 @@ test.describe('File preview and download', () => {
     expect(await page.title()).not.toBe('svg-xss')
   })
 
-  test('an unsupported type shows the no-preview state and its download works', async ({ page }) => {
+  test('a malformed ZIP shows the no-preview state and its download works', async ({ page }) => {
     const content = `zip-ish bytes ${Date.now()}`
     await uploadFile(page, 'bundle.zip', Buffer.from(content), 'application/zip')
 
@@ -101,6 +162,26 @@ test.describe('File preview and download', () => {
     expect(download.suggestedFilename()).toBe('bundle.zip')
     const downloadPath = await download.path()
     expect(fs.readFileSync(downloadPath!, 'utf-8')).toBe(content)
+  })
+
+  test('ZIP browsing downloads a selected member and disables unsafe paths', async ({ page }) => {
+    const archive = Buffer.from(fs.readFileSync(path.join(fixtures, 'preview.zip.base64'), 'utf8').trim(), 'base64')
+    await uploadFile(page, 'archive.zip', archive, 'application/zip')
+    await page.locator('tr[data-name="archive.zip"] [data-cy="file-link"]').click()
+    const table = page.locator('[data-cy="preview-archive"]')
+    await expect(table.locator('tbody tr')).toHaveCount(2)
+    const unsafe = table.locator('tr[data-name="../unsafe.txt"]')
+    await expect(unsafe).toContainText('Unsafe entry path')
+    await expect(unsafe.locator('[data-cy="preview-entry-download"]')).not.toBeVisible()
+    const [download] = await Promise.all([
+      page.waitForEvent('download'),
+      table.locator('tr[data-name="nested/notes.txt"] [data-cy="preview-entry-download"]').click(),
+    ])
+    expect(download.suggestedFilename()).toBe('notes.txt')
+    const downloaded = await download.path()
+    if (!downloaded) throw new Error('Member download produced no file')
+    expect(fs.readFileSync(downloaded, 'utf8')).toBe('Archive download roundtrip\n')
+    expect(page.url()).toContain(`/p/${slug}`)
   })
 
   test('a text file over the preview ceiling is not fetched into the DOM', async ({ page }) => {

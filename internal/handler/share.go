@@ -738,6 +738,23 @@ func (h *ShareHandler) serveSharedFile(
 	metadata model.JSONB,
 ) {
 	backend := h.storageManager.GetBackendForProject(project)
+	if r.URL.Query().Get("archive") != "" {
+		if share.MaxDownloads != nil && share.DownloadCount >= *share.MaxDownloads {
+			NotFound(w, "share link has reached maximum downloads")
+			return
+		}
+		if serveArchive(w, r, file, backend, func(entry string) bool {
+			if !h.countDownload(w, r, share) {
+				return false
+			}
+			metadata["entry_path"] = entry
+			metadata["file_id"] = file.ID.String()
+			h.logShareAccess(r, share, project, resourceType, resourceID, metadata)
+			return true
+		}) {
+			return
+		}
+	}
 
 	// A redirect is only safe when the URL it hands out actually stops working.
 	// The local backend builds a static path under a configured base URL and
@@ -745,7 +762,7 @@ func (h *ShareHandler) serveSharedFile(
 	// permanent unauthenticated link that survives expiry, revocation and the
 	// kill switch. Such backends stream instead.
 	url := ""
-	if !share.HasPassword && share.MaxDownloads == nil && storage.CanExpirePresignedURLs(backend) {
+	if r.URL.Query().Get("preview") != "1" && !share.HasPassword && share.MaxDownloads == nil && storage.CanExpirePresignedURLs(backend) {
 		var err error
 		url, err = backend.GetPresignedURL(r.Context(), file.StorageKey, file.Name, sharePresignTTL)
 		if err != nil {

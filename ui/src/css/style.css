@@ -1043,10 +1043,57 @@ a:hover {
   }
 
   /* Text flows top-down and owns the whole surface, unlike centred media. */
-  .preview-body[data-kind="text"] {
+  .preview-body:is([data-kind="text"], [data-kind="csv"], [data-kind="tsv"], [data-kind="markdown"], [data-kind="json"], [data-kind="zip"]) {
     padding: 0;
     align-items: stretch;
     justify-content: stretch;
+  }
+
+  .preview-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-3);
+    padding: var(--space-3) var(--space-5);
+    border-block-end: 1px solid var(--border);
+  }
+
+  .preview-toolbar :is(label, p) {
+    margin: 0;
+    font-size: var(--text-8);
+  }
+
+  .preview-toolbar p {
+    color: var(--muted-foreground);
+  }
+
+  .preview-document,
+  .preview-table {
+    flex: 1;
+    min-width: 0;
+    overflow: auto;
+    padding: var(--space-4) var(--space-5);
+  }
+
+  .preview-document {
+    overflow-wrap: anywhere;
+  }
+
+  .preview-document details > :not(summary) {
+    margin-inline-start: var(--space-4);
+  }
+
+  .preview-document :is(summary, .preview-json-value) {
+    font-family: var(--font-mono);
+    white-space: pre-wrap;
+  }
+
+  .preview-table td {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    min-width: 6rem;
+    max-width: 24rem;
+    vertical-align: top;
   }
 
   .preview-text {

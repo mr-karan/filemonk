@@ -13,6 +13,8 @@ control over who can reach them.
 
 - Projects with nested folders, rename, move, delete, filename search, and
   SHA-256 checksums verified in the background.
+- [File previews](docs/content/features/previews.md), including CSV/TSV tables,
+  rendered Markdown, collapsible JSON, and ZIP entry browsing and downloads.
 - Resumable uploads over [TUS](https://tus.io). An interrupted 10GB transfer
   resumes from the last byte, not from zero.
 - Two ways to share: public share links (optional password, expiry, download
@@ -23,7 +25,7 @@ control over who can reach them.
 - Every file operation is written to an audit log with the actor, IP address,
   and user agent.
 - Storage is S3-compatible (AWS, MinIO, Cloudflare R2, Backblaze B2) or local
-  disk, chosen per project.
+  disk, selected instance-wide.
 - WebDAV for mounting a project as a drive, plus personal access tokens and
   service accounts for automation.
 - Health, readiness, and Prometheus endpoints for whoever runs it.
