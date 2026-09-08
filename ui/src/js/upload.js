@@ -153,7 +153,7 @@ export function uploadError(body, status, fallback = 'Upload failed', contentTyp
   err.status = status;
   try {
     const parsed = JSON.parse(body);
-    if (['upload_skipped', 'filename_conflict'].includes(parsed.code)) err.code = parsed.code;
+    if (['upload_skipped', 'filename_conflict', 'revision_conflict'].includes(parsed.code)) err.code = parsed.code;
   } catch {}
   if (rejected) {
     err.code = 'file_type_not_allowed';
@@ -237,6 +237,11 @@ async function getOffset(url, fileSize, signal, onName) {
     redirect: 'error',
   });
   if (!resp.ok) {
+	if (resp.headers.get('Upload-Conflict') === 'revision_conflict') {
+	  const err = new Error('The file version changed. Cancel this upload, refresh the files, and select the replacement again.');
+	  err.code = 'revision_conflict';
+	  throw err;
+	}
     if (resp.headers.get('Upload-Conflict') === 'upload_skipped') {
       const err = new Error('Skipped because the name exists');
       err.code = 'upload_skipped';
@@ -272,7 +277,8 @@ export async function uploadFile(options) {
   const { scope, file, signal } = options;
   if (!scope) return transferFile(options);
   const fingerprint = await fingerprintFile(file, signal);
-  const key = recoveryKey(scope) + fingerprint + '.' + encodeURIComponent(file.name);
+  const revisionKey = options.metadata?.expected_revision_id ? '.' + options.metadata.expected_revision_id : '';
+  const key = options.resume?.key || recoveryKey(scope) + fingerprint + '.' + encodeURIComponent(file.name) + revisionKey;
   const run = async () => {
     const record = options.resume || savedUploads(scope).find(item => item.key === key);
     if (record && (record.fingerprint !== fingerprint || record.name !== file.name
@@ -369,7 +375,7 @@ async function transferFile({ endpoint, file, metadata = {}, onProgress = () => 
           onProgress(Math.round((sent / file.size) * 100));
         }, signal, setName);
       } catch (err) {
-        if (signal?.aborted || ['upload_cancelled', 'upload_skipped', 'filename_conflict'].includes(err?.code) || recoveries >= 2
+        if (signal?.aborted || ['upload_cancelled', 'upload_skipped', 'filename_conflict', 'revision_conflict'].includes(err?.code) || recoveries >= 2
           || (err.status && ![409, 423, 429, 500, 502, 503, 504].includes(err.status))) {
           throw err;
         }

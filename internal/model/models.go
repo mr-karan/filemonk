@@ -90,18 +90,21 @@ type Folder struct {
 
 // File is a stored object with metadata.
 type File struct {
-	ID             uuid.UUID  `json:"id"`
-	FolderID       uuid.UUID  `json:"folder_id"`
-	Name           string     `json:"name"`
-	SizeBytes      int64      `json:"size_bytes"`
-	MimeType       string     `json:"mime_type"`
-	StorageKey     string     `json:"-"`
-	ChecksumSHA256 string     `json:"checksum_sha256,omitempty"`
-	Metadata       JSONB      `json:"metadata,omitempty"`
-	ExpiresAt      *time.Time `json:"expires_at,omitempty"`
-	UploadedBy     uuid.UUID  `json:"uploaded_by"`
-	CreatedAt      time.Time  `json:"created_at"`
-	UpdatedAt      time.Time  `json:"updated_at"`
+	RevisionID       uuid.UUID  `json:"revision_id"`
+	RevisionNumber   int64      `json:"revision_number"`
+	ContentCreatedAt time.Time  `json:"content_created_at"`
+	ID               uuid.UUID  `json:"id"`
+	FolderID         uuid.UUID  `json:"folder_id"`
+	Name             string     `json:"name"`
+	SizeBytes        int64      `json:"size_bytes"`
+	MimeType         string     `json:"mime_type"`
+	StorageKey       string     `json:"-"`
+	ChecksumSHA256   string     `json:"checksum_sha256,omitempty"`
+	Metadata         JSONB      `json:"metadata,omitempty"`
+	ExpiresAt        *time.Time `json:"expires_at,omitempty"`
+	UploadedBy       uuid.UUID  `json:"uploaded_by"`
+	CreatedAt        time.Time  `json:"created_at"`
+	UpdatedAt        time.Time  `json:"updated_at"`
 }
 
 // PersonalAccessToken is a long-lived credential for API and WebDAV access.
@@ -223,21 +226,23 @@ type ShareGrant struct {
 
 // IncompleteUpload tracks an in-progress TUS upload.
 type IncompleteUpload struct {
-	ConflictPolicy    UploadConflictPolicy `json:"conflict_policy"`
-	Staged            bool                 `json:"-"`
-	ID                uuid.UUID            `json:"id"`
-	ProjectID         uuid.UUID            `json:"project_id"`
-	FolderID          uuid.UUID            `json:"folder_id"`
-	Filename          string               `json:"filename"`
-	SizeBytes         int64                `json:"size_bytes"`
-	OffsetBytes       int64                `json:"offset_bytes"`
-	MimeType          string               `json:"mime_type"`
-	StorageKey        string               `json:"storage_key"`
-	MultipartUploadID *string              `json:"multipart_upload_id,omitempty"`
-	PartSize          *int64               `json:"part_size,omitempty"`
-	ChecksumState     []byte               `json:"-"`
-	TTLDays           *int                 `json:"ttl_days,omitempty"`
-	UploadedBy        uuid.UUID            `json:"uploaded_by"`
+	ReplaceFileID      *uuid.UUID           `json:"replace_file_id,omitempty"`
+	ExpectedRevisionID *uuid.UUID           `json:"expected_revision_id,omitempty"`
+	ConflictPolicy     UploadConflictPolicy `json:"conflict_policy"`
+	Staged             bool                 `json:"-"`
+	ID                 uuid.UUID            `json:"id"`
+	ProjectID          uuid.UUID            `json:"project_id"`
+	FolderID           uuid.UUID            `json:"folder_id"`
+	Filename           string               `json:"filename"`
+	SizeBytes          int64                `json:"size_bytes"`
+	OffsetBytes        int64                `json:"offset_bytes"`
+	MimeType           string               `json:"mime_type"`
+	StorageKey         string               `json:"storage_key"`
+	MultipartUploadID  *string              `json:"multipart_upload_id,omitempty"`
+	PartSize           *int64               `json:"part_size,omitempty"`
+	ChecksumState      []byte               `json:"-"`
+	TTLDays            *int                 `json:"ttl_days,omitempty"`
+	UploadedBy         uuid.UUID            `json:"uploaded_by"`
 	// Status is 'uploading' while chunks are still expected and 'finalizing'
 	// once every byte is in storage but the object and file row are not yet
 	// written. See IncompleteUploadRepository.BeginFinalizing.
@@ -247,6 +252,8 @@ type IncompleteUpload struct {
 }
 
 type UploadConflictPolicy string
+
+const UploadConflictReplace UploadConflictPolicy = "replace"
 
 const (
 	UploadConflictError    UploadConflictPolicy = "error"

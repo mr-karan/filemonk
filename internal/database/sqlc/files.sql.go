@@ -7,6 +7,7 @@ package sqlc
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -67,7 +68,7 @@ const createFile = `-- name: CreateFile :one
 
 INSERT INTO files (id, folder_id, name, size_bytes, mime_type, storage_key, checksum_sha256, metadata, expires_at, uploaded_by)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-RETURNING id, folder_id, name, size_bytes, mime_type, storage_key, checksum_sha256, metadata, expires_at, uploaded_by, created_at, updated_at, deleted_at, deleted_by
+RETURNING id, folder_id, name, size_bytes, mime_type, storage_key, checksum_sha256, metadata, expires_at, uploaded_by, created_at, updated_at, deleted_at, deleted_by, revision_id, revision_number, content_created_at
 `
 
 type CreateFileParams struct {
@@ -117,6 +118,9 @@ func (q *Queries) CreateFile(ctx context.Context, arg CreateFileParams) (File, e
 		&i.UpdatedAt,
 		&i.DeletedAt,
 		&i.DeletedBy,
+		&i.RevisionID,
+		&i.RevisionNumber,
+		&i.ContentCreatedAt,
 	)
 	return i, err
 }
@@ -134,7 +138,7 @@ func (q *Queries) DeleteFile(ctx context.Context, id uuid.UUID) error {
 }
 
 const getFileByID = `-- name: GetFileByID :one
-SELECT id, folder_id, name, size_bytes, mime_type, storage_key, checksum_sha256, metadata, expires_at, uploaded_by, created_at, updated_at, deleted_at, deleted_by FROM files
+SELECT id, folder_id, name, size_bytes, mime_type, storage_key, checksum_sha256, metadata, expires_at, uploaded_by, created_at, updated_at, deleted_at, deleted_by, revision_id, revision_number, content_created_at FROM files
 WHERE id = $1 AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > NOW())
 `
 
@@ -156,12 +160,15 @@ func (q *Queries) GetFileByID(ctx context.Context, id uuid.UUID) (File, error) {
 		&i.UpdatedAt,
 		&i.DeletedAt,
 		&i.DeletedBy,
+		&i.RevisionID,
+		&i.RevisionNumber,
+		&i.ContentCreatedAt,
 	)
 	return i, err
 }
 
 const getFileByIDForProject = `-- name: GetFileByIDForProject :one
-SELECT f.id, f.folder_id, f.name, f.size_bytes, f.mime_type, f.storage_key, f.checksum_sha256, f.metadata, f.expires_at, f.uploaded_by, f.created_at, f.updated_at, f.deleted_at, f.deleted_by
+SELECT f.id, f.folder_id, f.name, f.size_bytes, f.mime_type, f.storage_key, f.checksum_sha256, f.metadata, f.expires_at, f.uploaded_by, f.created_at, f.updated_at, f.deleted_at, f.deleted_by, f.revision_id, f.revision_number, f.content_created_at
 FROM files f
 JOIN folders fo ON f.folder_id = fo.id
 WHERE f.id = $1 AND fo.project_id = $2
@@ -192,12 +199,15 @@ func (q *Queries) GetFileByIDForProject(ctx context.Context, arg GetFileByIDForP
 		&i.UpdatedAt,
 		&i.DeletedAt,
 		&i.DeletedBy,
+		&i.RevisionID,
+		&i.RevisionNumber,
+		&i.ContentCreatedAt,
 	)
 	return i, err
 }
 
 const getFileByNameInFolder = `-- name: GetFileByNameInFolder :one
-SELECT id, folder_id, name, size_bytes, mime_type, storage_key, checksum_sha256, metadata, expires_at, uploaded_by, created_at, updated_at, deleted_at, deleted_by FROM files
+SELECT id, folder_id, name, size_bytes, mime_type, storage_key, checksum_sha256, metadata, expires_at, uploaded_by, created_at, updated_at, deleted_at, deleted_by, revision_id, revision_number, content_created_at FROM files
 WHERE folder_id = $1 AND name = $2 AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > NOW())
 `
 
@@ -224,6 +234,9 @@ func (q *Queries) GetFileByNameInFolder(ctx context.Context, arg GetFileByNameIn
 		&i.UpdatedAt,
 		&i.DeletedAt,
 		&i.DeletedBy,
+		&i.RevisionID,
+		&i.RevisionNumber,
+		&i.ContentCreatedAt,
 	)
 	return i, err
 }
@@ -336,7 +349,7 @@ func (q *Queries) GetProjectIDForFile(ctx context.Context, id uuid.UUID) (uuid.U
 }
 
 const listFilesByFolder = `-- name: ListFilesByFolder :many
-SELECT id, folder_id, name, size_bytes, mime_type, storage_key, checksum_sha256, metadata, expires_at, uploaded_by, created_at, updated_at, deleted_at, deleted_by FROM files
+SELECT id, folder_id, name, size_bytes, mime_type, storage_key, checksum_sha256, metadata, expires_at, uploaded_by, created_at, updated_at, deleted_at, deleted_by, revision_id, revision_number, content_created_at FROM files
 WHERE folder_id = $1 AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > NOW())
 ORDER BY name
 `
@@ -365,6 +378,9 @@ func (q *Queries) ListFilesByFolder(ctx context.Context, folderID uuid.UUID) ([]
 			&i.UpdatedAt,
 			&i.DeletedAt,
 			&i.DeletedBy,
+			&i.RevisionID,
+			&i.RevisionNumber,
+			&i.ContentCreatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -377,7 +393,7 @@ func (q *Queries) ListFilesByFolder(ctx context.Context, folderID uuid.UUID) ([]
 }
 
 const listFilesByFolderPath = `-- name: ListFilesByFolderPath :many
-SELECT f.id, f.folder_id, f.name, f.size_bytes, f.mime_type, f.storage_key, f.checksum_sha256, f.metadata, f.expires_at, f.uploaded_by, f.created_at, f.updated_at, f.deleted_at, f.deleted_by, fo.path as folder_path
+SELECT f.id, f.folder_id, f.name, f.size_bytes, f.mime_type, f.storage_key, f.checksum_sha256, f.metadata, f.expires_at, f.uploaded_by, f.created_at, f.updated_at, f.deleted_at, f.deleted_by, f.revision_id, f.revision_number, f.content_created_at, fo.path as folder_path
 FROM files f
 JOIN folders fo ON f.folder_id = fo.id
 WHERE fo.project_id = $1
@@ -395,21 +411,24 @@ type ListFilesByFolderPathParams struct {
 }
 
 type ListFilesByFolderPathRow struct {
-	ID             uuid.UUID          `db:"id" json:"id"`
-	FolderID       uuid.UUID          `db:"folder_id" json:"folder_id"`
-	Name           string             `db:"name" json:"name"`
-	SizeBytes      int64              `db:"size_bytes" json:"size_bytes"`
-	MimeType       string             `db:"mime_type" json:"mime_type"`
-	StorageKey     string             `db:"storage_key" json:"storage_key"`
-	ChecksumSha256 string             `db:"checksum_sha256" json:"checksum_sha256"`
-	Metadata       []byte             `db:"metadata" json:"metadata"`
-	ExpiresAt      pgtype.Timestamptz `db:"expires_at" json:"expires_at"`
-	UploadedBy     uuid.UUID          `db:"uploaded_by" json:"uploaded_by"`
-	CreatedAt      pgtype.Timestamptz `db:"created_at" json:"created_at"`
-	UpdatedAt      pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
-	DeletedAt      pgtype.Timestamptz `db:"deleted_at" json:"deleted_at"`
-	DeletedBy      pgtype.UUID        `db:"deleted_by" json:"deleted_by"`
-	FolderPath     string             `db:"folder_path" json:"folder_path"`
+	ID               uuid.UUID          `db:"id" json:"id"`
+	FolderID         uuid.UUID          `db:"folder_id" json:"folder_id"`
+	Name             string             `db:"name" json:"name"`
+	SizeBytes        int64              `db:"size_bytes" json:"size_bytes"`
+	MimeType         string             `db:"mime_type" json:"mime_type"`
+	StorageKey       string             `db:"storage_key" json:"storage_key"`
+	ChecksumSha256   string             `db:"checksum_sha256" json:"checksum_sha256"`
+	Metadata         []byte             `db:"metadata" json:"metadata"`
+	ExpiresAt        pgtype.Timestamptz `db:"expires_at" json:"expires_at"`
+	UploadedBy       uuid.UUID          `db:"uploaded_by" json:"uploaded_by"`
+	CreatedAt        pgtype.Timestamptz `db:"created_at" json:"created_at"`
+	UpdatedAt        pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
+	DeletedAt        pgtype.Timestamptz `db:"deleted_at" json:"deleted_at"`
+	DeletedBy        pgtype.UUID        `db:"deleted_by" json:"deleted_by"`
+	RevisionID       uuid.UUID          `db:"revision_id" json:"revision_id"`
+	RevisionNumber   int64              `db:"revision_number" json:"revision_number"`
+	ContentCreatedAt time.Time          `db:"content_created_at" json:"content_created_at"`
+	FolderPath       string             `db:"folder_path" json:"folder_path"`
 }
 
 // Both sides need the predicate: the file may be trashed on its own, or its
@@ -439,6 +458,9 @@ func (q *Queries) ListFilesByFolderPath(ctx context.Context, arg ListFilesByFold
 			&i.UpdatedAt,
 			&i.DeletedAt,
 			&i.DeletedBy,
+			&i.RevisionID,
+			&i.RevisionNumber,
+			&i.ContentCreatedAt,
 			&i.FolderPath,
 		); err != nil {
 			return nil, err
@@ -455,6 +477,10 @@ const listProjectStorageKeys = `-- name: ListProjectStorageKeys :many
 SELECT f.storage_key
 FROM files f
 JOIN folders fo ON fo.id = f.folder_id
+WHERE fo.project_id = $1
+UNION ALL
+SELECT v.storage_key FROM file_revisions v
+JOIN files f ON f.id = v.file_id JOIN folders fo ON fo.id = f.folder_id
 WHERE fo.project_id = $1
 `
 
@@ -480,7 +506,7 @@ func (q *Queries) ListProjectStorageKeys(ctx context.Context, projectID uuid.UUI
 }
 
 const searchFiles = `-- name: SearchFiles :many
-SELECT f.id, f.folder_id, f.name, f.size_bytes, f.mime_type, f.storage_key, f.checksum_sha256, f.metadata, f.expires_at, f.uploaded_by, f.created_at, f.updated_at, f.deleted_at, f.deleted_by FROM files f
+SELECT f.id, f.folder_id, f.name, f.size_bytes, f.mime_type, f.storage_key, f.checksum_sha256, f.metadata, f.expires_at, f.uploaded_by, f.created_at, f.updated_at, f.deleted_at, f.deleted_by, f.revision_id, f.revision_number, f.content_created_at FROM files f
 JOIN folders fo ON f.folder_id = fo.id
 WHERE fo.project_id = $1
   AND f.name ILIKE $2
@@ -527,6 +553,9 @@ func (q *Queries) SearchFiles(ctx context.Context, arg SearchFilesParams) ([]Fil
 			&i.UpdatedAt,
 			&i.DeletedAt,
 			&i.DeletedBy,
+			&i.RevisionID,
+			&i.RevisionNumber,
+			&i.ContentCreatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -539,7 +568,7 @@ func (q *Queries) SearchFiles(ctx context.Context, arg SearchFilesParams) ([]Fil
 }
 
 const searchFilesInFolder = `-- name: SearchFilesInFolder :many
-SELECT f.id, f.folder_id, f.name, f.size_bytes, f.mime_type, f.storage_key, f.checksum_sha256, f.metadata, f.expires_at, f.uploaded_by, f.created_at, f.updated_at, f.deleted_at, f.deleted_by
+SELECT f.id, f.folder_id, f.name, f.size_bytes, f.mime_type, f.storage_key, f.checksum_sha256, f.metadata, f.expires_at, f.uploaded_by, f.created_at, f.updated_at, f.deleted_at, f.deleted_by, f.revision_id, f.revision_number, f.content_created_at
 FROM files f
 JOIN folders fo ON f.folder_id = fo.id
 WHERE fo.project_id = $1 AND f.name ILIKE $2
@@ -590,6 +619,9 @@ func (q *Queries) SearchFilesInFolder(ctx context.Context, arg SearchFilesInFold
 			&i.UpdatedAt,
 			&i.DeletedAt,
 			&i.DeletedBy,
+			&i.RevisionID,
+			&i.RevisionNumber,
+			&i.ContentCreatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -605,7 +637,7 @@ const updateFile = `-- name: UpdateFile :one
 UPDATE files
 SET name = $2, folder_id = $3, metadata = $4, expires_at = $5, updated_at = NOW()
 WHERE id = $1 AND deleted_at IS NULL
-RETURNING id, folder_id, name, size_bytes, mime_type, storage_key, checksum_sha256, metadata, expires_at, uploaded_by, created_at, updated_at, deleted_at, deleted_by
+RETURNING id, folder_id, name, size_bytes, mime_type, storage_key, checksum_sha256, metadata, expires_at, uploaded_by, created_at, updated_at, deleted_at, deleted_by, revision_id, revision_number, content_created_at
 `
 
 type UpdateFileParams struct {
@@ -640,6 +672,9 @@ func (q *Queries) UpdateFile(ctx context.Context, arg UpdateFileParams) (File, e
 		&i.UpdatedAt,
 		&i.DeletedAt,
 		&i.DeletedBy,
+		&i.RevisionID,
+		&i.RevisionNumber,
+		&i.ContentCreatedAt,
 	)
 	return i, err
 }

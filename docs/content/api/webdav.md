@@ -184,27 +184,24 @@ curl -u 'you@example.com:fm_pat_…' \
 ```
 
 **Overwrite** (`204 No Content`): saving over an existing name writes the
-replacement to a fresh storage key, repoints the file row through the quota
-chokepoint, and only then drops the old object into the trash, not the void.
+replacement to a fresh storage key and retains the old object in linked version
+history, within the same quota transaction.
 
 ### The previous version survives
 
-Overwriting keeps the superseded version as a trash entry with its bytes
-intact, recoverable until trash retention expires. The workflow this exists
-for is exactly the one a mount invites: an editor writes a truncated file, or
-the wrong document lands on the right name. Restoring the archived entry
-brings the old version back *beside* the current one, not over it.
-
-This costs one archived copy per save until retention expires, worth knowing
-before pointing something that rewrites a large file every few minutes at a
-mount.
+File-over-file PUT, COPY, and MOVE retain the destination file ID and its
+history. The instance keeps 10 versions per file by default, including the
+current version. Restoring an older version creates a new current version.
+Retained versions count toward quota; pruning uses the two-hour deletion grace.
+See [Version history](../features/versions.md) for settings and recovery.
 
 Limits enforced on this path, same as everywhere:
 
 | Check | Status |
 |---|---|
 | Per-project max file size (team ceiling overrides instance) | `413` |
-| Project storage quota (difference charged under the project's row lock) | `507` |
+| Project quota, including retained versions after pruning | `507` |
+| Stale version or failed PUT `If-Match` | `412` |
 | Overwrite without `delete` permission | `403` |
 | Parent folder missing | `409` |
 

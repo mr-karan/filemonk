@@ -23,6 +23,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"github.com/mr-karan/filemonk/internal/authorization"
 	"github.com/mr-karan/filemonk/internal/metrics"
 	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/model"
@@ -74,7 +75,8 @@ type UploadHandler struct {
 	auditService   *service.AuditService
 	// settings supplies the upload limits, read per request so an admin's
 	// change takes effect without a restart.
-	settings *service.SettingsService
+	settings   *service.SettingsService
+	authorizer *authorization.Evaluator
 	// limits resolves the ceiling for a specific project, which may be lower
 	// than the instance setting because its team says so.
 	limits    *service.LimitsService
@@ -136,6 +138,7 @@ func NewUploadHandler(
 	storageManager *storage.Manager,
 	auditService *service.AuditService,
 	settings *service.SettingsService,
+	authorizer *authorization.Evaluator,
 	limits *service.LimitsService,
 	uploadTTL time.Duration,
 	logger *slog.Logger,
@@ -149,6 +152,7 @@ func NewUploadHandler(
 		storageManager: storageManager,
 		auditService:   auditService,
 		settings:       settings,
+		authorizer:     authorizer,
 		limits:         limits,
 		uploadTTL:      uploadTTL,
 		logger:         logger.With("component", "upload_handler"),
@@ -436,7 +440,7 @@ func (h *UploadHandler) Create(w http.ResponseWriter, r *http.Request) {
 	if policyChoice == "" {
 		policyChoice = model.UploadConflictError
 	}
-	if policyChoice != model.UploadConflictError && policyChoice != model.UploadConflictSkip && policyChoice != model.UploadConflictKeepBoth {
+	if policyChoice != model.UploadConflictError && policyChoice != model.UploadConflictSkip && policyChoice != model.UploadConflictKeepBoth && policyChoice != model.UploadConflictReplace {
 		BadRequest(w, "invalid conflict_policy")
 		return
 	}
@@ -530,8 +534,30 @@ func (h *UploadHandler) Create(w http.ResponseWriter, r *http.Request) {
 		TTLDays:        ttlDays,
 		UploadedBy:     user.ID,
 	}
+	if policyChoice == model.UploadConflictReplace {
+		target, targetErr := uuid.Parse(metadata["replace_file_id"])
+		expected, expectedErr := uuid.Parse(metadata["expected_revision_id"])
+		if targetErr != nil || expectedErr != nil {
+			BadRequest(w, "replace requires replace_file_id and expected_revision_id UUIDs")
+			return
+		}
+		file, err := h.fileRepo.GetByIDForProject(r.Context(), target, project.ID)
+		if err != nil {
+			InternalError(w, "failed to get replacement target")
+			return
+		}
+		if file == nil || file.FolderID != folderID || file.Name != filename || file.RevisionID != expected {
+			h.respondUploadPublicationError(w, repository.ErrRevisionConflict)
+			return
+		}
+		upload.ReplaceFileID, upload.ExpectedRevisionID = &target, &expected
+		if err := h.authorizeReplacement(r.Context(), project, upload); err != nil {
+			Forbidden(w, "replacement requires upload and delete permissions")
+			return
+		}
+	}
 	plannedName := filename
-	if policyChoice != model.UploadConflictError {
+	if policyChoice != model.UploadConflictError && policyChoice != model.UploadConflictReplace {
 		plannedName, err = h.projectRepo.PlanUploadName(r.Context(), folderID, filename, policyChoice)
 		if err != nil {
 			h.respondUploadPublicationError(w, err)
@@ -539,7 +565,7 @@ func (h *UploadHandler) Create(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	w.Header().Set("Upload-Filename", base64.StdEncoding.EncodeToString([]byte(plannedName)))
-	if project.StorageQuotaBytes != nil {
+	if project.StorageQuotaBytes != nil && policyChoice != model.UploadConflictReplace {
 		used, err := h.projectRepo.GetStorageUsed(r.Context(), project.ID)
 		if err != nil {
 			InternalError(w, "failed to check storage quota")
@@ -568,7 +594,7 @@ func (h *UploadHandler) Create(w http.ResponseWriter, r *http.Request) {
 			h.respondUploadPublicationError(w, err)
 			return
 		}
-		w.Header().Set("X-File-Id", uploadID.String())
+		w.Header().Set("X-File-Id", uploadResultFileID(upload).String())
 		w.Header().Set("Upload-Filename", base64.StdEncoding.EncodeToString([]byte(upload.Filename)))
 		w.Header().Set("Upload-Offset", "0")
 	}
@@ -649,7 +675,7 @@ func (h *UploadHandler) GetOffset(w http.ResponseWriter, r *http.Request) {
 			h.respondUploadPublicationError(w, err)
 			return
 		}
-		w.Header().Set("X-File-Id", uploadID.String())
+		w.Header().Set("X-File-Id", uploadResultFileID(upload).String())
 		w.Header().Set("Upload-Filename", base64.StdEncoding.EncodeToString([]byte(upload.Filename)))
 	}
 	h.setTusHeaders(w)

@@ -164,6 +164,7 @@ func (s *Server) Routes() http.Handler {
 			r.Get("/", s.BrowserPage)
 			r.Get("/folders/{folderID}", s.BrowserPage)
 			r.Get("/trash", s.TrashPage)
+			r.Get("/files/{id}/versions", s.RevisionsPage)
 		})
 
 		r.Route("/admin", func(r chi.Router) {

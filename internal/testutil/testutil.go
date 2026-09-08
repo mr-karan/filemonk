@@ -166,7 +166,7 @@ func NewTestEnv(t *testing.T) *TestEnv {
 	webdavHandler := handler.NewWebDAVHandler(folderRepo, fileRepo, projectRepo, limitsService, trashRepo, storageManager, auditService, settingsService, authorizer)
 	shareHandler := handler.NewShareHandler(shareLinkRepo, fileRepo, folderRepo, projectRepo, storageManager, auditService, settingsService, limitsService, dropLimiter, logger)
 	sharedHandler := handler.NewSharedHandler(shareGrantRepo, fileRepo, folderRepo, projectRepo, storageManager, auditService, trashRepo, limitsService, settingsService, authorizer)
-	uploadHandler := handler.NewUploadHandler(fileRepo, folderRepo, projectRepo, uploadRepo, uploadPartRepo, storageManager, auditService, settingsService, limitsService, 24*time.Hour, logger)
+	uploadHandler := handler.NewUploadHandler(fileRepo, folderRepo, projectRepo, uploadRepo, uploadPartRepo, storageManager, auditService, settingsService, authorizer, limitsService, 24*time.Hour, logger)
 	patHandler := handler.NewPersonalAccessTokenHandler(patRepo)
 	serviceAccountHandler := handler.NewServiceAccountHandler(userRepo, patRepo)
 
@@ -315,6 +315,9 @@ func NewTestEnv(t *testing.T) *TestEnv {
 
 					r.Route("/files", func(r chi.Router) {
 						r.With(projectMiddleware.RequireAction(authorization.ActionFileRead)).Get("/{id}", fileHandler.Get)
+						r.With(projectMiddleware.RequireAction(authorization.ActionFileRead)).Get("/{id}/revisions", fileHandler.Revisions)
+						r.With(projectMiddleware.RequireAction(authorization.ActionFileDownload)).Get("/{id}/revisions/{revisionID}/download", fileHandler.DownloadRevision)
+						r.With(projectMiddleware.RequireAction(authorization.ActionFileUpload), projectMiddleware.RequireAction(authorization.ActionFileDelete)).Post("/{id}/revisions/{revisionID}/restore", fileHandler.RestoreRevision)
 						r.Group(func(r chi.Router) {
 							r.Use(projectMiddleware.RequireAction(authorization.ActionAuditRead))
 							r.Get("/{id}/activity", fileHandler.Activity)

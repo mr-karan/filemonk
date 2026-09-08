@@ -88,23 +88,15 @@ func TestWebDAVOverwriteKeepsThePreviousVersion(t *testing.T) {
 		t.Errorf("live size = %d, want %d", live[0].SizeBytes, len(replacement))
 	}
 
-	// The previous version is in the trash, with its bytes intact.
-	entries := listTrash(t, env, project.Slug, token)
-	if len(entries) != 1 || entries[0].Name != "report.txt" {
-		t.Fatalf("trash = %+v, want the superseded report.txt", entries)
+	entries, err := env.FileRepo.Revisions(ctx, project.ID, live[0].ID)
+	if err != nil || len(entries) != 2 {
+		t.Fatalf("versions: %v %v", entries, err)
 	}
-	if entries[0].SizeBytes != int64(len(original)) {
-		t.Errorf("archived size = %d, want %d", entries[0].SizeBytes, len(original))
+	archived, err := env.FileRepo.RevisionObject(ctx, project.ID, live[0].ID, entries[1].ID)
+	if err != nil || archived == nil {
+		t.Fatalf("old version: %v", err)
 	}
-
-	// Read straight from the table: every repository accessor filters trashed
-	// rows out, which is the point of them.
-	var archivedKey string
-	if err := env.DB.Pool.QueryRow(ctx,
-		`SELECT storage_key FROM files WHERE id = $1`, entries[0].ID,
-	).Scan(&archivedKey); err != nil {
-		t.Fatalf("could not read the archived row: %v", err)
-	}
+	archivedKey := archived.StorageKey
 	if archivedKey == live[0].StorageKey {
 		t.Fatal("the archived version points at the live object, so one of them will be wrong")
 	}
@@ -124,18 +116,16 @@ func TestWebDAVOverwriteKeepsThePreviousVersion(t *testing.T) {
 		t.Errorf("superseded bytes = %q, want %q", got, original)
 	}
 
-	// And it can be brought back, beside the current version rather than over
-	// it.
 	rr := env.Request(http.MethodPost,
-		fmt.Sprintf("/api/v1/projects/%s/trash/%s/restore", project.Slug, entries[0].ID), nil, token)
+		fmt.Sprintf("/api/v1/projects/%s/files/%s/revisions/%s/restore", project.Slug, live[0].ID, entries[1].ID), map[string]string{"expected_revision_id": live[0].RevisionID.String()}, token)
 	env.AssertStatus(rr, http.StatusOK)
 
 	after, err := env.FileRepo.ListByFolder(ctx, root.ID)
 	if err != nil {
 		t.Fatalf("failed to list files after the restore: %v", err)
 	}
-	if len(after) != 2 {
-		t.Fatalf("files after restoring the previous version = %d, want 2", len(after))
+	if len(after) != 1 || after[0].ID != live[0].ID || after[0].RevisionNumber != 3 {
+		t.Fatalf("restore changed logical identity or lost history: %+v", after)
 	}
 }
 

@@ -320,6 +320,9 @@ Search results use the server's order; folder listings retain local sorting.
 
 ### Uploads (TUS)
 
+For revision listing, historical downloads, restore, and TUS replacement
+metadata, see [Version history](../features/versions.md).
+
 All under `CanUpload` (`uploader` and up):
 
 | Method | Path | Notes |

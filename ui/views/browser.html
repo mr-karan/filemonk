@@ -82,6 +82,7 @@
 				<label data-field>When a filename exists
 					<select x-model="uploadConflictPolicy" data-cy="upload-conflict-policy">
 						<option value="keep_both">Keep both</option>
+						{{ if $perms.CanDeleteFiles }}<option value="replace">Replace existing (keep history)</option>{{ end }}
 						<option value="skip">Skip existing</option>
 					</select>
 					<small data-hint>Applies to uploads that have not started.</small>
@@ -236,7 +237,7 @@
 					<div class="upload-controls" x-show="['uploading', 'queued', 'paused'].includes(up.state)">
 					<span x-show="up.destinationName" x-text="`Destination: ${up.destinationName}`" data-cy="upload-destination"></span>
 					<label x-show="up.state === 'queued' && !up.record">Filename conflict
-						<select x-model="up.conflictPolicy"><option value="">Use batch choice</option><option value="keep_both">Keep both</option><option value="skip">Skip existing</option></select>
+						<select x-model="up.conflictPolicy"><option value="">Use batch choice</option><option value="keep_both">Keep both</option><option value="skip">Skip existing</option>{{ if $perms.CanDeleteFiles }}<option value="replace">Replace existing (keep history)</option>{{ end }}</select>
 					</label>
 					<button type="button" class="outline small" x-show="up.state === 'uploading'" @click="up.controller?.abort()" data-cy="upload-pause">Pause</button>
 					<label x-show="up.state === 'paused'">

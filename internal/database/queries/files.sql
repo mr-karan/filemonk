@@ -129,4 +129,8 @@ LIMIT $5 OFFSET $6;
 SELECT f.storage_key
 FROM files f
 JOIN folders fo ON fo.id = f.folder_id
+WHERE fo.project_id = $1
+UNION ALL
+SELECT v.storage_key FROM file_revisions v
+JOIN files f ON f.id = v.file_id JOIN folders fo ON fo.id = f.folder_id
 WHERE fo.project_id = $1;

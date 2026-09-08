@@ -98,8 +98,9 @@ func (q *Queries) GetTrashEntry(ctx context.Context, arg GetTrashEntryParams) (G
 }
 
 const getTrashedFileForRestore = `-- name: GetTrashedFileForRestore :one
-SELECT f.name, f.folder_id, (fo.deleted_at IS NOT NULL)::boolean AS folder_deleted, f.size_bytes
+SELECT f.name, f.folder_id, (fo.deleted_at IS NOT NULL)::boolean AS folder_deleted, usage.size_bytes
 FROM files f
+JOIN file_storage_usage usage ON usage.id = f.id
 JOIN folders fo ON fo.id = f.folder_id
 WHERE f.id = $1 AND fo.project_id = $2 AND f.deleted_at IS NOT NULL
 FOR UPDATE OF f
@@ -529,8 +530,9 @@ WITH RECURSIVE subtree AS (
     UNION ALL
     SELECT f.id FROM folders f JOIN subtree s ON f.parent_id = s.id
 )
-SELECT COALESCE(SUM(f.size_bytes), 0)::bigint
+SELECT COALESCE(SUM(usage.size_bytes), 0)::bigint
 FROM files f
+JOIN file_storage_usage usage ON usage.id = f.id
 WHERE f.folder_id IN (SELECT id FROM subtree) AND f.deleted_at = $2
 `
 

@@ -79,6 +79,7 @@ type Settings struct {
 	// expired files being reclaimed at all, which is worth knowing before
 	// turning it off on an instance that relies on TTLs to control storage.
 	TrashRetentionDays int `json:"trash_retention_days"`
+	FileVersionLimit   int `json:"file_version_limit"`
 }
 
 // DefaultSettings is the starting configuration, and the fallback for any
@@ -97,6 +98,7 @@ func DefaultSettings() Settings {
 		AllowedEmailDomains:     nil,
 		DefaultTTLDays:          0,
 		TrashRetentionDays:      30,
+		FileVersionLimit:        10,
 	}
 }
 
@@ -106,6 +108,9 @@ const minChunkSize = int64(5 << 20)
 
 // Validate clamps values into ranges the rest of the system can honour.
 func (s *Settings) Validate() error {
+	if s.FileVersionLimit < 1 || s.FileVersionLimit > 100 {
+		return fmt.Errorf("file version limit must be between 1 and 100, including the current version")
+	}
 	if s.ChunkSizeBytes < minChunkSize {
 		s.ChunkSizeBytes = minChunkSize
 	}

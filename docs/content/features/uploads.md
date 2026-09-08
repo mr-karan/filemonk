@@ -271,7 +271,9 @@ the code in their JSON body.
 Anonymous drops continue to reject conflicts with `409 filename_conflict`.
 They do not accept a TUS conflict policy or replace existing content. Skip and
 keep-both controls are available on the authenticated project upload path.
-Replacement waits for version history; no conflict policy overwrites a file.
+The `replace` policy requires upload and delete permissions, a target file ID,
+and its expected current revision ID. It retains version history and rejects
+stale replacements. See [Version history](versions.md) for metadata and limits.
 
 ### Orphan cleanup
 

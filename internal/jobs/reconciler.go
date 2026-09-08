@@ -165,7 +165,7 @@ func (j *ReconcilerJob) verifyChecksums(ctx context.Context) (int, error) {
 	for _, row := range rows {
 		sample = append(sample, candidate{
 			fileRef: fileRef{
-				ID: row.ID, ProjectID: row.ProjectID, Name: row.Name,
+				ID: row.FileID, ProjectID: row.ProjectID, Name: row.Name,
 				StorageKey: row.StorageKey, Backend: model.StorageBackend(row.StorageBackend),
 			},
 			want: row.ChecksumSha256,
@@ -264,7 +264,7 @@ func (j *ReconcilerJob) findMissingObjects(ctx context.Context) (int, error) {
 	refs := make([]fileRef, 0, len(rows))
 	for _, row := range rows {
 		refs = append(refs, fileRef{
-			ID: row.ID, ProjectID: row.ProjectID, Name: row.Name,
+			ID: row.FileID, ProjectID: row.ProjectID, Name: row.Name,
 			StorageKey: row.StorageKey, Backend: model.StorageBackend(row.StorageBackend),
 		})
 	}

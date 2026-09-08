@@ -366,7 +366,7 @@ func run() error {
 	fileHandler := handler.NewFileHandler(fileRepo, folderRepo, projectRepo, auditRepo, trashRepo, storageMgr, auditService, settingsService)
 	trashHandler := handler.NewTrashHandler(trashRepo, storageMgr, auditService, objectDeletionRepo, logger)
 	searchHandler := handler.NewSearchHandler(fileRepo)
-	uploadHandler := handler.NewUploadHandler(fileRepo, folderRepo, projectRepo, uploadRepo, uploadPartRepo, storageMgr, auditService, settingsService, limitsService, uploadTTL, logger)
+	uploadHandler := handler.NewUploadHandler(fileRepo, folderRepo, projectRepo, uploadRepo, uploadPartRepo, storageMgr, auditService, settingsService, authorizer, limitsService, uploadTTL, logger)
 	// Every limiter is built here rather than inside the handler that uses it,
 	// so the limits live in one place and the handlers stay free of config.
 	rl := cfg.RateLimit
@@ -590,6 +590,9 @@ func run() error {
 
 					r.Route("/files", func(r chi.Router) {
 						r.With(projectMW.RequireAction(authorization.ActionFileRead)).Get("/{id}", fileHandler.Get)
+						r.With(projectMW.RequireAction(authorization.ActionFileRead)).Get("/{id}/revisions", fileHandler.Revisions)
+						r.With(projectMW.RequireAction(authorization.ActionFileDownload)).Get("/{id}/revisions/{revisionID}/download", fileHandler.DownloadRevision)
+						r.With(projectMW.RequireAction(authorization.ActionFileUpload), projectMW.RequireAction(authorization.ActionFileDelete)).Post("/{id}/revisions/{revisionID}/restore", fileHandler.RestoreRevision)
 						r.Group(func(r chi.Router) {
 							r.Use(projectMW.RequireAction(authorization.ActionAuditRead))
 							r.Get("/{id}/activity", fileHandler.Activity)

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/mr-karan/filemonk/internal/authorization"
 	"github.com/mr-karan/filemonk/internal/handler"
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
@@ -347,7 +348,7 @@ func TestExpiredFinalizingUploadDoesNotLeakItsObject(t *testing.T) {
 		env.FileRepo, env.FolderRepo, env.ProjectRepo, env.UploadRepo,
 		repository.NewUploadPartRepository(env.DB), env.StorageManager,
 		service.NewAuditService(env.AuditRepo, logger), env.Settings,
-		service.NewLimitsService(env.ProjectRepo, env.FolderRepo, env.Settings, logger), time.Nanosecond, logger,
+		authorization.NewEvaluator(env.AuthorizationRepo), service.NewLimitsService(env.ProjectRepo, env.FolderRepo, env.Settings, logger), time.Nanosecond, logger,
 	)
 
 	content := []byte("bytes that would otherwise be paid for forever")

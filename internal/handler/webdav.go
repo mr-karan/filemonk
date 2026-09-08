@@ -586,6 +586,10 @@ func (h *WebDAVHandler) handlePut(w http.ResponseWriter, r *http.Request) {
 	backend := h.storageManager.GetBackendForProject(project)
 
 	if existing != nil {
+		if match := r.Header.Get("If-Match"); match != "" && match != "*" && match != fileETag(existing) {
+			http.Error(w, "file version changed", http.StatusPreconditionFailed)
+			return
+		}
 		// Overwriting destroys the previous content, so it needs the permission
 		// that destroying things needs. PUT as a whole is gated on CanUpload,
 		// and the uploader tier deliberately lacks CanDelete — "add but do not
@@ -598,14 +602,11 @@ func (h *WebDAVHandler) handlePut(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		// Overwrite: write the replacement to a fresh key, repoint the row at
-		// it, and only then drop the old object.
-		//
-		// The pointer swap must go through UpdateContent. The general Update
-		// covers user-facing metadata only and silently ignores storage_key —
-		// mutating the struct and calling it left the row pointing at the old
-		// object, which the delete below then removed, destroying the file.
 		newKey := buildStorageKey(project.ID, parentFolder.Path, uuid.New().String(), filename)
+		if err := h.fileRepo.PrepareRevisionObject(r.Context(), newKey, project.StorageBackend); err != nil {
+			h.internalError(w, "failed to register replacement", err)
+			return
+		}
 
 		hasher := sha256.New()
 		if err := backend.Put(r.Context(), newKey, io.TeeReader(r.Body, hasher), contentLength, ct); err != nil {
@@ -618,16 +619,13 @@ func (h *WebDAVHandler) handlePut(w http.ResponseWriter, r *http.Request) {
 
 		checksum := hex.EncodeToString(hasher.Sum(nil))
 
-		// Through the quota chokepoint, which charges the difference under the
-		// project's row lock. UpdateContent does no accounting, so this was the
-		// one write that could grow a project's storage without passing a quota
-		// check — on the entrance that moves the largest files.
 		if err := h.projectRepo.ReplaceFileContentWithinQuota(
-			r.Context(), project.ID, existing.ID, newKey, contentLength, ct, checksum, user.ID,
+			r.Context(), project.ID, existing.ID, newKey, contentLength, ct, checksum, user.ID, existing.RevisionID,
 		); err != nil {
-			// The row still points at the old object, which is intact — so
-			// discarding the replacement leaves the file as it was.
-			_ = backend.Delete(context.Background(), newKey)
+			if errors.Is(err, repository.ErrRevisionConflict) {
+				http.Error(w, err.Error(), http.StatusPreconditionFailed)
+				return
+			}
 			if errors.Is(err, repository.ErrQuotaExceeded) {
 				http.Error(w, "storage quota exceeded", http.StatusInsufficientStorage)
 				metrics.WebDAVRequestsTotal.WithLabelValues("PUT", "507").Inc()
@@ -651,18 +649,13 @@ func (h *WebDAVHandler) handlePut(w http.ResponseWriter, r *http.Request) {
 		}
 		existing = updated
 
-		// The old object is deliberately not deleted. An archived row now
-		// points at it, so the previous version is recoverable from the trash
-		// until retention expires, and purging that entry is what finally
-		// removes the bytes.
-
 		h.auditService.LogWithRequest(r, &service.AuditEntry{
 			UserID:       &user.ID,
 			Action:       "webdav.file.overwrite",
 			ResourceType: "file",
 			ResourceID:   existing.ID,
 			ProjectID:    project.ID,
-			Metadata:     model.JSONB{"name": existing.Name, "size_bytes": existing.SizeBytes},
+			Metadata:     model.JSONB{"name": existing.Name, "size_bytes": existing.SizeBytes, "revision_id": existing.RevisionID},
 		})
 
 		w.Header().Set("ETag", fileETag(existing))
@@ -675,7 +668,8 @@ func (h *WebDAVHandler) handlePut(w http.ResponseWriter, r *http.Request) {
 	fileID := uuid.New()
 	storageKey := buildStorageKey(project.ID, parentFolder.Path, fileID.String(), filename)
 
-	if err := backend.Put(r.Context(), storageKey, r.Body, contentLength, ct); err != nil {
+	hasher := sha256.New()
+	if err := backend.Put(r.Context(), storageKey, io.TeeReader(r.Body, hasher), contentLength, ct); err != nil {
 		h.internalError(w, "failed to store file", err)
 		metrics.WebDAVRequestsTotal.WithLabelValues("PUT", "500").Inc()
 		return
@@ -684,15 +678,16 @@ func (h *WebDAVHandler) handlePut(w http.ResponseWriter, r *http.Request) {
 	metrics.WebDAVBytesIn.AddInt64(contentLength)
 
 	file := &model.File{
-		ID:         fileID,
-		FolderID:   parentFolder.ID,
-		Name:       filename,
-		SizeBytes:  contentLength,
-		MimeType:   ct,
-		StorageKey: storageKey,
-		Metadata:   model.JSONB{},
-		UploadedBy: user.ID,
-		ExpiresAt:  h.limits.ExpiresAt(r.Context(), project.ID, parentFolder.ID, nil),
+		ID:             fileID,
+		FolderID:       parentFolder.ID,
+		Name:           filename,
+		SizeBytes:      contentLength,
+		MimeType:       ct,
+		StorageKey:     storageKey,
+		ChecksumSHA256: hex.EncodeToString(hasher.Sum(nil)),
+		Metadata:       model.JSONB{},
+		UploadedBy:     user.ID,
+		ExpiresAt:      h.limits.ExpiresAt(r.Context(), project.ID, parentFolder.ID, nil),
 	}
 
 	if err := h.projectRepo.CreateFileWithinQuota(r.Context(), project.ID, file, h.fileRepo); err != nil {
@@ -981,6 +976,10 @@ func (h *WebDAVHandler) handleMove(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		if src.Kind == service.ResourceFile && dst.Kind == service.ResourceFile {
+			h.replaceDAVFile(w, r, project, user, src.File, dst.File)
+			return
+		}
 		if err := h.deleteResource(r.Context(), project, user.ID, dst); err != nil {
 			h.internalError(w, "failed to remove destination", err)
 			metrics.WebDAVRequestsTotal.WithLabelValues("MOVE", "500").Inc()
@@ -1141,6 +1140,10 @@ func (h *WebDAVHandler) handleCopy(w http.ResponseWriter, r *http.Request) {
 			if !h.authorize(w, r, user, authorization.ActionFolderDelete, authorization.FolderResource(project.ID, dst.Folder.ID)) {
 				return
 			}
+		}
+		if dst.Kind == service.ResourceFile {
+			h.replaceDAVFile(w, r, project, user, src.File, dst.File)
+			return
 		}
 		if err := h.deleteResource(r.Context(), project, user.ID, dst); err != nil {
 			h.internalError(w, "failed to remove destination", err)

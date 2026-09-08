@@ -161,33 +161,35 @@ func (q *Queries) ClaimExpiredUploads(ctx context.Context, arg ClaimExpiredUploa
 const createIncompleteUpload = `-- name: CreateIncompleteUpload :one
 INSERT INTO incomplete_uploads (
     id, project_id, folder_id, filename, size_bytes, offset_bytes, mime_type,
-    storage_key, multipart_upload_id, part_size, checksum_state, ttl_days, uploaded_by, staged, conflict_policy
+    storage_key, multipart_upload_id, part_size, checksum_state, ttl_days, uploaded_by, staged, conflict_policy, replace_file_id, expected_revision_id
 )
 VALUES (
     $1, $2, $3, $4,
     $5, $6, $7, $8,
     $9, $10, $11,
-    $12, $13, $14, $15
+    $12, $13, $14, $15, $16, $17
 )
 RETURNING created_at, updated_at
 `
 
 type CreateIncompleteUploadParams struct {
-	ID                uuid.UUID `db:"id" json:"id"`
-	ProjectID         uuid.UUID `db:"project_id" json:"project_id"`
-	FolderID          uuid.UUID `db:"folder_id" json:"folder_id"`
-	Filename          string    `db:"filename" json:"filename"`
-	SizeBytes         int64     `db:"size_bytes" json:"size_bytes"`
-	OffsetBytes       int64     `db:"offset_bytes" json:"offset_bytes"`
-	MimeType          string    `db:"mime_type" json:"mime_type"`
-	StorageKey        string    `db:"storage_key" json:"storage_key"`
-	MultipartUploadID *string   `db:"multipart_upload_id" json:"multipart_upload_id"`
-	PartSize          *int64    `db:"part_size" json:"part_size"`
-	ChecksumState     []byte    `db:"checksum_state" json:"checksum_state"`
-	TtlDays           *int32    `db:"ttl_days" json:"ttl_days"`
-	UploadedBy        uuid.UUID `db:"uploaded_by" json:"uploaded_by"`
-	Staged            bool      `db:"staged" json:"staged"`
-	ConflictPolicy    string    `db:"conflict_policy" json:"conflict_policy"`
+	ID                 uuid.UUID   `db:"id" json:"id"`
+	ProjectID          uuid.UUID   `db:"project_id" json:"project_id"`
+	FolderID           uuid.UUID   `db:"folder_id" json:"folder_id"`
+	Filename           string      `db:"filename" json:"filename"`
+	SizeBytes          int64       `db:"size_bytes" json:"size_bytes"`
+	OffsetBytes        int64       `db:"offset_bytes" json:"offset_bytes"`
+	MimeType           string      `db:"mime_type" json:"mime_type"`
+	StorageKey         string      `db:"storage_key" json:"storage_key"`
+	MultipartUploadID  *string     `db:"multipart_upload_id" json:"multipart_upload_id"`
+	PartSize           *int64      `db:"part_size" json:"part_size"`
+	ChecksumState      []byte      `db:"checksum_state" json:"checksum_state"`
+	TtlDays            *int32      `db:"ttl_days" json:"ttl_days"`
+	UploadedBy         uuid.UUID   `db:"uploaded_by" json:"uploaded_by"`
+	Staged             bool        `db:"staged" json:"staged"`
+	ConflictPolicy     string      `db:"conflict_policy" json:"conflict_policy"`
+	ReplaceFileID      pgtype.UUID `db:"replace_file_id" json:"replace_file_id"`
+	ExpectedRevisionID pgtype.UUID `db:"expected_revision_id" json:"expected_revision_id"`
 }
 
 type CreateIncompleteUploadRow struct {
@@ -212,6 +214,8 @@ func (q *Queries) CreateIncompleteUpload(ctx context.Context, arg CreateIncomple
 		arg.UploadedBy,
 		arg.Staged,
 		arg.ConflictPolicy,
+		arg.ReplaceFileID,
+		arg.ExpectedRevisionID,
 	)
 	var i CreateIncompleteUploadRow
 	err := row.Scan(&i.CreatedAt, &i.UpdatedAt)
@@ -251,7 +255,7 @@ func (q *Queries) DeleteIncompleteUpload(ctx context.Context, id uuid.UUID) (int
 }
 
 const getIncompleteUploadByID = `-- name: GetIncompleteUploadByID :one
-SELECT id, project_id, folder_id, filename, size_bytes, offset_bytes, mime_type, storage_key, multipart_upload_id, part_size, checksum_state, ttl_days, uploaded_by, created_at, updated_at, lease_token, lease_expires_at, status, cleanup_claimed_at, staged, conflict_policy FROM incomplete_uploads WHERE id = $1
+SELECT id, project_id, folder_id, filename, size_bytes, offset_bytes, mime_type, storage_key, multipart_upload_id, part_size, checksum_state, ttl_days, uploaded_by, created_at, updated_at, lease_token, lease_expires_at, status, cleanup_claimed_at, staged, conflict_policy, replace_file_id, expected_revision_id FROM incomplete_uploads WHERE id = $1
 `
 
 func (q *Queries) GetIncompleteUploadByID(ctx context.Context, id uuid.UUID) (IncompleteUpload, error) {
@@ -279,6 +283,8 @@ func (q *Queries) GetIncompleteUploadByID(ctx context.Context, id uuid.UUID) (In
 		&i.CleanupClaimedAt,
 		&i.Staged,
 		&i.ConflictPolicy,
+		&i.ReplaceFileID,
+		&i.ExpectedRevisionID,
 	)
 	return i, err
 }

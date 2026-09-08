@@ -6,6 +6,7 @@
 {{- $perms := .Perms -}}
 <tr data-cy="entry-row"
 	data-name="{{ $e.Name }}"
+	data-file-id="{{ $e.ID }}" data-revision-id="{{ $e.RevisionID }}" data-folder-id="{{ $e.FolderID }}"
 	data-search="{{ $e.Name }}"
 	{{/* Folders sort above files whatever column is chosen. */}}
 	data-group="{{ if $e.IsFolder }}0{{ else }}1{{ end }}"
@@ -85,6 +86,7 @@
 					{{ if $e.IsFolder }}
 						<a href="{{ $e.URL }}" role="menuitem" class="button ghost">{{ Icon "folder-open" }} Open</a>
 					{{ else }}
+						<a href="/p/{{ $p.Slug }}/files/{{ $e.ID }}/versions" role="menuitem" class="button ghost" data-cy="btn-versions">{{ Icon "clock" }} Version history</a>
 						<button type="button" role="menuitem" class="ghost"
 							@click="openPreview({{ ToJSON $e.ID }})" data-cy="btn-preview">
 							{{ Icon "eye" }} Preview

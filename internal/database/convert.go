@@ -141,18 +141,21 @@ func FoldersToModels(folders []sqlc.Folder) []*model.Folder {
 // FileToModel converts sqlc.File to model.File
 func FileToModel(f sqlc.File) *model.File {
 	return &model.File{
-		ID:             f.ID,
-		FolderID:       f.FolderID,
-		Name:           f.Name,
-		SizeBytes:      f.SizeBytes,
-		MimeType:       f.MimeType,
-		StorageKey:     f.StorageKey,
-		ChecksumSHA256: f.ChecksumSha256,
-		Metadata:       BytesToJSONB(f.Metadata),
-		ExpiresAt:      TimestamptzToTimePtr(f.ExpiresAt),
-		UploadedBy:     f.UploadedBy,
-		CreatedAt:      TimestamptzToTime(f.CreatedAt),
-		UpdatedAt:      TimestamptzToTime(f.UpdatedAt),
+		RevisionID:       f.RevisionID,
+		RevisionNumber:   f.RevisionNumber,
+		ContentCreatedAt: f.ContentCreatedAt,
+		ID:               f.ID,
+		FolderID:         f.FolderID,
+		Name:             f.Name,
+		SizeBytes:        f.SizeBytes,
+		MimeType:         f.MimeType,
+		StorageKey:       f.StorageKey,
+		ChecksumSHA256:   f.ChecksumSha256,
+		Metadata:         BytesToJSONB(f.Metadata),
+		ExpiresAt:        TimestamptzToTimePtr(f.ExpiresAt),
+		UploadedBy:       f.UploadedBy,
+		CreatedAt:        TimestamptzToTime(f.CreatedAt),
+		UpdatedAt:        TimestamptzToTime(f.UpdatedAt),
 	}
 }
 

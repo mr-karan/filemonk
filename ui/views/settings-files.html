@@ -6,7 +6,7 @@
      the TTL hint on a different page from the retention window it depends on. */}}
 <section x-data="settingsFilesForm({
 		settings: {{ ToJSON .Settings }},
-		fields: ['max_file_size_bytes', 'chunk_size_bytes', 'allowed_file_extensions', 'allow_extensionless_files', 'default_ttl_days', 'trash_retention_days'],
+		fields: ['max_file_size_bytes', 'chunk_size_bytes', 'allowed_file_extensions', 'allow_extensionless_files', 'default_ttl_days', 'trash_retention_days', 'file_version_limit'],
 		sizes: true
 	})">
 	{{ template "settings-header" . }}
@@ -102,6 +102,11 @@
 					0 keeps the trash forever, which also means nothing is ever reclaimed &mdash; including
 					expired files.
 				</small>
+			</label>
+			<label data-field>
+				Versions per file
+				<input type="number" x-model.number="form.file_version_limit" value="{{ .Settings.FileVersionLimit }}" min="1" max="100" required data-cy="file-version-limit">
+				<small data-hint>Includes the current version. Default: 10. Lower limits apply on each file's next replacement or restore. Retained versions count toward quota.</small>
 			</label>
 
 			{{/* The two windows stack, and nobody expects that until they read

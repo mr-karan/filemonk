@@ -49,6 +49,9 @@ func (r *FileRepository) create(ctx context.Context, q *sqlc.Queries, file *mode
 	}
 
 	file.CreatedAt = database.TimestamptzToTime(result.CreatedAt)
+	file.RevisionID = result.RevisionID
+	file.RevisionNumber = result.RevisionNumber
+	file.ContentCreatedAt = result.ContentCreatedAt
 	file.UpdatedAt = database.TimestamptzToTime(result.UpdatedAt)
 	return nil
 }

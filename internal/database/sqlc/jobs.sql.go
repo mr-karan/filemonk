@@ -149,15 +149,19 @@ func (q *Queries) GetJob(ctx context.Context, id string) (BackgroundJob, error) 
 }
 
 const listFilesForChecksumReconciliation = `-- name: ListFilesForChecksumReconciliation :many
-SELECT f.id, p.id AS project_id, f.name, f.storage_key, p.storage_backend,
-       f.checksum_sha256, f.created_at
-FROM files f
-JOIN folders fo ON fo.id = f.folder_id
-JOIN projects p ON p.id = fo.project_id
+WITH objects AS (
+    SELECT f.id, f.id AS file_id, p.id AS project_id, f.name, f.storage_key, p.storage_backend, f.checksum_sha256, f.size_bytes, f.created_at
+    FROM files f JOIN folders fo ON fo.id = f.folder_id JOIN projects p ON p.id = fo.project_id
+    WHERE f.deleted_at IS NULL AND fo.deleted_at IS NULL
+    UNION ALL
+    SELECT v.id, f.id, p.id, v.name, v.storage_key, p.storage_backend, v.checksum_sha256, v.size_bytes, v.created_at
+    FROM file_revisions v JOIN files f ON f.id = v.file_id JOIN folders fo ON fo.id = f.folder_id JOIN projects p ON p.id = fo.project_id
+    WHERE f.deleted_at IS NULL AND fo.deleted_at IS NULL
+)
+SELECT f.id, f.file_id, f.project_id, f.name, f.storage_key, f.storage_backend, f.checksum_sha256, f.created_at
+FROM objects f
 LEFT JOIN reconciliation_cursors c ON c.name = $1
 WHERE f.created_at < $2
-  AND f.deleted_at IS NULL
-  AND fo.deleted_at IS NULL
   AND f.checksum_sha256 <> ''
   AND f.size_bytes BETWEEN 1 AND $3
   AND (c.last_created_at IS NULL OR (f.created_at, f.id) > (c.last_created_at, c.last_id))
@@ -174,6 +178,7 @@ type ListFilesForChecksumReconciliationParams struct {
 
 type ListFilesForChecksumReconciliationRow struct {
 	ID             uuid.UUID          `db:"id" json:"id"`
+	FileID         uuid.UUID          `db:"file_id" json:"file_id"`
 	ProjectID      uuid.UUID          `db:"project_id" json:"project_id"`
 	Name           string             `db:"name" json:"name"`
 	StorageKey     string             `db:"storage_key" json:"storage_key"`
@@ -198,6 +203,7 @@ func (q *Queries) ListFilesForChecksumReconciliation(ctx context.Context, arg Li
 		var i ListFilesForChecksumReconciliationRow
 		if err := rows.Scan(
 			&i.ID,
+			&i.FileID,
 			&i.ProjectID,
 			&i.Name,
 			&i.StorageKey,
@@ -216,15 +222,19 @@ func (q *Queries) ListFilesForChecksumReconciliation(ctx context.Context, arg Li
 }
 
 const listFilesForMissingObjectReconciliation = `-- name: ListFilesForMissingObjectReconciliation :many
-SELECT f.id, p.id AS project_id, f.name, f.storage_key, p.storage_backend,
-       f.created_at
-FROM files f
-JOIN folders fo ON fo.id = f.folder_id
-JOIN projects p ON p.id = fo.project_id
+WITH objects AS (
+    SELECT f.id, f.id AS file_id, p.id AS project_id, f.name, f.storage_key, p.storage_backend, f.created_at
+    FROM files f JOIN folders fo ON fo.id = f.folder_id JOIN projects p ON p.id = fo.project_id
+    WHERE f.deleted_at IS NULL AND fo.deleted_at IS NULL
+    UNION ALL
+    SELECT v.id, f.id, p.id, v.name, v.storage_key, p.storage_backend, v.created_at
+    FROM file_revisions v JOIN files f ON f.id = v.file_id JOIN folders fo ON fo.id = f.folder_id JOIN projects p ON p.id = fo.project_id
+    WHERE f.deleted_at IS NULL AND fo.deleted_at IS NULL
+)
+SELECT f.id, f.file_id, f.project_id, f.name, f.storage_key, f.storage_backend, f.created_at
+FROM objects f
 LEFT JOIN reconciliation_cursors c ON c.name = $1
 WHERE f.created_at < $2
-  AND f.deleted_at IS NULL
-  AND fo.deleted_at IS NULL
   AND (c.last_created_at IS NULL OR (f.created_at, f.id) > (c.last_created_at, c.last_id))
 ORDER BY f.created_at, f.id
 LIMIT $3
@@ -238,6 +248,7 @@ type ListFilesForMissingObjectReconciliationParams struct {
 
 type ListFilesForMissingObjectReconciliationRow struct {
 	ID             uuid.UUID          `db:"id" json:"id"`
+	FileID         uuid.UUID          `db:"file_id" json:"file_id"`
 	ProjectID      uuid.UUID          `db:"project_id" json:"project_id"`
 	Name           string             `db:"name" json:"name"`
 	StorageKey     string             `db:"storage_key" json:"storage_key"`
@@ -256,6 +267,7 @@ func (q *Queries) ListFilesForMissingObjectReconciliation(ctx context.Context, a
 		var i ListFilesForMissingObjectReconciliationRow
 		if err := rows.Scan(
 			&i.ID,
+			&i.FileID,
 			&i.ProjectID,
 			&i.Name,
 			&i.StorageKey,

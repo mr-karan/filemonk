@@ -159,9 +159,10 @@ func (q *Queries) GetProjectFileCount(ctx context.Context, projectID uuid.UUID) 
 }
 
 const getProjectStats = `-- name: GetProjectStats :one
-SELECT COUNT(f.id) AS file_count, COALESCE(SUM(f.size_bytes), 0)::bigint AS storage_used
+SELECT COUNT(f.id) AS file_count, COALESCE(SUM(usage.size_bytes), 0)::bigint AS storage_used
 FROM folders fo
 LEFT JOIN files f ON f.folder_id = fo.id AND f.deleted_at IS NULL
+LEFT JOIN file_storage_usage usage ON usage.id = f.id
 WHERE fo.project_id = $1 AND fo.deleted_at IS NULL
 `
 
@@ -178,8 +179,9 @@ func (q *Queries) GetProjectStats(ctx context.Context, projectID uuid.UUID) (Get
 }
 
 const getProjectStorageUsed = `-- name: GetProjectStorageUsed :one
-SELECT COALESCE(SUM(f.size_bytes), 0)::bigint AS storage_used
+SELECT COALESCE(SUM(usage.size_bytes), 0)::bigint AS storage_used
 FROM files f
+JOIN file_storage_usage usage ON usage.id = f.id
 JOIN folders fo ON f.folder_id = fo.id
 WHERE fo.project_id = $1 AND f.deleted_at IS NULL
 `
@@ -379,9 +381,10 @@ func (q *Queries) ListProjectIncompleteUploads(ctx context.Context, projectID uu
 }
 
 const listProjectStats = `-- name: ListProjectStats :many
-SELECT fo.project_id, COUNT(f.id), COALESCE(SUM(f.size_bytes), 0)::bigint AS storage_used
+SELECT fo.project_id, COUNT(f.id), COALESCE(SUM(usage.size_bytes), 0)::bigint AS storage_used
 FROM folders fo
 LEFT JOIN files f ON f.folder_id = fo.id AND f.deleted_at IS NULL
+LEFT JOIN file_storage_usage usage ON usage.id = f.id
 WHERE fo.project_id = ANY($1::uuid[]) AND fo.deleted_at IS NULL
 GROUP BY fo.project_id
 `

@@ -172,12 +172,20 @@ function component({ slug, folderID, userID, canUpload, groups = [], projectRole
 
         try {
           // eslint-disable-next-line no-await-in-loop -- deliberately serial.
+          const metadata = { folder_id: this.folderID, conflict_policy: up.record?.conflictPolicy || up.conflictPolicy || this.uploadConflictPolicy };
+          if (metadata.conflict_policy === 'replace' && !up.record) {
+            const target = Array.from(document.querySelectorAll('tr[data-kind="file"]')).find(row => row.dataset.name === up.name && row.dataset.folderId === this.folderID);
+            if (target) {
+              metadata.replace_file_id = target.dataset.fileId;
+              metadata.expected_revision_id = target.dataset.revisionId;
+            } else { metadata.conflict_policy = 'error'; }
+          }
           const result = await uploadFile({
             endpoint: `${urls.api}/projects/${this.slug}/upload/`,
             scope: this.uploadScope,
             resume: up.record,
             file: up.file,
-            metadata: { folder_id: this.folderID, conflict_policy: up.record?.conflictPolicy || up.conflictPolicy || this.uploadConflictPolicy },
+            metadata,
             onName: name => { up.destinationName = name; },
             signal: up.controller.signal,
             onSession: (record, persisted) => {

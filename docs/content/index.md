@@ -74,8 +74,8 @@ Deletion is deliberately not immediate:
 
 - A **TTL**, per file, per folder, or inherited from a team, moves a file to
   the trash when it expires, not to oblivion.
-- The **trash** keeps it restorable for a retention window. Saving over a file
-  via WebDAV also lands the previous version here.
+- The **trash** keeps it restorable for a retention window. Replacements retain
+  [version history](features/versions.md), with 10 versions per file by default.
 - Purged bytes are removed only after a grace period, so a database dump and
   an object copy taken hours apart still describe the same state. That property
   is what backups depend on.

@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/mr-karan/filemonk/internal/authorization"
 	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
@@ -58,7 +59,12 @@ func (h *UploadHandler) serveUploadReceipt(w http.ResponseWriter, r *http.Reques
 	}
 	w.Header().Set("Upload-Offset", strconv.FormatInt(size, 10))
 	w.Header().Set("Upload-Length", strconv.FormatInt(size, 10))
-	w.Header().Set("X-File-Id", id.String())
+	fileID, err := h.uploadRepo.CompletedFileID(r.Context(), id)
+	if err != nil {
+		InternalError(w, "failed to read completed file")
+		return true
+	}
+	w.Header().Set("X-File-Id", fileID.String())
 	name, err := h.uploadRepo.CompletedFilename(r.Context(), id)
 	if err != nil {
 		InternalError(w, "failed to read completed upload name")
@@ -170,7 +176,7 @@ func (h *UploadHandler) uploadStaged(w http.ResponseWriter, r *http.Request, pro
 			h.respondUploadPublicationError(w, err)
 			return
 		}
-		w.Header().Set("X-File-Id", upload.ID.String())
+		w.Header().Set("X-File-Id", uploadResultFileID(upload).String())
 		w.Header().Set("Upload-Filename", base64.StdEncoding.EncodeToString([]byte(upload.Filename)))
 	}
 	w.Header().Set("Upload-Offset", strconv.FormatInt(upload.OffsetBytes, 10))
@@ -180,6 +186,11 @@ func (h *UploadHandler) uploadStaged(w http.ResponseWriter, r *http.Request, pro
 
 func (h *UploadHandler) respondUploadPublicationError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, repository.ErrRevisionConflict):
+		w.Header().Set("Upload-Conflict", "revision_conflict")
+		JSON(w, http.StatusConflict, map[string]string{"error": err.Error(), "code": "revision_conflict"})
+	case errors.Is(err, errReplacementForbidden):
+		Forbidden(w, err.Error())
 	case errors.Is(err, repository.ErrUploadSkipped):
 		UploadNameConflict(w, model.UploadConflictSkip)
 	case errors.Is(err, repository.ErrQuotaExceeded):
@@ -249,6 +260,9 @@ func (r *stagedUploadReader) Read(p []byte) (int, error) {
 }
 
 func (h *UploadHandler) publishStagedUpload(ctx context.Context, project *model.Project, upload *model.IncompleteUpload, lease uuid.UUID, backend storage.Backend) error {
+	if err := h.authorizeReplacement(ctx, project, upload); err != nil {
+		return err
+	}
 	requestedName := upload.Filename
 	if !h.settings.UploadPolicy().Allows(upload.Filename) {
 		return fmt.Errorf("upload filename is no longer allowed")
@@ -272,6 +286,9 @@ func (h *UploadHandler) publishStagedUpload(ctx context.Context, project *model.
 	if hex.EncodeToString(verified.Sum(nil)) != checksum {
 		return fmt.Errorf("staged upload checksum mismatch")
 	}
+	if err := h.authorizeReplacement(ctx, project, upload); err != nil {
+		return err
+	}
 	file := &model.File{
 		ID: upload.ID, FolderID: upload.FolderID, Name: upload.Filename, SizeBytes: upload.SizeBytes,
 		MimeType: upload.MimeType, StorageKey: finalKey, ChecksumSHA256: checksum,
@@ -285,8 +302,37 @@ func (h *UploadHandler) publishStagedUpload(ctx context.Context, project *model.
 	h.metrics.completed(upload.ID, upload.SizeBytes)
 	h.metrics.forget(upload.ID)
 	h.auditService.Log(ctx, &service.AuditEntry{
-		UserID: &upload.UploadedBy, Action: "file.upload", ResourceType: "file", ResourceID: upload.ID,
-		ProjectID: project.ID, Metadata: model.JSONB{"name": upload.Filename, "original_name": requestedName, "conflict_policy": upload.ConflictPolicy, "size_bytes": upload.SizeBytes},
+		UserID: &upload.UploadedBy, Action: "file.upload", ResourceType: "file", ResourceID: file.ID,
+		ProjectID: project.ID, Metadata: model.JSONB{"name": upload.Filename, "original_name": requestedName, "conflict_policy": upload.ConflictPolicy, "size_bytes": upload.SizeBytes, "revision_id": file.RevisionID},
 	})
 	return nil
+}
+
+var errReplacementForbidden = errors.New("replacement requires upload and delete permissions")
+
+func (h *UploadHandler) authorizeReplacement(ctx context.Context, project *model.Project, upload *model.IncompleteUpload) error {
+	if upload.ReplaceFileID == nil {
+		return nil
+	}
+	user := middleware.GetUserFromContext(ctx)
+	if user == nil {
+		return errReplacementForbidden
+	}
+	for _, action := range []authorization.Action{authorization.ActionFileUpload, authorization.ActionFileDelete} {
+		decision, err := h.authorizer.Authorize(ctx, middleware.PrincipalFromUser(user), action, authorization.ProjectResource(project.ID))
+		if err != nil {
+			return fmt.Errorf("checking replacement permission: %w", err)
+		}
+		if !decision.Allow {
+			return errReplacementForbidden
+		}
+	}
+	return nil
+}
+
+func uploadResultFileID(upload *model.IncompleteUpload) uuid.UUID {
+	if upload.ReplaceFileID != nil {
+		return *upload.ReplaceFileID
+	}
+	return upload.ID
 }

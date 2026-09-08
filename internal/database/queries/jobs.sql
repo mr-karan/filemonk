@@ -72,29 +72,37 @@ SET lease_expires_at = NOW() + sqlc.arg('lease_ttl')::interval, updated_at = NOW
 WHERE id = sqlc.arg('job_id') AND lease_owner = sqlc.arg('lease_owner');
 
 -- name: ListFilesForMissingObjectReconciliation :many
-SELECT f.id, p.id AS project_id, f.name, f.storage_key, p.storage_backend,
-       f.created_at
-FROM files f
-JOIN folders fo ON fo.id = f.folder_id
-JOIN projects p ON p.id = fo.project_id
+WITH objects AS (
+    SELECT f.id, f.id AS file_id, p.id AS project_id, f.name, f.storage_key, p.storage_backend, f.created_at
+    FROM files f JOIN folders fo ON fo.id = f.folder_id JOIN projects p ON p.id = fo.project_id
+    WHERE f.deleted_at IS NULL AND fo.deleted_at IS NULL
+    UNION ALL
+    SELECT v.id, f.id, p.id, v.name, v.storage_key, p.storage_backend, v.created_at
+    FROM file_revisions v JOIN files f ON f.id = v.file_id JOIN folders fo ON fo.id = f.folder_id JOIN projects p ON p.id = fo.project_id
+    WHERE f.deleted_at IS NULL AND fo.deleted_at IS NULL
+)
+SELECT f.id, f.file_id, f.project_id, f.name, f.storage_key, f.storage_backend, f.created_at
+FROM objects f
 LEFT JOIN reconciliation_cursors c ON c.name = sqlc.arg('cursor_name')
 WHERE f.created_at < sqlc.arg('before')
-  AND f.deleted_at IS NULL
-  AND fo.deleted_at IS NULL
   AND (c.last_created_at IS NULL OR (f.created_at, f.id) > (c.last_created_at, c.last_id))
 ORDER BY f.created_at, f.id
 LIMIT sqlc.arg('batch_size');
 
 -- name: ListFilesForChecksumReconciliation :many
-SELECT f.id, p.id AS project_id, f.name, f.storage_key, p.storage_backend,
-       f.checksum_sha256, f.created_at
-FROM files f
-JOIN folders fo ON fo.id = f.folder_id
-JOIN projects p ON p.id = fo.project_id
+WITH objects AS (
+    SELECT f.id, f.id AS file_id, p.id AS project_id, f.name, f.storage_key, p.storage_backend, f.checksum_sha256, f.size_bytes, f.created_at
+    FROM files f JOIN folders fo ON fo.id = f.folder_id JOIN projects p ON p.id = fo.project_id
+    WHERE f.deleted_at IS NULL AND fo.deleted_at IS NULL
+    UNION ALL
+    SELECT v.id, f.id, p.id, v.name, v.storage_key, p.storage_backend, v.checksum_sha256, v.size_bytes, v.created_at
+    FROM file_revisions v JOIN files f ON f.id = v.file_id JOIN folders fo ON fo.id = f.folder_id JOIN projects p ON p.id = fo.project_id
+    WHERE f.deleted_at IS NULL AND fo.deleted_at IS NULL
+)
+SELECT f.id, f.file_id, f.project_id, f.name, f.storage_key, f.storage_backend, f.checksum_sha256, f.created_at
+FROM objects f
 LEFT JOIN reconciliation_cursors c ON c.name = sqlc.arg('cursor_name')
 WHERE f.created_at < sqlc.arg('before')
-  AND f.deleted_at IS NULL
-  AND fo.deleted_at IS NULL
   AND f.checksum_sha256 <> ''
   AND f.size_bytes BETWEEN 1 AND sqlc.arg('max_size')
   AND (c.last_created_at IS NULL OR (f.created_at, f.id) > (c.last_created_at, c.last_id))

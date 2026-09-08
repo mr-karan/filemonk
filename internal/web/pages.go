@@ -131,14 +131,16 @@ type crumb struct {
 // entry is a folder or file row, normalised so the template renders both
 // through one partial.
 type entry struct {
-	ID       uuid.UUID
-	Name     string
-	IsFolder bool
-	Size     int64
-	MimeType string
-	Kind     string
-	URL      string
-	Modified any
+	RevisionID uuid.UUID
+	FolderID   uuid.UUID
+	ID         uuid.UUID
+	Name       string
+	IsFolder   bool
+	Size       int64
+	MimeType   string
+	Kind       string
+	URL        string
+	Modified   any
 	// ExpiresAt is when a file will be reaped; nil means it is kept
 	// indefinitely. For a folder this is its default for new uploads,
 	// expressed as a day count in TTLDays instead.
@@ -247,14 +249,16 @@ func (s *Server) BrowserPage(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, f := range files {
 		entries = append(entries, entry{
-			ID:        f.ID,
-			Name:      f.Name,
-			Size:      f.SizeBytes,
-			MimeType:  f.MimeType,
-			Kind:      FileKind(f.MimeType, f.Name),
-			URL:       "/api/v1/projects/" + project.Slug + "/files/" + f.ID.String() + "/download",
-			Modified:  f.UpdatedAt,
-			ExpiresAt: f.ExpiresAt,
+			ID:         f.ID,
+			Name:       f.Name,
+			Size:       f.SizeBytes,
+			MimeType:   f.MimeType,
+			RevisionID: f.RevisionID,
+			FolderID:   f.FolderID,
+			Kind:       FileKind(f.MimeType, f.Name),
+			URL:        "/api/v1/projects/" + project.Slug + "/files/" + f.ID.String() + "/download",
+			Modified:   f.UpdatedAt,
+			ExpiresAt:  f.ExpiresAt,
 		})
 	}
 

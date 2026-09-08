@@ -9,83 +9,7 @@ import (
 	"context"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgtype"
 )
-
-const archiveReplacedFile = `-- name: ArchiveReplacedFile :exec
-INSERT INTO files (
-    id, folder_id, name, size_bytes, mime_type, storage_key,
-    checksum_sha256, metadata, uploaded_by, deleted_at, deleted_by
-) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NOW(), $10)
-`
-
-type ArchiveReplacedFileParams struct {
-	ID             uuid.UUID   `db:"id" json:"id"`
-	FolderID       uuid.UUID   `db:"folder_id" json:"folder_id"`
-	Name           string      `db:"name" json:"name"`
-	SizeBytes      int64       `db:"size_bytes" json:"size_bytes"`
-	MimeType       string      `db:"mime_type" json:"mime_type"`
-	StorageKey     string      `db:"storage_key" json:"storage_key"`
-	ChecksumSha256 string      `db:"checksum_sha256" json:"checksum_sha256"`
-	Metadata       []byte      `db:"metadata" json:"metadata"`
-	UploadedBy     uuid.UUID   `db:"uploaded_by" json:"uploaded_by"`
-	DeletedBy      pgtype.UUID `db:"deleted_by" json:"deleted_by"`
-}
-
-func (q *Queries) ArchiveReplacedFile(ctx context.Context, arg ArchiveReplacedFileParams) error {
-	_, err := q.db.Exec(ctx, archiveReplacedFile,
-		arg.ID,
-		arg.FolderID,
-		arg.Name,
-		arg.SizeBytes,
-		arg.MimeType,
-		arg.StorageKey,
-		arg.ChecksumSha256,
-		arg.Metadata,
-		arg.UploadedBy,
-		arg.DeletedBy,
-	)
-	return err
-}
-
-const getFileForContentReplacement = `-- name: GetFileForContentReplacement :one
-SELECT f.size_bytes, f.storage_key, f.mime_type, f.checksum_sha256,
-       f.folder_id, f.name, f.uploaded_by
-FROM files f
-JOIN folders fo ON fo.id = f.folder_id
-WHERE f.id = $1 AND fo.project_id = $2 AND f.deleted_at IS NULL
-FOR UPDATE OF f
-`
-
-type GetFileForContentReplacementParams struct {
-	ID        uuid.UUID `db:"id" json:"id"`
-	ProjectID uuid.UUID `db:"project_id" json:"project_id"`
-}
-
-type GetFileForContentReplacementRow struct {
-	SizeBytes      int64     `db:"size_bytes" json:"size_bytes"`
-	StorageKey     string    `db:"storage_key" json:"storage_key"`
-	MimeType       string    `db:"mime_type" json:"mime_type"`
-	ChecksumSha256 string    `db:"checksum_sha256" json:"checksum_sha256"`
-	FolderID       uuid.UUID `db:"folder_id" json:"folder_id"`
-	Name           string    `db:"name" json:"name"`
-	UploadedBy     uuid.UUID `db:"uploaded_by" json:"uploaded_by"`
-}
-
-func (q *Queries) GetFileForContentReplacement(ctx context.Context, arg GetFileForContentReplacementParams) (GetFileForContentReplacementRow, error) {
-	row := q.db.QueryRow(ctx, getFileForContentReplacement, arg.ID, arg.ProjectID)
-	var i GetFileForContentReplacementRow
-	err := row.Scan(
-		&i.SizeBytes,
-		&i.StorageKey,
-		&i.MimeType,
-		&i.ChecksumSha256,
-		&i.FolderID,
-		&i.Name,
-		&i.UploadedBy,
-	)
-	return i, err
-}
 
 const lockProjectQuota = `-- name: LockProjectQuota :one
 
@@ -118,8 +42,9 @@ func (q *Queries) LockProjectQuota(ctx context.Context, id uuid.UUID) (interface
 }
 
 const storageUsedForProject = `-- name: StorageUsedForProject :one
-SELECT COALESCE(SUM(f.size_bytes), 0)::bigint
+SELECT COALESCE(SUM(usage.size_bytes), 0)::bigint
 FROM files f
+JOIN file_storage_usage usage ON usage.id = f.id
 JOIN folders fo ON f.folder_id = fo.id
 WHERE fo.project_id = $1 AND f.deleted_at IS NULL
 `
@@ -129,33 +54,4 @@ func (q *Queries) StorageUsedForProject(ctx context.Context, projectID uuid.UUID
 	var column_1 int64
 	err := row.Scan(&column_1)
 	return column_1, err
-}
-
-const updateFileContent = `-- name: UpdateFileContent :execrows
-UPDATE files
-SET storage_key = $2, size_bytes = $3, mime_type = $4,
-    checksum_sha256 = $5, updated_at = NOW()
-WHERE id = $1 AND deleted_at IS NULL
-`
-
-type UpdateFileContentParams struct {
-	ID             uuid.UUID `db:"id" json:"id"`
-	StorageKey     string    `db:"storage_key" json:"storage_key"`
-	SizeBytes      int64     `db:"size_bytes" json:"size_bytes"`
-	MimeType       string    `db:"mime_type" json:"mime_type"`
-	ChecksumSha256 string    `db:"checksum_sha256" json:"checksum_sha256"`
-}
-
-func (q *Queries) UpdateFileContent(ctx context.Context, arg UpdateFileContentParams) (int64, error) {
-	result, err := q.db.Exec(ctx, updateFileContent,
-		arg.ID,
-		arg.StorageKey,
-		arg.SizeBytes,
-		arg.MimeType,
-		arg.ChecksumSha256,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
 }

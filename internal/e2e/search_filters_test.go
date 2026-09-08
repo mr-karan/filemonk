@@ -172,10 +172,10 @@ func TestSearchFilterQueryPlan(t *testing.T) {
 	}
 	defer conn.Release()
 	var statement string
-	if err := conn.QueryRow(t.Context(), `SELECT statement FROM pg_prepared_statements WHERE statement LIKE 'WITH parameter_types AS%' LIMIT 1`).Scan(&statement); err != nil {
+	if err := conn.QueryRow(t.Context(), `SELECT statement FROM pg_prepared_statements WHERE statement LIKE '-- name: SearchProjectEntries%' LIMIT 1`).Scan(&statement); err != nil {
 		t.Fatal(err)
 	}
-	rows, err := conn.Query(t.Context(), "EXPLAIN (ANALYZE, BUFFERS) "+statement, project.ID, "%", nil, nil, nil, "", "text/%", nil, int64(9000), int64(10000), 50, 0)
+	rows, err := conn.Query(t.Context(), "EXPLAIN (ANALYZE, BUFFERS) "+statement, project.ID, "", "%", nil, nil, nil, "", "text/%", nil, int64(9000), int64(10000), true, 0, 50)
 	if err != nil {
 		t.Fatal(err)
 	}

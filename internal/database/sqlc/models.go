@@ -443,8 +443,31 @@ type File struct {
 	CreatedAt      pgtype.Timestamptz `db:"created_at" json:"created_at"`
 	UpdatedAt      pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
 	// When the file was moved to trash. NULL means live. The stored object survives until purge.
-	DeletedAt pgtype.Timestamptz `db:"deleted_at" json:"deleted_at"`
-	DeletedBy pgtype.UUID        `db:"deleted_by" json:"deleted_by"`
+	DeletedAt        pgtype.Timestamptz `db:"deleted_at" json:"deleted_at"`
+	DeletedBy        pgtype.UUID        `db:"deleted_by" json:"deleted_by"`
+	RevisionID       uuid.UUID          `db:"revision_id" json:"revision_id"`
+	RevisionNumber   int64              `db:"revision_number" json:"revision_number"`
+	ContentCreatedAt time.Time          `db:"content_created_at" json:"content_created_at"`
+}
+
+type FileRevision struct {
+	ID             uuid.UUID `db:"id" json:"id"`
+	FileID         uuid.UUID `db:"file_id" json:"file_id"`
+	ProjectID      uuid.UUID `db:"project_id" json:"project_id"`
+	RevisionNumber int64     `db:"revision_number" json:"revision_number"`
+	Name           string    `db:"name" json:"name"`
+	StorageKey     string    `db:"storage_key" json:"storage_key"`
+	StorageBackend string    `db:"storage_backend" json:"storage_backend"`
+	SizeBytes      int64     `db:"size_bytes" json:"size_bytes"`
+	MimeType       string    `db:"mime_type" json:"mime_type"`
+	ChecksumSha256 string    `db:"checksum_sha256" json:"checksum_sha256"`
+	UploadedBy     uuid.UUID `db:"uploaded_by" json:"uploaded_by"`
+	CreatedAt      time.Time `db:"created_at" json:"created_at"`
+}
+
+type FileStorageUsage struct {
+	ID        uuid.UUID `db:"id" json:"id"`
+	SizeBytes int64     `db:"size_bytes" json:"size_bytes"`
 }
 
 type Folder struct {
@@ -480,27 +503,29 @@ type GroupMember struct {
 }
 
 type IncompleteUpload struct {
-	ID                uuid.UUID          `db:"id" json:"id"`
-	ProjectID         uuid.UUID          `db:"project_id" json:"project_id"`
-	FolderID          uuid.UUID          `db:"folder_id" json:"folder_id"`
-	Filename          string             `db:"filename" json:"filename"`
-	SizeBytes         int64              `db:"size_bytes" json:"size_bytes"`
-	OffsetBytes       int64              `db:"offset_bytes" json:"offset_bytes"`
-	MimeType          string             `db:"mime_type" json:"mime_type"`
-	StorageKey        string             `db:"storage_key" json:"storage_key"`
-	MultipartUploadID *string            `db:"multipart_upload_id" json:"multipart_upload_id"`
-	PartSize          *int64             `db:"part_size" json:"part_size"`
-	ChecksumState     []byte             `db:"checksum_state" json:"checksum_state"`
-	TtlDays           *int32             `db:"ttl_days" json:"ttl_days"`
-	UploadedBy        uuid.UUID          `db:"uploaded_by" json:"uploaded_by"`
-	CreatedAt         pgtype.Timestamptz `db:"created_at" json:"created_at"`
-	UpdatedAt         pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
-	LeaseToken        pgtype.UUID        `db:"lease_token" json:"lease_token"`
-	LeaseExpiresAt    pgtype.Timestamptz `db:"lease_expires_at" json:"lease_expires_at"`
-	Status            string             `db:"status" json:"status"`
-	CleanupClaimedAt  pgtype.Timestamptz `db:"cleanup_claimed_at" json:"cleanup_claimed_at"`
-	Staged            bool               `db:"staged" json:"staged"`
-	ConflictPolicy    string             `db:"conflict_policy" json:"conflict_policy"`
+	ID                 uuid.UUID          `db:"id" json:"id"`
+	ProjectID          uuid.UUID          `db:"project_id" json:"project_id"`
+	FolderID           uuid.UUID          `db:"folder_id" json:"folder_id"`
+	Filename           string             `db:"filename" json:"filename"`
+	SizeBytes          int64              `db:"size_bytes" json:"size_bytes"`
+	OffsetBytes        int64              `db:"offset_bytes" json:"offset_bytes"`
+	MimeType           string             `db:"mime_type" json:"mime_type"`
+	StorageKey         string             `db:"storage_key" json:"storage_key"`
+	MultipartUploadID  *string            `db:"multipart_upload_id" json:"multipart_upload_id"`
+	PartSize           *int64             `db:"part_size" json:"part_size"`
+	ChecksumState      []byte             `db:"checksum_state" json:"checksum_state"`
+	TtlDays            *int32             `db:"ttl_days" json:"ttl_days"`
+	UploadedBy         uuid.UUID          `db:"uploaded_by" json:"uploaded_by"`
+	CreatedAt          pgtype.Timestamptz `db:"created_at" json:"created_at"`
+	UpdatedAt          pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
+	LeaseToken         pgtype.UUID        `db:"lease_token" json:"lease_token"`
+	LeaseExpiresAt     pgtype.Timestamptz `db:"lease_expires_at" json:"lease_expires_at"`
+	Status             string             `db:"status" json:"status"`
+	CleanupClaimedAt   pgtype.Timestamptz `db:"cleanup_claimed_at" json:"cleanup_claimed_at"`
+	Staged             bool               `db:"staged" json:"staged"`
+	ConflictPolicy     string             `db:"conflict_policy" json:"conflict_policy"`
+	ReplaceFileID      pgtype.UUID        `db:"replace_file_id" json:"replace_file_id"`
+	ExpectedRevisionID pgtype.UUID        `db:"expected_revision_id" json:"expected_revision_id"`
 }
 
 type JobRun struct {
@@ -722,6 +747,7 @@ type UploadReceipt struct {
 	SizeBytes   int64     `db:"size_bytes" json:"size_bytes"`
 	CompletedAt time.Time `db:"completed_at" json:"completed_at"`
 	Filename    string    `db:"filename" json:"filename"`
+	FileID      uuid.UUID `db:"file_id" json:"file_id"`
 }
 
 type User struct {

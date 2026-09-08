@@ -66,6 +66,7 @@ nav:
       - Roles & Teams: features/rbac.md
       - Storage & Retention: features/storage.md
       - Uploads: features/uploads.md
+      - Version history: features/versions.md
       - File previews: features/previews.md
   - API:
       - REST: api/overview.md
