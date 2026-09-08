@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 
+	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/service"
 )
 
@@ -73,6 +74,18 @@ func NotFound(w http.ResponseWriter, message string) {
 // Conflict writes a conflict error
 func Conflict(w http.ResponseWriter, message string) {
 	Error(w, http.StatusConflict, message)
+}
+
+func UploadNameConflict(w http.ResponseWriter, policy model.UploadConflictPolicy) {
+	code := "filename_conflict"
+	if policy == model.UploadConflictSkip {
+		code = "upload_skipped"
+	}
+	w.Header().Set("Upload-Conflict", code)
+	JSON(w, http.StatusConflict, struct {
+		Code  string `json:"code"`
+		Error string `json:"error"`
+	}{Code: code, Error: "A file or folder with that name already exists"})
 }
 
 // TooManyRequests writes a rate limit error

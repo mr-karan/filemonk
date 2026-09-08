@@ -18,6 +18,14 @@ type UploadBlock struct {
 	Size       int64
 }
 
+func (r *IncompleteUploadRepository) CompletedFilename(ctx context.Context, id uuid.UUID) (string, error) {
+	var name string
+	if err := r.db.Pool.QueryRow(ctx, `SELECT filename FROM upload_receipts WHERE id = $1`, id).Scan(&name); err != nil {
+		return "", fmt.Errorf("reading completed filename: %w", err)
+	}
+	return name, nil
+}
+
 func (r *IncompleteUploadRepository) GetBlock(ctx context.Context, id uuid.UUID, offset int64) (*UploadBlock, error) {
 	var block UploadBlock
 	err := r.db.Pool.QueryRow(ctx, `SELECT storage_key, block_offset, size_bytes FROM upload_blocks

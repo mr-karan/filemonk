@@ -1,13 +1,13 @@
 -- name: CreateIncompleteUpload :one
 INSERT INTO incomplete_uploads (
     id, project_id, folder_id, filename, size_bytes, offset_bytes, mime_type,
-    storage_key, multipart_upload_id, part_size, checksum_state, ttl_days, uploaded_by, staged
+    storage_key, multipart_upload_id, part_size, checksum_state, ttl_days, uploaded_by, staged, conflict_policy
 )
 VALUES (
     sqlc.arg(id), sqlc.arg(project_id), sqlc.arg(folder_id), sqlc.arg(filename),
     sqlc.arg(size_bytes), sqlc.arg(offset_bytes), sqlc.arg(mime_type), sqlc.arg(storage_key),
     sqlc.arg(multipart_upload_id), sqlc.arg(part_size), sqlc.arg(checksum_state),
-    sqlc.arg(ttl_days), sqlc.arg(uploaded_by), sqlc.arg(staged)
+    sqlc.arg(ttl_days), sqlc.arg(uploaded_by), sqlc.arg(staged), sqlc.arg(conflict_policy)
 )
 RETURNING created_at, updated_at;
 

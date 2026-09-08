@@ -25,6 +25,7 @@ function component({ slug, folderID, userID, canUpload, groups = [], projectRole
 
     uploads: [],
     isUploading: false,
+    uploadConflictPolicy: 'keep_both',
 
     get uploadAccept() {
       return uploadAccept(this.uploadPolicy);
@@ -60,6 +61,7 @@ function component({ slug, folderID, userID, canUpload, groups = [], projectRole
       if (this.canUpload) {
         this.uploads = savedUploads(this.uploadScope).map(record => ({
           id: record.key, name: record.name, record, file: null, progress: 0,
+          destinationName: typeof record.destinationName === 'string' ? record.destinationName : record.name,
           state: 'paused', statusText: 'Interrupted. Reselect the original file to resume.', controller: null,
         }));
       }
@@ -141,6 +143,7 @@ function component({ slug, folderID, userID, canUpload, groups = [], projectRole
           statusText: preflight.allowed ? 'Queued' : preflight.statusText,
           controller: null,
           record: null,
+          conflictPolicy: '',
         });
       });
 
@@ -154,6 +157,8 @@ function component({ slug, folderID, userID, canUpload, groups = [], projectRole
 
       let uploaded = 0;
       let failed = 0;
+      let hasConflictOutcome = false;
+      let skipped = 0;
       let firstError = null;
 
       for (const up of this.uploads) {
@@ -167,12 +172,13 @@ function component({ slug, folderID, userID, canUpload, groups = [], projectRole
 
         try {
           // eslint-disable-next-line no-await-in-loop -- deliberately serial.
-          await uploadFile({
+          const result = await uploadFile({
             endpoint: `${urls.api}/projects/${this.slug}/upload/`,
             scope: this.uploadScope,
             resume: up.record,
             file: up.file,
-            metadata: { folder_id: this.folderID },
+            metadata: { folder_id: this.folderID, conflict_policy: up.record?.conflictPolicy || up.conflictPolicy || this.uploadConflictPolicy },
+            onName: name => { up.destinationName = name; },
             signal: up.controller.signal,
             onSession: (record, persisted) => {
               up.record = record;
@@ -184,9 +190,11 @@ function component({ slug, folderID, userID, canUpload, groups = [], projectRole
             },
           });
 
-          up.state = 'done';
-          up.statusText = 'Uploaded';
-          uploaded += 1;
+          up.state = result.outcome === 'skipped' ? 'skipped' : 'done';
+          up.statusText = result.outcome === 'skipped' ? 'Skipped, name already exists' : `Uploaded as ${result.name}`;
+          hasConflictOutcome ||= result.outcome === 'skipped' || result.name !== up.name;
+          if (result.outcome === 'skipped') skipped += 1;
+          if (result.outcome !== 'skipped') uploaded += 1;
         } catch (err) {
           if (err.code === 'upload_session_gone') up.record = null;
           up.state = up.record ? 'paused' : 'error';
@@ -207,8 +215,10 @@ function component({ slug, folderID, userID, canUpload, groups = [], projectRole
 
       // Only reload once the whole batch settles, so the list doesn't churn
       // mid-transfer. Failures stay on screen with their reason.
-      if (uploaded > 0 && failed === 0) {
+      if (uploaded > 0 && failed === 0 && !hasConflictOutcome) {
         u.reload(`Uploaded ${uploaded === 1 ? '1 file' : `${uploaded} files`}`);
+      } else if (hasConflictOutcome && failed === 0) {
+        u.toast(`Uploaded ${uploaded}, skipped ${skipped}. Refresh the listing to see new files.`);
       } else if (uploaded > 0) {
         u.toast(`Uploaded ${uploaded}, ${failed} failed`, 'warning');
       } else if (failed > 0) {

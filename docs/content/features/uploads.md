@@ -97,6 +97,7 @@ keys FileMonk reads:
 | `content_type` | MIME type. The conventional TUS key `filetype` is accepted as a fallback; anything else lands as `application/octet-stream`. |
 | `ttl_days` | Per-upload expiry, a positive number. |
 | `clear_ttl` | `true` means keep this file indefinitely, overriding any folder or project default. |
+| `conflict_policy` | `error` by default, `skip`, or `keep_both`. Stored for the lifetime of the session. `replace` is rejected. |
 
 These limits are checked before the session exists:
 
@@ -238,10 +239,39 @@ overhead in addition to the published file's size.
 
 ### Duplicate names
 
-Publishing a file into a folder that already holds that name returns `409`
-Conflict. The session is kept so the conflict can be cleared by deleting or
-renaming the other file, then retrying with `HEAD`. The existing file is never
-replaced by this upload path.
+The project browser offers **Keep both** and **Skip existing** before starting
+an upload. The batch choice applies to remaining uploads; queued rows can
+override it. Skipped and renamed outcomes stay visible until cleared or the
+listing is refreshed. The browser shows the server's planned destination name
+while the upload runs and the actual name when it completes.
+
+API clients select `conflict_policy` in TUS metadata:
+
+- `error`, the API default, returns `409` with code `filename_conflict` if the
+  name exists at publication. Clear the conflict and retry with `HEAD`.
+- `skip` returns `409` with code `upload_skipped`. An existing conflict found
+  during creation creates no upload session. A conflict found during publication
+  leaves the session available for explicit `DELETE`; the browser cancels it.
+- `keep_both` chooses the first available numbered name, such as
+  `report (1).tar.gz`. Compound extensions are preserved. The search checks up
+  to 1,000 numbered candidates and returns `filename_conflict` if none is free.
+
+Both files and folders count as conflicts. Publication selects the name under
+the project quota lock. Folder creation and renaming use the same lock, and
+file-name uniqueness remains enforced by PostgreSQL. A name shown at creation
+is a plan, not a reservation: another upload can finish first. Publication
+rechecks it and returns the actual name.
+
+`Upload-Filename` contains the UTF-8 filename encoded as Base64. Creation
+returns the planned name; completion and the completion receipt return the
+actual name. `Upload-Conflict` carries the stable conflict code, including on
+`HEAD`, whose response has no body. Ordinary conflict responses also include
+the code in their JSON body.
+
+Anonymous drops continue to reject conflicts with `409 filename_conflict`.
+They do not accept a TUS conflict policy or replace existing content. Skip and
+keep-both controls are available on the authenticated project upload path.
+Replacement waits for version history; no conflict policy overwrites a file.
 
 ### Orphan cleanup
 

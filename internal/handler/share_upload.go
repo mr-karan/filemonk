@@ -177,7 +177,7 @@ func (h *ShareHandler) UploadToLink(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, repository.ErrQuotaExceeded):
 			Error(w, http.StatusInsufficientStorage, "storage quota exceeded")
 		case isDuplicateError(err):
-			Conflict(w, "a file with that name already exists")
+			UploadNameConflict(w, model.UploadConflictError)
 		default:
 			InternalError(w, "failed to record upload")
 		}

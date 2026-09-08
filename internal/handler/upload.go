@@ -426,26 +426,18 @@ func (h *UploadHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Check storage quota. A quota that cannot be read is not a quota that has
-	// been met: admitting the upload on a query error turns a database hiccup
-	// into an unenforced quota, and the errors most likely to happen here are
-	// exactly the ones that happen under the load a quota exists to bound.
-	if project.StorageQuotaBytes != nil {
-		used, err := h.projectRepo.GetStorageUsed(r.Context(), project.ID)
-		if err != nil {
-			InternalError(w, "failed to check storage quota")
-			return
-		}
-		if used+uploadLength > *project.StorageQuotaBytes {
-			http.Error(w, "storage quota exceeded", http.StatusInsufficientStorage)
-			return
-		}
-	}
-
 	// Parse upload metadata
 	metadata, err := parseUploadMetadata(r.Header.Get("Upload-Metadata"))
 	if err != nil {
 		http.Error(w, "invalid Upload-Metadata", http.StatusBadRequest)
+		return
+	}
+	policyChoice := model.UploadConflictPolicy(metadata["conflict_policy"])
+	if policyChoice == "" {
+		policyChoice = model.UploadConflictError
+	}
+	if policyChoice != model.UploadConflictError && policyChoice != model.UploadConflictSkip && policyChoice != model.UploadConflictKeepBoth {
+		BadRequest(w, "invalid conflict_policy")
 		return
 	}
 
@@ -525,17 +517,38 @@ func (h *UploadHandler) Create(w http.ResponseWriter, r *http.Request) {
 	backend := h.storageManager.GetBackendForProject(project)
 
 	upload := &model.IncompleteUpload{
-		Staged:      true,
-		ID:          uploadID,
-		ProjectID:   project.ID,
-		FolderID:    folderID,
-		Filename:    filename,
-		SizeBytes:   uploadLength,
-		OffsetBytes: 0,
-		MimeType:    mimeType,
-		StorageKey:  storageKey,
-		TTLDays:     ttlDays,
-		UploadedBy:  user.ID,
+		ConflictPolicy: policyChoice,
+		Staged:         true,
+		ID:             uploadID,
+		ProjectID:      project.ID,
+		FolderID:       folderID,
+		Filename:       filename,
+		SizeBytes:      uploadLength,
+		OffsetBytes:    0,
+		MimeType:       mimeType,
+		StorageKey:     storageKey,
+		TTLDays:        ttlDays,
+		UploadedBy:     user.ID,
+	}
+	plannedName := filename
+	if policyChoice != model.UploadConflictError {
+		plannedName, err = h.projectRepo.PlanUploadName(r.Context(), folderID, filename, policyChoice)
+		if err != nil {
+			h.respondUploadPublicationError(w, err)
+			return
+		}
+	}
+	w.Header().Set("Upload-Filename", base64.StdEncoding.EncodeToString([]byte(plannedName)))
+	if project.StorageQuotaBytes != nil {
+		used, err := h.projectRepo.GetStorageUsed(r.Context(), project.ID)
+		if err != nil {
+			InternalError(w, "failed to check storage quota")
+			return
+		}
+		if used+uploadLength > *project.StorageQuotaBytes {
+			http.Error(w, "storage quota exceeded", http.StatusInsufficientStorage)
+			return
+		}
 	}
 
 	if err := h.uploadRepo.Create(r.Context(), upload); err != nil {
@@ -556,6 +569,7 @@ func (h *UploadHandler) Create(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		w.Header().Set("X-File-Id", uploadID.String())
+		w.Header().Set("Upload-Filename", base64.StdEncoding.EncodeToString([]byte(upload.Filename)))
 		w.Header().Set("Upload-Offset", "0")
 	}
 	h.setTusHeaders(w)
@@ -636,6 +650,7 @@ func (h *UploadHandler) GetOffset(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		w.Header().Set("X-File-Id", uploadID.String())
+		w.Header().Set("Upload-Filename", base64.StdEncoding.EncodeToString([]byte(upload.Filename)))
 	}
 	h.setTusHeaders(w)
 	w.Header().Set("Cache-Control", "no-store")

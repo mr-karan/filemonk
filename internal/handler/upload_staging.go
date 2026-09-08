@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -58,6 +59,12 @@ func (h *UploadHandler) serveUploadReceipt(w http.ResponseWriter, r *http.Reques
 	w.Header().Set("Upload-Offset", strconv.FormatInt(size, 10))
 	w.Header().Set("Upload-Length", strconv.FormatInt(size, 10))
 	w.Header().Set("X-File-Id", id.String())
+	name, err := h.uploadRepo.CompletedFilename(r.Context(), id)
+	if err != nil {
+		InternalError(w, "failed to read completed upload name")
+		return true
+	}
+	w.Header().Set("Upload-Filename", base64.StdEncoding.EncodeToString([]byte(name)))
 	if r.Method == http.MethodPatch {
 		offset, err := strconv.ParseInt(r.Header.Get("Upload-Offset"), 10, 64)
 		if err != nil || offset != size {
@@ -164,6 +171,7 @@ func (h *UploadHandler) uploadStaged(w http.ResponseWriter, r *http.Request, pro
 			return
 		}
 		w.Header().Set("X-File-Id", upload.ID.String())
+		w.Header().Set("Upload-Filename", base64.StdEncoding.EncodeToString([]byte(upload.Filename)))
 	}
 	w.Header().Set("Upload-Offset", strconv.FormatInt(upload.OffsetBytes, 10))
 	h.setUploadExpiry(w, upload)
@@ -172,10 +180,12 @@ func (h *UploadHandler) uploadStaged(w http.ResponseWriter, r *http.Request, pro
 
 func (h *UploadHandler) respondUploadPublicationError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, repository.ErrUploadSkipped):
+		UploadNameConflict(w, model.UploadConflictSkip)
 	case errors.Is(err, repository.ErrQuotaExceeded):
 		http.Error(w, "storage quota exceeded", http.StatusInsufficientStorage)
-	case isDuplicateError(err):
-		http.Error(w, "a file with that name already exists; rename it before resuming", http.StatusConflict)
+	case isDuplicateError(err), errors.Is(err, repository.ErrUploadNameConflict):
+		UploadNameConflict(w, model.UploadConflictError)
 	case errors.Is(err, repository.ErrOffsetConflict):
 		http.Error(w, "upload lease changed; check the offset before resuming", http.StatusConflict)
 	default:
@@ -239,6 +249,7 @@ func (r *stagedUploadReader) Read(p []byte) (int, error) {
 }
 
 func (h *UploadHandler) publishStagedUpload(ctx context.Context, project *model.Project, upload *model.IncompleteUpload, lease uuid.UUID, backend storage.Backend) error {
+	requestedName := upload.Filename
 	if !h.settings.UploadPolicy().Allows(upload.Filename) {
 		return fmt.Errorf("upload filename is no longer allowed")
 	}
@@ -270,11 +281,12 @@ func (h *UploadHandler) publishStagedUpload(ctx context.Context, project *model.
 	if err := h.projectRepo.PublishUpload(ctx, project.ID, file, h.fileRepo, lease); err != nil {
 		return err
 	}
+	upload.Filename = file.Name
 	h.metrics.completed(upload.ID, upload.SizeBytes)
 	h.metrics.forget(upload.ID)
 	h.auditService.Log(ctx, &service.AuditEntry{
 		UserID: &upload.UploadedBy, Action: "file.upload", ResourceType: "file", ResourceID: upload.ID,
-		ProjectID: project.ID, Metadata: model.JSONB{"name": upload.Filename, "size_bytes": upload.SizeBytes},
+		ProjectID: project.ID, Metadata: model.JSONB{"name": upload.Filename, "original_name": requestedName, "conflict_policy": upload.ConflictPolicy, "size_bytes": upload.SizeBytes},
 	})
 	return nil
 }

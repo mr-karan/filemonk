@@ -27,6 +27,9 @@ func NewIncompleteUploadRepository(db *DB) *IncompleteUploadRepository {
 
 // Create creates a new incomplete upload record
 func (r *IncompleteUploadRepository) Create(ctx context.Context, upload *model.IncompleteUpload) error {
+	if upload.ConflictPolicy == "" {
+		upload.ConflictPolicy = model.UploadConflictError
+	}
 	if upload.ID == uuid.Nil {
 		upload.ID = NewUUID()
 	}
@@ -46,6 +49,7 @@ func (r *IncompleteUploadRepository) Create(ctx context.Context, upload *model.I
 		TtlDays:           database.IntPtrToInt32(upload.TTLDays),
 		UploadedBy:        upload.UploadedBy,
 		Staged:            upload.Staged,
+		ConflictPolicy:    string(upload.ConflictPolicy),
 	})
 	if err != nil {
 		return fmt.Errorf("failed to create incomplete upload: %w", err)
@@ -71,6 +75,7 @@ func (r *IncompleteUploadRepository) GetByID(ctx context.Context, id uuid.UUID) 
 
 func incompleteUploadToModel(upload sqlc.IncompleteUpload) *model.IncompleteUpload {
 	return &model.IncompleteUpload{
+		ConflictPolicy:    model.UploadConflictPolicy(upload.ConflictPolicy),
 		Staged:            upload.Staged,
 		ID:                upload.ID,
 		ProjectID:         upload.ProjectID,

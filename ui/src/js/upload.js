@@ -151,6 +151,10 @@ export function uploadError(body, status, fallback = 'Upload failed', contentTyp
   const rejected = rejectedPolicy(body, status, contentType);
   const err = new Error(rejected ? 'This file type is not allowed.' : (readableMessage(body, contentType) || fallbackMessage(status, fallback)));
   err.status = status;
+  try {
+    const parsed = JSON.parse(body);
+    if (['upload_skipped', 'filename_conflict'].includes(parsed.code)) err.code = parsed.code;
+  } catch {}
   if (rejected) {
     err.code = 'file_type_not_allowed';
     err.uploadPolicy = rejected;
@@ -168,7 +172,7 @@ function encodeMetadata(pairs) {
 
 // PATCH one chunk and return the server's new offset. Uses XHR rather than
 // fetch because only XHR reports upload progress.
-function sendChunk(url, offset, blob, onProgress, signal) {
+function sendChunk(url, offset, blob, onProgress, signal, onName) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     const abort = () => xhr.abort();
@@ -196,6 +200,7 @@ function sendChunk(url, offset, blob, onProgress, signal) {
         reject(new Error('The server returned an invalid upload offset'));
         return;
       }
+      reportUploadName(xhr.getResponseHeader('Upload-Filename'), onName);
       resolve(resolved);
     });
 
@@ -220,7 +225,11 @@ function sendChunk(url, offset, blob, onProgress, signal) {
   });
 }
 
-async function getOffset(url, fileSize, signal) {
+function reportUploadName(encoded, onName) {
+  if (encoded && onName) onName(new TextDecoder().decode(Uint8Array.from(atob(encoded), char => char.charCodeAt(0))));
+}
+
+async function getOffset(url, fileSize, signal, onName) {
   const resp = await fetch(url, {
     method: 'HEAD',
     headers: { 'Tus-Resumable': TUS_VERSION },
@@ -228,8 +237,14 @@ async function getOffset(url, fileSize, signal) {
     redirect: 'error',
   });
   if (!resp.ok) {
+    if (resp.headers.get('Upload-Conflict') === 'upload_skipped') {
+      const err = new Error('Skipped because the name exists');
+      err.code = 'upload_skipped';
+      throw err;
+    }
     throw uploadError(await resp.text(), resp.status, 'Could not resume the upload', resp.headers.get('Content-Type'));
   }
+  reportUploadName(resp.headers.get('Upload-Filename'), onName);
   const header = resp.headers.get('Upload-Offset');
   const offset = header === null ? NaN : Number(header);
   if (!Number.isSafeInteger(offset) || offset < 0 || offset > fileSize
@@ -273,7 +288,7 @@ export async function uploadFile(options) {
   });
 }
 
-async function createUpload(endpoint, file, metadata, signal) {
+async function createUpload(endpoint, file, metadata, signal, onName) {
   let createResp;
   try {
     createResp = await fetch(endpoint, {
@@ -312,19 +327,27 @@ async function createUpload(endpoint, file, metadata, signal) {
   }
 
   const returnedLocation = createResp.headers.get('Location');
+  reportUploadName(createResp.headers.get('Upload-Filename'), onName);
   if (!returnedLocation) {
     throw uploadError('', createResp.status, 'The server did not return an upload location');
   }
   return uploadLocation(returnedLocation, endpoint);
 }
 
-async function transferFile({ endpoint, file, metadata = {}, onProgress = () => {}, onSession = () => {}, signal, resume, fingerprint, key }) {
+async function transferFile({ endpoint, file, metadata = {}, onProgress = () => {}, onSession = () => {}, onName = () => {}, signal, resume, fingerprint, key }) {
+  let finalName = file.name;
+  const setName = name => { finalName = name; onName(name); };
   let record = resume;
   let location = record ? uploadLocation(record.location, endpoint) : null;
   if (!location) {
-    location = await createUpload(endpoint, file, metadata, signal);
+    try {
+      location = await createUpload(endpoint, file, metadata, signal, setName);
+    } catch (err) {
+      if (err.code === 'upload_skipped') return { outcome: 'skipped', name: file.name };
+      throw err;
+    }
     if (key) {
-      record = { key, location, name: file.name, size: file.size, lastModified: file.lastModified, fingerprint, savedAt: Date.now() };
+      record = { key, location, name: file.name, destinationName: finalName, size: file.size, lastModified: file.lastModified, fingerprint, savedAt: Date.now(), conflictPolicy: metadata.conflict_policy };
       const persisted = saveUpload(record);
       onSession(record, persisted);
     }
@@ -335,7 +358,7 @@ async function transferFile({ endpoint, file, metadata = {}, onProgress = () => 
   const size = chunkSize();
 
   try {
-    let offset = await getOffset(location, file.size, signal);
+    let offset = await getOffset(location, file.size, signal, setName);
     onProgress(file.size ? Math.floor(offset / file.size * 100) : 100);
     let recoveries = 0;
     while (offset < file.size) {
@@ -344,9 +367,9 @@ async function transferFile({ endpoint, file, metadata = {}, onProgress = () => 
         // eslint-disable-next-line no-await-in-loop -- chunks are strictly ordered.
         offset = await sendChunk(location, offset, file.slice(offset, end), (sent) => {
           onProgress(Math.round((sent / file.size) * 100));
-        }, signal);
+        }, signal, setName);
       } catch (err) {
-        if (signal?.aborted || err?.code === 'upload_cancelled' || recoveries >= 2
+        if (signal?.aborted || ['upload_cancelled', 'upload_skipped', 'filename_conflict'].includes(err?.code) || recoveries >= 2
           || (err.status && ![409, 423, 429, 500, 502, 503, 504].includes(err.status))) {
           throw err;
         }
@@ -354,13 +377,19 @@ async function transferFile({ endpoint, file, metadata = {}, onProgress = () => 
         // A dropped response can mean the server committed the chunk. HEAD
         // makes retrying idempotent and repairs a stale client offset.
         // eslint-disable-next-line no-await-in-loop -- recovery is serialized.
-        const serverOffset = await getOffset(location, file.size, signal);
+        const serverOffset = await getOffset(location, file.size, signal, setName);
         offset = serverOffset;
       }
     }
     forgetUpload(record);
     onProgress(100);
+    return { outcome: 'uploaded', name: finalName };
   } catch (err) {
+    if (err.code === 'upload_skipped') {
+      await terminateUpload(location);
+      forgetUpload(record);
+      return { outcome: 'skipped', name: file.name };
+    }
     // A failed response may follow a committed write. Keep the session until
     // HEAD proves completion or the user explicitly cancels it.
     if ([404, 410].includes(err.status)) {

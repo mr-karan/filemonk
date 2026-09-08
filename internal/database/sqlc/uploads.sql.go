@@ -161,13 +161,13 @@ func (q *Queries) ClaimExpiredUploads(ctx context.Context, arg ClaimExpiredUploa
 const createIncompleteUpload = `-- name: CreateIncompleteUpload :one
 INSERT INTO incomplete_uploads (
     id, project_id, folder_id, filename, size_bytes, offset_bytes, mime_type,
-    storage_key, multipart_upload_id, part_size, checksum_state, ttl_days, uploaded_by, staged
+    storage_key, multipart_upload_id, part_size, checksum_state, ttl_days, uploaded_by, staged, conflict_policy
 )
 VALUES (
     $1, $2, $3, $4,
     $5, $6, $7, $8,
     $9, $10, $11,
-    $12, $13, $14
+    $12, $13, $14, $15
 )
 RETURNING created_at, updated_at
 `
@@ -187,6 +187,7 @@ type CreateIncompleteUploadParams struct {
 	TtlDays           *int32    `db:"ttl_days" json:"ttl_days"`
 	UploadedBy        uuid.UUID `db:"uploaded_by" json:"uploaded_by"`
 	Staged            bool      `db:"staged" json:"staged"`
+	ConflictPolicy    string    `db:"conflict_policy" json:"conflict_policy"`
 }
 
 type CreateIncompleteUploadRow struct {
@@ -210,6 +211,7 @@ func (q *Queries) CreateIncompleteUpload(ctx context.Context, arg CreateIncomple
 		arg.TtlDays,
 		arg.UploadedBy,
 		arg.Staged,
+		arg.ConflictPolicy,
 	)
 	var i CreateIncompleteUploadRow
 	err := row.Scan(&i.CreatedAt, &i.UpdatedAt)
@@ -249,7 +251,7 @@ func (q *Queries) DeleteIncompleteUpload(ctx context.Context, id uuid.UUID) (int
 }
 
 const getIncompleteUploadByID = `-- name: GetIncompleteUploadByID :one
-SELECT id, project_id, folder_id, filename, size_bytes, offset_bytes, mime_type, storage_key, multipart_upload_id, part_size, checksum_state, ttl_days, uploaded_by, created_at, updated_at, lease_token, lease_expires_at, status, cleanup_claimed_at, staged FROM incomplete_uploads WHERE id = $1
+SELECT id, project_id, folder_id, filename, size_bytes, offset_bytes, mime_type, storage_key, multipart_upload_id, part_size, checksum_state, ttl_days, uploaded_by, created_at, updated_at, lease_token, lease_expires_at, status, cleanup_claimed_at, staged, conflict_policy FROM incomplete_uploads WHERE id = $1
 `
 
 func (q *Queries) GetIncompleteUploadByID(ctx context.Context, id uuid.UUID) (IncompleteUpload, error) {
@@ -276,6 +278,7 @@ func (q *Queries) GetIncompleteUploadByID(ctx context.Context, id uuid.UUID) (In
 		&i.Status,
 		&i.CleanupClaimedAt,
 		&i.Staged,
+		&i.ConflictPolicy,
 	)
 	return i, err
 }

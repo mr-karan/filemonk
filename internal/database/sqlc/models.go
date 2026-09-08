@@ -500,6 +500,7 @@ type IncompleteUpload struct {
 	Status            string             `db:"status" json:"status"`
 	CleanupClaimedAt  pgtype.Timestamptz `db:"cleanup_claimed_at" json:"cleanup_claimed_at"`
 	Staged            bool               `db:"staged" json:"staged"`
+	ConflictPolicy    string             `db:"conflict_policy" json:"conflict_policy"`
 }
 
 type JobRun struct {
@@ -720,6 +721,7 @@ type UploadReceipt struct {
 	UploadedBy  uuid.UUID `db:"uploaded_by" json:"uploaded_by"`
 	SizeBytes   int64     `db:"size_bytes" json:"size_bytes"`
 	CompletedAt time.Time `db:"completed_at" json:"completed_at"`
+	Filename    string    `db:"filename" json:"filename"`
 }
 
 type User struct {

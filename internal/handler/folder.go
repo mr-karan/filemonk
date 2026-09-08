@@ -8,6 +8,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
@@ -509,21 +510,6 @@ func isValidFolderName(name string) bool {
 
 // isDuplicateError checks if an error is a duplicate key error
 func isDuplicateError(err error) bool {
-	if err == nil {
-		return false
-	}
-	return contains(err.Error(), "duplicate") || contains(err.Error(), "unique")
-}
-
-func contains(s, substr string) bool {
-	return len(s) >= len(substr) && (s == substr || len(s) > 0 && containsHelper(s, substr))
-}
-
-func containsHelper(s, substr string) bool {
-	for i := 0; i <= len(s)-len(substr); i++ {
-		if s[i:i+len(substr)] == substr {
-			return true
-		}
-	}
-	return false
+	var databaseError *pgconn.PgError
+	return errors.Is(err, repository.ErrUploadNameConflict) || (errors.As(err, &databaseError) && databaseError.Code == "23505")
 }

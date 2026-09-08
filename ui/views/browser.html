@@ -77,6 +77,13 @@
 				<button type="button" @click="$refs.fileInput.click()" data-cy="btn-upload">
 					{{ Icon "upload" }} Upload
 				</button>
+				<label data-field>When a filename exists
+					<select x-model="uploadConflictPolicy" data-cy="upload-conflict-policy">
+						<option value="keep_both">Keep both</option>
+						<option value="skip">Skip existing</option>
+					</select>
+					<small data-hint>Applies to uploads that have not started.</small>
+				</label>
 				<input type="file" x-ref="fileInput" multiple hidden :accept="uploadAccept || null" @change="enqueue([...$event.target.files]); $event.target.value = ''" />
 			{{ end }}
 		</div>
@@ -163,6 +170,7 @@
 	<div class="card mt-4" x-cloak x-show="uploads.length > 0">
 		<header class="hstack justify-between">
 			<h3 class="card-title">Uploads</h3>
+			<button type="button" class="outline small" @click="window.location.reload()" x-show="!isUploading && uploads.some(up => up.state === 'done')" data-cy="upload-refresh">Refresh files</button>
 			<button type="button" class="ghost small" @click="clearFinished" x-show="!isUploading">Clear</button>
 		</header>
 		<ul class="upload-list">
@@ -174,6 +182,10 @@
 					<progress :value="up.progress" max="100" x-show="up.state === 'uploading'"
 						:aria-label="`Upload progress for ${up.name}`"></progress>
 					<div class="upload-controls" x-show="['uploading', 'queued', 'paused'].includes(up.state)">
+					<span x-show="up.destinationName" x-text="`Destination: ${up.destinationName}`" data-cy="upload-destination"></span>
+					<label x-show="up.state === 'queued' && !up.record">Filename conflict
+						<select x-model="up.conflictPolicy"><option value="">Use batch choice</option><option value="keep_both">Keep both</option><option value="skip">Skip existing</option></select>
+					</label>
 					<button type="button" class="outline small" x-show="up.state === 'uploading'" @click="up.controller?.abort()" data-cy="upload-pause">Pause</button>
 					<label x-show="up.state === 'paused'">
 						Reselect file

@@ -60,11 +60,12 @@ func (r *ProjectRepository) createFileWithinQuota(ctx context.Context, projectID
 		return fmt.Errorf("failed to begin quota transaction: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	policy := model.UploadConflictError
 	if lease != nil {
 		var id uuid.UUID
-		if err := tx.QueryRow(ctx, `SELECT id FROM incomplete_uploads
+		if err := tx.QueryRow(ctx, `SELECT id, conflict_policy FROM incomplete_uploads
 			WHERE id = $1 AND lease_token = $2 AND lease_expires_at > NOW()
-			AND offset_bytes = size_bytes FOR UPDATE`, file.ID, *lease).Scan(&id); err != nil {
+			AND offset_bytes = size_bytes FOR UPDATE`, file.ID, *lease).Scan(&id, &policy); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return ErrOffsetConflict
 			}
@@ -84,6 +85,11 @@ func (r *ProjectRepository) createFileWithinQuota(ctx context.Context, projectID
 		return fmt.Errorf("failed to lock project: %w", err)
 	}
 	var quota *int64
+	name, err := chooseUploadName(ctx, tx, file.FolderID, file.Name, policy)
+	if err != nil {
+		return err
+	}
+	file.Name = name
 	if quotaValue != nil {
 		value, ok := quotaValue.(int64)
 		if !ok {
@@ -108,8 +114,8 @@ func (r *ProjectRepository) createFileWithinQuota(ctx context.Context, projectID
 		return err
 	}
 	if lease != nil {
-		if _, err := tx.Exec(ctx, `INSERT INTO upload_receipts (id, project_id, uploaded_by, size_bytes)
-			VALUES ($1, $2, $3, $4)`, file.ID, projectID, file.UploadedBy, file.SizeBytes); err != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO upload_receipts (id, project_id, uploaded_by, size_bytes, filename)
+			VALUES ($1, $2, $3, $4, $5)`, file.ID, projectID, file.UploadedBy, file.SizeBytes, file.Name); err != nil {
 			return fmt.Errorf("recording upload completion: %w", err)
 		}
 		if _, err := tx.Exec(ctx, `DELETE FROM incomplete_uploads WHERE id = $1`, file.ID); err != nil {
