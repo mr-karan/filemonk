@@ -2,6 +2,7 @@ package web
 
 import (
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
+	"github.com/mr-karan/filemonk/internal/search"
 )
 
 // ---------------------------------------------------------------------------
@@ -119,10 +121,6 @@ func (s *Server) ProjectsPage(w http.ResponseWriter, r *http.Request) {
 // File browser
 // ---------------------------------------------------------------------------
 
-// searchLimit caps a project-wide search. Beyond this the answer is to
-// refine the query, not to scroll.
-const searchLimit = 200
-
 // crumb is one hop in the breadcrumb trail.
 type crumb struct {
 	Name string
@@ -156,7 +154,14 @@ type browserView struct {
 	NumFiles int
 	NumDirs  int
 	// Query echoes the search box.
-	Query string
+	Query           string
+	SearchActive    bool
+	SearchValues    url.Values
+	SearchTotal     int
+	SearchPrevious  string
+	SearchNext      string
+	SearchFilters   []searchFilterLink
+	SearchUploaders []repository.SearchUploader
 	// ShareGroups populates the share dialog's group picker. Groups are
 	// few and already visible to members, so they ship with the page.
 	// People are searched on demand instead — embedding the directory would
@@ -193,25 +198,27 @@ func (s *Server) BrowserPage(w http.ResponseWriter, r *http.Request) {
 	// A search looks through the whole project, not just this folder — that
 	// is what people expect from a search box, and scoping it to the current
 	// folder would make it useless for finding a misplaced file.
-	query := strings.TrimSpace(r.URL.Query().Get("q"))
+	filters, err := search.Parse(r.URL.Query())
+	if err != nil {
+		s.errorPage(w, r, http.StatusBadRequest, "Invalid search filters", err.Error())
+		return
+	}
+	query := filters.Query
+	total := 0
 
 	var (
 		folders []*model.Folder
 		files   []*model.File
 	)
 
-	if query != "" {
-		folders, _, err = s.folderRepo.Search(r.Context(), project.ID, query, nil, searchLimit, 0)
+	if filters.Active {
+		result, searchErr := s.fileRepo.SearchProject(r.Context(), project.ID, filters)
+		err = searchErr
 		if err != nil {
 			s.handleError(w, r, err)
 			return
 		}
-
-		files, _, err = s.fileRepo.Search(r.Context(), project.ID, query, nil, searchLimit, 0)
-		if err != nil {
-			s.handleError(w, r, err)
-			return
-		}
+		files, folders, total = result.Files, result.Folders, result.Total
 	} else {
 		folders, err = s.folderRepo.ListByParent(r.Context(), project.ID, &folder.ID)
 		if err != nil {
@@ -253,16 +260,18 @@ func (s *Server) BrowserPage(w http.ResponseWriter, r *http.Request) {
 
 	// Folders first, then files, each alphabetical — the convention every
 	// file manager uses, so it needs no explanation in the UI.
-	sort.SliceStable(entries, func(i, j int) bool {
-		if entries[i].IsFolder != entries[j].IsFolder {
-			return entries[i].IsFolder
-		}
-		left, right := strings.ToLower(entries[i].Name), strings.ToLower(entries[j].Name)
-		if left != right {
-			return left < right
-		}
-		return entries[i].Name < entries[j].Name
-	})
+	if !filters.Active {
+		sort.SliceStable(entries, func(i, j int) bool {
+			if entries[i].IsFolder != entries[j].IsFolder {
+				return entries[i].IsFolder
+			}
+			left, right := strings.ToLower(entries[i].Name), strings.ToLower(entries[j].Name)
+			if left != right {
+				return left < right
+			}
+			return entries[i].Name < entries[j].Name
+		})
+	}
 
 	crumbs, err := s.breadcrumbs(r, project, folder)
 	if err != nil {
@@ -271,13 +280,30 @@ func (s *Server) BrowserPage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	data := browserView{
-		ProjectView: NewProjectView(project.Name, "project."+project.Slug, user, *project, role, capabilities),
-		Folder:      folder,
-		Crumbs:      crumbs,
-		Entries:     entries,
-		NumFiles:    len(files),
-		NumDirs:     len(folders),
-		Query:       query,
+		ProjectView:   NewProjectView(project.Name, "project."+project.Slug, user, *project, role, capabilities),
+		Folder:        folder,
+		Crumbs:        crumbs,
+		Entries:       entries,
+		NumFiles:      len(files),
+		NumDirs:       len(folders),
+		Query:         query,
+		SearchActive:  filters.Active,
+		SearchValues:  r.URL.Query(),
+		SearchTotal:   total,
+		SearchFilters: searchFilterLinks(r.URL.Path, r.URL.Query()),
+	}
+	if filters.Active {
+		if filters.Offset > 0 {
+			data.SearchPrevious = searchPageURL(r.URL.Path, r.URL.Query(), max(0, filters.Offset-filters.Limit))
+		}
+		if filters.Offset+filters.Limit < total && filters.Offset+filters.Limit <= search.MaxOffset {
+			data.SearchNext = searchPageURL(r.URL.Path, r.URL.Query(), filters.Offset+filters.Limit)
+		}
+	}
+	data.SearchUploaders, err = s.fileRepo.SearchUploaders(r.Context(), project.ID)
+	if err != nil {
+		s.handleError(w, r, err)
+		return
 	}
 	data.Projects = s.sidebarProjects(r, user)
 

@@ -279,7 +279,44 @@ bypass project checks entirely.
 | GET | `/projects/{slug}/files/{id}` · `/{id}/activity` | Member | Metadata; per-file audit entries |
 | GET | `/projects/{slug}/files/{id}/download` | `viewer`+ | `307` to presigned URL, or streamed |
 | PATCH/DELETE | `/projects/{slug}/files/{id}` | `editor`+ | Rename, move, metadata, expiry / to trash, not gone |
-| GET | `/projects/{slug}/search?q=` | Member | `type=file|folder`, `folder_id`, paging |
+| GET | `/projects/{slug}/search` | Project file/folder read | Name and metadata filters, `folder_id`, paging |
+
+### Project search
+
+The project browser and search API apply filters before pagination. Combine any
+of these URL parameters:
+
+| Parameter | Meaning |
+|-----------|---------|
+| `q` | Literal filename substring, at most 200 bytes |
+| `type` | `file` or `folder`; omit for both |
+| `mime` | Exact MIME type, such as `application/pdf`, or a family such as `image/*` |
+| `uploader` | Uploader UUID |
+| `modified_from`, `modified_to` | Inclusive UTC calendar dates, `YYYY-MM-DD` |
+| `min_size`, `max_size` | Inclusive nonnegative file sizes in bytes |
+| `folder_id` | Limit results to a project folder and its descendants |
+| `limit` | Page size, default 50, maximum 200 |
+| `offset` | Number of matching entries to skip, maximum 9,999 |
+| `search=1` | Explicitly search without a name or metadata filter |
+
+MIME, uploader, and size filters return files only. Combining them with
+`type=folder` returns 400. Invalid dates, UUIDs, sizes, pagination values, and
+reversed ranges also return 400. The API requires a filter or `search=1`.
+
+The response contains `files`, `folders`, and `total`. Both arrays share one page
+budget. Folders sort first, followed by files; each group sorts by lowercase
+name, original name, then ID. `total` counts all matches, including when the
+requested page is empty. Browsing stops at 10,000 results; narrow the filters to
+find entries beyond that limit. Each search has a five-second database deadline.
+
+Search requires project-wide file and folder read permissions. A resource grant
+alone does not authorize project-wide search. Trashed and expired files are
+excluded. Permissions are checked on each request.
+
+The browser keeps filters and pagination in the URL. Each active filter has a
+clear link, and **Clear all** returns to the current folder. The uploader field
+suggests up to 100 users with live files in this project and also accepts a UUID.
+Search results use the server's order; folder listings retain local sorting.
 
 ### Uploads (TUS)
 

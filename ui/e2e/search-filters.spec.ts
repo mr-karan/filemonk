@@ -1,0 +1,42 @@
+import { test, expect } from '@playwright/test'
+import { login, createProject, deleteProject, uploadFile } from './helpers'
+
+test('server filters survive navigation and can be cleared individually', async ({ page }) => {
+  await login(page)
+  const slug = await createProject(page, 'Search filters')
+  try {
+    await page.goto(`/p/${slug}`)
+    await uploadFile(page, 'small.txt', 'small')
+    await uploadFile(page, 'large.txt', 'larger text content')
+    await page.locator('[data-cy="search-filters-toggle"]').click()
+    await page.locator('[data-cy="search-mime"]').fill('text/*')
+    await page.locator('[data-cy="search-min-size"]').fill('6')
+    await page.locator('[data-cy="search-apply"]').click()
+    await expect(page.locator('[data-cy="search-summary"]')).toContainText('1 matching entries')
+    await expect(page.locator('tr[data-name="large.txt"]')).toBeVisible()
+    await expect(page.locator('tr[data-name="small.txt"]')).toHaveCount(0)
+    await page.reload()
+    await expect(page.locator('[data-cy="search-min-size"]')).toHaveValue('6')
+    await page.getByRole('link', { name: 'Clear Minimum size: 6', exact: true }).click()
+    await expect(page.locator('[data-cy="search-summary"]')).toContainText('2 matching entries')
+    await page.goto(`/p/${slug}?mime=text%2F*&limit=1&search=1`)
+    await expect(page.locator('tbody tr[data-name]')).toHaveCount(1)
+    const first = await page.locator('tbody tr[data-name]').getAttribute('data-name')
+    await page.locator('[data-cy="search-next"]').click()
+    await expect(page).toHaveURL(/offset=1/)
+    await expect(page.locator('[data-cy="search-mime"]')).toHaveValue('text/*')
+    expect(await page.locator('tbody tr[data-name]').getAttribute('data-name')).not.toBe(first)
+    await page.locator('[data-cy="search-previous"]').click()
+    await expect(page.locator('tbody tr[data-name]')).toHaveAttribute('data-name', first || '')
+    await page.locator('[data-cy="search-min-size"]').fill('9999')
+    await page.locator('[data-cy="search-apply"]').click()
+    await expect(page.getByText('No entries match these filters on this page.', { exact: false })).toBeVisible()
+    await page.locator('[data-cy="search-clear-all"]').click()
+    await expect(page.locator('tbody tr[data-name]')).toHaveCount(2)
+    const response = await page.goto(`/p/${slug}?min_size=20&max_size=1`)
+    expect(response?.status()).toBe(400)
+    await expect(page.getByText('minimum size must not exceed maximum size')).toBeVisible()
+  } finally {
+    await deleteProject(page, slug)
+  }
+})

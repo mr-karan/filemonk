@@ -39,7 +39,9 @@
 		</div>
 
 		<div class="page-actions">
-			<form method="get" class="search-form">
+			<form method="get" class="search-form" id="project-search-form">
+				<input type="hidden" name="search" value="1">
+				{{ if .SearchValues.Get "folder_id" }}<input type="hidden" name="folder_id" value="{{ .SearchValues.Get "folder_id" }}">{{ end }}
 				<fieldset class="group">
 					<input type="search" name="q" value="{{ .Query }}" placeholder="Search this project" aria-label="Search" data-cy="search" />
 					<button type="submit" class="outline" aria-label="Search">{{ Icon "search" }}</button>
@@ -73,7 +75,7 @@
 				</a>
 			{{ end }}
 
-			{{ if and $perms.CanUpload (not .Query) }}
+			{{ if and $perms.CanUpload (not .SearchActive) }}
 				<button type="button" @click="$refs.fileInput.click()" data-cy="btn-upload">
 					{{ Icon "upload" }} Upload
 				</button>
@@ -89,8 +91,51 @@
 		</div>
 	</header>
 
+	<details class="card search-filters" {{ if .SearchActive }}open{{ end }}>
+		<summary data-cy="search-filters-toggle">Search filters</summary>
+		<div class="search-filter-fields">
+			<label data-field>Entries
+				<select form="project-search-form" name="type" data-cy="search-kind">
+					<option value="">Files and folders</option>
+					<option value="file" {{ if eq (.SearchValues.Get "type") "file" }}selected{{ end }}>Files</option>
+					<option value="folder" {{ if eq (.SearchValues.Get "type") "folder" }}selected{{ end }}>Folders</option>
+				</select>
+			</label>
+			<label data-field>File type (MIME)
+				<input form="project-search-form" name="mime" value="{{ .SearchValues.Get "mime" }}" placeholder="image/* or application/pdf" data-cy="search-mime">
+			</label>
+			<label data-field>Uploader
+				<input form="project-search-form" name="uploader" list="search-uploaders" value="{{ .SearchValues.Get "uploader" }}" placeholder="Choose an uploader or enter a UUID" data-cy="search-uploader">
+				<datalist id="search-uploaders">
+					{{ range .SearchUploaders }}<option value="{{ .ID }}">{{ .Name }}</option>{{ end }}
+				</datalist>
+			</label>
+			<label data-field>Modified from (UTC)
+				<input type="date" form="project-search-form" name="modified_from" value="{{ .SearchValues.Get "modified_from" }}" data-cy="search-modified-from">
+			</label>
+			<label data-field>Modified through (UTC)
+				<input type="date" form="project-search-form" name="modified_to" value="{{ .SearchValues.Get "modified_to" }}" data-cy="search-modified-to">
+			</label>
+			<label data-field>Minimum size (bytes)
+				<input type="number" min="0" step="1" form="project-search-form" name="min_size" value="{{ .SearchValues.Get "min_size" }}" data-cy="search-min-size">
+			</label>
+			<label data-field>Maximum size (bytes)
+				<input type="number" min="0" step="1" form="project-search-form" name="max_size" value="{{ .SearchValues.Get "max_size" }}" data-cy="search-max-size">
+			</label>
+		</div>
+		<p>File type, uploader, and size filters return files only. Dates include the whole UTC day.</p>
+		<button type="submit" form="project-search-form" data-cy="search-apply">Apply filters</button>
+	</details>
+	{{ if .SearchActive }}
+		<div class="toolbar" data-cy="search-summary">
+			<strong>{{ .SearchTotal }} matching entries</strong>
+			{{ range .SearchFilters }}<a class="button ghost small" href="{{ .URL }}" data-cy="search-clear-filter" aria-label="Clear {{ .Label }}">{{ .Label }} {{ Icon "x" }}</a>{{ end }}
+			<a class="button outline small" href="{{ if .Folder.ParentID }}/p/{{ $p.Slug }}/folders/{{ .Folder.ID }}{{ else }}/p/{{ $p.Slug }}{{ end }}" data-cy="search-clear-all">Clear all</a>
+		</div>
+	{{ end }}
+
 	<div class="card page-content has-table dropzone" :data-dragging="isDragging || null">
-		{{ if and $perms.CanUpload (not .Query) }}
+		{{ if and $perms.CanUpload (not .SearchActive) }}
 			<div class="dropzone-overlay">
 				{{ Icon "upload" }}
 				<span>Drop files to upload here</span>
@@ -101,7 +146,7 @@
 		{{/* The page header already has a project-wide search, so this table
 	     gets sorting only: a second search box next to it would be two
 	     controls that look the same and do different things. */}}
-		<div x-data="table({ sort: 'name', group: 'group' })" @change="onChange($event)" x-ref="tableRoot">
+		<div x-data="table({ sort: {{ if .SearchActive }}''{{ else }}'name'{{ end }}, group: 'group' })" @change="onChange($event)" x-ref="tableRoot">
 			{{/* Bulk action bar, shown only while rows are selected. */}}
 			<div class="toolbar" x-cloak x-show="numSelected > 0">
 				<strong x-text="`${numSelected} selected`"></strong>
@@ -126,9 +171,9 @@
 									<input type="checkbox" aria-label="Select all" />
 								</label>
 							</th>
-							<th><button type="button" data-sort="name" @click="sortBy('name')">Name</button></th>
-							<th class="hide-sm align-right"><button type="button" data-sort="size" @click="sortBy('size')">Size</button></th>
-							<th class="hide-md"><button type="button" data-sort="modified" @click="sortBy('modified')">Modified</button></th>
+							<th>{{ if .SearchActive }}Name{{ else }}<button type="button" data-sort="name" @click="sortBy('name')">Name</button>{{ end }}</th>
+							<th class="hide-sm align-right">{{ if .SearchActive }}Size{{ else }}<button type="button" data-sort="size" @click="sortBy('size')">Size</button>{{ end }}</th>
+							<th class="hide-md">{{ if .SearchActive }}Modified{{ else }}<button type="button" data-sort="modified" @click="sortBy('modified')">Modified</button>{{ end }}</th>
 							<th class="actions"><span class="sr-only">Actions</span></th>
 						</tr>
 					</thead>
@@ -141,9 +186,9 @@
 			{{ else }}
 				<div class="empty">
 					{{ Icon "inbox" }}
-					{{ if .Query }}
+					{{ if .SearchActive }}
 						<h2>No matches</h2>
-						<p>No files or folders match &quot;{{ .Query }}&quot;.</p>
+						<p>No entries match these filters on this page. Remove a filter or clear the search to see more entries.</p>
 						<div class="page-actions">
 							<a class="button outline" href="{{ if .Folder.ParentID }}/p/{{ $p.Slug }}/folders/{{ .Folder.ID }}{{ else }}/p/{{ $p.Slug }}{{ end }}">{{ Icon "x" }} Clear search</a>
 						</div>
@@ -167,6 +212,13 @@
 	</div>
 
 	{{/* Upload queue, shown while transfers are in flight or have failed. */}}
+	{{ if .SearchActive }}
+		<nav class="toolbar" aria-label="Search result pages">
+			{{ if .SearchPrevious }}<a class="button outline" href="{{ .SearchPrevious }}" data-cy="search-previous">Previous</a>{{ end }}
+			{{ if .SearchNext }}<a class="button outline" href="{{ .SearchNext }}" data-cy="search-next">Next</a>{{ end }}
+			{{ if gt .SearchTotal 10000 }}<span>Narrow the filters to browse beyond the first 10,000 results.</span>{{ end }}
+		</nav>
+	{{ end }}
 	<div class="card mt-4" x-cloak x-show="uploads.length > 0">
 		<header class="hstack justify-between">
 			<h3 class="card-title">Uploads</h3>

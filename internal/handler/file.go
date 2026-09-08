@@ -12,6 +12,7 @@ import (
 	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
+	"github.com/mr-karan/filemonk/internal/search"
 	"github.com/mr-karan/filemonk/internal/service"
 	"github.com/mr-karan/filemonk/internal/storage"
 )
@@ -413,23 +414,14 @@ func (h *FileHandler) Download(w http.ResponseWriter, r *http.Request) {
 
 // SearchHandler handles search endpoints
 type SearchHandler struct {
-	fileRepo   *repository.FileRepository
-	folderRepo *repository.FolderRepository
+	fileRepo *repository.FileRepository
 }
 
 // NewSearchHandler creates a new SearchHandler
-func NewSearchHandler(fileRepo *repository.FileRepository, folderRepo *repository.FolderRepository) *SearchHandler {
+func NewSearchHandler(fileRepo *repository.FileRepository) *SearchHandler {
 	return &SearchHandler{
-		fileRepo:   fileRepo,
-		folderRepo: folderRepo,
+		fileRepo: fileRepo,
 	}
-}
-
-// SearchResult represents a search result
-type SearchResult struct {
-	Files   []*model.File   `json:"files"`
-	Folders []*model.Folder `json:"folders,omitempty"`
-	Total   int             `json:"total"`
 }
 
 // Search searches for files and folders
@@ -440,57 +432,20 @@ func (h *SearchHandler) Search(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	query := r.URL.Query().Get("q")
-	if query == "" {
-		BadRequest(w, "search query required")
+	filters, err := search.Parse(r.URL.Query())
+	if err != nil {
+		BadRequest(w, err.Error())
 		return
 	}
-
-	var folderID *uuid.UUID
-	if folderIDStr := r.URL.Query().Get("folder_id"); folderIDStr != "" {
-		id, err := uuid.Parse(folderIDStr)
-		if err != nil {
-			BadRequest(w, "invalid folder_id")
-			return
-		}
-		folderID = &id
+	if !filters.Active {
+		BadRequest(w, "provide a name query or search filter")
+		return
 	}
-
-	fileType := r.URL.Query().Get("type")
-
-	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
-
-	if limit <= 0 || limit > 200 {
-		limit = 50
+	result, err := h.fileRepo.SearchProject(r.Context(), project.ID, filters)
+	if err != nil {
+		InternalError(w, "failed to search project")
+		return
 	}
-
-	result := &SearchResult{}
-	fileTotal := 0
-
-	// Search files unless type is "folder"
-	if fileType != "folder" {
-		files, total, err := h.fileRepo.Search(r.Context(), project.ID, query, folderID, limit, offset)
-		if err != nil {
-			InternalError(w, "failed to search files")
-			return
-		}
-		result.Files = files
-		result.Total = total
-		fileTotal = total
-	}
-
-	// Search folders unless type is "file"
-	if fileType != "file" {
-		folders, folderTotal, err := h.folderRepo.Search(r.Context(), project.ID, query, folderID, limit, offset)
-		if err != nil {
-			InternalError(w, "failed to search folders")
-			return
-		}
-		result.Folders = folders
-		result.Total = fileTotal + folderTotal
-	}
-
 	Success(w, result)
 }
 

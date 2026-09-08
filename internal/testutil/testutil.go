@@ -154,7 +154,7 @@ func NewTestEnv(t *testing.T) *TestEnv {
 	trashHandler := handler.NewTrashHandler(trashRepo, storageManager, auditService, objectDeletionRepo, logger)
 	shareGrantHandler := handler.NewShareGrantHandler(shareGrantRepo, fileRepo, folderRepo, userRepo, groupRepo, auditService).WithRoles(authorizationRepo)
 	shareLinkRepo := repository.NewShareRepository(db)
-	searchHandler := handler.NewSearchHandler(fileRepo, folderRepo)
+	searchHandler := handler.NewSearchHandler(fileRepo)
 	auditHandler := handler.NewAuditHandler(auditRepo)
 	settingsService, err := service.NewSettingsService(context.Background(), repository.NewSettingsRepository(db))
 	if err != nil {

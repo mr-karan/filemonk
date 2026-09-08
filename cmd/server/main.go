@@ -365,7 +365,7 @@ func run() error {
 	folderHandler := handler.NewFolderHandler(folderRepo, fileRepo, trashRepo, auditService)
 	fileHandler := handler.NewFileHandler(fileRepo, folderRepo, projectRepo, auditRepo, trashRepo, storageMgr, auditService, settingsService)
 	trashHandler := handler.NewTrashHandler(trashRepo, storageMgr, auditService, objectDeletionRepo, logger)
-	searchHandler := handler.NewSearchHandler(fileRepo, folderRepo)
+	searchHandler := handler.NewSearchHandler(fileRepo)
 	uploadHandler := handler.NewUploadHandler(fileRepo, folderRepo, projectRepo, uploadRepo, uploadPartRepo, storageMgr, auditService, settingsService, limitsService, uploadTTL, logger)
 	// Every limiter is built here rather than inside the handler that uses it,
 	// so the limits live in one place and the handlers stay free of config.

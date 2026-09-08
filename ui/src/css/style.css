@@ -978,6 +978,17 @@ a:hover {
     min-width: 0;
     flex: 1;
   }
+
+  .search-filters {
+    margin-block-end: var(--space-4);
+  }
+
+  .search-filter-fields {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+    gap: var(--space-3);
+    margin-block: var(--space-3);
+  }
   .upload-item[data-state="done"] .status { color: var(--success); }
 }
 
