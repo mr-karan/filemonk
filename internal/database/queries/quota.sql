@@ -20,9 +20,12 @@ LEFT JOIN LATERAL (
 WHERE p.id = $1
 FOR UPDATE OF p;
 
+-- Retained versions of live files count toward quota. Two covering-index sums
+-- keep this off the heap; it runs under the project lock on every publication.
 -- name: StorageUsedForProject :one
-SELECT COALESCE(SUM(usage.size_bytes), 0)::bigint
-FROM files f
-JOIN file_storage_usage usage ON usage.id = f.id
-JOIN folders fo ON f.folder_id = fo.id
-WHERE fo.project_id = $1 AND f.deleted_at IS NULL;
+SELECT (
+    (SELECT COALESCE(SUM(f.size_bytes), 0) FROM files f JOIN folders fo ON f.folder_id = fo.id
+     WHERE fo.project_id = sqlc.arg(project_id) AND f.deleted_at IS NULL)
+  + (SELECT COALESCE(SUM(v.size_bytes), 0) FROM file_revisions v JOIN files f ON f.id = v.file_id
+     WHERE v.project_id = sqlc.arg(project_id) AND f.deleted_at IS NULL)
+)::bigint;

@@ -3,6 +3,106 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 FileMonk uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Added
+
+**Structured previews and ZIP browsing.** CSV and TSV open as sortable tables
+with a header toggle and a source view, and cope with quoted fields and uneven
+rows. Markdown renders with raw HTML disabled and no automatic image requests.
+JSON previews keep large numbers, the original numeric notation, and duplicate
+keys. ZIP archives list their members and serve one at a time without
+extracting to disk; members are verified before a download is admitted and
+then streamed, so a 32 MiB member costs a handful of range requests and the
+decompressor's working set rather than an in-memory copy. Processing limits,
+cancellation, and archive validation bound all of it.
+
+**Upload recovery that survives a server restart.** Acknowledged progress lives
+in immutable, backend-stored staging blocks, so a PATCH of any size is accepted
+and nothing depends on S3 part boundaries or a scratch file on one server. The
+final object is assembled in the background once the last byte lands; a
+request waits up to ten seconds for it and otherwise returns the offset, and
+the client polls `HEAD` until `X-File-Id` appears. Completion receipts answer
+`HEAD` for seven days, so a lost final response never costs another upload.
+The browser recovers an upload across a reload, verifies a reselected file
+byte for byte before resuming, supports pause and cancel, and refuses to run
+one transfer from two tabs at once.
+
+**Upload conflict policies.** `skip`, `keep_both`, and `replace` join the
+default `error`, as a batch default with per-file overrides. Keep-both numbers
+the name before the extension, keeping `.tar.*` compounds whole, and the same
+rule names a trash restore that collides with a live entry. Outcomes carry
+stable conflict codes and the final filename, and are visible in the upload
+queue. Anonymous drops still reject conflicts.
+
+**Server-side search filters.** MIME type, uploader, modified date, size, and
+file-or-folder filters apply alongside the name search and before pagination,
+over one shared result set with deterministic ordering, bookmarkable URLs, and
+previous/next navigation. Filters can be cleared one at a time or all at once,
+empty results explain themselves, and every query has a bound and a deadline.
+Trashed and expired files are excluded.
+
+**File version history.** Replacing a file, whether by upload, by restore, or
+by WebDAV `PUT`, `COPY`, or `MOVE`, keeps the previous content as an immutable
+version under the same file ID. The version history page lists uploader,
+timestamp, size, and checksum with download and restore for each. Restore
+creates a fresh object and a new current version; stale replacements are
+rejected against the expected revision. **Versions per file** is an instance
+setting defaulting to 10, including the current one, and retained versions of
+live files count toward quota. Pruning, trash recovery, final purge, the
+deletion grace, auditing, and integrity reconciliation all cover versions.
+Existing share links follow the current version without exposing history.
+
+**`GET /projects/{slug}/search/uploaders`** lists the people with live files in
+a project, for the search filter's uploader picker.
+
+### Changed
+
+**Files and folders share one namespace inside a folder on every write path.**
+Upload, rename, move, folder creation, and trash restore all refuse a name the
+other kind of entry holds, enforced by a trigger on each table. The triggers
+lock the parent folder row and never the project, so they cannot deadlock with
+the upload quota transaction.
+
+**Quota accounting.** The usage query is two covering-index sums, files plus
+retained versions, instead of a per-row subquery, and each publication takes
+the project lock once. A replacement is charged its full new size at session
+creation as well as at publication.
+
+**WebDAV overwrites** longer than the object grace period extend their cleanup
+deadline as bytes stream in, instead of being reaped and rejected at the end.
+
+**Reset and dev workflow.** `just dev` starts MinIO and its bucket initializer
+alongside the database, which the default configuration expects.
+
+### Removed
+
+**The scratch-file and S3 multipart upload pipeline.** Every session is staged.
+Sessions from the earlier pipeline end at the staging migration and are
+uploaded again; open S3 multipart uploads they leave behind fall to the
+bucket's lifecycle rule.
+
+### Fixed
+
+- Public preview downloads stay on the authorized same-origin endpoint.
+- `HEAD` on a completed upload while it is being published reports the offset
+  instead of a conflict, so a client recovering from a lost final response no
+  longer counts the upload as failed.
+- The browser's recovery budget resets after every successful chunk.
+- Fresh uploads start sending immediately; the recovery fingerprint is computed
+  alongside rather than before the first byte.
+- A search scoped to a folder no longer returns that folder itself.
+- The uploader picker no longer runs a project-wide scan on every folder view.
+- README claims about storage selection corrected.
+
+### Schema
+
+Migrations `000030_upload_staging` to `000033_file_revisions`. `000030` drops
+`upload_parts` and the `multipart_upload_id`, `part_size`, `status`, and
+`cleanup_claimed_at` columns of `incomplete_uploads`, and deletes any session
+in that table. Indexes are added on `files(storage_key)`,
+`file_revisions(created_at, id)`, and `file_revisions(project_id)`.
+
 ## v0.1.0 - 2026-09-03
 
 First public release.

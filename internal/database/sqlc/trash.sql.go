@@ -183,22 +183,6 @@ func (q *Queries) GetTrashedFolderForRestore(ctx context.Context, arg GetTrashed
 	return i, err
 }
 
-const isFileNameTaken = `-- name: IsFileNameTaken :one
-SELECT TRUE FROM files WHERE folder_id = $1 AND name = $2 AND deleted_at IS NULL
-`
-
-type IsFileNameTakenParams struct {
-	FolderID uuid.UUID `db:"folder_id" json:"folder_id"`
-	Name     string    `db:"name" json:"name"`
-}
-
-func (q *Queries) IsFileNameTaken(ctx context.Context, arg IsFileNameTakenParams) (bool, error) {
-	row := q.db.QueryRow(ctx, isFileNameTaken, arg.FolderID, arg.Name)
-	var column_1 bool
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
 const isFolderPathTaken = `-- name: IsFolderPathTaken :one
 SELECT TRUE FROM folders WHERE project_id = $1 AND path = $2 AND deleted_at IS NULL
 `

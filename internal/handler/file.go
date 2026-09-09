@@ -27,6 +27,7 @@ type FileHandler struct {
 	storageManager *storage.Manager
 	auditService   *service.AuditService
 	settings       *service.SettingsService
+	deletions      *repository.ObjectDeletionRepository
 }
 
 // NewFileHandler creates a new FileHandler
@@ -39,6 +40,7 @@ func NewFileHandler(
 	storageManager *storage.Manager,
 	auditService *service.AuditService,
 	settings *service.SettingsService,
+	deletions *repository.ObjectDeletionRepository,
 ) *FileHandler {
 	return &FileHandler{
 		fileRepo:       fileRepo,
@@ -49,6 +51,7 @@ func NewFileHandler(
 		storageManager: storageManager,
 		auditService:   auditService,
 		settings:       settings,
+		deletions:      deletions,
 	}
 }
 
@@ -366,50 +369,17 @@ func (h *FileHandler) Download(w http.ResponseWriter, r *http.Request) {
 	}
 
 	backend := h.storageManager.GetBackendForProject(project)
+	logDownload := func(metadata model.JSONB) {
+		h.auditService.Log(r.Context(), &service.AuditEntry{UserID: &user.ID, Action: "file.download", ResourceType: "file", ResourceID: file.ID, ProjectID: project.ID, Metadata: metadata})
+	}
 	if serveArchive(w, r, file, backend, func(entry string) bool {
-		h.auditService.Log(r.Context(), &service.AuditEntry{
-			UserID:       &user.ID,
-			Action:       "file.download",
-			ResourceType: "file",
-			ResourceID:   file.ID,
-			ProjectID:    project.ID,
-			Metadata:     model.JSONB{"name": file.Name, "entry_path": entry},
-		})
+		logDownload(model.JSONB{"name": file.Name, "entry_path": entry})
 		return true
 	}) {
 		return
 	}
-
-	// Log download event
-	h.auditService.Log(r.Context(), &service.AuditEntry{
-		UserID:       &user.ID,
-		Action:       "file.download",
-		ResourceType: "file",
-		ResourceID:   file.ID,
-		ProjectID:    project.ID,
-		Metadata:     model.JSONB{"name": file.Name},
-	})
-
-	// Redirect only when the backend can expire the URL. The handler must stream
-	// local files because their URL may be permanent.
-	url := ""
-	if r.URL.Query().Get("preview") != "1" && storage.CanExpirePresignedURLs(backend) {
-		url, err = backend.GetPresignedURL(r.Context(), file.StorageKey, file.Name, sharePresignTTL)
-		if err != nil {
-			url = ""
-		}
-	}
-	if url != "" {
-		http.Redirect(w, r, url, http.StatusTemporaryRedirect)
-		return
-	}
-
-	reader, err := backend.Get(r.Context(), file.StorageKey)
-	if err != nil {
-		InternalError(w, "failed to get file")
-		return
-	}
-	serveFileDownload(w, r, file, reader)
+	logDownload(model.JSONB{"name": file.Name})
+	redirectOrStream(w, r, backend, file)
 }
 
 // SearchHandler handles search endpoints
@@ -425,6 +395,23 @@ func NewSearchHandler(fileRepo *repository.FileRepository) *SearchHandler {
 }
 
 // Search searches for files and folders
+// Uploaders lists the people with live files in the project. The search
+// filter panel loads it when opened, so folder views never pay for the scan.
+func (h *SearchHandler) Uploaders(w http.ResponseWriter, r *http.Request) {
+	project := middleware.GetProjectFromContext(r.Context())
+	if project == nil {
+		NotFound(w, "project not found")
+		return
+	}
+	uploaders, err := h.fileRepo.SearchUploaders(r.Context(), project.ID)
+	if err != nil {
+		InternalError(w, "failed to list uploaders")
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	Success(w, uploaders)
+}
+
 func (h *SearchHandler) Search(w http.ResponseWriter, r *http.Request) {
 	project := middleware.GetProjectFromContext(r.Context())
 	if project == nil {

@@ -24,8 +24,8 @@ type Settings struct {
 	// ── Uploads ────────────────────────────────────────────────────────
 	// MaxFileSizeBytes caps a single upload. 0 means unlimited.
 	MaxFileSizeBytes int64 `json:"max_file_size_bytes"`
-	// ChunkSizeBytes is the largest body one TUS PATCH may carry. The S3
-	// multipart minimum is 5 MiB, so smaller values are clamped up.
+	// ChunkSizeBytes is the PATCH size the browser client prefers. The server
+	// stages blocks independently of it and accepts any body size.
 	ChunkSizeBytes int64 `json:"chunk_size_bytes"`
 	// AllowedFileExtensions restricts new files to these suffixes. An empty
 	// list is deliberately unrestricted, preserving the historical default.

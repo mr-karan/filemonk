@@ -168,42 +168,6 @@ func (r *FileRepository) ListByFolderPath(ctx context.Context, projectID uuid.UU
 	return files, nil
 }
 
-func (r *FileRepository) Search(ctx context.Context, projectID uuid.UUID, query string, folderID *uuid.UUID, limit, offset int) ([]*model.File, int, error) {
-	searchPattern := "%" + escapeLike(query) + "%"
-	if folderID != nil {
-		folderPath, err := r.db.Queries.GetFolderPathForFileSearch(ctx, sqlc.GetFolderPathForFileSearchParams{ID: *folderID, ProjectID: projectID})
-		if err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return []*model.File{}, 0, nil
-			}
-			return nil, 0, fmt.Errorf("failed to get folder search scope: %w", err)
-		}
-		pathPattern := escapeLike(folderPath) + "/%"
-		if folderPath == "/" {
-			pathPattern = "/%"
-		}
-
-		total, err := r.db.Queries.CountSearchFilesInFolder(ctx, sqlc.CountSearchFilesInFolderParams{ProjectID: projectID, Name: searchPattern, Path: folderPath, Column4: pathPattern})
-		if err != nil {
-			return nil, 0, fmt.Errorf("failed to count search results: %w", err)
-		}
-		results, err := r.db.Queries.SearchFilesInFolder(ctx, sqlc.SearchFilesInFolderParams{ProjectID: projectID, Name: searchPattern, Path: folderPath, Column4: pathPattern, Limit: int32(limit), Offset: int32(offset)})
-		if err != nil {
-			return nil, 0, fmt.Errorf("failed to search files: %w", err)
-		}
-		return database.FilesToModels(results), int(total), nil
-	}
-	total, err := r.db.Queries.CountSearchFiles(ctx, sqlc.CountSearchFilesParams{ProjectID: projectID, Name: searchPattern})
-	if err != nil {
-		return nil, 0, fmt.Errorf("failed to count search results: %w", err)
-	}
-	results, err := r.db.Queries.SearchFiles(ctx, sqlc.SearchFilesParams{ProjectID: projectID, Name: searchPattern, Limit: int32(limit), Offset: int32(offset)})
-	if err != nil {
-		return nil, 0, fmt.Errorf("failed to search files: %w", err)
-	}
-	return database.FilesToModels(results), int(total), nil
-}
-
 func (r *FileRepository) GetByNameInFolder(ctx context.Context, folderID uuid.UUID, name string) (*model.File, error) {
 	result, err := r.db.Queries.GetFileByNameInFolder(ctx, sqlc.GetFileByNameInFolderParams{
 		FolderID: folderID,

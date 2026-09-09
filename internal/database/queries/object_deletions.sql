@@ -20,3 +20,8 @@ WHERE id = $1;
 
 -- name: CountPendingObjectDeletions :one
 SELECT COUNT(*) FROM pending_object_deletions;
+
+-- name: ExtendObjectDeletion :exec
+UPDATE pending_object_deletions
+SET delete_after = sqlc.arg(delete_after)
+WHERE storage_key = sqlc.arg(storage_key) AND attempts = 0 AND delete_after > NOW();

@@ -1,5 +1,6 @@
 import { api } from '../main.js';
 import { uploadFile, uploadStatusText } from '../upload.js';
+import { uploadEndpoint } from '../upload-recovery.js';
 import * as u from '../utils.js';
 
 function component({ slug, userID, fileID, folderID, name, revisionID }) {
@@ -20,7 +21,7 @@ function component({ slug, userID, fileID, folderID, name, revisionID }) {
       this.busy = true;
       try {
         await uploadFile({
-          endpoint: `/api/v1/projects/${slug}/upload/`, file, scope: { slug, folderID, userID },
+          endpoint: uploadEndpoint(slug), file, scope: { slug, folderID, userID },
           metadata: { filename: name, folder_id: folderID, conflict_policy: 'replace', replace_file_id: fileID, expected_revision_id: revisionID },
           onProgress: percent => { this.status = `${percent}% uploaded`; },
         });

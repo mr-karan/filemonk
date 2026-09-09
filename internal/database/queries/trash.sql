@@ -214,8 +214,5 @@ LIMIT $2;
 -- name: GetRootFolderID :one
 SELECT id FROM folders WHERE project_id = $1 AND path = '/' AND deleted_at IS NULL;
 
--- name: IsFileNameTaken :one
-SELECT TRUE FROM files WHERE folder_id = $1 AND name = $2 AND deleted_at IS NULL;
-
 -- name: IsFolderPathTaken :one
 SELECT TRUE FROM folders WHERE project_id = $1 AND path = $2 AND deleted_at IS NULL;

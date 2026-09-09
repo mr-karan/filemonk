@@ -138,14 +138,11 @@ func TestUploadLeaseSerializesChunks(t *testing.T) {
 			t.Fatalf("takeover failed: %v", err)
 		}
 
-		// The new holder advances the session. This is why the offset swap is
-		// kept alongside the lease: the old holder is still running.
-		if err := env.UploadRepo.AdvanceOffset(ctx, upload.ID, leaseFor(t, env, upload.ID), 1000, 2000, nil); err != nil {
-			t.Fatalf("new holder could not advance: %v", err)
-		}
-
-		if err := env.UploadRepo.BeginFinalizing(ctx, upload.ID, stale, 1000); !errors.Is(err, repository.ErrOffsetConflict) {
-			t.Errorf("a superseded holder must not be able to finalize, got %v", err)
+		// Block registration is fenced on the token, so the old holder, which
+		// is still running, cannot stage bytes into a session it lost.
+		err = env.UploadRepo.RegisterBlock(ctx, upload.ID, stale, repository.UploadBlock{StorageKey: "leases/stale", Offset: 1000, Size: 1}, model.StorageBackendLocal)
+		if !errors.Is(err, repository.ErrOffsetConflict) {
+			t.Errorf("a superseded holder must not be able to stage a block, got %v", err)
 		}
 	})
 
@@ -162,68 +159,6 @@ func TestUploadLeaseSerializesChunks(t *testing.T) {
 			t.Errorf("a deleted upload should report as gone, got %v", err)
 		}
 	})
-}
-
-// TestFinalizationDoesNotStrandTheUpload covers the ordering that made a
-// failed finalization unrecoverable.
-//
-// The offset was advanced to size_bytes before the object was completed and
-// the file row written. A failure in either left the session sitting at a
-// terminal offset with no object and no row: a client resuming from it had
-// nothing left to send, and every retry was rejected as a duplicate.
-func TestFinalizationDoesNotStrandTheUpload(t *testing.T) {
-	env := testutil.NewTestEnv(t)
-	defer env.Close()
-
-	ctx := context.Background()
-
-	owner := env.CreateUser("finalize@test.com", "Owner", true)
-	project := env.CreateProject(owner, "Finalize", "finalize")
-	root := env.GetRootFolder(project)
-
-	upload := &model.IncompleteUpload{
-		ProjectID:   project.ID,
-		FolderID:    root.ID,
-		Filename:    "final.bin",
-		SizeBytes:   2000,
-		OffsetBytes: 1000,
-		StorageKey:  "finalize/final.bin",
-		UploadedBy:  owner.ID,
-	}
-	if err := env.UploadRepo.Create(ctx, upload); err != nil {
-		t.Fatalf("failed to create upload: %v", err)
-	}
-
-	lease, err := env.UploadRepo.AcquireLease(ctx, upload.ID, time.Minute)
-	if err != nil {
-		t.Fatalf("acquire failed: %v", err)
-	}
-
-	if err := env.UploadRepo.BeginFinalizing(ctx, upload.ID, lease, 1000); err != nil {
-		t.Fatalf("begin finalizing failed: %v", err)
-	}
-
-	got, err := env.UploadRepo.GetByID(ctx, upload.ID)
-	if err != nil || got == nil {
-		t.Fatalf("failed to re-read upload: %v", err)
-	}
-
-	if got.Status != "finalizing" {
-		t.Errorf("status = %q, want finalizing", got.Status)
-	}
-
-	// The offset is what a resuming client reads. It must still point at the
-	// last chunk, because that chunk's work has not been made durable yet.
-	if got.OffsetBytes != 1000 {
-		t.Errorf("offset = %d, want 1000 — advancing it before the object and "+
-			"row exist leaves the client with nothing to resume", got.OffsetBytes)
-	}
-
-	// And the retry that follows a failed finalization must be accepted rather
-	// than refused for having already begun.
-	if err := env.UploadRepo.BeginFinalizing(ctx, upload.ID, lease, 1000); err != nil {
-		t.Errorf("re-finalizing after a failure should be allowed, got %v", err)
-	}
 }
 
 // leaseFor takes the current lease on an upload so a repository-level test can

@@ -20,7 +20,7 @@ WITH matches AS MATERIALIZED (
       AND f.name ILIKE sqlc.arg(name_pattern)::text ESCAPE '\'
       AND (sqlc.narg(modified_from)::timestamptz IS NULL OR f.updated_at >= sqlc.narg(modified_from))
       AND (sqlc.narg(modified_before)::timestamptz IS NULL OR f.updated_at < sqlc.narg(modified_before))
-      AND (sqlc.narg(folder_path)::text IS NULL OR f.path = sqlc.narg(folder_path) OR f.path LIKE sqlc.arg(folder_pattern)::text ESCAPE '\')
+      AND (sqlc.narg(folder_path)::text IS NULL OR f.path LIKE sqlc.arg(folder_pattern)::text ESCAPE '\')
 ), page AS (
     SELECT * FROM matches ORDER BY kind DESC, lower(name), name, id LIMIT sqlc.arg(page_limit) OFFSET sqlc.arg(page_offset)
 )

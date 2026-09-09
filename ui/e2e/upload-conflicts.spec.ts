@@ -8,7 +8,7 @@ test('skip preserves the original and keep-both shows the resulting filename', a
     await page.goto(`/p/${slug}`)
     await uploadFile(page, 'report.txt', 'original')
     await page.locator('[data-cy="upload-conflict-policy"]').selectOption('skip')
-    const input = page.locator('input[x-ref="fileInput"]')
+    const input = page.locator('[data-cy="upload-input"]')
     await input.setInputFiles({ name: 'report.txt', mimeType: 'text/plain', buffer: Buffer.from('replacement') })
     await expect(page.locator('[data-cy="upload-item"]')).toHaveAttribute('data-state', 'skipped')
     await expect(page.locator('[data-cy="upload-item"]')).toContainText('Skipped')
@@ -39,7 +39,7 @@ test('a batch choice skips every conflicting file and retains each outcome', asy
     await uploadFile(page, 'one.txt', 'one')
     await uploadFile(page, 'two.txt', 'two')
     await page.locator('[data-cy="upload-conflict-policy"]').selectOption('skip')
-    await page.locator('input[x-ref="fileInput"]').setInputFiles([
+    await page.locator('[data-cy="upload-input"]').setInputFiles([
       { name: 'one.txt', mimeType: 'text/plain', buffer: Buffer.from('new one') },
       { name: 'two.txt', mimeType: 'text/plain', buffer: Buffer.from('new two') },
     ])

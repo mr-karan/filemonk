@@ -336,49 +336,17 @@ func (h *SharedHandler) DownloadFile(w http.ResponseWriter, r *http.Request) {
 	}
 
 	backend := h.storageManager.GetBackendForProject(project)
+	logDownload := func(metadata model.JSONB) {
+		h.auditService.Log(r.Context(), &service.AuditEntry{UserID: &user.ID, Action: "file.download", ResourceType: "file", ResourceID: file.ID, ProjectID: project.ID, Metadata: metadata})
+	}
 	if serveArchive(w, r, file, backend, func(entry string) bool {
-		h.auditService.Log(r.Context(), &service.AuditEntry{
-			UserID:       &user.ID,
-			Action:       "file.download",
-			ResourceType: "file",
-			ResourceID:   file.ID,
-			ProjectID:    project.ID,
-			Metadata:     model.JSONB{"name": file.Name, "shared": true, "entry_path": entry},
-		})
+		logDownload(model.JSONB{"name": file.Name, "shared": true, "entry_path": entry})
 		return true
 	}) {
 		return
 	}
-
-	h.auditService.Log(r.Context(), &service.AuditEntry{
-		UserID:       &user.ID,
-		Action:       "file.download",
-		ResourceType: "file",
-		ResourceID:   file.ID,
-		ProjectID:    project.ID,
-		Metadata:     model.JSONB{"name": file.Name, "shared": true},
-	})
-
-	// Redirect only when the backend can expire the URL. The handler must stream
-	// local files because their URL may be permanent.
-	url := ""
-	if r.URL.Query().Get("preview") != "1" && storage.CanExpirePresignedURLs(backend) {
-		url, err = backend.GetPresignedURL(r.Context(), file.StorageKey, file.Name, sharePresignTTL)
-		if err != nil {
-			url = ""
-		}
-	}
-	if url != "" {
-		http.Redirect(w, r, url, http.StatusTemporaryRedirect)
-		return
-	}
-
-	reader, err := backend.Get(r.Context(), file.StorageKey)
-	if err != nil {
-		InternalError(w, "failed to get file")
-		return
-	}
-	serveFileDownload(w, r, file, reader)
+	logDownload(model.JSONB{"name": file.Name, "shared": true})
+	redirectOrStream(w, r, backend, file)
 }
 
 // serveFileDownload streams a file while preserving ServeContent's range and

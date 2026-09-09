@@ -29,7 +29,7 @@ test('upload, download and restore versions retain the logical file', async ({ p
     await expect(page.locator('tr[data-name="report.txt"]')).toHaveAttribute('data-file-id', fileID || '')
     const before = await page.locator('tr[data-name="report.txt"]').getAttribute('data-revision-id')
     await page.locator('[data-cy="upload-conflict-policy"]').selectOption('replace')
-    await page.locator('input[x-ref="fileInput"]').setInputFiles({ name: 'report.txt', mimeType: 'text/plain', buffer: Buffer.from('batch replacement') })
+    await page.locator('[data-cy="upload-input"]').setInputFiles({ name: 'report.txt', mimeType: 'text/plain', buffer: Buffer.from('batch replacement') })
     await expect(page.locator('tr[data-name="report.txt"]')).not.toHaveAttribute('data-revision-id', before || '')
     await expect(page.locator('tr[data-name="report.txt"]')).toHaveAttribute('data-file-id', fileID || '')
     await page.goto(`/p/${slug}/files/${fileID}/versions`)

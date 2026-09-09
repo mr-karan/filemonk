@@ -349,37 +349,6 @@ func (q *Queries) ListProjectFileStorageKeys(ctx context.Context, projectID uuid
 	return items, nil
 }
 
-const listProjectIncompleteUploads = `-- name: ListProjectIncompleteUploads :many
-SELECT storage_key, multipart_upload_id
-FROM incomplete_uploads
-WHERE project_id = $1
-`
-
-type ListProjectIncompleteUploadsRow struct {
-	StorageKey        string  `db:"storage_key" json:"storage_key"`
-	MultipartUploadID *string `db:"multipart_upload_id" json:"multipart_upload_id"`
-}
-
-func (q *Queries) ListProjectIncompleteUploads(ctx context.Context, projectID uuid.UUID) ([]ListProjectIncompleteUploadsRow, error) {
-	rows, err := q.db.Query(ctx, listProjectIncompleteUploads, projectID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []ListProjectIncompleteUploadsRow{}
-	for rows.Next() {
-		var i ListProjectIncompleteUploadsRow
-		if err := rows.Scan(&i.StorageKey, &i.MultipartUploadID); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listProjectStats = `-- name: ListProjectStats :many
 SELECT fo.project_id, COUNT(f.id), COALESCE(SUM(usage.size_bytes), 0)::bigint AS storage_used
 FROM folders fo

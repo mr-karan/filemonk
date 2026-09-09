@@ -59,7 +59,7 @@ const (
 	abortTimeout = 30 * time.Second
 )
 
-// S3Backend implements Backend and MultipartBackend using an S3-compatible object store.
+// S3Backend implements Backend using an S3-compatible object store.
 type S3Backend struct {
 	client        *s3.Client
 	presignClient *s3.PresignClient
@@ -390,7 +390,7 @@ func (b *S3Backend) putMultipart(ctx context.Context, key string, reader io.Read
 // buffering whatsoever. A body arriving from an HTTP request has neither
 // property — it reads forwards only, and its pace is set by the client sending
 // it — so it goes up one part at a time through a single reused buffer.
-func (b *S3Backend) uploadParts(ctx context.Context, key, uploadID string, reader io.Reader, size int64) ([]CompletedPart, int64, error) {
+func (b *S3Backend) uploadParts(ctx context.Context, key, uploadID string, reader io.Reader, size int64) ([]completedPart, int64, error) {
 	partSize := partSizeFor(size)
 
 	if ra, base, ok := randomAccess(reader, size); ok {
@@ -410,11 +410,11 @@ func (b *S3Backend) uploadParts(ctx context.Context, key, uploadID string, reade
 	return b.uploadPartsSequentially(ctx, key, uploadID, reader, partSize)
 }
 
-func (b *S3Backend) uploadPartsSequentially(ctx context.Context, key, uploadID string, reader io.Reader, partSize int64) ([]CompletedPart, int64, error) {
+func (b *S3Backend) uploadPartsSequentially(ctx context.Context, key, uploadID string, reader io.Reader, partSize int64) ([]completedPart, int64, error) {
 	buf := make([]byte, partSize)
 
 	var (
-		parts   []CompletedPart
+		parts   []completedPart
 		written int64
 	)
 	for partNumber := int32(1); ; partNumber++ {
@@ -437,7 +437,7 @@ func (b *S3Backend) uploadPartsSequentially(ctx context.Context, key, uploadID s
 			return nil, 0, err
 		}
 
-		parts = append(parts, CompletedPart{PartNumber: partNumber, ETag: etag})
+		parts = append(parts, completedPart{PartNumber: partNumber, ETag: etag})
 		written += int64(n)
 
 		if int64(n) < partSize {
@@ -473,11 +473,11 @@ func randomAccess(reader io.Reader, size int64) (io.ReaderAt, int64, bool) {
 
 // runParts executes count part operations with a bounded number in flight and
 // returns the completed parts in order.
-func runParts(ctx context.Context, count int, do func(ctx context.Context, index int) (string, error)) ([]CompletedPart, error) {
+func runParts(ctx context.Context, count int, do func(ctx context.Context, index int) (string, error)) ([]completedPart, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	parts := make([]CompletedPart, count)
+	parts := make([]completedPart, count)
 	sem := make(chan struct{}, partConcurrency)
 
 	var (
@@ -516,7 +516,7 @@ func runParts(ctx context.Context, count int, do func(ctx context.Context, index
 				fail(err)
 				return
 			}
-			parts[i] = CompletedPart{PartNumber: int32(i + 1), ETag: etag}
+			parts[i] = completedPart{PartNumber: int32(i + 1), ETag: etag}
 		}()
 	}
 	wg.Wait()
@@ -751,48 +751,9 @@ func copySourceFor(bucket, key string) string {
 	return "/" + bucket + "/" + strings.Join(segments, "/")
 }
 
-// ─── MultipartBackend implementation ─────────────────────────────────────────
-
-// CreateMultipartUpload initiates a multipart upload and returns the upload ID.
-func (b *S3Backend) CreateMultipartUpload(ctx context.Context, key string, contentType string) (string, error) {
-	start := time.Now()
-	uploadID, err := b.createMultipart(ctx, key, contentType)
-	observeS3Op("multipart_create", start, err)
-	return uploadID, err
-}
-
-// UploadPart uploads a single part and returns its ETag.
-func (b *S3Backend) UploadPart(ctx context.Context, key string, uploadID string, partNumber int32, reader io.Reader, size int64) (string, error) {
-	start := time.Now()
-	etag, err := b.uploadPart(ctx, key, uploadID, partNumber, reader, size)
-	observeS3Op("multipart_part", start, err)
-	if err == nil {
-		b.uploadedBytes.AddInt64(size)
-	}
-	return etag, err
-}
-
-// CompleteMultipartUpload finalises a multipart upload.
-func (b *S3Backend) CompleteMultipartUpload(ctx context.Context, key string, uploadID string, parts []CompletedPart) error {
-	start := time.Now()
-	err := b.completeMultipart(ctx, key, uploadID, parts)
-	observeS3Op("multipart_complete", start, err)
-	return err
-}
-
-// AbortMultipartUpload cancels a multipart upload, freeing the stored parts.
-func (b *S3Backend) AbortMultipartUpload(ctx context.Context, key string, uploadID string) error {
-	start := time.Now()
-	err := b.abortMultipart(ctx, key, uploadID)
-	observeS3Op("multipart_abort", start, err)
-	return err
-}
-
-// ─── unmetered multipart primitives ──────────────────────────────────────────
+// ─── multipart primitives ────────────────────────────────────────────────────
 //
-// Put and Copy build multipart uploads out of these directly. Going through the
-// exported methods would report every internal part as a MultipartBackend call
-// and bury the TUS traffic those metrics exist to show.
+// Put and Copy build large objects out of these.
 
 func (b *S3Backend) createMultipart(ctx context.Context, key, contentType string) (string, error) {
 	resp, err := b.client.CreateMultipartUpload(ctx, &s3.CreateMultipartUploadInput{
@@ -837,7 +798,7 @@ func (b *S3Backend) uploadPart(ctx context.Context, key, uploadID string, partNu
 	return aws.ToString(resp.ETag), nil
 }
 
-func (b *S3Backend) completeMultipart(ctx context.Context, key, uploadID string, parts []CompletedPart) error {
+func (b *S3Backend) completeMultipart(ctx context.Context, key, uploadID string, parts []completedPart) error {
 	s3Parts := make([]types.CompletedPart, len(parts))
 	for i, p := range parts {
 		s3Parts[i] = types.CompletedPart{
@@ -904,12 +865,8 @@ func seekableBody(reader io.Reader, size int64) (io.ReadSeeker, error) {
 
 // observeS3Op records the outcome of one S3 call.
 //
-// Recording lives inside the backend rather than in a decorator. A wrapper
-// satisfying only Backend would hide the MultipartBackend implementation from
-// the type assertion the TUS handler makes — resumable uploads would silently
-// fall back to the whole-file path — and it could not see multipart calls or
-// count download bytes anyway. There was such a wrapper; it was unused, and it
-// was removed rather than left as a trap.
+// Recording lives inside the backend rather than in a decorator, which could
+// not see the multipart calls Put makes internally or count download bytes.
 func observeS3Op(op string, start time.Time, err error) {
 	metrics.StorageOperationDuration.WithLabelValues(s3BackendLabel, op).Update(time.Since(start).Seconds())
 	if err != nil {

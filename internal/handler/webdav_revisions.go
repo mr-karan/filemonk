@@ -3,16 +3,22 @@ package handler
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
-	"path"
+	"strconv"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/mr-karan/filemonk/internal/authorization"
+	"github.com/mr-karan/filemonk/internal/metrics"
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
 	"github.com/mr-karan/filemonk/internal/service"
 )
 
+// replaceDAVFile publishes a copy of source as destination's next version for
+// COPY and MOVE over an existing file.
 func (h *WebDAVHandler) replaceDAVFile(w http.ResponseWriter, r *http.Request, project *model.Project, user *model.User, source, destination *model.File) {
 	if source.ID == destination.ID {
 		http.Error(w, "source and destination are the same file", http.StatusForbidden)
@@ -23,8 +29,8 @@ func (h *WebDAVHandler) replaceDAVFile(w http.ResponseWriter, r *http.Request, p
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
 	defer cancel()
-	key := path.Join(project.ID.String(), "revisions", repository.NewUUID().String())
-	if err := h.fileRepo.PrepareRevisionObject(ctx, key, project.StorageBackend); err != nil {
+	key := revisionStorageKey(project)
+	if err := h.deletions.Enqueue(ctx, project.StorageBackend, []string{key}); err != nil {
 		h.internalError(w, "failed to register replacement", err)
 		return
 	}
@@ -32,33 +38,67 @@ func (h *WebDAVHandler) replaceDAVFile(w http.ResponseWriter, r *http.Request, p
 		h.internalError(w, "failed to copy replacement", err)
 		return
 	}
+	versionLimit := h.settings.Get().FileVersionLimit
 	var err error
 	if r.Method == "MOVE" {
 		if !h.authorize(w, r, user, authorization.ActionFileDelete, authorization.FileResource(project.ID, source.ID)) {
 			return
 		}
-		err = h.projectRepo.ReplaceFileByMove(ctx, project.ID, destination, source, key, user.ID)
+		err = h.projectRepo.ReplaceFileByMove(ctx, project.ID, destination, source, key, user.ID, versionLimit)
 	} else {
-		err = h.projectRepo.ReplaceFileContentWithinQuota(ctx, project.ID, destination.ID, key, source.SizeBytes, source.MimeType, source.ChecksumSHA256, user.ID, destination.RevisionID)
+		next := &model.File{StorageKey: key, SizeBytes: source.SizeBytes, MimeType: source.MimeType, ChecksumSHA256: source.ChecksumSHA256, UploadedBy: user.ID}
+		err = h.projectRepo.ReplaceFileContentWithinQuota(ctx, project.ID, destination.ID, next, destination.RevisionID, versionLimit)
 	}
-	if err != nil {
-		if errors.Is(err, repository.ErrRevisionConflict) {
-			http.Error(w, err.Error(), http.StatusPreconditionFailed)
-			return
-		}
-		if errors.Is(err, repository.ErrQuotaExceeded) {
-			http.Error(w, err.Error(), http.StatusInsufficientStorage)
-			return
-		}
-		h.internalError(w, "failed to publish replacement", err)
+	h.finishDAVReplacement(w, r, project, user, destination.ID, err, model.JSONB{"source_file_id": source.ID, "method": r.Method})
+}
+
+// finishDAVReplacement maps the repository outcome of an overwrite to WebDAV
+// status codes, reloads the file for its ETag, and audits the overwrite.
+func (h *WebDAVHandler) finishDAVReplacement(w http.ResponseWriter, r *http.Request, project *model.Project, user *model.User, fileID uuid.UUID, err error, metadata model.JSONB) {
+	fail := func(status int, message string) {
+		http.Error(w, message, status)
+		metrics.WebDAVRequestsTotal.WithLabelValues(r.Method, strconv.Itoa(status)).Inc()
+	}
+	switch {
+	case errors.Is(err, repository.ErrRevisionConflict):
+		fail(http.StatusPreconditionFailed, err.Error())
+		return
+	case errors.Is(err, repository.ErrQuotaExceeded):
+		fail(http.StatusInsufficientStorage, "storage quota exceeded")
+		return
+	case err != nil:
+		fail(http.StatusInternalServerError, "failed to publish replacement")
 		return
 	}
-	current, err := h.fileRepo.GetByIDForProject(ctx, destination.ID, project.ID)
+	current, err := h.fileRepo.GetByIDForProject(r.Context(), fileID, project.ID)
 	if err != nil || current == nil {
-		h.internalError(w, "failed to reload replacement", err)
+		fail(http.StatusInternalServerError, "failed to reload replacement")
 		return
 	}
-	h.auditService.LogWithRequest(r, &service.AuditEntry{UserID: &user.ID, Action: "webdav.file.overwrite", ResourceType: "file", ResourceID: destination.ID, ProjectID: project.ID, Metadata: model.JSONB{"revision_id": current.RevisionID, "source_file_id": source.ID, "method": r.Method}})
+	metadata["revision_id"] = current.RevisionID
+	h.auditService.LogWithRequest(r, &service.AuditEntry{UserID: &user.ID, Action: "webdav.file.overwrite", ResourceType: "file", ResourceID: fileID, ProjectID: project.ID, Metadata: metadata})
 	w.Header().Set("ETag", fileETag(current))
 	w.WriteHeader(http.StatusNoContent)
+	metrics.WebDAVRequestsTotal.WithLabelValues(r.Method, "204").Inc()
+}
+
+// cleanupRefresher pushes the queued deletion of key out again while a long
+// body streams in, so a write slower than the object grace period is not
+// reaped between its last byte and its publication.
+type cleanupRefresher struct {
+	io.Reader
+	ctx       context.Context
+	deletions *repository.ObjectDeletionRepository
+	key       string
+	refreshed time.Time
+}
+
+func (c *cleanupRefresher) Read(p []byte) (int, error) {
+	if time.Since(c.refreshed) > repository.ObjectDeletionGrace/4 {
+		if err := c.deletions.Extend(c.ctx, c.key); err != nil {
+			return 0, err
+		}
+		c.refreshed = time.Now()
+	}
+	return c.Reader.Read(p)
 }

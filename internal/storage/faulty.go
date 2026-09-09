@@ -30,6 +30,8 @@ type FaultyBackend struct {
 	failures map[string]int
 	// calls counts every operation, so a test can assert on what was reached.
 	calls map[string]int
+	// delays holds a pause applied before each call to an operation.
+	delays map[string]time.Duration
 }
 
 // NewFaultyBackend wraps inner, passing everything through until a fault is
@@ -39,7 +41,16 @@ func NewFaultyBackend(inner Backend) *FaultyBackend {
 		Backend:  inner,
 		failures: make(map[string]int),
 		calls:    make(map[string]int),
+		delays:   make(map[string]time.Duration),
 	}
+}
+
+// Delay makes every call to op pause for d first, so a test can hold an
+// operation open longer than the code under test is willing to wait.
+func (f *FaultyBackend) Delay(op string, d time.Duration) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.delays[op] = d
 }
 
 // PresignedURLsExpire forwards to the wrapped backend, so a test sees the same
@@ -69,6 +80,11 @@ func (f *FaultyBackend) shouldFail(op string) bool {
 	defer f.mu.Unlock()
 
 	f.calls[op]++
+	if delay := f.delays[op]; delay > 0 {
+		f.mu.Unlock()
+		time.Sleep(delay)
+		f.mu.Lock()
+	}
 
 	if f.failures[op] > 0 {
 		f.failures[op]--

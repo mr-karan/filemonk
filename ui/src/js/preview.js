@@ -182,16 +182,7 @@ export function previewMixin() {
       textFetch?.abort();
       textFetch = null;
       stopParser();
-      this.previewText = '';
-      this.previewHTML = '';
-      this.previewNotice = '';
-      this.previewSource = false;
-      this.previewParsed = false;
-      this.previewRows = [];
-      this.previewEntries = [];
-      this.previewHeader = true;
-      this.previewSortColumn = -1;
-      this.previewSortDirection = 1;
+      this.resetStructuredPreview();
 
       const kind = previewKind(f.name, f.mime);
       const isText = ['text', 'markdown', 'csv', 'tsv', 'json'].includes(kind);
@@ -238,7 +229,7 @@ export function previewMixin() {
       try {
         const url = new URL(sameOriginPreviewURL(file.url));
         url.searchParams.set('archive', 'list');
-        const response = await fetch(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(20000)]), redirect: 'error' });
+        const response = await fetch(url, { signal: u.boundedSignal(20000, signal), redirect: 'error' });
         const body = JSON.parse(await readBoundedText(response, MAX_TEXT_BYTES, signal));
         if (signal.aborted) return;
         if (!response.ok) throw new Error(body.error || 'The ZIP preview could not be loaded.');
@@ -275,7 +266,7 @@ export function previewMixin() {
       const { signal } = textFetch;
 
       try {
-        const resp = await fetch(sameOriginPreviewURL(f.url), { signal: AbortSignal.any([signal, AbortSignal.timeout(20000)]), redirect: 'error' });
+        const resp = await fetch(sameOriginPreviewURL(f.url), { signal: u.boundedSignal(20000, signal), redirect: 'error' });
         if (!resp.ok) {
           throw new Error(`preview fetch failed with ${resp.status}`);
         }
@@ -300,6 +291,21 @@ export function previewMixin() {
         this.preview.state = 'error';
         this.preview.reason = 'The preview could not be loaded. You can still download the file.';
       }
+    },
+
+    // One list of the per-file preview fields, so opening and closing cannot
+    // drift apart on which ones get cleared.
+    resetStructuredPreview() {
+      this.previewText = '';
+      this.previewHTML = '';
+      this.previewNotice = '';
+      this.previewSource = false;
+      this.previewParsed = false;
+      this.previewRows = [];
+      this.previewEntries = [];
+      this.previewHeader = true;
+      this.previewSortColumn = -1;
+      this.previewSortDirection = 1;
     },
 
     parsePreview() {
@@ -423,10 +429,7 @@ export function previewMixin() {
       textFetch = null;
       stopParser();
       this.preview = emptyPreview();
-      this.previewText = '';
-      this.previewHTML = '';
-      this.previewRows = [];
-      this.previewEntries = [];
+      this.resetStructuredPreview();
       this.previewIndex = -1;
     },
 

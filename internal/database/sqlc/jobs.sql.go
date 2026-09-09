@@ -65,7 +65,7 @@ func (q *Queries) CountJobRuns(ctx context.Context, jobID string) (int64, error)
 
 const countStalledUploads = `-- name: CountStalledUploads :one
 SELECT COUNT(*) FILTER (WHERE updated_at < $1) AS stalled,
-       COUNT(*) FILTER (WHERE status = 'finalizing' AND updated_at < $2) AS finalizing
+       COUNT(*) FILTER (WHERE offset_bytes = size_bytes AND updated_at < $2) AS finalizing
 FROM incomplete_uploads
 `
 

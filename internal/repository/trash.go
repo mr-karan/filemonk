@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"path"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -127,37 +126,11 @@ func checkRestoreFitsQuota(ctx context.Context, tx pgx.Tx, projectID uuid.UUID, 
 	if incoming <= 0 {
 		return nil
 	}
-
-	quotaValue, err := sqlc.New(tx).LockProjectQuota(ctx, projectID)
+	limit, err := lockProjectQuota(ctx, tx, projectID)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return fmt.Errorf("project not found")
-		}
-		return fmt.Errorf("failed to lock project for restore: %w", err)
+		return err
 	}
-	var quota *int64
-	if quotaValue != nil {
-		value, ok := quotaValue.(int64)
-		if !ok {
-			return fmt.Errorf("failed to lock project for restore: unexpected quota type %T", quotaValue)
-		}
-		quota = &value
-	}
-	if quota == nil {
-		return nil
-	}
-
-	var used int64
-	used, err = sqlc.New(tx).StorageUsedForProject(ctx, projectID)
-	if err != nil {
-		return fmt.Errorf("failed to read storage used: %w", err)
-	}
-
-	if used+incoming > *quota {
-		return ErrQuotaExceeded
-	}
-
-	return nil
+	return checkQuotaTx(ctx, tx, projectID, limit, incoming)
 }
 
 // TrashExpired moves files whose TTL has passed into the trash, and reports how
@@ -586,29 +559,28 @@ func (r *TrashRepository) rootFolderID(ctx context.Context, tx pgx.Tx, projectID
 	return id, nil
 }
 
-// freeFileName returns name, or the first suffixed variant of it that no live
-// file in the folder is using.
+// freeFileName returns name, or the first numbered variant of it that no live
+// file or folder in the folder is using.
 func (r *TrashRepository) freeFileName(ctx context.Context, tx pgx.Tx, folderID uuid.UUID, name string) (string, error) {
-	for n := 1; n <= maxRestoreAttempts; n++ {
-		candidate := suffixed(name, n, true)
-
-		exists, err := sqlc.New(tx).IsFileNameTaken(ctx, sqlc.IsFileNameTakenParams{FolderID: folderID, Name: candidate})
-		if errors.Is(err, pgx.ErrNoRows) || (err == nil && !exists) {
-			return candidate, nil
-		}
-		if err != nil {
-			return "", fmt.Errorf("failed to check restored name: %w", err)
-		}
+	queries := sqlc.New(tx)
+	taken, err := queries.IsEntryNameTaken(ctx, sqlc.IsEntryNameTakenParams{FolderID: folderID, EntryName: name})
+	if err != nil {
+		return "", fmt.Errorf("failed to check restored name: %w", err)
 	}
-
-	return "", fmt.Errorf("could not find a free name for %q", name)
+	if !taken {
+		return name, nil
+	}
+	return numberedUploadName(ctx, queries, folderID, name)
 }
 
 // freeFolderPath returns the name and path a restored folder can take under
 // parentPath without colliding with a live folder.
 func (r *TrashRepository) freeFolderPath(ctx context.Context, tx pgx.Tx, projectID uuid.UUID, parentPath, name string) (string, string, error) {
-	for n := 1; n <= maxRestoreAttempts; n++ {
-		candidate := suffixed(name, n, false)
+	for n := 0; n <= maxRestoreAttempts; n++ {
+		candidate := name
+		if n > 0 {
+			candidate = fmt.Sprintf("%s (%d)", name, n)
+		}
 		candidatePath := path.Join(parentPath, candidate)
 
 		exists, err := sqlc.New(tx).IsFolderPathTaken(ctx, sqlc.IsFolderPathTakenParams{ProjectID: projectID, Path: candidatePath})
@@ -626,22 +598,3 @@ func (r *TrashRepository) freeFolderPath(ctx context.Context, tx pgx.Tx, project
 // maxRestoreAttempts bounds the search for a free name. Somebody restoring the
 // hundredth copy of one name has a different problem than this code can solve.
 const maxRestoreAttempts = 100
-
-// suffixed returns the nth candidate name: the name itself for n = 1, then
-// "name (2)", "name (3)"… For a file the counter goes before the extension, so
-// "report.pdf" becomes "report (2).pdf" and still opens in the same
-// application.
-func suffixed(name string, n int, isFile bool) string {
-	if n <= 1 {
-		return name
-	}
-
-	stem, ext := name, ""
-	if isFile {
-		if i := strings.LastIndex(name, "."); i > 0 {
-			stem, ext = name[:i], name[i:]
-		}
-	}
-
-	return fmt.Sprintf("%s (%d)%s", stem, n, ext)
-}

@@ -15,8 +15,7 @@ import (
 const acquireIncompleteUploadLease = `-- name: AcquireIncompleteUploadLease :execrows
 UPDATE incomplete_uploads
 SET lease_token = $1,
-    lease_expires_at = NOW() + $2::interval,
-    cleanup_claimed_at = NULL
+    lease_expires_at = NOW() + $2::interval
 WHERE id = $3
   AND (lease_token IS NULL OR lease_expires_at IS NULL OR lease_expires_at < NOW())
 `
@@ -35,29 +34,28 @@ func (q *Queries) AcquireIncompleteUploadLease(ctx context.Context, arg AcquireI
 	return result.RowsAffected(), nil
 }
 
-const advanceIncompleteUploadOffset = `-- name: AdvanceIncompleteUploadOffset :execrows
+const advanceStagedUploadOffset = `-- name: AdvanceStagedUploadOffset :execrows
 UPDATE incomplete_uploads
 SET offset_bytes = $1, checksum_state = $2
-WHERE id = $3
-  AND offset_bytes = $4
-  AND lease_token = $5
+WHERE id = $3 AND lease_token = $4
+  AND offset_bytes = $5 AND lease_expires_at > NOW()
 `
 
-type AdvanceIncompleteUploadOffsetParams struct {
+type AdvanceStagedUploadOffsetParams struct {
 	NewOffset      int64       `db:"new_offset" json:"new_offset"`
 	ChecksumState  []byte      `db:"checksum_state" json:"checksum_state"`
 	ID             uuid.UUID   `db:"id" json:"id"`
-	ExpectedOffset int64       `db:"expected_offset" json:"expected_offset"`
 	LeaseToken     pgtype.UUID `db:"lease_token" json:"lease_token"`
+	ExpectedOffset int64       `db:"expected_offset" json:"expected_offset"`
 }
 
-func (q *Queries) AdvanceIncompleteUploadOffset(ctx context.Context, arg AdvanceIncompleteUploadOffsetParams) (int64, error) {
-	result, err := q.db.Exec(ctx, advanceIncompleteUploadOffset,
+func (q *Queries) AdvanceStagedUploadOffset(ctx context.Context, arg AdvanceStagedUploadOffsetParams) (int64, error) {
+	result, err := q.db.Exec(ctx, advanceStagedUploadOffset,
 		arg.NewOffset,
 		arg.ChecksumState,
 		arg.ID,
+		arg.LeaseToken,
 		arg.ExpectedOffset,
-		arg.LeaseToken,
 	)
 	if err != nil {
 		return 0, err
@@ -65,109 +63,33 @@ func (q *Queries) AdvanceIncompleteUploadOffset(ctx context.Context, arg Advance
 	return result.RowsAffected(), nil
 }
 
-const beginIncompleteUploadFinalizing = `-- name: BeginIncompleteUploadFinalizing :execrows
-UPDATE incomplete_uploads
-SET status = 'finalizing'
-WHERE id = $1
-  AND lease_token = $2
-  AND offset_bytes = $3
+const commitUploadBlock = `-- name: CommitUploadBlock :execrows
+UPDATE upload_blocks SET committed = TRUE WHERE upload_id = $1 AND storage_key = $2
 `
 
-type BeginIncompleteUploadFinalizingParams struct {
-	ID             uuid.UUID   `db:"id" json:"id"`
-	LeaseToken     pgtype.UUID `db:"lease_token" json:"lease_token"`
-	ExpectedOffset int64       `db:"expected_offset" json:"expected_offset"`
+type CommitUploadBlockParams struct {
+	UploadID   uuid.UUID `db:"upload_id" json:"upload_id"`
+	StorageKey string    `db:"storage_key" json:"storage_key"`
 }
 
-func (q *Queries) BeginIncompleteUploadFinalizing(ctx context.Context, arg BeginIncompleteUploadFinalizingParams) (int64, error) {
-	result, err := q.db.Exec(ctx, beginIncompleteUploadFinalizing, arg.ID, arg.LeaseToken, arg.ExpectedOffset)
+func (q *Queries) CommitUploadBlock(ctx context.Context, arg CommitUploadBlockParams) (int64, error) {
+	result, err := q.db.Exec(ctx, commitUploadBlock, arg.UploadID, arg.StorageKey)
 	if err != nil {
 		return 0, err
 	}
 	return result.RowsAffected(), nil
-}
-
-const claimExpiredUploads = `-- name: ClaimExpiredUploads :many
-WITH candidates AS (
-    SELECT u.id
-    FROM incomplete_uploads u
-    WHERE (
-        (u.updated_at < $3 AND u.cleanup_claimed_at IS NULL)
-        OR u.cleanup_claimed_at < NOW() - $2::interval
-    )
-    AND (u.lease_token IS NULL OR u.lease_expires_at IS NULL OR u.lease_expires_at < NOW())
-    ORDER BY u.updated_at
-    LIMIT $4
-    FOR UPDATE SKIP LOCKED
-)
-UPDATE incomplete_uploads u
-SET lease_token = $1,
-    lease_expires_at = NOW() + $2::interval,
-    cleanup_claimed_at = NOW()
-FROM candidates c, projects p
-WHERE u.id = c.id AND p.id = u.project_id
-RETURNING u.id, u.project_id, u.storage_key, u.multipart_upload_id, u.status,
-          p.storage_backend
-`
-
-type ClaimExpiredUploadsParams struct {
-	LeaseToken pgtype.UUID        `db:"lease_token" json:"lease_token"`
-	LeaseTtl   pgtype.Interval    `db:"lease_ttl" json:"lease_ttl"`
-	Cutoff     pgtype.Timestamptz `db:"cutoff" json:"cutoff"`
-	BatchLimit int32              `db:"batch_limit" json:"batch_limit"`
-}
-
-type ClaimExpiredUploadsRow struct {
-	ID                uuid.UUID      `db:"id" json:"id"`
-	ProjectID         uuid.UUID      `db:"project_id" json:"project_id"`
-	StorageKey        string         `db:"storage_key" json:"storage_key"`
-	MultipartUploadID *string        `db:"multipart_upload_id" json:"multipart_upload_id"`
-	Status            string         `db:"status" json:"status"`
-	StorageBackend    StorageBackend `db:"storage_backend" json:"storage_backend"`
-}
-
-func (q *Queries) ClaimExpiredUploads(ctx context.Context, arg ClaimExpiredUploadsParams) ([]ClaimExpiredUploadsRow, error) {
-	rows, err := q.db.Query(ctx, claimExpiredUploads,
-		arg.LeaseToken,
-		arg.LeaseTtl,
-		arg.Cutoff,
-		arg.BatchLimit,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []ClaimExpiredUploadsRow{}
-	for rows.Next() {
-		var i ClaimExpiredUploadsRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.ProjectID,
-			&i.StorageKey,
-			&i.MultipartUploadID,
-			&i.Status,
-			&i.StorageBackend,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }
 
 const createIncompleteUpload = `-- name: CreateIncompleteUpload :one
 INSERT INTO incomplete_uploads (
     id, project_id, folder_id, filename, size_bytes, offset_bytes, mime_type,
-    storage_key, multipart_upload_id, part_size, checksum_state, ttl_days, uploaded_by, staged, conflict_policy, replace_file_id, expected_revision_id
+    storage_key, checksum_state, ttl_days, uploaded_by, conflict_policy, replace_file_id, expected_revision_id
 )
 VALUES (
     $1, $2, $3, $4,
     $5, $6, $7, $8,
     $9, $10, $11,
-    $12, $13, $14, $15, $16, $17
+    $12, $13, $14
 )
 RETURNING created_at, updated_at
 `
@@ -181,12 +103,9 @@ type CreateIncompleteUploadParams struct {
 	OffsetBytes        int64       `db:"offset_bytes" json:"offset_bytes"`
 	MimeType           string      `db:"mime_type" json:"mime_type"`
 	StorageKey         string      `db:"storage_key" json:"storage_key"`
-	MultipartUploadID  *string     `db:"multipart_upload_id" json:"multipart_upload_id"`
-	PartSize           *int64      `db:"part_size" json:"part_size"`
 	ChecksumState      []byte      `db:"checksum_state" json:"checksum_state"`
 	TtlDays            *int32      `db:"ttl_days" json:"ttl_days"`
 	UploadedBy         uuid.UUID   `db:"uploaded_by" json:"uploaded_by"`
-	Staged             bool        `db:"staged" json:"staged"`
 	ConflictPolicy     string      `db:"conflict_policy" json:"conflict_policy"`
 	ReplaceFileID      pgtype.UUID `db:"replace_file_id" json:"replace_file_id"`
 	ExpectedRevisionID pgtype.UUID `db:"expected_revision_id" json:"expected_revision_id"`
@@ -207,12 +126,9 @@ func (q *Queries) CreateIncompleteUpload(ctx context.Context, arg CreateIncomple
 		arg.OffsetBytes,
 		arg.MimeType,
 		arg.StorageKey,
-		arg.MultipartUploadID,
-		arg.PartSize,
 		arg.ChecksumState,
 		arg.TtlDays,
 		arg.UploadedBy,
-		arg.Staged,
 		arg.ConflictPolicy,
 		arg.ReplaceFileID,
 		arg.ExpectedRevisionID,
@@ -222,24 +138,56 @@ func (q *Queries) CreateIncompleteUpload(ctx context.Context, arg CreateIncomple
 	return i, err
 }
 
-const deleteClaimedUpload = `-- name: DeleteClaimedUpload :execrows
-DELETE FROM incomplete_uploads
-WHERE id = $1
-  AND lease_token = $2
-  AND cleanup_claimed_at IS NOT NULL
+const deleteExpiredUploadReceipts = `-- name: DeleteExpiredUploadReceipts :exec
+DELETE FROM upload_receipts WHERE id IN (
+    SELECT id FROM upload_receipts WHERE completed_at < NOW() - $1::interval LIMIT 1000
+)
 `
 
-type DeleteClaimedUploadParams struct {
-	ID         uuid.UUID   `db:"id" json:"id"`
-	LeaseToken pgtype.UUID `db:"lease_token" json:"lease_token"`
+func (q *Queries) DeleteExpiredUploadReceipts(ctx context.Context, retention pgtype.Interval) error {
+	_, err := q.db.Exec(ctx, deleteExpiredUploadReceipts, retention)
+	return err
 }
 
-func (q *Queries) DeleteClaimedUpload(ctx context.Context, arg DeleteClaimedUploadParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteClaimedUpload, arg.ID, arg.LeaseToken)
+const deleteExpiredUploads = `-- name: DeleteExpiredUploads :many
+DELETE FROM incomplete_uploads
+WHERE id IN (
+    SELECT e.id FROM incomplete_uploads e
+    WHERE e.updated_at < $1
+      AND (e.lease_token IS NULL OR e.lease_expires_at IS NULL OR e.lease_expires_at < NOW())
+    ORDER BY e.updated_at
+    LIMIT $2
+    FOR UPDATE SKIP LOCKED
+)
+RETURNING id
+`
+
+type DeleteExpiredUploadsParams struct {
+	Cutoff     pgtype.Timestamptz `db:"cutoff" json:"cutoff"`
+	BatchLimit int32              `db:"batch_limit" json:"batch_limit"`
+}
+
+// Deleting the row is the whole cleanup: blocks cascade and their trigger
+// queues the objects. Unleased sessions only, so an active writer is not
+// swept mid-chunk.
+func (q *Queries) DeleteExpiredUploads(ctx context.Context, arg DeleteExpiredUploadsParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, deleteExpiredUploads, arg.Cutoff, arg.BatchLimit)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return result.RowsAffected(), nil
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const deleteIncompleteUpload = `-- name: DeleteIncompleteUpload :execrows
@@ -254,8 +202,47 @@ func (q *Queries) DeleteIncompleteUpload(ctx context.Context, id uuid.UUID) (int
 	return result.RowsAffected(), nil
 }
 
+const deleteSupersededUploadBlocks = `-- name: DeleteSupersededUploadBlocks :exec
+DELETE FROM upload_blocks
+WHERE upload_id = $1 AND block_offset = $2 AND storage_key <> $3
+`
+
+type DeleteSupersededUploadBlocksParams struct {
+	UploadID    uuid.UUID `db:"upload_id" json:"upload_id"`
+	BlockOffset int64     `db:"block_offset" json:"block_offset"`
+	StorageKey  string    `db:"storage_key" json:"storage_key"`
+}
+
+func (q *Queries) DeleteSupersededUploadBlocks(ctx context.Context, arg DeleteSupersededUploadBlocksParams) error {
+	_, err := q.db.Exec(ctx, deleteSupersededUploadBlocks, arg.UploadID, arg.BlockOffset, arg.StorageKey)
+	return err
+}
+
+const getCommittedUploadBlock = `-- name: GetCommittedUploadBlock :one
+SELECT storage_key, block_offset, size_bytes FROM upload_blocks
+WHERE upload_id = $1 AND block_offset = $2 AND committed
+`
+
+type GetCommittedUploadBlockParams struct {
+	UploadID    uuid.UUID `db:"upload_id" json:"upload_id"`
+	BlockOffset int64     `db:"block_offset" json:"block_offset"`
+}
+
+type GetCommittedUploadBlockRow struct {
+	StorageKey  string `db:"storage_key" json:"storage_key"`
+	BlockOffset int64  `db:"block_offset" json:"block_offset"`
+	SizeBytes   int64  `db:"size_bytes" json:"size_bytes"`
+}
+
+func (q *Queries) GetCommittedUploadBlock(ctx context.Context, arg GetCommittedUploadBlockParams) (GetCommittedUploadBlockRow, error) {
+	row := q.db.QueryRow(ctx, getCommittedUploadBlock, arg.UploadID, arg.BlockOffset)
+	var i GetCommittedUploadBlockRow
+	err := row.Scan(&i.StorageKey, &i.BlockOffset, &i.SizeBytes)
+	return i, err
+}
+
 const getIncompleteUploadByID = `-- name: GetIncompleteUploadByID :one
-SELECT id, project_id, folder_id, filename, size_bytes, offset_bytes, mime_type, storage_key, multipart_upload_id, part_size, checksum_state, ttl_days, uploaded_by, created_at, updated_at, lease_token, lease_expires_at, status, cleanup_claimed_at, staged, conflict_policy, replace_file_id, expected_revision_id FROM incomplete_uploads WHERE id = $1
+SELECT id, project_id, folder_id, filename, size_bytes, offset_bytes, mime_type, storage_key, checksum_state, ttl_days, uploaded_by, created_at, updated_at, lease_token, lease_expires_at, conflict_policy, replace_file_id, expected_revision_id FROM incomplete_uploads WHERE id = $1
 `
 
 func (q *Queries) GetIncompleteUploadByID(ctx context.Context, id uuid.UUID) (IncompleteUpload, error) {
@@ -270,8 +257,6 @@ func (q *Queries) GetIncompleteUploadByID(ctx context.Context, id uuid.UUID) (In
 		&i.OffsetBytes,
 		&i.MimeType,
 		&i.StorageKey,
-		&i.MultipartUploadID,
-		&i.PartSize,
 		&i.ChecksumState,
 		&i.TtlDays,
 		&i.UploadedBy,
@@ -279,13 +264,41 @@ func (q *Queries) GetIncompleteUploadByID(ctx context.Context, id uuid.UUID) (In
 		&i.UpdatedAt,
 		&i.LeaseToken,
 		&i.LeaseExpiresAt,
-		&i.Status,
-		&i.CleanupClaimedAt,
-		&i.Staged,
 		&i.ConflictPolicy,
 		&i.ReplaceFileID,
 		&i.ExpectedRevisionID,
 	)
+	return i, err
+}
+
+const getUploadReceipt = `-- name: GetUploadReceipt :one
+SELECT size_bytes, filename, file_id FROM upload_receipts
+WHERE id = $1 AND project_id = $2 AND uploaded_by = $3
+  AND completed_at > NOW() - $4::interval
+`
+
+type GetUploadReceiptParams struct {
+	ID         uuid.UUID       `db:"id" json:"id"`
+	ProjectID  uuid.UUID       `db:"project_id" json:"project_id"`
+	UploadedBy uuid.UUID       `db:"uploaded_by" json:"uploaded_by"`
+	Retention  pgtype.Interval `db:"retention" json:"retention"`
+}
+
+type GetUploadReceiptRow struct {
+	SizeBytes int64     `db:"size_bytes" json:"size_bytes"`
+	Filename  string    `db:"filename" json:"filename"`
+	FileID    uuid.UUID `db:"file_id" json:"file_id"`
+}
+
+func (q *Queries) GetUploadReceipt(ctx context.Context, arg GetUploadReceiptParams) (GetUploadReceiptRow, error) {
+	row := q.db.QueryRow(ctx, getUploadReceipt,
+		arg.ID,
+		arg.ProjectID,
+		arg.UploadedBy,
+		arg.Retention,
+	)
+	var i GetUploadReceiptRow
+	err := row.Scan(&i.SizeBytes, &i.Filename, &i.FileID)
 	return i, err
 }
 
@@ -300,36 +313,94 @@ func (q *Queries) IncompleteUploadExists(ctx context.Context, id uuid.UUID) (boo
 	return exists, err
 }
 
-const listUploadParts = `-- name: ListUploadParts :many
-SELECT upload_id, part_number, size_bytes, etag
-FROM upload_parts
-WHERE upload_id = $1
-ORDER BY part_number ASC
+const isEntryNameTaken = `-- name: IsEntryNameTaken :one
+SELECT (EXISTS(SELECT 1 FROM files f WHERE f.folder_id = $1 AND f.name = $2 AND f.deleted_at IS NULL)
+     OR EXISTS(SELECT 1 FROM folders fo WHERE fo.parent_id = $1 AND fo.name = $2 AND fo.deleted_at IS NULL))::boolean
 `
 
-func (q *Queries) ListUploadParts(ctx context.Context, uploadID uuid.UUID) ([]UploadPart, error) {
-	rows, err := q.db.Query(ctx, listUploadParts, uploadID)
+type IsEntryNameTakenParams struct {
+	FolderID  uuid.UUID `db:"folder_id" json:"folder_id"`
+	EntryName string    `db:"entry_name" json:"entry_name"`
+}
+
+func (q *Queries) IsEntryNameTaken(ctx context.Context, arg IsEntryNameTakenParams) (bool, error) {
+	row := q.db.QueryRow(ctx, isEntryNameTaken, arg.FolderID, arg.EntryName)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const listEntryNamesLike = `-- name: ListEntryNamesLike :many
+SELECT f.name FROM files f WHERE f.folder_id = $1 AND f.deleted_at IS NULL AND f.name LIKE $2::text ESCAPE '\'
+UNION
+SELECT fo.name FROM folders fo WHERE fo.parent_id = $1 AND fo.deleted_at IS NULL AND fo.name LIKE $2::text ESCAPE '\'
+`
+
+type ListEntryNamesLikeParams struct {
+	FolderID uuid.UUID `db:"folder_id" json:"folder_id"`
+	Pattern  string    `db:"pattern" json:"pattern"`
+}
+
+func (q *Queries) ListEntryNamesLike(ctx context.Context, arg ListEntryNamesLikeParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, listEntryNamesLike, arg.FolderID, arg.Pattern)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []UploadPart{}
+	items := []string{}
 	for rows.Next() {
-		var i UploadPart
-		if err := rows.Scan(
-			&i.UploadID,
-			&i.PartNumber,
-			&i.SizeBytes,
-			&i.Etag,
-		); err != nil {
+		var name string
+		if err := rows.Scan(&name); err != nil {
 			return nil, err
 		}
-		items = append(items, i)
+		items = append(items, name)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockFolderForEntry = `-- name: LockFolderForEntry :one
+SELECT id FROM folders WHERE id = $1 AND deleted_at IS NULL FOR UPDATE
+`
+
+func (q *Queries) LockFolderForEntry(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, lockFolderForEntry, id)
+	var id_2 uuid.UUID
+	err := row.Scan(&id_2)
+	return id_2, err
+}
+
+const registerUploadBlock = `-- name: RegisterUploadBlock :execrows
+INSERT INTO upload_blocks (storage_key, upload_id, block_offset, size_bytes, storage_backend)
+SELECT $1, id, $2, $3, $4
+FROM incomplete_uploads
+WHERE id = $5 AND lease_token = $6 AND lease_expires_at > NOW()
+`
+
+type RegisterUploadBlockParams struct {
+	StorageKey     string      `db:"storage_key" json:"storage_key"`
+	BlockOffset    int64       `db:"block_offset" json:"block_offset"`
+	SizeBytes      int64       `db:"size_bytes" json:"size_bytes"`
+	StorageBackend string      `db:"storage_backend" json:"storage_backend"`
+	ID             uuid.UUID   `db:"id" json:"id"`
+	LeaseToken     pgtype.UUID `db:"lease_token" json:"lease_token"`
+}
+
+func (q *Queries) RegisterUploadBlock(ctx context.Context, arg RegisterUploadBlockParams) (int64, error) {
+	result, err := q.db.Exec(ctx, registerUploadBlock,
+		arg.StorageKey,
+		arg.BlockOffset,
+		arg.SizeBytes,
+		arg.StorageBackend,
+		arg.ID,
+		arg.LeaseToken,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const releaseIncompleteUploadLease = `-- name: ReleaseIncompleteUploadLease :exec
@@ -348,45 +419,22 @@ func (q *Queries) ReleaseIncompleteUploadLease(ctx context.Context, arg ReleaseI
 	return err
 }
 
-const resetIncompleteUploadProgress = `-- name: ResetIncompleteUploadProgress :execrows
+const renewIncompleteUploadLease = `-- name: RenewIncompleteUploadLease :execrows
 UPDATE incomplete_uploads
-SET offset_bytes = 0, checksum_state = NULL
-WHERE id = $1 AND lease_token = $2
+SET lease_expires_at = NOW() + $1::interval
+WHERE id = $2 AND lease_token = $3 AND lease_expires_at > NOW()
 `
 
-type ResetIncompleteUploadProgressParams struct {
-	ID         uuid.UUID   `db:"id" json:"id"`
-	LeaseToken pgtype.UUID `db:"lease_token" json:"lease_token"`
+type RenewIncompleteUploadLeaseParams struct {
+	LeaseTtl   pgtype.Interval `db:"lease_ttl" json:"lease_ttl"`
+	ID         uuid.UUID       `db:"id" json:"id"`
+	LeaseToken pgtype.UUID     `db:"lease_token" json:"lease_token"`
 }
 
-func (q *Queries) ResetIncompleteUploadProgress(ctx context.Context, arg ResetIncompleteUploadProgressParams) (int64, error) {
-	result, err := q.db.Exec(ctx, resetIncompleteUploadProgress, arg.ID, arg.LeaseToken)
+func (q *Queries) RenewIncompleteUploadLease(ctx context.Context, arg RenewIncompleteUploadLeaseParams) (int64, error) {
+	result, err := q.db.Exec(ctx, renewIncompleteUploadLease, arg.LeaseTtl, arg.ID, arg.LeaseToken)
 	if err != nil {
 		return 0, err
 	}
 	return result.RowsAffected(), nil
-}
-
-const upsertUploadPart = `-- name: UpsertUploadPart :exec
-INSERT INTO upload_parts (upload_id, part_number, size_bytes, etag)
-VALUES ($1, $2, $3, $4)
-ON CONFLICT (upload_id, part_number)
-DO UPDATE SET size_bytes = EXCLUDED.size_bytes, etag = EXCLUDED.etag
-`
-
-type UpsertUploadPartParams struct {
-	UploadID   uuid.UUID `db:"upload_id" json:"upload_id"`
-	PartNumber int32     `db:"part_number" json:"part_number"`
-	SizeBytes  int64     `db:"size_bytes" json:"size_bytes"`
-	Etag       string    `db:"etag" json:"etag"`
-}
-
-func (q *Queries) UpsertUploadPart(ctx context.Context, arg UpsertUploadPartParams) error {
-	_, err := q.db.Exec(ctx, upsertUploadPart,
-		arg.UploadID,
-		arg.PartNumber,
-		arg.SizeBytes,
-		arg.Etag,
-	)
-	return err
 }

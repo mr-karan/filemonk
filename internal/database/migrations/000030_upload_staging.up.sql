@@ -1,4 +1,15 @@
-ALTER TABLE incomplete_uploads ADD COLUMN staged BOOLEAN NOT NULL DEFAULT FALSE;
+-- Sessions from the retired scratch-file and S3 multipart pipelines cannot be
+-- resumed as staged blocks, so they end here and those uploads start again.
+-- Open multipart uploads they leave behind fall to the bucket lifecycle rule.
+DELETE FROM incomplete_uploads;
+DROP TABLE upload_parts;
+DROP INDEX idx_incomplete_uploads_status;
+DROP INDEX idx_incomplete_uploads_cleanup_claimed;
+ALTER TABLE incomplete_uploads
+    DROP COLUMN multipart_upload_id,
+    DROP COLUMN part_size,
+    DROP COLUMN status,
+    DROP COLUMN cleanup_claimed_at;
 
 CREATE TABLE upload_blocks (
     storage_key TEXT PRIMARY KEY,
@@ -10,6 +21,9 @@ CREATE TABLE upload_blocks (
 );
 CREATE INDEX upload_blocks_upload ON upload_blocks(upload_id, block_offset);
 CREATE UNIQUE INDEX upload_blocks_committed ON upload_blocks(upload_id, block_offset) WHERE committed;
+
+-- The block-deletion trigger looks up files by storage key on every cascaded delete.
+CREATE INDEX files_storage_key ON files (storage_key);
 
 CREATE FUNCTION queue_upload_block_deletion() RETURNS TRIGGER AS $$
 BEGIN

@@ -78,10 +78,13 @@ curl -I -X HEAD https://files.example.com/api/v1/projects/marketing/upload/<uplo
 # → 200 OK, Upload-Offset: 5242880, Upload-Length: 10485760
 ```
 
-The final `PATCH` returns the created file's ID in an `X-File-Id` header.
-For seven days after completion, `HEAD` on the same upload URL returns the full
-offset, length, and file ID. A lost final response therefore does not require
-another upload.
+Once the last byte lands, the server assembles and publishes the file in the
+background. A response that arrives within ten seconds of that finishing
+carries the created file's ID in `X-File-Id`; otherwise the final `PATCH`
+returns only `Upload-Offset: <size>`, and the client polls `HEAD` until
+`X-File-Id` appears. The browser client polls every two seconds. For seven
+days after completion, `HEAD` on the same upload URL returns the full offset,
+length, and file ID, so a lost final response never requires another upload.
 
 ---
 
@@ -203,26 +206,29 @@ removes the rest.
 Active sessions advertise their expiry in `Upload-Expires`. Checking an offset
 or acquiring a lease does not count as progress and does not extend expiry.
 
-Sessions created before the staging migration retain their legacy storage
-path until they finish or expire. Those S3 sessions still need part-aligned
-PATCHes; legacy local sessions still depend on their original scratch files.
+The staging migration ends sessions from the earlier scratch-file and S3
+multipart pipelines; clients start those uploads again.
 
 ---
 
 ## Finalization
 
 After all blocks are staged, FileMonk streams them into a new final object and
-checks its SHA-256 digest against the persisted checksum state. Each publication
-attempt has a distinct object key, so an expired writer cannot damage a file
-published by another request.
+checks its SHA-256 digest against the persisted checksum state. Publication runs
+in the background under the upload lease, detached from the request that
+completed the upload, so a closed connection or a client timeout cannot abort
+it; one publication is bounded at an hour. Each publication attempt has a
+distinct object key, so an expired writer cannot damage a file published by
+another request. Name conflicts and quota are checked before assembly, so a
+doomed upload is not assembled again on every retry.
 
 ```mermaid
 stateDiagram-v2
     [*] --> uploading: POST creates session
     uploading --> uploading: chunk lands (offset CAS)
-    uploading --> finalizing: all blocks stored
+    uploading --> finalizing: all blocks stored, background publication starts
     finalizing --> published: object verified and publication committed
-    finalizing --> finalizing: HEAD retries publication
+    finalizing --> finalizing: HEAD reports the offset while publication runs, or restarts it after a crash
     published --> [*]: completion receipt retained
 ```
 
@@ -253,12 +259,18 @@ API clients select `conflict_policy` in TUS metadata:
   during creation creates no upload session. A conflict found during publication
   leaves the session available for explicit `DELETE`; the browser cancels it.
 - `keep_both` chooses the first available numbered name, such as
-  `report (1).tar.gz`. Compound extensions are preserved. The search checks up
-  to 1,000 numbered candidates and returns `filename_conflict` if none is free.
+  `report (1).tar.gz`. The counter goes before the extension, which starts at
+  the last dot except for `.tar.*` compounds, so `v1.2.3-notes.txt` becomes
+  `v1.2.3-notes (1).txt`. Trash restores number colliding names the same way.
+  The search checks up to 1,000 numbered candidates and returns
+  `filename_conflict` if none is free.
 
-Both files and folders count as conflicts. Publication selects the name under
-the project quota lock. Folder creation and renaming use the same lock, and
-file-name uniqueness remains enforced by PostgreSQL. A name shown at creation
+Both files and folders count as conflicts, on every write path: upload, file
+rename and move, folder creation, rename and move, and trash restore.
+PostgreSQL enforces the rule with a trigger on each table that locks the parent
+folder row, so two writers claiming one name serialize and the loser gets
+`409`. Publication selects the name under the project quota lock and then the
+folder lock, always in that order. A name shown at creation
 is a plan, not a reservation: another upload can finish first. Publication
 rechecks it and returns the actual name.
 

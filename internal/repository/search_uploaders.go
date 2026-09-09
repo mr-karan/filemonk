@@ -9,8 +9,8 @@ import (
 )
 
 type SearchUploader struct {
-	ID   uuid.UUID
-	Name string
+	ID   uuid.UUID `json:"id"`
+	Name string    `json:"name"`
 }
 
 func (r *FileRepository) SearchUploaders(ctx context.Context, projectID uuid.UUID) ([]SearchUploader, error) {
@@ -20,7 +20,7 @@ func (r *FileRepository) SearchUploaders(ctx context.Context, projectID uuid.UUI
 	if err != nil {
 		return nil, fmt.Errorf("listing project uploaders: %w", err)
 	}
-	var uploaders []SearchUploader
+	uploaders := make([]SearchUploader, 0, len(rows))
 	for _, row := range rows {
 		uploaders = append(uploaders, SearchUploader{ID: row.ID, Name: row.Name})
 	}

@@ -227,12 +227,12 @@ func TestRestoreSuffixesOnCollision(t *testing.T) {
 	if err := json.Unmarshal(rr.Body.Bytes(), &out); err != nil {
 		t.Fatalf("failed to read the restore response: %v", err)
 	}
-	if out.Data.Name != "report (2).pdf" {
+	if out.Data.Name != "report (1).pdf" {
 		t.Errorf("restored as %q, want the suffixed name with its extension intact", out.Data.Name)
 	}
 
 	names := listRoot(t, env, project.Slug, token)
-	if !contains(names, "report.pdf") || !contains(names, "report (2).pdf") {
+	if !contains(names, "report.pdf") || !contains(names, "report (1).pdf") {
 		t.Errorf("both files should be listed, got %v", names)
 	}
 }

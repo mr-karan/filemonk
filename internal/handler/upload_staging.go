@@ -49,28 +49,19 @@ func (h *UploadHandler) Options(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *UploadHandler) serveUploadReceipt(w http.ResponseWriter, r *http.Request, id, projectID, userID uuid.UUID) bool {
-	size, found, err := h.uploadRepo.CompletedSize(r.Context(), id, projectID, userID)
+	receipt, err := h.uploadRepo.CompletedUpload(r.Context(), id, projectID, userID)
 	if err != nil {
 		InternalError(w, "failed to check upload completion")
 		return true
 	}
-	if !found {
+	if receipt == nil {
 		return false
 	}
+	size := receipt.SizeBytes
 	w.Header().Set("Upload-Offset", strconv.FormatInt(size, 10))
 	w.Header().Set("Upload-Length", strconv.FormatInt(size, 10))
-	fileID, err := h.uploadRepo.CompletedFileID(r.Context(), id)
-	if err != nil {
-		InternalError(w, "failed to read completed file")
-		return true
-	}
-	w.Header().Set("X-File-Id", fileID.String())
-	name, err := h.uploadRepo.CompletedFilename(r.Context(), id)
-	if err != nil {
-		InternalError(w, "failed to read completed upload name")
-		return true
-	}
-	w.Header().Set("Upload-Filename", base64.StdEncoding.EncodeToString([]byte(name)))
+	w.Header().Set("X-File-Id", receipt.FileID.String())
+	w.Header().Set("Upload-Filename", base64.StdEncoding.EncodeToString([]byte(receipt.Filename)))
 	if r.Method == http.MethodPatch {
 		offset, err := strconv.ParseInt(r.Header.Get("Upload-Offset"), 10, 64)
 		if err != nil || offset != size {
@@ -96,10 +87,13 @@ func (h *UploadHandler) serveUploadReceipt(w http.ResponseWriter, r *http.Reques
 // Every staged block has an immutable key. Only a lease-fenced database
 // commit can make it part of the acknowledged prefix. Replacing a short tail
 // coalesces arbitrary PATCH sizes without creating one object per tiny PATCH.
-func (h *UploadHandler) uploadStaged(w http.ResponseWriter, r *http.Request, project *model.Project, upload *model.IncompleteUpload, lease uuid.UUID) {
+//
+// The final chunk hands the lease to a publication and reports true; every
+// other path leaves the lease with the caller.
+func (h *UploadHandler) uploadStaged(w http.ResponseWriter, r *http.Request, project *model.Project, upload *model.IncompleteUpload, lease uuid.UUID) (handedOff bool) {
 	if r.ContentLength > upload.SizeBytes-upload.OffsetBytes {
 		http.Error(w, "chunk exceeds file size", http.StatusRequestEntityTooLarge)
-		return
+		return false
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), uploadLeaseTTL-time.Second)
 	defer cancel()
@@ -107,7 +101,7 @@ func (h *UploadHandler) uploadStaged(w http.ResponseWriter, r *http.Request, pro
 	hasher, err := h.checksumHasher(upload.ChecksumState)
 	if err != nil {
 		InternalError(w, "failed to restore upload checksum")
-		return
+		return false
 	}
 	var received int64
 	for upload.OffsetBytes < upload.SizeBytes {
@@ -118,11 +112,11 @@ func (h *UploadHandler) uploadStaged(w http.ResponseWriter, r *http.Request, pro
 			block, err := h.uploadRepo.GetBlock(ctx, upload.ID, base)
 			if err != nil || block == nil || block.Size != tail {
 				InternalError(w, "staged upload prefix is unavailable")
-				return
+				return false
 			}
 			if err := readUploadBlock(ctx, backend, block, buffer[:tail]); err != nil {
 				InternalError(w, "failed to read upload prefix")
-				return
+				return false
 			}
 		}
 		n, readErr := io.ReadFull(r.Body, buffer[tail:])
@@ -133,21 +127,21 @@ func (h *UploadHandler) uploadStaged(w http.ResponseWriter, r *http.Request, pro
 			}
 			if err := h.uploadRepo.RegisterBlock(ctx, upload.ID, lease, block, project.StorageBackend); err != nil {
 				http.Error(w, "upload lease changed", http.StatusConflict)
-				return
+				return false
 			}
 			if err := backend.Put(ctx, block.StorageKey, bytes.NewReader(buffer[:block.Size]), block.Size, "application/octet-stream"); err != nil {
 				InternalError(w, "failed to stage upload bytes")
-				return
+				return false
 			}
 			_, _ = hasher.Write(buffer[tail:block.Size])
 			state, err := h.marshalChecksumState(hasher)
 			if err != nil {
 				InternalError(w, "failed to save upload checksum")
-				return
+				return false
 			}
 			if err := h.uploadRepo.CommitBlock(ctx, upload.ID, lease, upload.OffsetBytes, block, state); err != nil {
 				http.Error(w, "upload offset changed", http.StatusConflict)
-				return
+				return false
 			}
 			upload.OffsetBytes = block.Offset + block.Size
 			upload.ChecksumState = state
@@ -157,52 +151,153 @@ func (h *UploadHandler) uploadStaged(w http.ResponseWriter, r *http.Request, pro
 		if readErr != nil {
 			if readErr != io.EOF && readErr != io.ErrUnexpectedEOF {
 				http.Error(w, "upload body interrupted; check the offset before resuming", http.StatusBadRequest)
-				return
+				return false
 			}
 			break
 		}
 	}
 	if r.ContentLength >= 0 && received != r.ContentLength {
 		http.Error(w, "upload body length mismatch", http.StatusBadRequest)
-		return
+		return false
 	}
 	if upload.OffsetBytes == upload.SizeBytes {
 		var extra [1]byte
 		if n, err := r.Body.Read(extra[:]); n > 0 || (err != nil && err != io.EOF) {
 			http.Error(w, "chunk exceeds file size", http.StatusRequestEntityTooLarge)
-			return
+			return false
 		}
-		if err := h.publishStagedUpload(ctx, project, upload, lease, backend); err != nil {
+		file, err := h.awaitPublication(r, project, upload, lease, backend)
+		handedOff = true
+		if err != nil {
 			h.respondUploadPublicationError(w, err)
-			return
+			return true
 		}
-		w.Header().Set("X-File-Id", uploadResultFileID(upload).String())
-		w.Header().Set("Upload-Filename", base64.StdEncoding.EncodeToString([]byte(upload.Filename)))
+		setPublishedHeaders(w, file)
 	}
 	w.Header().Set("Upload-Offset", strconv.FormatInt(upload.OffsetBytes, 10))
 	h.setUploadExpiry(w, upload)
 	w.WriteHeader(http.StatusNoContent)
+	return handedOff
 }
 
 func (h *UploadHandler) respondUploadPublicationError(w http.ResponseWriter, err error) {
 	switch {
-	case errors.Is(err, repository.ErrRevisionConflict):
-		w.Header().Set("Upload-Conflict", "revision_conflict")
-		JSON(w, http.StatusConflict, map[string]string{"error": err.Error(), "code": "revision_conflict"})
+	case respondReplacementError(w, err):
 	case errors.Is(err, errReplacementForbidden):
 		Forbidden(w, err.Error())
 	case errors.Is(err, repository.ErrUploadSkipped):
 		UploadNameConflict(w, model.UploadConflictSkip)
-	case errors.Is(err, repository.ErrQuotaExceeded):
-		http.Error(w, "storage quota exceeded", http.StatusInsufficientStorage)
-	case isDuplicateError(err), errors.Is(err, repository.ErrUploadNameConflict):
+	case isDuplicateError(err):
 		UploadNameConflict(w, model.UploadConflictError)
 	case errors.Is(err, repository.ErrOffsetConflict):
 		http.Error(w, "upload lease changed; check the offset before resuming", http.StatusConflict)
+	case errors.Is(err, repository.ErrUploadFolderGone):
+		http.Error(w, "the destination folder no longer exists", http.StatusConflict)
 	default:
 		recordUploadFailure("tus", http.StatusServiceUnavailable)
-		h.logger.Error("failed to publish staged upload", "error", err)
 		http.Error(w, "upload could not be published; resume to retry", http.StatusServiceUnavailable)
+	}
+}
+
+// expectedPublicationError reports whether err is an outcome the client is
+// told about and can act on, as opposed to a failure worth an operator's log.
+func expectedPublicationError(err error) bool {
+	for _, known := range []error{repository.ErrRevisionConflict, errReplacementForbidden, repository.ErrUploadSkipped,
+		repository.ErrQuotaExceeded, repository.ErrOffsetConflict, repository.ErrUploadFolderGone} {
+		if errors.Is(err, known) {
+			return true
+		}
+	}
+	return isDuplicateError(err)
+}
+
+// defaultPublishWait bounds how long a request waits for publication before
+// answering with the offset alone and leaving the assembly to finish in the
+// background. It sits under the browser's HEAD budget so polling never times
+// out.
+const defaultPublishWait = 10 * time.Second
+
+// WithPublishWait shortens how long requests wait on a publication. Tests use
+// it to reach the hand-off path without holding a real upload open for it.
+func (h *UploadHandler) WithPublishWait(d time.Duration) *UploadHandler {
+	h.publishWait = d
+	return h
+}
+
+// publishTimeout bounds one background assembly. The lease is renewed per
+// block, so a process that dies part-way leaves the upload to the next HEAD.
+const publishTimeout = time.Hour
+
+// publication is one background assembly of a completed upload.
+type publication struct {
+	done chan struct{}
+	file *model.File
+	err  error
+}
+
+// publish assembles and publishes a fully staged upload in the background.
+// It owns the lease from here: the goroutine releases it when done. Only one
+// publication per upload runs in this process; the lease keeps other
+// processes out.
+func (h *UploadHandler) publish(project *model.Project, upload *model.IncompleteUpload, lease uuid.UUID, backend storage.Backend) *publication {
+	pub := &publication{done: make(chan struct{})}
+	h.publications.Store(upload.ID, pub)
+	h.background.Add(1)
+	go func() {
+		defer h.background.Done()
+		ctx, cancel := context.WithTimeout(context.Background(), publishTimeout)
+		defer cancel()
+		pub.file, pub.err = h.publishStagedUpload(ctx, project, upload, lease, backend)
+		if pub.err != nil && !expectedPublicationError(pub.err) {
+			h.logger.Error("failed to publish staged upload", "upload", upload.ID, "error", pub.err)
+		}
+		_ = h.uploadRepo.ReleaseLease(context.Background(), upload.ID, lease)
+		close(pub.done)
+		h.publications.Delete(upload.ID)
+	}()
+	return pub
+}
+
+// awaitPublication starts publishing a fully staged upload and waits up to
+// publishWait for it. A nil file with a nil error means it is still running.
+func (h *UploadHandler) awaitPublication(r *http.Request, project *model.Project, upload *model.IncompleteUpload, lease uuid.UUID, backend storage.Backend) (*model.File, error) {
+	// Permission is decided on the request's principal; the publication itself
+	// runs without one.
+	if err := h.authorizeReplacement(r.Context(), project, upload); err != nil {
+		_ = h.uploadRepo.ReleaseLease(context.Background(), upload.ID, lease)
+		return nil, err
+	}
+	return h.waitPublication(r.Context(), h.publish(project, upload, lease, backend))
+}
+
+// joinPublication publishes a complete upload from HEAD, or waits on the
+// publication another request already started in this process. When another
+// process holds the lease it reports still running and the client polls.
+func (h *UploadHandler) joinPublication(r *http.Request, project *model.Project, upload *model.IncompleteUpload) (*model.File, error) {
+	lease, err := h.uploadRepo.AcquireLease(r.Context(), upload.ID, uploadLeaseTTL)
+	switch {
+	case err == nil:
+		return h.awaitPublication(r, project, upload, lease, h.storageManager.GetBackendForProject(project))
+	case errors.Is(err, repository.ErrUploadBusy):
+		if running, ok := h.publications.Load(upload.ID); ok {
+			return h.waitPublication(r.Context(), running.(*publication))
+		}
+		return nil, nil
+	default:
+		return nil, err
+	}
+}
+
+func (h *UploadHandler) waitPublication(ctx context.Context, pub *publication) (*model.File, error) {
+	timer := time.NewTimer(h.publishWait)
+	defer timer.Stop()
+	select {
+	case <-pub.done:
+		return pub.file, pub.err
+	case <-timer.C:
+		return nil, nil
+	case <-ctx.Done():
+		return nil, nil
 	}
 }
 
@@ -259,35 +354,39 @@ func (r *stagedUploadReader) Read(p []byte) (int, error) {
 	return r.buffer.Read(p)
 }
 
-func (h *UploadHandler) publishStagedUpload(ctx context.Context, project *model.Project, upload *model.IncompleteUpload, lease uuid.UUID, backend storage.Backend) error {
-	if err := h.authorizeReplacement(ctx, project, upload); err != nil {
-		return err
-	}
-	requestedName := upload.Filename
+// publishStagedUpload assembles the staged blocks into the final object and
+// publishes it as a file. Refusals the database would raise anyway are checked
+// first, so a doomed upload is not assembled again on every retry.
+func (h *UploadHandler) publishStagedUpload(ctx context.Context, project *model.Project, upload *model.IncompleteUpload, lease uuid.UUID, backend storage.Backend) (*model.File, error) {
 	if !h.settings.UploadPolicy().Allows(upload.Filename) {
-		return fmt.Errorf("upload filename is no longer allowed")
+		return nil, fmt.Errorf("upload filename is no longer allowed")
+	}
+	if upload.ReplaceFileID == nil {
+		if _, err := h.projectRepo.PlanUploadName(ctx, upload.FolderID, upload.Filename, upload.ConflictPolicy); err != nil {
+			return nil, err
+		}
+	}
+	if err := h.checkQuotaFor(ctx, project, upload.SizeBytes); err != nil {
+		return nil, err
 	}
 	hasher, err := h.checksumHasher(upload.ChecksumState)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	checksum := hex.EncodeToString(hasher.Sum(nil))
 	finalKey := path.Join(path.Dir(upload.StorageKey), repository.NewUUID().String(), path.Base(upload.StorageKey))
 	if err := h.uploadRepo.RegisterBlock(ctx, upload.ID, lease, repository.UploadBlock{
 		StorageKey: finalKey, Offset: upload.SizeBytes, Size: max(1, upload.SizeBytes),
 	}, project.StorageBackend); err != nil {
-		return err
+		return nil, err
 	}
 	reader := &stagedUploadReader{ctx: ctx, repo: h.uploadRepo, backend: backend, upload: upload, lease: lease}
 	verified := sha256.New()
 	if err := backend.Put(ctx, finalKey, io.TeeReader(reader, verified), upload.SizeBytes, upload.MimeType); err != nil {
-		return fmt.Errorf("assembling staged upload: %w", err)
+		return nil, fmt.Errorf("assembling staged upload: %w", err)
 	}
 	if hex.EncodeToString(verified.Sum(nil)) != checksum {
-		return fmt.Errorf("staged upload checksum mismatch")
-	}
-	if err := h.authorizeReplacement(ctx, project, upload); err != nil {
-		return err
+		return nil, fmt.Errorf("staged upload checksum mismatch")
 	}
 	file := &model.File{
 		ID: upload.ID, FolderID: upload.FolderID, Name: upload.Filename, SizeBytes: upload.SizeBytes,
@@ -295,17 +394,16 @@ func (h *UploadHandler) publishStagedUpload(ctx context.Context, project *model.
 		Metadata: model.JSONB{}, UploadedBy: upload.UploadedBy,
 		ExpiresAt: h.limits.ExpiresAt(ctx, project.ID, upload.FolderID, upload.TTLDays),
 	}
-	if err := h.projectRepo.PublishUpload(ctx, project.ID, file, h.fileRepo, lease); err != nil {
-		return err
+	if err := h.projectRepo.PublishUpload(ctx, project.ID, file, h.fileRepo, lease, h.settings.Get().FileVersionLimit); err != nil {
+		return nil, err
 	}
-	upload.Filename = file.Name
 	h.metrics.completed(upload.ID, upload.SizeBytes)
 	h.metrics.forget(upload.ID)
 	h.auditService.Log(ctx, &service.AuditEntry{
 		UserID: &upload.UploadedBy, Action: "file.upload", ResourceType: "file", ResourceID: file.ID,
-		ProjectID: project.ID, Metadata: model.JSONB{"name": upload.Filename, "original_name": requestedName, "conflict_policy": upload.ConflictPolicy, "size_bytes": upload.SizeBytes, "revision_id": file.RevisionID},
+		ProjectID: project.ID, Metadata: model.JSONB{"name": file.Name, "original_name": upload.Filename, "conflict_policy": upload.ConflictPolicy, "size_bytes": upload.SizeBytes, "revision_id": file.RevisionID},
 	})
-	return nil
+	return file, nil
 }
 
 var errReplacementForbidden = errors.New("replacement requires upload and delete permissions")
@@ -328,11 +426,4 @@ func (h *UploadHandler) authorizeReplacement(ctx context.Context, project *model
 		}
 	}
 	return nil
-}
-
-func uploadResultFileID(upload *model.IncompleteUpload) uuid.UUID {
-	if upload.ReplaceFileID != nil {
-		return *upload.ReplaceFileID
-	}
-	return upload.ID
 }

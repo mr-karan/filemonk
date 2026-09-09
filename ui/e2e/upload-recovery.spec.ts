@@ -22,7 +22,7 @@ test('an interrupted upload resumes after reload and rejects different bytes', a
       committed = true
       await route.fulfill({ response })
     })
-    await page.locator('input[x-ref="fileInput"]').setInputFiles(payload)
+    await page.locator('[data-cy="upload-input"]').setInputFiles(payload)
     const item = page.locator('[data-cy="upload-item"][data-name="resume.bin"]')
     await expect(item).toHaveAttribute('data-state', 'paused', { timeout: 30000 })
     expect(savedOffset).toBeGreaterThan(0)
@@ -68,7 +68,7 @@ test('a lost final response is confirmed by HEAD without another upload', async 
       expect(response.status()).toBe(204)
       await route.abort('connectionreset')
     })
-    await page.locator('input[x-ref="fileInput"]').setInputFiles({ name: 'final.txt', mimeType: 'text/plain', buffer: Buffer.from('final response lost') })
+    await page.locator('[data-cy="upload-input"]').setInputFiles({ name: 'final.txt', mimeType: 'text/plain', buffer: Buffer.from('final response lost') })
     await expect(page.locator('tr[data-name="final.txt"]')).toBeVisible({ timeout: 30000 })
     expect(patches).toBe(1)
   } finally {
@@ -94,7 +94,7 @@ test('another tab cannot resume an active transfer and cancellation removes reco
       await route.fulfill({ response }).catch(() => {})
     })
     const payload = { name: 'tabs.bin', mimeType: 'application/octet-stream', buffer: Buffer.alloc(12 * 1024 * 1024, 7) }
-    await page.locator('input[x-ref="fileInput"]').setInputFiles(payload)
+    await page.locator('[data-cy="upload-input"]').setInputFiles(payload)
     await patchArrived
     await other.goto(`/p/${slug}`)
     const otherItem = other.locator('[data-cy="upload-item"]')

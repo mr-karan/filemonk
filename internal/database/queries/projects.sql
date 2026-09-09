@@ -30,11 +30,6 @@ FROM files f
 JOIN folders fo ON fo.id = f.folder_id
 WHERE fo.project_id = $1;
 
--- name: ListProjectIncompleteUploads :many
-SELECT storage_key, multipart_upload_id
-FROM incomplete_uploads
-WHERE project_id = $1;
-
 -- name: CountAccessibleProjects :one
 SELECT COUNT(*)
 FROM projects p

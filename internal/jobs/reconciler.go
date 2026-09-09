@@ -329,11 +329,11 @@ func (j *ReconcilerJob) findStalledUploads(ctx context.Context) (int, error) {
 		j.logger.Warn("upload sessions stalled for over a day", "count", counts.Stalled)
 	}
 
-	// Called out separately because it is a different problem. A session in
-	// 'finalizing' has every byte in storage and failed somewhere between
-	// completing the object and writing the file row — the bytes are paid for
-	// and nothing references them. A session merely stalled is one a client
-	// walked away from, which the expiry cleanup handles on its own.
+	// Called out separately because it is a different problem. A session with
+	// every byte staged and no file has failed publication, or lost the client
+	// that would have asked for it again; the staged bytes are paid for and
+	// nothing references them. A session merely stalled is one a client walked
+	// away from, which the expiry cleanup handles on its own.
 	//
 	// Past the grace period this is no longer a client that is about to retry.
 	if counts.Finalizing > 0 {

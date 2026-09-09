@@ -49,6 +49,22 @@ func (q *Queries) EnqueueObjectDeletions(ctx context.Context, arg EnqueueObjectD
 	return err
 }
 
+const extendObjectDeletion = `-- name: ExtendObjectDeletion :exec
+UPDATE pending_object_deletions
+SET delete_after = $1
+WHERE storage_key = $2 AND attempts = 0 AND delete_after > NOW()
+`
+
+type ExtendObjectDeletionParams struct {
+	DeleteAfter time.Time `db:"delete_after" json:"delete_after"`
+	StorageKey  string    `db:"storage_key" json:"storage_key"`
+}
+
+func (q *Queries) ExtendObjectDeletion(ctx context.Context, arg ExtendObjectDeletionParams) error {
+	_, err := q.db.Exec(ctx, extendObjectDeletion, arg.DeleteAfter, arg.StorageKey)
+	return err
+}
+
 const failPendingObjectDeletion = `-- name: FailPendingObjectDeletion :exec
 UPDATE pending_object_deletions
 SET attempts = attempts + 1, last_error = $2, delete_after = $3

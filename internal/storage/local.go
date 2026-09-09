@@ -13,8 +13,6 @@ import (
 )
 
 // LocalBackend stores files on the local filesystem.
-// It implements Backend but does NOT implement MultipartBackend (multipart
-// uploads are not supported for local storage; callers should check this).
 type LocalBackend struct {
 	rootDir string
 	baseURL string // Optional external base URL for presigned links

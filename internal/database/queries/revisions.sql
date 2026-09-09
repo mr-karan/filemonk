@@ -35,12 +35,14 @@ RETURNING revision_number, content_created_at;
 -- name: PruneFileRevisions :exec
 DELETE FROM file_revisions WHERE id IN (
     SELECT v.id FROM file_revisions v WHERE v.file_id = sqlc.arg(file_id) ORDER BY v.revision_number DESC
-    OFFSET (SELECT COALESCE((SELECT (value #>> '{}')::int FROM settings WHERE key = 'file_version_limit'), 10) - 1)
+    OFFSET sqlc.arg(retained)::bigint
 );
 
+-- The reaper only touches due rows and a failed attempt may already have
+-- removed the object, so an undue, never-attempted row is the only safe claim.
 -- name: CancelRevisionObjectCleanup :execrows
 DELETE FROM pending_object_deletions
-WHERE storage_key = sqlc.arg(storage_key) AND delete_after > NOW() + INTERVAL '1 hour';
+WHERE storage_key = sqlc.arg(storage_key) AND delete_after > NOW() AND attempts = 0;
 
 -- name: TrashRevisionMoveSource :execrows
 UPDATE files f SET deleted_at = NOW(), deleted_by = sqlc.arg(deleted_by), updated_at = NOW()
@@ -48,9 +50,6 @@ FROM folders fo
 WHERE f.id = sqlc.arg(id) AND f.revision_id = sqlc.arg(revision_id) AND f.folder_id = sqlc.arg(folder_id)
   AND f.name = sqlc.arg(name) AND fo.id = f.folder_id AND fo.project_id = sqlc.arg(project_id)
   AND f.deleted_at IS NULL AND fo.deleted_at IS NULL AND (f.expires_at IS NULL OR f.expires_at > NOW());
-
--- name: GetCompletedUploadFileID :one
-SELECT file_id FROM upload_receipts WHERE id = sqlc.arg(id);
 
 -- name: RecordFileRevisionCreation :exec
 INSERT INTO audit_logs (id, project_id, project_label, user_id, actor_label, action, resource_type, resource_id, metadata)

@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,7 +9,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/mr-karan/filemonk/internal/middleware"
@@ -411,18 +409,7 @@ func (h *ProjectHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		Metadata:     model.JSONB{"name": project.Name, "slug": project.Slug},
 	})
 
-	backend := h.storage.GetBackendForProject(project)
-	abortMultipart := func(_ context.Context, key, uploadID string) error {
-		multipartBackend, ok := backend.(storage.MultipartBackend)
-		if !ok {
-			return fmt.Errorf("storage backend does not support multipart uploads")
-		}
-		cleanupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		return multipartBackend.AbortMultipartUpload(cleanupCtx, key, uploadID)
-	}
-
-	if err := h.projectRepo.DeleteWithCleanup(r.Context(), project.ID, h.deletions, abortMultipart); err != nil {
+	if err := h.projectRepo.DeleteWithCleanup(r.Context(), project.ID, h.deletions); err != nil {
 		if errors.Is(err, repository.ErrProjectNotFound) {
 			NotFound(w, "project not found")
 			return

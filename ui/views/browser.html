@@ -87,12 +87,12 @@
 					</select>
 					<small data-hint>Applies to uploads that have not started.</small>
 				</label>
-				<input type="file" x-ref="fileInput" multiple hidden :accept="uploadAccept || null" @change="enqueue([...$event.target.files]); $event.target.value = ''" />
+				<input type="file" x-ref="fileInput" multiple hidden :accept="uploadAccept || null" @change="enqueue([...$event.target.files]); $event.target.value = ''" data-cy="upload-input" />
 			{{ end }}
 		</div>
 	</header>
 
-	<details class="card search-filters" {{ if .SearchActive }}open{{ end }}>
+	<details class="card search-filters" {{ if .SearchActive }}open{{ end }} x-init="loadSearchUploaders($el.open)" @toggle="loadSearchUploaders($event.target.open)">
 		<summary data-cy="search-filters-toggle">Search filters</summary>
 		<div class="search-filter-fields">
 			<label data-field>Entries
@@ -108,7 +108,7 @@
 			<label data-field>Uploader
 				<input form="project-search-form" name="uploader" list="search-uploaders" value="{{ .SearchValues.Get "uploader" }}" placeholder="Choose an uploader or enter a UUID" data-cy="search-uploader">
 				<datalist id="search-uploaders">
-					{{ range .SearchUploaders }}<option value="{{ .ID }}">{{ .Name }}</option>{{ end }}
+					<template x-for="person in searchUploaders" :key="person.id"><option :value="person.id" x-text="person.name"></option></template>
 				</datalist>
 			</label>
 			<label data-field>Modified from (UTC)

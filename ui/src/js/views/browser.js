@@ -1,10 +1,10 @@
-import { api, urls } from '../main.js';
+import { api } from '../main.js';
 import { register as registerTable } from '../table.js';
 import { membersMixin } from '../members.js';
 import { previewMixin } from '../preview.js';
 import { mixin, shareMixin } from '../share.js';
 import { preflightUpload, terminateUpload, uploadAccept, uploadFile, uploadPolicy, uploadPolicyLabel, uploadStatusText } from '../upload.js';
-import { forgetUpload, savedUploads } from '../upload-recovery.js';
+import { forgetUpload, savedUploads, uploadEndpoint } from '../upload-recovery.js';
 import * as u from '../utils.js';
 
 // Uploads are sequential. A file manager's bottleneck is usually the link,
@@ -44,6 +44,20 @@ function component({ slug, folderID, userID, canUpload, groups = [], projectRole
 
     expiryTarget: { id: null, name: '', isFolder: false },
     expiryForm: { days: '' },
+
+    // Uploader suggestions for the search filter panel, fetched when the panel
+    // first opens so plain folder views never run the query.
+    searchUploaders: [],
+    searchUploadersLoaded: false,
+    async loadSearchUploaders(open) {
+      if (!open || this.searchUploadersLoaded) return;
+      this.searchUploadersLoaded = true;
+      try {
+        this.searchUploaders = await api('uploaders', `/projects/${this.slug}/search/uploaders`, 'GET', null, { silent: true });
+      } catch {
+        this.searchUploadersLoaded = false;
+      }
+    },
 
 
     init() {
@@ -181,7 +195,7 @@ function component({ slug, folderID, userID, canUpload, groups = [], projectRole
             } else { metadata.conflict_policy = 'error'; }
           }
           const result = await uploadFile({
-            endpoint: `${urls.api}/projects/${this.slug}/upload/`,
+            endpoint: uploadEndpoint(this.slug),
             scope: this.uploadScope,
             resume: up.record,
             file: up.file,

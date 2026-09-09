@@ -18,6 +18,8 @@ CREATE TABLE file_revisions (
     created_at TIMESTAMPTZ NOT NULL,
     UNIQUE(file_id, revision_number)
 );
+CREATE INDEX file_revisions_reconciliation_order ON file_revisions (created_at, id);
+CREATE INDEX file_revisions_project_size ON file_revisions (project_id) INCLUDE (file_id, size_bytes);
 
 CREATE VIEW file_storage_usage AS
 SELECT f.id, (f.size_bytes + COALESCE((SELECT SUM(v.size_bytes) FROM file_revisions v WHERE v.file_id = f.id), 0))::bigint AS size_bytes
@@ -41,7 +43,7 @@ ALTER TABLE incomplete_uploads ADD CONSTRAINT incomplete_uploads_conflict_policy
 ALTER TABLE incomplete_uploads ADD COLUMN replace_file_id UUID;
 ALTER TABLE incomplete_uploads ADD COLUMN expected_revision_id UUID;
 ALTER TABLE incomplete_uploads ADD CONSTRAINT upload_replacement_target CHECK (
-    (conflict_policy = 'replace' AND replace_file_id IS NOT NULL AND expected_revision_id IS NOT NULL AND staged)
+    (conflict_policy = 'replace' AND replace_file_id IS NOT NULL AND expected_revision_id IS NOT NULL)
     OR (conflict_policy <> 'replace' AND replace_file_id IS NULL AND expected_revision_id IS NULL)
 );
 ALTER TABLE upload_receipts ADD COLUMN file_id UUID;

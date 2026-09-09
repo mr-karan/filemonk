@@ -154,28 +154,15 @@ func (r *ProjectRepository) Update(ctx context.Context, project *model.Project) 
 }
 
 func (r *ProjectRepository) Delete(ctx context.Context, id uuid.UUID) error {
-	return r.DeleteWithCleanup(ctx, id, nil, nil)
-}
-
-// projectMultipart is a multipart upload that belongs to a project.
-type projectMultipart struct {
-	StorageKey string
-	UploadID   string
+	return r.DeleteWithCleanup(ctx, id, nil)
 }
 
 // DeleteWithCleanup keeps the storage references that the database cascade
 // removes. The project row lock prevents inserts between listing and deletion.
 // Foreign keys force concurrent file or upload inserts to become visible to
-// this transaction or fail after it commits.
-//
-// The function aborts multipart uploads before committing. If an abort fails,
-// the transaction rolls back and keeps the upload row available for retry.
-func (r *ProjectRepository) DeleteWithCleanup(
-	ctx context.Context,
-	id uuid.UUID,
-	deletions *ObjectDeletionRepository,
-	abortMultipart func(context.Context, string, string) error,
-) error {
+// this transaction or fail after it commits. Staged upload blocks and retained
+// versions queue their own objects by trigger as the cascade removes them.
+func (r *ProjectRepository) DeleteWithCleanup(ctx context.Context, id uuid.UUID, deletions *ObjectDeletionRepository) error {
 	tx, err := r.db.Pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to begin project deletion: %w", err)
@@ -195,34 +182,11 @@ func (r *ProjectRepository) DeleteWithCleanup(
 	if err != nil {
 		return fmt.Errorf("failed to list project file keys: %w", err)
 	}
-	keys := append([]string(nil), fileKeys...)
-
-	uploads, err := queries.ListProjectIncompleteUploads(ctx, id)
-	if err != nil {
-		return fmt.Errorf("failed to list project upload keys: %w", err)
-	}
-	multiparts := make([]projectMultipart, 0, len(uploads))
-	for _, upload := range uploads {
-		keys = append(keys, upload.StorageKey)
-		if upload.MultipartUploadID != nil {
-			multiparts = append(multiparts, projectMultipart{StorageKey: upload.StorageKey, UploadID: *upload.MultipartUploadID})
-		}
-	}
-
-	if len(multiparts) > 0 && abortMultipart == nil {
-		return fmt.Errorf("cannot delete project with multipart uploads without an aborter")
-	}
-	if len(keys) > 0 && deletions == nil {
+	if len(fileKeys) > 0 && deletions == nil {
 		return fmt.Errorf("cannot delete project objects without a deletion queue")
 	}
-	for _, multipart := range multiparts {
-		if err := abortMultipart(ctx, multipart.StorageKey, multipart.UploadID); err != nil {
-			return fmt.Errorf("failed to abort multipart upload %s: %w", multipart.UploadID, err)
-		}
-	}
-
 	if deletions != nil {
-		if err := deletions.EnqueueAtTx(ctx, tx, model.StorageBackend(backend), keys, time.Now().Add(ObjectDeletionGrace)); err != nil {
+		if err := deletions.EnqueueAtTx(ctx, tx, model.StorageBackend(backend), fileKeys, time.Now().Add(ObjectDeletionGrace)); err != nil {
 			return err
 		}
 	}

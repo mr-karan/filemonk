@@ -12,48 +12,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const countSearchFolders = `-- name: CountSearchFolders :one
-SELECT COUNT(id) FROM folders
-WHERE project_id = $1 AND name != '' AND name ILIKE $2 AND deleted_at IS NULL
-`
-
-type CountSearchFoldersParams struct {
-	ProjectID uuid.UUID `db:"project_id" json:"project_id"`
-	Name      string    `db:"name" json:"name"`
-}
-
-func (q *Queries) CountSearchFolders(ctx context.Context, arg CountSearchFoldersParams) (int64, error) {
-	row := q.db.QueryRow(ctx, countSearchFolders, arg.ProjectID, arg.Name)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
-const countSearchFoldersInPath = `-- name: CountSearchFoldersInPath :one
-SELECT COUNT(id) FROM folders
-WHERE project_id = $1 AND name != '' AND name ILIKE $2 AND deleted_at IS NULL
-  AND (path = $3 OR path LIKE $4::text ESCAPE '\')
-`
-
-type CountSearchFoldersInPathParams struct {
-	ProjectID uuid.UUID `db:"project_id" json:"project_id"`
-	Name      string    `db:"name" json:"name"`
-	Path      string    `db:"path" json:"path"`
-	Column4   string    `db:"column_4" json:"column_4"`
-}
-
-func (q *Queries) CountSearchFoldersInPath(ctx context.Context, arg CountSearchFoldersInPathParams) (int64, error) {
-	row := q.db.QueryRow(ctx, countSearchFoldersInPath,
-		arg.ProjectID,
-		arg.Name,
-		arg.Path,
-		arg.Column4,
-	)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
 const createFolder = `-- name: CreateFolder :one
 
 INSERT INTO folders (id, project_id, parent_id, name, path, default_ttl_days, created_by)
@@ -229,23 +187,6 @@ func (q *Queries) GetFolderByPath(ctx context.Context, arg GetFolderByPathParams
 		&i.DeletedBy,
 	)
 	return i, err
-}
-
-const getFolderPathForSearch = `-- name: GetFolderPathForSearch :one
-SELECT path FROM folders
-WHERE id = $1 AND project_id = $2 AND deleted_at IS NULL
-`
-
-type GetFolderPathForSearchParams struct {
-	ID        uuid.UUID `db:"id" json:"id"`
-	ProjectID uuid.UUID `db:"project_id" json:"project_id"`
-}
-
-func (q *Queries) GetFolderPathForSearch(ctx context.Context, arg GetFolderPathForSearchParams) (string, error) {
-	row := q.db.QueryRow(ctx, getFolderPathForSearch, arg.ID, arg.ProjectID)
-	var path string
-	err := row.Scan(&path)
-	return path, err
 }
 
 const getFolderTree = `-- name: GetFolderTree :many
@@ -490,111 +431,6 @@ type LockProjectForFolderMutationParams struct {
 func (q *Queries) LockProjectForFolderMutation(ctx context.Context, arg LockProjectForFolderMutationParams) error {
 	_, err := q.db.Exec(ctx, lockProjectForFolderMutation, arg.PgAdvisoryXactLock, arg.Column2)
 	return err
-}
-
-const searchFolders = `-- name: SearchFolders :many
-SELECT id, project_id, parent_id, name, path, default_ttl_days, created_by, created_at, updated_at, deleted_at, deleted_by FROM folders
-WHERE project_id = $1 AND name != '' AND name ILIKE $2 AND deleted_at IS NULL
-ORDER BY name LIMIT $3 OFFSET $4
-`
-
-type SearchFoldersParams struct {
-	ProjectID uuid.UUID `db:"project_id" json:"project_id"`
-	Name      string    `db:"name" json:"name"`
-	Limit     int32     `db:"limit" json:"limit"`
-	Offset    int32     `db:"offset" json:"offset"`
-}
-
-func (q *Queries) SearchFolders(ctx context.Context, arg SearchFoldersParams) ([]Folder, error) {
-	rows, err := q.db.Query(ctx, searchFolders,
-		arg.ProjectID,
-		arg.Name,
-		arg.Limit,
-		arg.Offset,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []Folder{}
-	for rows.Next() {
-		var i Folder
-		if err := rows.Scan(
-			&i.ID,
-			&i.ProjectID,
-			&i.ParentID,
-			&i.Name,
-			&i.Path,
-			&i.DefaultTtlDays,
-			&i.CreatedBy,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.DeletedAt,
-			&i.DeletedBy,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const searchFoldersInPath = `-- name: SearchFoldersInPath :many
-SELECT id, project_id, parent_id, name, path, default_ttl_days, created_by, created_at, updated_at, deleted_at, deleted_by FROM folders
-WHERE project_id = $1 AND name != '' AND name ILIKE $2 AND deleted_at IS NULL
-  AND (path = $3 OR path LIKE $4::text ESCAPE '\')
-ORDER BY name LIMIT $5 OFFSET $6
-`
-
-type SearchFoldersInPathParams struct {
-	ProjectID uuid.UUID `db:"project_id" json:"project_id"`
-	Name      string    `db:"name" json:"name"`
-	Path      string    `db:"path" json:"path"`
-	Column4   string    `db:"column_4" json:"column_4"`
-	Limit     int32     `db:"limit" json:"limit"`
-	Offset    int32     `db:"offset" json:"offset"`
-}
-
-func (q *Queries) SearchFoldersInPath(ctx context.Context, arg SearchFoldersInPathParams) ([]Folder, error) {
-	rows, err := q.db.Query(ctx, searchFoldersInPath,
-		arg.ProjectID,
-		arg.Name,
-		arg.Path,
-		arg.Column4,
-		arg.Limit,
-		arg.Offset,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []Folder{}
-	for rows.Next() {
-		var i Folder
-		if err := rows.Scan(
-			&i.ID,
-			&i.ProjectID,
-			&i.ParentID,
-			&i.Name,
-			&i.Path,
-			&i.DefaultTtlDays,
-			&i.CreatedBy,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.DeletedAt,
-			&i.DeletedBy,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }
 
 const updateDescendantFolderPaths = `-- name: UpdateDescendantFolderPaths :exec

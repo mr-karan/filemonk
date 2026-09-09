@@ -68,7 +68,7 @@ WITH matches AS MATERIALIZED (
       AND f.name ILIKE $3::text ESCAPE '\'
       AND ($4::timestamptz IS NULL OR f.updated_at >= $4)
       AND ($5::timestamptz IS NULL OR f.updated_at < $5)
-      AND ($6::text IS NULL OR f.path = $6 OR f.path LIKE $7::text ESCAPE '\')
+      AND ($6::text IS NULL OR f.path LIKE $7::text ESCAPE '\')
 ), page AS (
     SELECT kind, id, name FROM matches ORDER BY kind DESC, lower(name), name, id LIMIT $14 OFFSET $13
 )

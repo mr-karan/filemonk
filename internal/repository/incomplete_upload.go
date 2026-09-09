@@ -8,7 +8,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/mr-karan/filemonk/internal/database"
 	"github.com/mr-karan/filemonk/internal/database/sqlc"
@@ -43,12 +42,9 @@ func (r *IncompleteUploadRepository) Create(ctx context.Context, upload *model.I
 		OffsetBytes:        upload.OffsetBytes,
 		MimeType:           upload.MimeType,
 		StorageKey:         upload.StorageKey,
-		MultipartUploadID:  upload.MultipartUploadID,
-		PartSize:           upload.PartSize,
 		ChecksumState:      upload.ChecksumState,
 		TtlDays:            database.IntPtrToInt32(upload.TTLDays),
 		UploadedBy:         upload.UploadedBy,
-		Staged:             upload.Staged,
 		ConflictPolicy:     string(upload.ConflictPolicy),
 		ReplaceFileID:      database.UUIDToNullable(upload.ReplaceFileID),
 		ExpectedRevisionID: database.UUIDToNullable(upload.ExpectedRevisionID),
@@ -80,7 +76,6 @@ func incompleteUploadToModel(upload sqlc.IncompleteUpload) *model.IncompleteUplo
 		ReplaceFileID:      database.NullableToUUIDPtr(upload.ReplaceFileID),
 		ExpectedRevisionID: database.NullableToUUIDPtr(upload.ExpectedRevisionID),
 		ConflictPolicy:     model.UploadConflictPolicy(upload.ConflictPolicy),
-		Staged:             upload.Staged,
 		ID:                 upload.ID,
 		ProjectID:          upload.ProjectID,
 		FolderID:           upload.FolderID,
@@ -89,101 +84,26 @@ func incompleteUploadToModel(upload sqlc.IncompleteUpload) *model.IncompleteUplo
 		OffsetBytes:        upload.OffsetBytes,
 		MimeType:           upload.MimeType,
 		StorageKey:         upload.StorageKey,
-		MultipartUploadID:  upload.MultipartUploadID,
-		PartSize:           upload.PartSize,
 		ChecksumState:      upload.ChecksumState,
 		TTLDays:            database.Int32PtrToInt(upload.TtlDays),
 		UploadedBy:         upload.UploadedBy,
-		Status:             upload.Status,
 		CreatedAt:          database.TimestamptzToTime(upload.CreatedAt),
 		UpdatedAt:          database.TimestamptzToTime(upload.UpdatedAt),
 	}
 }
 
-// ErrOffsetConflict means the upload advanced under the caller: another
-// request wrote to this session between the offset being read and this
-// update.
+// ErrOffsetConflict means the session moved under the caller: its lease was
+// taken over, its offset advanced, or it no longer exists.
 var ErrOffsetConflict = errors.New("upload offset changed concurrently")
-
-// AdvanceOffset moves an upload from expectedOffset to newOffset.
-//
-// The compare-and-swap on expectedOffset is what makes concurrent PATCHes
-// safe. Without it, two requests resuming from the same offset would both
-// write their bytes and both record their own end position — leaving the
-// stored offset and checksum describing only one of them while the object
-// held an interleaving of both.
-//
-// Returns ErrOffsetConflict when another writer got there first; the caller
-// should answer 409, which is what TUS clients expect.
-// The swap is scoped to the lease as well as the offset. A lease can expire
-// mid-chunk and be taken over; without the token in the predicate the original
-// holder could still land its offset and checksum after the new holder had
-// moved on, leaving the row describing bytes other than the ones in storage.
-// With it, a superseded writer is refused outright.
-func (r *IncompleteUploadRepository) AdvanceOffset(ctx context.Context, id, token uuid.UUID, expectedOffset, newOffset int64, checksumState []byte) error {
-	n, err := r.db.Queries.AdvanceIncompleteUploadOffset(ctx, sqlc.AdvanceIncompleteUploadOffsetParams{
-		ID:             id,
-		ExpectedOffset: expectedOffset,
-		NewOffset:      newOffset,
-		ChecksumState:  checksumState,
-		LeaseToken:     database.UUIDToNullable(&token),
-	})
-	if err != nil {
-		return fmt.Errorf("failed to update upload offset: %w", err)
-	}
-
-	if n == 0 {
-		// Either the session is gone or its offset moved. Both mean this
-		// request must not claim success.
-		return ErrOffsetConflict
-	}
-
-	return nil
-}
-
-// ResetProgress rewinds a session to the beginning, discarding the offset and
-// the running checksum.
-//
-// For when the bytes a session's offset refers to are gone. The offset lives in
-// Postgres and, for a local-backend upload, the partially assembled file lives
-// on the server's disk — two stores with different lifetimes. A container
-// restart, a tmpfs /tmp, a tmp-reaper, or simply a second replica picking up
-// the next chunk all leave the database claiming progress that the disk cannot
-// account for.
-//
-// Rewinding is the only honest answer: the prefix is unrecoverable, so the
-// client has to send it again. The alternative is to trust the offset and write
-// the next chunk at it, which produces a file that is the right length, passes
-// every size check, and is silently full of zeros where the missing prefix was.
-//
-// Lease-scoped like AdvanceOffset, so a request that has lost its lease cannot
-// rewind a session another request is actively writing.
-func (r *IncompleteUploadRepository) ResetProgress(ctx context.Context, id, token uuid.UUID) error {
-	n, err := r.db.Queries.ResetIncompleteUploadProgress(ctx, sqlc.ResetIncompleteUploadProgressParams{
-		ID:         id,
-		LeaseToken: database.UUIDToNullable(&token),
-	})
-	if err != nil {
-		return fmt.Errorf("failed to reset upload progress: %w", err)
-	}
-	if n == 0 {
-		return ErrOffsetConflict
-	}
-
-	return nil
-}
 
 // ErrUploadBusy means another request currently holds the upload's lease.
 var ErrUploadBusy = errors.New("upload is being written by another request")
 
 // AcquireLease claims exclusive right to write to an upload session for ttl.
 //
-// Compare-and-swap on the offset protects the database row, but the bytes go
-// to object storage *before* the swap is attempted. Two PATCHes resuming from
-// the same offset therefore both write to the store, and for a multipart
-// upload both derive the same part number from that offset — so the store
-// keeps whichever finished last, which need not be the one whose ETag and
-// checksum the winning swap recorded. The lease covers the storage write too.
+// Block registration and commits are fenced on the token, but the bytes reach
+// object storage before either, so two PATCHes resuming from the same offset
+// would both write. The lease covers the storage write too.
 //
 // The lease lives in a column rather than in an advisory lock so that a large
 // chunk does not hold a pooled connection for its whole duration, and it
@@ -198,7 +118,7 @@ func (r *IncompleteUploadRepository) AcquireLease(ctx context.Context, id uuid.U
 	n, err := r.db.Queries.AcquireIncompleteUploadLease(ctx, sqlc.AcquireIncompleteUploadLeaseParams{
 		ID:         id,
 		LeaseToken: database.UUIDToNullable(&token),
-		LeaseTtl:   pgtype.Interval{Microseconds: ttl.Microseconds(), Valid: true},
+		LeaseTtl:   interval(ttl),
 	})
 	if err != nil {
 		return uuid.Nil, fmt.Errorf("failed to acquire upload lease: %w", err)
@@ -220,8 +140,8 @@ func (r *IncompleteUploadRepository) AcquireLease(ctx context.Context, id uuid.U
 	return token, nil
 }
 
-// ReleaseLease drops a lease this caller holds. A lease held by someone else —
-// which happens when ours expired and was taken over — is left alone.
+// ReleaseLease drops a lease this caller holds. A lease held by someone else,
+// which happens when ours expired and was taken over, is left alone.
 func (r *IncompleteUploadRepository) ReleaseLease(ctx context.Context, id, token uuid.UUID) error {
 	if err := r.db.Queries.ReleaseIncompleteUploadLease(ctx, sqlc.ReleaseIncompleteUploadLeaseParams{
 		ID:         id,
@@ -232,45 +152,8 @@ func (r *IncompleteUploadRepository) ReleaseLease(ctx context.Context, id, token
 	return nil
 }
 
-// BeginFinalizing records that every byte is in storage and the session has
-// moved on to completing the object and writing the file row.
-//
-// The offset used to be advanced to size_bytes before any of that, so a
-// failure part-way left the session at a terminal offset with no object and no
-// row: a client resuming from it had nothing left to send and no way to
-// recover. The offset now advances only once finalization has succeeded, and
-// this status is what marks the window in between — a session found in it has
-// all its bytes and needs completing, not re-uploading.
-func (r *IncompleteUploadRepository) BeginFinalizing(ctx context.Context, id, token uuid.UUID, expectedOffset int64) error {
-	// Deliberately not restricted to status = 'uploading'. A client whose
-	// finalization failed re-sends the last chunk and arrives here again;
-	// refusing the second attempt because the first had already set the status
-	// would replace one stuck state with another.
-	//
-	// checksum_state is deliberately NOT written here. The invariant that makes
-	// resumption work is that the stored state describes exactly offset_bytes
-	// bytes, and this call leaves the offset where it was. Saving the state
-	// that includes the final chunk while leaving the offset before it broke
-	// that: a retry restored a hash already containing the last chunk, hashed
-	// the resent chunk on top of it, and published a checksum for
-	// first||final||final over bytes that were merely first||final. The final
-	// checksum comes from the in-memory hasher in the same request, so nothing
-	// needs it persisted.
-	n, err := r.db.Queries.BeginIncompleteUploadFinalizing(ctx, sqlc.BeginIncompleteUploadFinalizingParams{
-		ID:             id,
-		LeaseToken:     database.UUIDToNullable(&token),
-		ExpectedOffset: expectedOffset,
-	})
-	if err != nil {
-		return fmt.Errorf("failed to begin finalizing upload: %w", err)
-	}
-	if n == 0 {
-		return ErrOffsetConflict
-	}
-	return nil
-}
-
-// Delete removes an incomplete upload record
+// Delete removes an incomplete upload record. Its staged blocks cascade and
+// their objects are queued for deletion by trigger.
 func (r *IncompleteUploadRepository) Delete(ctx context.Context, id uuid.UUID) error {
 	n, err := r.db.Queries.DeleteIncompleteUpload(ctx, id)
 	if err != nil {
@@ -282,66 +165,16 @@ func (r *IncompleteUploadRepository) Delete(ctx context.Context, id uuid.UUID) e
 	return nil
 }
 
-// ClaimedIncompleteUpload is an expired session reserved for cleanup, along
-// with the backend that owns its partial object.
-type ClaimedIncompleteUpload struct {
-	Upload  model.IncompleteUpload
-	Backend model.StorageBackend
-}
-
-// ClaimExpired reserves at most limit expired sessions for cleanup. The row is
-// deliberately retained until the cleanup succeeds: it is the durable retry
-// record for an incomplete multipart upload or an orphaned finalized object.
-// SKIP LOCKED lets multiple server processes clean independently without
-// waiting on each other.
-func (r *IncompleteUploadRepository) ClaimExpired(
-	ctx context.Context,
-	cutoff time.Time,
-	limit int,
-	leaseTTL time.Duration,
-) ([]ClaimedIncompleteUpload, uuid.UUID, error) {
+// DeleteExpired removes at most limit unleased sessions idle since before
+// cutoff and returns their IDs. SKIP LOCKED lets several server processes
+// sweep independently.
+func (r *IncompleteUploadRepository) DeleteExpired(ctx context.Context, cutoff time.Time, limit int) ([]uuid.UUID, error) {
 	if limit <= 0 {
-		return nil, uuid.Nil, nil
+		return nil, nil
 	}
-
-	token := NewUUID()
-	rows, err := r.db.Queries.ClaimExpiredUploads(ctx, sqlc.ClaimExpiredUploadsParams{
-		Cutoff:     database.TimeToTimestamptz(cutoff),
-		BatchLimit: int32(limit),
-		LeaseToken: database.UUIDToNullable(&token),
-		LeaseTtl:   pgtype.Interval{Microseconds: leaseTTL.Microseconds(), Valid: true},
-	})
+	ids, err := r.db.Queries.DeleteExpiredUploads(ctx, sqlc.DeleteExpiredUploadsParams{Cutoff: database.TimeToTimestamptz(cutoff), BatchLimit: int32(limit)})
 	if err != nil {
-		return nil, uuid.Nil, fmt.Errorf("failed to claim expired uploads: %w", err)
+		return nil, fmt.Errorf("failed to delete expired uploads: %w", err)
 	}
-
-	var uploads []ClaimedIncompleteUpload
-	for _, row := range rows {
-		var claimed ClaimedIncompleteUpload
-		claimed.Upload.ID = row.ID
-		claimed.Upload.ProjectID = row.ProjectID
-		claimed.Upload.StorageKey = row.StorageKey
-		claimed.Upload.MultipartUploadID = row.MultipartUploadID
-		claimed.Upload.Status = row.Status
-		claimed.Backend = model.StorageBackend(row.StorageBackend)
-		uploads = append(uploads, claimed)
-	}
-	return uploads, token, nil
-}
-
-// DeleteClaimed removes a session only after its owner has cleaned all storage
-// state. If a process dies or cleanup fails, the lease eventually expires and
-// another worker can retry from the still-present row.
-func (r *IncompleteUploadRepository) DeleteClaimed(ctx context.Context, id, token uuid.UUID) error {
-	n, err := r.db.Queries.DeleteClaimedUpload(ctx, sqlc.DeleteClaimedUploadParams{
-		ID:         id,
-		LeaseToken: database.UUIDToNullable(&token),
-	})
-	if err != nil {
-		return fmt.Errorf("failed to delete cleaned upload: %w", err)
-	}
-	if n == 0 {
-		return ErrOffsetConflict
-	}
-	return nil
+	return ids, nil
 }

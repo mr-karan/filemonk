@@ -125,5 +125,5 @@ SET last_created_at = NULL, last_id = NULL, updated_at = NOW();
 
 -- name: CountStalledUploads :one
 SELECT COUNT(*) FILTER (WHERE updated_at < sqlc.arg('stalled_before')) AS stalled,
-       COUNT(*) FILTER (WHERE status = 'finalizing' AND updated_at < sqlc.arg('finalizing_before')) AS finalizing
+       COUNT(*) FILTER (WHERE offset_bytes = size_bytes AND updated_at < sqlc.arg('finalizing_before')) AS finalizing
 FROM incomplete_uploads;

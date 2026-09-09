@@ -189,6 +189,7 @@ type WebDAVHandler struct {
 	pathResolver   *service.PathResolver
 	settings       *service.SettingsService
 	authorizer     *authorization.Evaluator
+	deletions      *repository.ObjectDeletionRepository
 }
 
 // NewWebDAVHandler creates a new WebDAVHandler.
@@ -202,6 +203,7 @@ func NewWebDAVHandler(
 	auditService *service.AuditService,
 	settings *service.SettingsService,
 	authorizer *authorization.Evaluator,
+	deletions *repository.ObjectDeletionRepository,
 ) *WebDAVHandler {
 	return &WebDAVHandler{
 		folderRepo:     folderRepo,
@@ -214,6 +216,7 @@ func NewWebDAVHandler(
 		pathResolver:   service.NewPathResolver(folderRepo, fileRepo),
 		settings:       settings,
 		authorizer:     authorizer,
+		deletions:      deletions,
 	}
 }
 
@@ -603,13 +606,14 @@ func (h *WebDAVHandler) handlePut(w http.ResponseWriter, r *http.Request) {
 		}
 
 		newKey := buildStorageKey(project.ID, parentFolder.Path, uuid.New().String(), filename)
-		if err := h.fileRepo.PrepareRevisionObject(r.Context(), newKey, project.StorageBackend); err != nil {
+		if err := h.deletions.Enqueue(r.Context(), project.StorageBackend, []string{newKey}); err != nil {
 			h.internalError(w, "failed to register replacement", err)
 			return
 		}
 
 		hasher := sha256.New()
-		if err := backend.Put(r.Context(), newKey, io.TeeReader(r.Body, hasher), contentLength, ct); err != nil {
+		body := &cleanupRefresher{Reader: r.Body, ctx: r.Context(), deletions: h.deletions, key: newKey, refreshed: time.Now()}
+		if err := backend.Put(r.Context(), newKey, io.TeeReader(body, hasher), contentLength, ct); err != nil {
 			h.internalError(w, "failed to store file", err)
 			metrics.WebDAVRequestsTotal.WithLabelValues("PUT", "500").Inc()
 			return
@@ -617,50 +621,9 @@ func (h *WebDAVHandler) handlePut(w http.ResponseWriter, r *http.Request) {
 
 		metrics.WebDAVBytesIn.AddInt64(contentLength)
 
-		checksum := hex.EncodeToString(hasher.Sum(nil))
-
-		if err := h.projectRepo.ReplaceFileContentWithinQuota(
-			r.Context(), project.ID, existing.ID, newKey, contentLength, ct, checksum, user.ID, existing.RevisionID,
-		); err != nil {
-			if errors.Is(err, repository.ErrRevisionConflict) {
-				http.Error(w, err.Error(), http.StatusPreconditionFailed)
-				return
-			}
-			if errors.Is(err, repository.ErrQuotaExceeded) {
-				http.Error(w, "storage quota exceeded", http.StatusInsufficientStorage)
-				metrics.WebDAVRequestsTotal.WithLabelValues("PUT", "507").Inc()
-				return
-			}
-			h.internalError(w, "failed to update file record", err)
-			metrics.WebDAVRequestsTotal.WithLabelValues("PUT", "500").Inc()
-			return
-		}
-
-		updated, err := h.fileRepo.GetByID(r.Context(), existing.ID)
-		if err != nil {
-			h.internalError(w, "failed to reload updated file", err)
-			metrics.WebDAVRequestsTotal.WithLabelValues("PUT", "500").Inc()
-			return
-		}
-		if updated == nil {
-			h.internalError(w, "updated file not found", nil)
-			metrics.WebDAVRequestsTotal.WithLabelValues("PUT", "500").Inc()
-			return
-		}
-		existing = updated
-
-		h.auditService.LogWithRequest(r, &service.AuditEntry{
-			UserID:       &user.ID,
-			Action:       "webdav.file.overwrite",
-			ResourceType: "file",
-			ResourceID:   existing.ID,
-			ProjectID:    project.ID,
-			Metadata:     model.JSONB{"name": existing.Name, "size_bytes": existing.SizeBytes, "revision_id": existing.RevisionID},
-		})
-
-		w.Header().Set("ETag", fileETag(existing))
-		w.WriteHeader(http.StatusNoContent)
-		metrics.WebDAVRequestsTotal.WithLabelValues("PUT", "204").Inc()
+		next := &model.File{StorageKey: newKey, SizeBytes: contentLength, MimeType: ct, ChecksumSHA256: hex.EncodeToString(hasher.Sum(nil)), UploadedBy: user.ID}
+		err := h.projectRepo.ReplaceFileContentWithinQuota(r.Context(), project.ID, existing.ID, next, existing.RevisionID, h.settings.Get().FileVersionLimit)
+		h.finishDAVReplacement(w, r, project, user, existing.ID, err, model.JSONB{"name": existing.Name, "size_bytes": contentLength})
 		return
 	}
 

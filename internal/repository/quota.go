@@ -17,46 +17,60 @@ var ErrQuotaExceeded = errors.New("storage quota exceeded")
 var ErrRevisionConflict = errors.New("file version changed; reload the file before replacing it")
 
 func (r *ProjectRepository) CreateFileWithinQuota(ctx context.Context, projectID uuid.UUID, file *model.File, fileRepo *FileRepository) error {
-	return r.createFileWithinQuota(ctx, projectID, file, fileRepo, nil)
+	return r.createFileWithinQuota(ctx, projectID, file, fileRepo, nil, 0)
 }
 
-func (r *ProjectRepository) PublishUpload(ctx context.Context, projectID uuid.UUID, file *model.File, fileRepo *FileRepository, lease uuid.UUID) error {
-	return r.createFileWithinQuota(ctx, projectID, file, fileRepo, &lease)
+// PublishUpload turns a fully staged upload into a file. versionLimit applies
+// when the upload replaces an existing file.
+func (r *ProjectRepository) PublishUpload(ctx context.Context, projectID uuid.UUID, file *model.File, fileRepo *FileRepository, lease uuid.UUID, versionLimit int) error {
+	return r.createFileWithinQuota(ctx, projectID, file, fileRepo, &lease, versionLimit)
 }
 
-func (r *ProjectRepository) checkQuotaTx(ctx context.Context, tx pgx.Tx, projectID uuid.UUID, incoming int64) error {
-	quota, err := r.db.Queries.WithTx(tx).LockProjectQuota(ctx, projectID)
+// lockProjectQuota takes the project row lock that serializes every write
+// charging quota and returns the effective limit, nil when unlimited.
+func lockProjectQuota(ctx context.Context, tx pgx.Tx, projectID uuid.UUID) (*int64, error) {
+	quota, err := sqlc.New(tx).LockProjectQuota(ctx, projectID)
 	if err != nil {
-		return fmt.Errorf("locking project quota: %w", err)
+		return nil, fmt.Errorf("locking project quota: %w", err)
 	}
 	if quota == nil {
-		return nil
+		return nil, nil
 	}
 	limit, ok := quota.(int64)
 	if !ok {
-		return fmt.Errorf("unexpected quota type %T", quota)
+		return nil, fmt.Errorf("unexpected quota type %T", quota)
 	}
-	used, err := r.db.Queries.WithTx(tx).StorageUsedForProject(ctx, projectID)
+	return &limit, nil
+}
+
+// checkQuotaTx rejects incoming bytes that would take an already locked
+// project past its limit.
+func checkQuotaTx(ctx context.Context, tx pgx.Tx, projectID uuid.UUID, limit *int64, incoming int64) error {
+	if limit == nil {
+		return nil
+	}
+	used, err := sqlc.New(tx).StorageUsedForProject(ctx, projectID)
 	if err != nil {
 		return fmt.Errorf("reading project storage usage: %w", err)
 	}
-	if incoming > limit-used {
+	if incoming > *limit-used {
 		return ErrQuotaExceeded
 	}
 	return nil
 }
 
-func (r *ProjectRepository) createFileWithinQuota(ctx context.Context, projectID uuid.UUID, file *model.File, fileRepo *FileRepository, lease *uuid.UUID) error {
+func (r *ProjectRepository) createFileWithinQuota(ctx context.Context, projectID uuid.UUID, file *model.File, fileRepo *FileRepository, lease *uuid.UUID, versionLimit int) error {
 	tx, err := r.db.Pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("beginning upload publication: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	queries := r.db.Queries.WithTx(tx)
 	uploadID := file.ID
 	policy := model.UploadConflictError
 	var target, expected *uuid.UUID
 	if lease != nil {
-		upload, err := r.db.Queries.WithTx(tx).LockCompletedUploadForPublication(ctx, sqlc.LockCompletedUploadForPublicationParams{ID: uploadID, LeaseToken: database.UUIDToNullable(lease)})
+		upload, err := queries.LockCompletedUploadForPublication(ctx, sqlc.LockCompletedUploadForPublicationParams{ID: uploadID, LeaseToken: database.UUIDToNullable(lease)})
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return ErrOffsetConflict
@@ -66,20 +80,29 @@ func (r *ProjectRepository) createFileWithinQuota(ctx context.Context, projectID
 		policy = model.UploadConflictPolicy(upload.ConflictPolicy)
 		target, expected = database.NullableToUUIDPtr(upload.ReplaceFileID), database.NullableToUUIDPtr(upload.ExpectedRevisionID)
 	}
-	if _, err := r.db.Queries.WithTx(tx).LockProjectQuota(ctx, projectID); err != nil {
-		return fmt.Errorf("locking upload project: %w", err)
+	limit, err := lockProjectQuota(ctx, tx, projectID)
+	if err != nil {
+		return err
 	}
 	if target != nil {
-		if err := r.replaceContentTx(ctx, tx, projectID, *target, *expected, file); err != nil {
+		if err := replaceContentTx(ctx, tx, projectID, *target, *expected, file, limit, versionLimit); err != nil {
 			return err
 		}
 	} else {
-		name, err := chooseUploadName(ctx, tx, file.FolderID, file.Name, policy)
+		// The folder row serializes name checks against the entry-name triggers,
+		// so a folder created between the check and the insert cannot slip in.
+		if _, err := queries.LockFolderForEntry(ctx, file.FolderID); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrUploadFolderGone
+			}
+			return fmt.Errorf("locking upload folder: %w", err)
+		}
+		name, err := chooseUploadName(ctx, queries, file.FolderID, file.Name, policy)
 		if err != nil {
 			return err
 		}
 		file.Name = name
-		if err := r.checkQuotaTx(ctx, tx, projectID, file.SizeBytes); err != nil {
+		if err := checkQuotaTx(ctx, tx, projectID, limit, file.SizeBytes); err != nil {
 			return err
 		}
 		if err := fileRepo.createTx(ctx, tx, file); err != nil {
@@ -87,10 +110,10 @@ func (r *ProjectRepository) createFileWithinQuota(ctx context.Context, projectID
 		}
 	}
 	if lease != nil {
-		if err := r.db.Queries.WithTx(tx).RecordUploadReceipt(ctx, sqlc.RecordUploadReceiptParams{ID: uploadID, ProjectID: projectID, UploadedBy: file.UploadedBy, SizeBytes: file.SizeBytes, Filename: file.Name, FileID: file.ID}); err != nil {
+		if err := queries.RecordUploadReceipt(ctx, sqlc.RecordUploadReceiptParams{ID: uploadID, ProjectID: projectID, UploadedBy: file.UploadedBy, SizeBytes: file.SizeBytes, Filename: file.Name, FileID: file.ID}); err != nil {
 			return fmt.Errorf("recording upload completion: %w", err)
 		}
-		if _, err := r.db.Queries.WithTx(tx).DeleteIncompleteUpload(ctx, uploadID); err != nil {
+		if _, err := queries.DeleteIncompleteUpload(ctx, uploadID); err != nil {
 			return fmt.Errorf("removing completed upload: %w", err)
 		}
 	}
@@ -100,30 +123,34 @@ func (r *ProjectRepository) createFileWithinQuota(ctx context.Context, projectID
 	return nil
 }
 
-// ReplaceFileContentWithinQuota retains immutable generations and applies the
-// version limit before charging quota. The expected revision fences stale writers.
-func (r *ProjectRepository) ReplaceFileContentWithinQuota(ctx context.Context, projectID, fileID uuid.UUID, storageKey string, sizeBytes int64, mimeType, checksum string, uploadedBy, expected uuid.UUID) error {
-	return r.replaceFileContentWithinQuota(ctx, projectID, fileID, storageKey, sizeBytes, mimeType, checksum, uploadedBy, expected, nil)
+// ReplaceFileContentWithinQuota publishes next as the file's current version
+// and retains the previous one, keeping at most versionLimit versions. Only
+// next's object fields are read; identity comes from the current row. The
+// expected revision fences stale writers.
+func (r *ProjectRepository) ReplaceFileContentWithinQuota(ctx context.Context, projectID, fileID uuid.UUID, next *model.File, expected uuid.UUID, versionLimit int) error {
+	return r.replaceFileContentWithinQuota(ctx, projectID, fileID, next, expected, versionLimit, nil)
 }
 
-func (r *ProjectRepository) ReplaceFileByMove(ctx context.Context, projectID uuid.UUID, destination, source *model.File, key string, userID uuid.UUID) error {
-	if source.ID == destination.ID {
-		return ErrRevisionConflict
-	}
-	return r.replaceFileContentWithinQuota(ctx, projectID, destination.ID, key, source.SizeBytes, source.MimeType, source.ChecksumSHA256, userID, destination.RevisionID, source)
+// ReplaceFileByMove publishes a copy of source as destination's next version
+// and trashes source in the same transaction.
+func (r *ProjectRepository) ReplaceFileByMove(ctx context.Context, projectID uuid.UUID, destination, source *model.File, key string, userID uuid.UUID, versionLimit int) error {
+	next := &model.File{StorageKey: key, SizeBytes: source.SizeBytes, MimeType: source.MimeType, ChecksumSHA256: source.ChecksumSHA256, UploadedBy: userID}
+	return r.replaceFileContentWithinQuota(ctx, projectID, destination.ID, next, destination.RevisionID, versionLimit, source)
 }
 
-func (r *ProjectRepository) replaceFileContentWithinQuota(ctx context.Context, projectID, fileID uuid.UUID, storageKey string, sizeBytes int64, mimeType, checksum string, uploadedBy, expected uuid.UUID, source *model.File) error {
+func (r *ProjectRepository) replaceFileContentWithinQuota(ctx context.Context, projectID, fileID uuid.UUID, next *model.File, expected uuid.UUID, versionLimit int, source *model.File) error {
 	tx, err := r.db.Pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("beginning content replacement: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := r.db.Queries.WithTx(tx).LockProjectQuota(ctx, projectID); err != nil {
-		return fmt.Errorf("locking replacement project: %w", err)
+	queries := r.db.Queries.WithTx(tx)
+	limit, err := lockProjectQuota(ctx, tx, projectID)
+	if err != nil {
+		return err
 	}
 	if source != nil {
-		rows, err := r.db.Queries.WithTx(tx).TrashRevisionMoveSource(ctx, sqlc.TrashRevisionMoveSourceParams{ID: source.ID, RevisionID: source.RevisionID, FolderID: source.FolderID, Name: source.Name, ProjectID: projectID, DeletedBy: database.UUIDToNullable(&uploadedBy)})
+		rows, err := queries.TrashRevisionMoveSource(ctx, sqlc.TrashRevisionMoveSourceParams{ID: source.ID, RevisionID: source.RevisionID, FolderID: source.FolderID, Name: source.Name, ProjectID: projectID, DeletedBy: database.UUIDToNullable(&next.UploadedBy)})
 		if err != nil {
 			return fmt.Errorf("trashing moved version source: %w", err)
 		}
@@ -131,11 +158,10 @@ func (r *ProjectRepository) replaceFileContentWithinQuota(ctx context.Context, p
 			return ErrRevisionConflict
 		}
 	}
-	file := &model.File{StorageKey: storageKey, SizeBytes: sizeBytes, MimeType: mimeType, ChecksumSHA256: checksum, UploadedBy: uploadedBy}
-	if err := r.replaceContentTx(ctx, tx, projectID, fileID, expected, file); err != nil {
+	if err := replaceContentTx(ctx, tx, projectID, fileID, expected, next, limit, versionLimit); err != nil {
 		return err
 	}
-	cleared, err := r.db.Queries.WithTx(tx).CancelRevisionObjectCleanup(ctx, storageKey)
+	cleared, err := queries.CancelRevisionObjectCleanup(ctx, next.StorageKey)
 	if err != nil {
 		return fmt.Errorf("claiming replacement object: %w", err)
 	}
@@ -148,8 +174,8 @@ func (r *ProjectRepository) replaceFileContentWithinQuota(ctx context.Context, p
 	return nil
 }
 
-func (r *ProjectRepository) replaceContentTx(ctx context.Context, tx pgx.Tx, projectID, fileID, expected uuid.UUID, next *model.File) error {
-	queries := r.db.Queries.WithTx(tx)
+func replaceContentTx(ctx context.Context, tx pgx.Tx, projectID, fileID, expected uuid.UUID, next *model.File, limit *int64, versionLimit int) error {
+	queries := sqlc.New(tx)
 	current, err := queries.LockCurrentFileRevision(ctx, sqlc.LockCurrentFileRevisionParams{ID: fileID, ProjectID: projectID})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrRevisionConflict
@@ -175,8 +201,8 @@ func (r *ProjectRepository) replaceContentTx(ctx context.Context, tx pgx.Tx, pro
 	if err := queries.RecordFileRevisionCreation(ctx, sqlc.RecordFileRevisionCreationParams{ID: NewUUID(), FileID: fileID}); err != nil {
 		return fmt.Errorf("recording version creation: %w", err)
 	}
-	if err := queries.PruneFileRevisions(ctx, fileID); err != nil {
+	if err := queries.PruneFileRevisions(ctx, sqlc.PruneFileRevisionsParams{FileID: fileID, Retained: int64(max(0, versionLimit-1))}); err != nil {
 		return fmt.Errorf("pruning old versions: %w", err)
 	}
-	return r.checkQuotaTx(ctx, tx, projectID, 0)
+	return checkQuotaTx(ctx, tx, projectID, limit, 0)
 }

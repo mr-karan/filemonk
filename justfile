@@ -12,8 +12,8 @@ reset:
 # process serves the pages. Templates re-parse per request and the watcher
 # rebuilds CSS/JS on save, so only Go changes need a restart.
 dev:
-    docker compose up -d db
-    @echo "Waiting for database..."
+    docker compose up -d db minio minio-init
+    @echo "Waiting for database and object store..."
     @sleep 2
     just dev-assets & assets_pid=$!; trap "kill $assets_pid 2>/dev/null; exit 0" INT TERM; just dev-backend; kill $assets_pid 2>/dev/null; exit 0
 

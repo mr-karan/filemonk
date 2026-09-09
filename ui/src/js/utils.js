@@ -173,6 +173,12 @@ export function nativeDownload(url, filename = '') {
   a.remove();
 }
 
+// Aborts after ms, or as soon as the caller's own signal fires.
+export function boundedSignal(ms, signal) {
+  const timeout = AbortSignal.timeout(ms);
+  return signal ? AbortSignal.any([signal, timeout]) : timeout;
+}
+
 // Credentialed downloads still need fetch because a plain navigation cannot
 // attach X-Share-Password. Keep this fallback bounded to that case.
 export async function fetchAndSave(url, filename, headers = {}) {

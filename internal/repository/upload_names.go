@@ -8,70 +8,78 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
+	"github.com/mr-karan/filemonk/internal/database/sqlc"
 	"github.com/mr-karan/filemonk/internal/model"
 )
 
 var ErrUploadSkipped = errors.New("upload skipped because the name exists")
 var ErrUploadNameConflict = errors.New("upload filename already exists")
+var ErrUploadFolderGone = errors.New("upload folder no longer exists")
 
+// PlanUploadName previews the name an upload will publish under. Publication
+// chooses again under the project lock, so this is advisory.
 func (r *ProjectRepository) PlanUploadName(ctx context.Context, folderID uuid.UUID, name string, policy model.UploadConflictPolicy) (string, error) {
-	tx, err := r.db.Pool.Begin(ctx)
-	if err != nil {
-		return "", fmt.Errorf("beginning upload name check: %w", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	return chooseUploadName(ctx, tx, folderID, name, policy)
+	return chooseUploadName(ctx, r.db.Queries, folderID, name, policy)
 }
 
-func chooseUploadName(ctx context.Context, tx pgx.Tx, folderID uuid.UUID, name string, policy model.UploadConflictPolicy) (string, error) {
-	exists := func(candidate string) (bool, error) {
-		var found bool
-		err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM files WHERE folder_id = $1 AND name = $2 AND deleted_at IS NULL)
-			OR EXISTS(SELECT 1 FROM folders WHERE parent_id = $1 AND name = $2 AND deleted_at IS NULL)`, folderID, candidate).Scan(&found)
-		if err != nil {
-			return false, fmt.Errorf("checking upload name: %w", err)
-		}
-		return found, nil
-	}
-	found, err := exists(name)
+func chooseUploadName(ctx context.Context, queries *sqlc.Queries, folderID uuid.UUID, name string, policy model.UploadConflictPolicy) (string, error) {
+	taken, err := queries.IsEntryNameTaken(ctx, sqlc.IsEntryNameTakenParams{FolderID: folderID, EntryName: name})
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("checking upload name: %w", err)
 	}
-	if !found {
+	if !taken {
 		return name, nil
 	}
-	if policy == model.UploadConflictSkip {
+	switch policy {
+	case model.UploadConflictSkip:
 		return "", ErrUploadSkipped
-	}
-	if policy != model.UploadConflictKeepBoth {
+	case model.UploadConflictKeepBoth:
+		return numberedUploadName(ctx, queries, folderID, name)
+	default:
 		return "", ErrUploadNameConflict
 	}
-	ext := ""
-	if dot := strings.IndexByte(name, '.'); dot >= 0 {
-		ext = name[dot:]
+}
+
+// splitExtension divides name at its last dot, keeping a leading dot as part
+// of the stem (".bashrc") and a .tar.* compound extension whole.
+func splitExtension(name string) (stem, ext string) {
+	stem = name
+	if dot := strings.LastIndexByte(name, '.'); dot > 0 {
+		stem, ext = name[:dot], name[dot:]
 	}
-	stem := strings.TrimSuffix(name, ext)
+	if tar := strings.LastIndexByte(stem, '.'); tar > 0 && strings.EqualFold(stem[tar:], ".tar") {
+		stem, ext = stem[:tar], stem[tar:]+ext
+	}
+	return stem, ext
+}
+
+// numberedUploadName picks the lowest free "stem (n)ext" in one query. Every
+// path that must give an entry a fresh name uses it, so uploads and trash
+// restores number the same way. The stem is trimmed so every candidate fits
+// in 255 bytes.
+func numberedUploadName(ctx context.Context, queries *sqlc.Queries, folderID uuid.UUID, name string) (string, error) {
+	const maxIndex = 1000
+	stem, ext := splitExtension(name)
+	longestSuffix := len(fmt.Sprintf(" (%d)%s", maxIndex, ext))
+	for len(stem)+longestSuffix > 255 && stem != "" {
+		_, size := utf8.DecodeLastRuneInString(stem)
+		stem = stem[:len(stem)-size]
+	}
 	if stem == "" {
-		stem = "copy"
+		return "", ErrUploadNameConflict
 	}
-	for index := 1; index <= 1000; index++ {
-		suffix := fmt.Sprintf(" (%d)%s", index, ext)
-		prefix := stem
-		for len(prefix)+len(suffix) > 255 && len(prefix) > 0 {
-			_, size := utf8.DecodeLastRuneInString(prefix)
-			prefix = prefix[:len(prefix)-size]
-		}
-		if prefix == "" || len(suffix) >= 255 {
-			return "", ErrUploadNameConflict
-		}
-		candidate := prefix + suffix
-		found, err := exists(candidate)
-		if err != nil {
-			return "", err
-		}
-		if !found {
+	names, err := queries.ListEntryNamesLike(ctx, sqlc.ListEntryNamesLikeParams{FolderID: folderID, Pattern: escapeLike(stem+" (") + "%" + escapeLike(ext)})
+	if err != nil {
+		return "", fmt.Errorf("listing numbered upload names: %w", err)
+	}
+	used := make(map[string]struct{}, len(names))
+	for _, existing := range names {
+		used[existing] = struct{}{}
+	}
+	for index := 1; index <= maxIndex; index++ {
+		candidate := fmt.Sprintf("%s (%d)%s", stem, index, ext)
+		if _, ok := used[candidate]; !ok {
 			return candidate, nil
 		}
 	}

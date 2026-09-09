@@ -15,26 +15,17 @@ import (
 
 const cancelRevisionObjectCleanup = `-- name: CancelRevisionObjectCleanup :execrows
 DELETE FROM pending_object_deletions
-WHERE storage_key = $1 AND delete_after > NOW() + INTERVAL '1 hour'
+WHERE storage_key = $1 AND delete_after > NOW() AND attempts = 0
 `
 
+// The reaper only touches due rows and a failed attempt may already have
+// removed the object, so an undue, never-attempted row is the only safe claim.
 func (q *Queries) CancelRevisionObjectCleanup(ctx context.Context, storageKey string) (int64, error) {
 	result, err := q.db.Exec(ctx, cancelRevisionObjectCleanup, storageKey)
 	if err != nil {
 		return 0, err
 	}
 	return result.RowsAffected(), nil
-}
-
-const getCompletedUploadFileID = `-- name: GetCompletedUploadFileID :one
-SELECT file_id FROM upload_receipts WHERE id = $1
-`
-
-func (q *Queries) GetCompletedUploadFileID(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {
-	row := q.db.QueryRow(ctx, getCompletedUploadFileID, id)
-	var file_id uuid.UUID
-	err := row.Scan(&file_id)
-	return file_id, err
 }
 
 const getFileRevisionObject = `-- name: GetFileRevisionObject :one
@@ -200,12 +191,17 @@ func (q *Queries) LockCurrentFileRevision(ctx context.Context, arg LockCurrentFi
 const pruneFileRevisions = `-- name: PruneFileRevisions :exec
 DELETE FROM file_revisions WHERE id IN (
     SELECT v.id FROM file_revisions v WHERE v.file_id = $1 ORDER BY v.revision_number DESC
-    OFFSET (SELECT COALESCE((SELECT (value #>> '{}')::int FROM settings WHERE key = 'file_version_limit'), 10) - 1)
+    OFFSET $2::bigint
 )
 `
 
-func (q *Queries) PruneFileRevisions(ctx context.Context, fileID uuid.UUID) error {
-	_, err := q.db.Exec(ctx, pruneFileRevisions, fileID)
+type PruneFileRevisionsParams struct {
+	FileID   uuid.UUID `db:"file_id" json:"file_id"`
+	Retained int64     `db:"retained" json:"retained"`
+}
+
+func (q *Queries) PruneFileRevisions(ctx context.Context, arg PruneFileRevisionsParams) error {
+	_, err := q.db.Exec(ctx, pruneFileRevisions, arg.FileID, arg.Retained)
 	return err
 }
 

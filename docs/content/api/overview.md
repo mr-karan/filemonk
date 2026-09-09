@@ -280,6 +280,7 @@ bypass project checks entirely.
 | GET | `/projects/{slug}/files/{id}/download` | `viewer`+ | `307` to presigned URL, or streamed |
 | PATCH/DELETE | `/projects/{slug}/files/{id}` | `editor`+ | Rename, move, metadata, expiry / to trash, not gone |
 | GET | `/projects/{slug}/search` | Project file/folder read | Name and metadata filters, `folder_id`, paging |
+| GET | `/projects/{slug}/search/uploaders` | Project file/folder read | People with live files, for the uploader filter |
 
 ### Project search
 
@@ -328,8 +329,8 @@ All under `CanUpload` (`uploader` and up):
 | Method | Path | Notes |
 |---|---|---|
 | POST | `/projects/{slug}/upload` | Create a session; `Tus-Resumable: 1.0.0`, `Upload-Length`, `Upload-Metadata` → `201` + `Location` |
-| HEAD | `/projects/{slug}/upload/{id}` | Current `Upload-Offset`; resume from here |
-| PATCH | `/projects/{slug}/upload/{id}` | `application/offset+octet-stream` at `Upload-Offset` → `204`; final chunk carries `X-File-Id` |
+| HEAD | `/projects/{slug}/upload/{id}` | Current `Upload-Offset`; resume from here. At full size, `X-File-Id` appears once background publication finishes |
+| PATCH | `/projects/{slug}/upload/{id}` | `application/offset+octet-stream` at `Upload-Offset` → `204`; the final chunk carries `X-File-Id` when publication finishes within ten seconds, else poll `HEAD` |
 | DELETE | `/projects/{slug}/upload/{id}` | Cancel and clean up |
 
 Sessions expire after 24 hours. Metadata keys are base64: `filename`
@@ -440,8 +441,10 @@ curl -s -D - -o /dev/null -X PATCH "http://localhost:8080${LOC}" \
 ```
 
 The first call returns `201` and a `Location` path, host-relative, so prefix
-your base URL. The PATCH returns `204`; when it completes the file, the
-response carries `Upload-Offset: <size>` and `X-File-Id: <file uuid>`.
+your base URL. The PATCH returns `204` with `Upload-Offset: <size>`; the
+`X-File-Id: <file uuid>` header is present once the server has published the
+file, which for a large upload may take longer than the request. Poll `HEAD`
+until it appears.
 
 **Upload via multipart:** multipart bodies are accepted on the share
 endpoints, not the TUS route. As a grantee with an `uploader`-or-better grant:

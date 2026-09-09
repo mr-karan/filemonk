@@ -28,7 +28,9 @@ new current version. It does not rewind the version number or remove newer
 history, except when the retention limit requires pruning. S3 performs the copy
 server-side, using multipart copy for large objects. A restore request has a
 ten-minute deadline. A failed copy or quota check leaves the current version
-intact; uncommitted objects remain tracked for cleanup.
+intact; uncommitted objects remain tracked for cleanup. A WebDAV overwrite that
+streams for longer than the two-hour object grace keeps extending its cleanup
+deadline while bytes arrive, so a slow write is not reaped before it publishes.
 
 Existing public share links follow the current version after replacement or
 restore. They cannot list or select historical versions. A presigned download

@@ -40,25 +40,6 @@ FROM files f
 JOIN folders fo ON f.folder_id = fo.id
 WHERE f.id = $1;
 
--- name: SearchFiles :many
-SELECT f.* FROM files f
-JOIN folders fo ON f.folder_id = fo.id
-WHERE fo.project_id = $1
-  AND f.name ILIKE $2
-  AND f.deleted_at IS NULL
-  AND fo.deleted_at IS NULL
-  AND (f.expires_at IS NULL OR f.expires_at > NOW())
-ORDER BY f.name
-LIMIT $3 OFFSET $4;
-
--- name: CountSearchFiles :one
-SELECT COUNT(*) FROM files f
-JOIN folders fo ON f.folder_id = fo.id
-WHERE fo.project_id = $1
-  AND f.name ILIKE $2
-  AND f.deleted_at IS NULL
-  AND fo.deleted_at IS NULL
-  AND (f.expires_at IS NULL OR f.expires_at > NOW());
 -- name: ListFilesByFolderPath :many
 -- Both sides need the predicate: the file may be trashed on its own, or its
 -- folder may have been trashed with everything under it. This feeds the folder
@@ -103,26 +84,6 @@ WHERE f.id = $1
 -- name: GetFolderPathForFileSearch :one
 SELECT path FROM folders
 WHERE id = $1 AND project_id = $2 AND deleted_at IS NULL;
-
--- name: CountSearchFilesInFolder :one
-SELECT COUNT(f.id)
-FROM files f
-JOIN folders fo ON f.folder_id = fo.id
-WHERE fo.project_id = $1 AND f.name ILIKE $2
-  AND (fo.path = $3 OR fo.path LIKE $4::text ESCAPE '\')
-  AND f.deleted_at IS NULL AND fo.deleted_at IS NULL
-  AND (f.expires_at IS NULL OR f.expires_at > NOW());
-
--- name: SearchFilesInFolder :many
-SELECT f.*
-FROM files f
-JOIN folders fo ON f.folder_id = fo.id
-WHERE fo.project_id = $1 AND f.name ILIKE $2
-  AND (fo.path = $3 OR fo.path LIKE $4::text ESCAPE '\')
-  AND f.deleted_at IS NULL AND fo.deleted_at IS NULL
-  AND (f.expires_at IS NULL OR f.expires_at > NOW())
-ORDER BY f.name
-LIMIT $5 OFFSET $6;
 
 -- name: ListProjectStorageKeys :many
 -- trash-exempt: deletion/reconciliation must retain keys for expired and trashed rows.

@@ -3,9 +3,7 @@ package handler
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
-	"path"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -13,9 +11,7 @@ import (
 
 	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/model"
-	"github.com/mr-karan/filemonk/internal/repository"
 	"github.com/mr-karan/filemonk/internal/service"
-	"github.com/mr-karan/filemonk/internal/storage"
 )
 
 func (h *FileHandler) Revisions(w http.ResponseWriter, r *http.Request) {
@@ -83,21 +79,7 @@ func (h *FileHandler) DownloadRevision(w http.ResponseWriter, r *http.Request) {
 	backend := h.storageManager.GetBackendForProject(project)
 	h.auditService.LogWithRequest(r, &service.AuditEntry{UserID: &user.ID, Action: "file.revision.download", ResourceType: "file", ResourceID: file.ID, ProjectID: project.ID, Metadata: model.JSONB{"revision_id": file.RevisionID}})
 	w.Header().Set("Cache-Control", "no-store")
-	if r.URL.Query().Get("preview") != "1" && storage.CanExpirePresignedURLs(backend) {
-		url, err := backend.GetPresignedURL(r.Context(), file.StorageKey, file.Name, sharePresignTTL)
-		if err != nil {
-			InternalError(w, "failed to sign version download")
-			return
-		}
-		http.Redirect(w, r, url, http.StatusTemporaryRedirect)
-		return
-	}
-	reader, err := backend.Get(r.Context(), file.StorageKey)
-	if err != nil {
-		InternalError(w, "failed to read version")
-		return
-	}
-	serveFileDownload(w, r, file, reader)
+	redirectOrStream(w, r, backend, file)
 }
 
 func (h *FileHandler) RestoreRevision(w http.ResponseWriter, r *http.Request) {
@@ -119,8 +101,8 @@ func (h *FileHandler) RestoreRevision(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
 	defer cancel()
-	key := path.Join(project.ID.String(), "revisions", repository.NewUUID().String())
-	if err := h.fileRepo.PrepareRevisionObject(ctx, key, project.StorageBackend); err != nil {
+	key := revisionStorageKey(project)
+	if err := h.deletions.Enqueue(ctx, project.StorageBackend, []string{key}); err != nil {
 		InternalError(w, "failed to register restore")
 		return
 	}
@@ -129,16 +111,11 @@ func (h *FileHandler) RestoreRevision(w http.ResponseWriter, r *http.Request) {
 		InternalError(w, "failed to copy version")
 		return
 	}
-	if err := h.projectRepo.ReplaceFileContentWithinQuota(ctx, project.ID, file.ID, key, file.SizeBytes, file.MimeType, file.ChecksumSHA256, user.ID, input.ExpectedRevisionID); err != nil {
-		if errors.Is(err, repository.ErrRevisionConflict) {
-			http.Error(w, err.Error(), http.StatusConflict)
-			return
+	next := &model.File{StorageKey: key, SizeBytes: file.SizeBytes, MimeType: file.MimeType, ChecksumSHA256: file.ChecksumSHA256, UploadedBy: user.ID}
+	if err := h.projectRepo.ReplaceFileContentWithinQuota(ctx, project.ID, file.ID, next, input.ExpectedRevisionID, h.settings.Get().FileVersionLimit); err != nil {
+		if !respondReplacementError(w, err) {
+			InternalError(w, "failed to restore version")
 		}
-		if errors.Is(err, repository.ErrQuotaExceeded) {
-			http.Error(w, err.Error(), http.StatusInsufficientStorage)
-			return
-		}
-		InternalError(w, "failed to restore version")
 		return
 	}
 	current, err := h.fileRepo.GetByIDForProject(ctx, file.ID, project.ID)

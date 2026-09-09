@@ -229,7 +229,6 @@ type IncompleteUpload struct {
 	ReplaceFileID      *uuid.UUID           `json:"replace_file_id,omitempty"`
 	ExpectedRevisionID *uuid.UUID           `json:"expected_revision_id,omitempty"`
 	ConflictPolicy     UploadConflictPolicy `json:"conflict_policy"`
-	Staged             bool                 `json:"-"`
 	ID                 uuid.UUID            `json:"id"`
 	ProjectID          uuid.UUID            `json:"project_id"`
 	FolderID           uuid.UUID            `json:"folder_id"`
@@ -238,17 +237,11 @@ type IncompleteUpload struct {
 	OffsetBytes        int64                `json:"offset_bytes"`
 	MimeType           string               `json:"mime_type"`
 	StorageKey         string               `json:"storage_key"`
-	MultipartUploadID  *string              `json:"multipart_upload_id,omitempty"`
-	PartSize           *int64               `json:"part_size,omitempty"`
 	ChecksumState      []byte               `json:"-"`
 	TTLDays            *int                 `json:"ttl_days,omitempty"`
 	UploadedBy         uuid.UUID            `json:"uploaded_by"`
-	// Status is 'uploading' while chunks are still expected and 'finalizing'
-	// once every byte is in storage but the object and file row are not yet
-	// written. See IncompleteUploadRepository.BeginFinalizing.
-	Status    string    `json:"status"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	CreatedAt          time.Time            `json:"created_at"`
+	UpdatedAt          time.Time            `json:"updated_at"`
 }
 
 type UploadConflictPolicy string
@@ -260,14 +253,6 @@ const (
 	UploadConflictSkip     UploadConflictPolicy = "skip"
 	UploadConflictKeepBoth UploadConflictPolicy = "keep_both"
 )
-
-// UploadPart records a single completed part within a multipart upload.
-type UploadPart struct {
-	UploadID   uuid.UUID `json:"upload_id"`
-	PartNumber int       `json:"part_number"`
-	SizeBytes  int64     `json:"size_bytes"`
-	ETag       string    `json:"etag"`
-}
 
 // AuditLog records a mutating action performed by a user.
 // AuditLog is one recorded action. It is written to be durable: a record

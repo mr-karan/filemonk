@@ -169,7 +169,6 @@ func run() error {
 	trashRepo := repository.NewTrashRepository(db)
 	objectDeletionRepo := repository.NewObjectDeletionRepository(db)
 	uploadRepo := repository.NewIncompleteUploadRepository(db)
-	uploadPartRepo := repository.NewUploadPartRepository(db)
 	auditRepo := repository.NewAuditRepository(db)
 	groupRepo := repository.NewGroupRepository(db)
 	teamRepo := repository.NewTeamRepository(db)
@@ -363,10 +362,10 @@ func run() error {
 	projectHandler := handler.NewProjectHandler(projectRepo, memberRepo, folderRepo, userRepo, groupRepo, auditService, storageMgr, objectDeletionRepo, logger)
 	memberHandler := handler.NewMemberHandler(memberRepo, userRepo, auditService).WithRoles(authorizationRepo)
 	folderHandler := handler.NewFolderHandler(folderRepo, fileRepo, trashRepo, auditService)
-	fileHandler := handler.NewFileHandler(fileRepo, folderRepo, projectRepo, auditRepo, trashRepo, storageMgr, auditService, settingsService)
+	fileHandler := handler.NewFileHandler(fileRepo, folderRepo, projectRepo, auditRepo, trashRepo, storageMgr, auditService, settingsService, objectDeletionRepo)
 	trashHandler := handler.NewTrashHandler(trashRepo, storageMgr, auditService, objectDeletionRepo, logger)
 	searchHandler := handler.NewSearchHandler(fileRepo)
-	uploadHandler := handler.NewUploadHandler(fileRepo, folderRepo, projectRepo, uploadRepo, uploadPartRepo, storageMgr, auditService, settingsService, authorizer, limitsService, uploadTTL, logger)
+	uploadHandler := handler.NewUploadHandler(fileRepo, folderRepo, projectRepo, uploadRepo, storageMgr, auditService, settingsService, authorizer, limitsService, uploadTTL, logger)
 	// Every limiter is built here rather than inside the handler that uses it,
 	// so the limits live in one place and the handlers stay free of config.
 	rl := cfg.RateLimit
@@ -417,7 +416,7 @@ func run() error {
 	auditHandler := handler.NewAuditHandler(auditRepo)
 	smtpHandler := handler.NewSMTPHandler(smtpRepo, userRepo, mailService, auditService)
 	settingsHandler := handler.NewSettingsHandler(settingsService, auditService, cfg.SystemInfo(), storageConfig)
-	webdavHandler := handler.NewWebDAVHandler(folderRepo, fileRepo, projectRepo, limitsService, trashRepo, storageMgr, auditService, settingsService, authorizer)
+	webdavHandler := handler.NewWebDAVHandler(folderRepo, fileRepo, projectRepo, limitsService, trashRepo, storageMgr, auditService, settingsService, authorizer, objectDeletionRepo)
 
 	// ── Background jobs runner (needed by the admin jobs handler too) ─────
 	jobRunner := jobs.NewRunner(db.Pool, db.Queries, logger)
@@ -656,6 +655,10 @@ func run() error {
 						projectMW.RequireAction(authorization.ActionFolderRead),
 						projectMW.RequireAction(authorization.ActionFileRead),
 					).Get("/search", searchHandler.Search)
+					r.With(
+						projectMW.RequireAction(authorization.ActionFolderRead),
+						projectMW.RequireAction(authorization.ActionFileRead),
+					).Get("/search/uploaders", searchHandler.Uploaders)
 
 					r.Route("/audit", func(r chi.Router) {
 						r.Use(projectMW.RequireAction(authorization.ActionAuditRead))
@@ -766,6 +769,7 @@ func run() error {
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		return fmt.Errorf("graceful shutdown failed: %w", err)
 	}
+	uploadHandler.Wait()
 
 	logger.Info("server stopped")
 	return nil

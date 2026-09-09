@@ -204,17 +204,17 @@ func TestAbortMultipartUploadIsIdempotent(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	if err := backend.AbortMultipartUpload(ctx, "projects/demo.bin", "upload-1"); err != nil {
+	if err := backend.abortMultipart(ctx, "projects/demo.bin", "upload-1"); err != nil {
 		t.Fatalf("initial abort failed: %v", err)
 	}
-	if err := backend.AbortMultipartUpload(ctx, "projects/demo.bin", "upload-1"); err != nil {
+	if err := backend.abortMultipart(ctx, "projects/demo.bin", "upload-1"); err != nil {
 		t.Fatalf("retry after an already-completed abort failed: %v", err)
 	}
-	if err := backend.AbortMultipartUpload(ctx, "projects/demo.bin", "upload-1"); err != nil {
+	if err := backend.abortMultipart(ctx, "projects/demo.bin", "upload-1"); err != nil {
 		t.Fatalf("retry with a status-only 404 failed: %v", err)
 	}
 
-	if err := backend.AbortMultipartUpload(ctx, "projects/demo.bin", "upload-1"); err == nil {
+	if err := backend.abortMultipart(ctx, "projects/demo.bin", "upload-1"); err == nil {
 		t.Fatal("the code swallowed a genuine access error")
 	}
 	if got := calls.Load(); got != 4 {
@@ -260,12 +260,8 @@ func TestClampExpiry(t *testing.T) {
 	}
 }
 
-// S3Backend must keep satisfying both interfaces: the TUS handler type-asserts
-// for MultipartBackend and silently falls back to a non-resumable path if the
-// assertion stops holding.
 var (
 	_ Backend           = (*S3Backend)(nil)
-	_ MultipartBackend  = (*S3Backend)(nil)
 	_ ExpiringPresigner = (*S3Backend)(nil)
 )
 

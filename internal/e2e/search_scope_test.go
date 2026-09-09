@@ -6,6 +6,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/mr-karan/filemonk/internal/model"
+	"github.com/mr-karan/filemonk/internal/repository"
+	"github.com/mr-karan/filemonk/internal/search"
 	"github.com/mr-karan/filemonk/internal/testutil"
 )
 
@@ -17,6 +19,14 @@ func TestScopedSearchUsesPathBoundariesAndEscapes(t *testing.T) {
 	owner := env.CreateUser("search-scope@test.com", "Owner", true)
 	project := env.CreateProject(owner, "Search Scope", "search-scope")
 	root := env.GetRootFolder(project)
+	scopedSearch := func(query, kind string, folderID uuid.UUID) *repository.ProjectSearchResult {
+		t.Helper()
+		result, err := env.FileRepo.SearchProject(ctx, project.ID, search.Filters{Query: query, Kind: kind, FolderID: &folderID, Limit: 50})
+		if err != nil {
+			t.Fatalf("scoped %s search for %q failed: %v", kind, query, err)
+		}
+		return result
+	}
 
 	foo := env.CreateFolder(project, owner, "foo", &root.ID)
 	foobar := env.CreateFolder(project, owner, "foobar", &root.ID)
@@ -27,21 +37,15 @@ func TestScopedSearchUsesPathBoundariesAndEscapes(t *testing.T) {
 	fooChildFile := env.CreateFile(fooChild, owner, "needle-child.txt", []byte("foo child"))
 	env.CreateFile(foobarChild, owner, "needle-child.txt", []byte("foobar child"))
 
-	files, total, err := env.FileRepo.Search(ctx, project.ID, "needle", &foo.ID, 50, 0)
-	if err != nil {
-		t.Fatalf("scoped file search failed: %v", err)
+	files := scopedSearch("needle", "file", foo.ID)
+	if files.Total != 2 || len(files.Files) != 2 {
+		t.Fatalf("scoped file search returned %d results, want 2: %+v", files.Total, files.Files)
 	}
-	if total != 2 || len(files) != 2 {
-		t.Fatalf("scoped file search returned %d results, want 2: %+v", total, files)
-	}
-	assertFileIDs(t, files, fooFile.ID, fooChildFile.ID)
+	assertFileIDs(t, files.Files, fooFile.ID, fooChildFile.ID)
 
-	folders, total, err := env.FolderRepo.Search(ctx, project.ID, "child", &foo.ID, 50, 0)
-	if err != nil {
-		t.Fatalf("scoped folder search failed: %v", err)
-	}
-	if total != 1 || len(folders) != 1 || folders[0].ID != fooChild.ID {
-		t.Fatalf("scoped folder search returned total=%d folders=%+v, want foo child only", total, folders)
+	folders := scopedSearch("child", "folder", foo.ID)
+	if folders.Total != 1 || len(folders.Folders) != 1 || folders.Folders[0].ID != fooChild.ID {
+		t.Fatalf("scoped folder search returned total=%d folders=%+v, want foo child only", folders.Total, folders.Folders)
 	}
 
 	for _, tc := range []struct {
@@ -58,20 +62,14 @@ func TestScopedSearchUsesPathBoundariesAndEscapes(t *testing.T) {
 		scopedFile := env.CreateFile(scopedChild, owner, "literal-match.txt", []byte("scoped"))
 		env.CreateFile(otherChild, owner, "literal-match.txt", []byte("sibling"))
 
-		files, total, err := env.FileRepo.Search(ctx, project.ID, "literal-match", &scoped.ID, 50, 0)
-		if err != nil {
-			t.Fatalf("search under %q failed: %v", tc.name, err)
-		}
-		if total != 1 || len(files) != 1 || files[0].ID != scopedFile.ID {
-			t.Fatalf("file search under %q returned total=%d files=%+v, want scoped file only", tc.name, total, files)
+		files := scopedSearch("literal-match", "file", scoped.ID)
+		if files.Total != 1 || len(files.Files) != 1 || files.Files[0].ID != scopedFile.ID {
+			t.Fatalf("file search under %q returned total=%d files=%+v, want scoped file only", tc.name, files.Total, files.Files)
 		}
 
-		folders, total, err := env.FolderRepo.Search(ctx, project.ID, "inside", &scoped.ID, 50, 0)
-		if err != nil {
-			t.Fatalf("folder search under %q failed: %v", tc.name, err)
-		}
-		if total != 1 || len(folders) != 1 || folders[0].ID != scopedChild.ID {
-			t.Fatalf("folder search under %q returned total=%d folders=%+v, want scoped folder only", tc.name, total, folders)
+		folders := scopedSearch("inside", "folder", scoped.ID)
+		if folders.Total != 1 || len(folders.Folders) != 1 || folders.Folders[0].ID != scopedChild.ID {
+			t.Fatalf("folder search under %q returned total=%d folders=%+v, want scoped folder only", tc.name, folders.Total, folders.Folders)
 		}
 	}
 }

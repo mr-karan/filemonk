@@ -1,6 +1,7 @@
 package web
 
 import (
+	"maps"
 	"net/url"
 	"strconv"
 )
@@ -11,10 +12,7 @@ type searchFilterLink struct {
 }
 
 func searchURL(path string, values url.Values, field, value string) string {
-	copyValues := make(url.Values, len(values))
-	for key, values := range values {
-		copyValues[key] = append([]string(nil), values...)
-	}
+	copyValues := maps.Clone(values)
 	copyValues.Del("offset")
 	if value == "" {
 		copyValues.Del(field)

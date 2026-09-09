@@ -156,14 +156,13 @@ type browserView struct {
 	NumFiles int
 	NumDirs  int
 	// Query echoes the search box.
-	Query           string
-	SearchActive    bool
-	SearchValues    url.Values
-	SearchTotal     int
-	SearchPrevious  string
-	SearchNext      string
-	SearchFilters   []searchFilterLink
-	SearchUploaders []repository.SearchUploader
+	Query          string
+	SearchActive   bool
+	SearchValues   url.Values
+	SearchTotal    int
+	SearchPrevious string
+	SearchNext     string
+	SearchFilters  []searchFilterLink
 	// ShareGroups populates the share dialog's group picker. Groups are
 	// few and already visible to members, so they ship with the page.
 	// People are searched on demand instead — embedding the directory would
@@ -303,11 +302,6 @@ func (s *Server) BrowserPage(w http.ResponseWriter, r *http.Request) {
 		if filters.Offset+filters.Limit < total && filters.Offset+filters.Limit <= search.MaxOffset {
 			data.SearchNext = searchPageURL(r.URL.Path, r.URL.Query(), filters.Offset+filters.Limit)
 		}
-	}
-	data.SearchUploaders, err = s.fileRepo.SearchUploaders(r.Context(), project.ID)
-	if err != nil {
-		s.handleError(w, r, err)
-		return
 	}
 	data.Projects = s.sidebarProjects(r, user)
 

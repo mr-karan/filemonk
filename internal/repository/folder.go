@@ -139,7 +139,7 @@ func (r *FolderRepository) GetRootFolder(ctx context.Context, projectID, created
 		CreatedBy: folder.CreatedBy,
 	})
 	if err != nil {
-		if isUniqueViolation(err) {
+		if IsUniqueViolation(err) {
 			root, selectErr := getRoot()
 			if selectErr == nil && root != nil {
 				return root, nil
@@ -157,7 +157,8 @@ func (r *FolderRepository) GetRootFolder(ctx context.Context, projectID, created
 	return &folder, nil
 }
 
-func isUniqueViolation(err error) bool {
+// IsUniqueViolation reports whether err is a PostgreSQL unique-constraint violation.
+func IsUniqueViolation(err error) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.Code == "23505"
 }
@@ -179,42 +180,6 @@ func (r *FolderRepository) ListByParent(ctx context.Context, projectID uuid.UUID
 		return nil, fmt.Errorf("failed to list folders: %w", err)
 	}
 	return database.FoldersToModels(results), nil
-}
-
-func (r *FolderRepository) Search(ctx context.Context, projectID uuid.UUID, query string, folderID *uuid.UUID, limit, offset int) ([]*model.Folder, int, error) {
-	searchPattern := "%" + escapeLike(query) + "%"
-	if folderID != nil {
-		folderPath, err := r.db.Queries.GetFolderPathForSearch(ctx, sqlc.GetFolderPathForSearchParams{ID: *folderID, ProjectID: projectID})
-		if err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return []*model.Folder{}, 0, nil
-			}
-			return nil, 0, fmt.Errorf("failed to get folder search scope: %w", err)
-		}
-		pathPattern := escapeLike(folderPath) + "/%"
-		if folderPath == "/" {
-			pathPattern = "/%"
-		}
-
-		total, err := r.db.Queries.CountSearchFoldersInPath(ctx, sqlc.CountSearchFoldersInPathParams{ProjectID: projectID, Name: searchPattern, Path: folderPath, Column4: pathPattern})
-		if err != nil {
-			return nil, 0, fmt.Errorf("failed to count folder search results: %w", err)
-		}
-		results, err := r.db.Queries.SearchFoldersInPath(ctx, sqlc.SearchFoldersInPathParams{ProjectID: projectID, Name: searchPattern, Path: folderPath, Column4: pathPattern, Limit: int32(limit), Offset: int32(offset)})
-		if err != nil {
-			return nil, 0, fmt.Errorf("failed to search folders: %w", err)
-		}
-		return database.FoldersToModels(results), int(total), nil
-	}
-	total, err := r.db.Queries.CountSearchFolders(ctx, sqlc.CountSearchFoldersParams{ProjectID: projectID, Name: searchPattern})
-	if err != nil {
-		return nil, 0, fmt.Errorf("failed to count folder search results: %w", err)
-	}
-	results, err := r.db.Queries.SearchFolders(ctx, sqlc.SearchFoldersParams{ProjectID: projectID, Name: searchPattern, Limit: int32(limit), Offset: int32(offset)})
-	if err != nil {
-		return nil, 0, fmt.Errorf("failed to search folders: %w", err)
-	}
-	return database.FoldersToModels(results), int(total), nil
 }
 
 func (r *FolderRepository) GetByPath(ctx context.Context, projectID uuid.UUID, folderPath string) (*model.Folder, error) {

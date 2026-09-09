@@ -101,6 +101,16 @@ func (r *ObjectDeletionRepository) EnqueueAtTx(
 	return nil
 }
 
+// Extend pushes a queued key's deadline out again while a long write to it is
+// still in flight, so the reaper cannot claim an object the writer is about to
+// publish. Only rows the reaper has never attempted are extended.
+func (r *ObjectDeletionRepository) Extend(ctx context.Context, key string) error {
+	if err := r.db.Queries.ExtendObjectDeletion(ctx, sqlc.ExtendObjectDeletionParams{StorageKey: key, DeleteAfter: time.Now().Add(ObjectDeletionGrace)}); err != nil {
+		return fmt.Errorf("failed to extend an object deletion: %w", err)
+	}
+	return nil
+}
+
 // Due returns objects whose grace period has passed.
 func (r *ObjectDeletionRepository) Due(ctx context.Context, limit int) ([]PendingObjectDeletion, error) {
 	rows, err := r.db.Queries.ListDueObjectDeletions(ctx, int32(limit))

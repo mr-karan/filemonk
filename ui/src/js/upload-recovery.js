@@ -1,6 +1,10 @@
 const PREFIX = 'fm.upload.';
 const MAX_AGE = 7 * 24 * 60 * 60 * 1000;
 
+export function uploadEndpoint(slug) {
+  return `/api/v1/projects/${encodeURIComponent(slug)}/upload/`;
+}
+
 export function uploadLocation(location, endpoint) {
   const base = new URL(endpoint, window.location.origin);
   base.pathname = base.pathname.replace(/\/$/, '') + '/';
@@ -32,7 +36,7 @@ export function savedUploads(scope) {
           localStorage.removeItem(key);
           continue;
         }
-        value.location = uploadLocation(value.location, `/api/v1/projects/${encodeURIComponent(scope.slug)}/upload/`);
+        value.location = uploadLocation(value.location, uploadEndpoint(scope.slug));
         uploads.push(value);
       } catch {
         localStorage.removeItem(key);

@@ -133,7 +133,7 @@ func TestArchiveLimits(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			corrupt := bytes.Clone(data)
 			binary.LittleEndian.PutUint32(corrupt[len(corrupt)-22+tc.offset:], tc.value)
-			if err := checkArchiveDirectory(bytes.NewReader(corrupt), int64(len(corrupt))); err == nil {
+			if _, err := checkArchiveDirectory(bytes.NewReader(corrupt), int64(len(corrupt))); err == nil {
 				t.Fatal("invalid directory accepted")
 			}
 		})

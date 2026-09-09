@@ -45,7 +45,7 @@
 				<button type="button" @click="$refs.fileInput.click()" data-cy="btn-upload">
 					{{ Icon "upload" }} Upload
 				</button>
-				<input type="file" x-ref="fileInput" multiple hidden :accept="uploadAccept || null" @change="enqueue([...$event.target.files]); $event.target.value = ''" />
+				<input type="file" x-ref="fileInput" multiple hidden :accept="uploadAccept || null" @change="enqueue([...$event.target.files]); $event.target.value = ''" data-cy="upload-input" />
 			{{ end }}
 		</div>
 	</header>

@@ -108,7 +108,7 @@ func TestWebDAVOptions(t *testing.T) {
 	mgr.RegisterBackend(model.StorageBackendLocal, backend)
 
 	// We can construct a handler with nil repos since OPTIONS doesn't use them.
-	h := NewWebDAVHandler(nil, nil, nil, nil, nil, mgr, nil, nil, nil)
+	h := NewWebDAVHandler(nil, nil, nil, nil, nil, mgr, nil, nil, nil, nil)
 
 	project := testProject()
 	user := testAdminUser()
@@ -160,7 +160,7 @@ func TestWebDAVMetricMethodIsBounded(t *testing.T) {
 // TestWebDAVLockReturns501 verifies LOCK and UNLOCK return 501.
 func TestWebDAVLockReturns501(t *testing.T) {
 	mgr := storage.NewManager(model.StorageBackendLocal)
-	h := NewWebDAVHandler(nil, nil, nil, nil, nil, mgr, nil, nil, nil)
+	h := NewWebDAVHandler(nil, nil, nil, nil, nil, mgr, nil, nil, nil, nil)
 
 	project := testProject()
 	user := testAdminUser()
@@ -178,7 +178,7 @@ func TestWebDAVLockReturns501(t *testing.T) {
 // TestWebDAVPropfindInfinityForbidden verifies that Depth: infinity → 403.
 func TestWebDAVPropfindInfinityForbidden(t *testing.T) {
 	mgr := storage.NewManager(model.StorageBackendLocal)
-	h := NewWebDAVHandler(nil, nil, nil, nil, nil, mgr, nil, nil, nil)
+	h := NewWebDAVHandler(nil, nil, nil, nil, nil, mgr, nil, nil, nil, nil)
 
 	project := testProject()
 	user := testAdminUser()
@@ -322,7 +322,7 @@ func TestPropfindXMLWellFormed(t *testing.T) {
 // TestWebDAVNoProject verifies that missing project context → 404.
 func TestWebDAVNoProject(t *testing.T) {
 	mgr := storage.NewManager(model.StorageBackendLocal)
-	h := NewWebDAVHandler(nil, nil, nil, nil, nil, mgr, nil, nil, nil)
+	h := NewWebDAVHandler(nil, nil, nil, nil, nil, mgr, nil, nil, nil, nil)
 
 	// Request with no project in context.
 	r := httptest.NewRequest("GET", "/dav/missing-project/", nil)
@@ -341,7 +341,7 @@ func TestWebDAVNoProject(t *testing.T) {
 // TestWebDAVNoUser verifies that missing user context → 401.
 func TestWebDAVNoUser(t *testing.T) {
 	mgr := storage.NewManager(model.StorageBackendLocal)
-	h := NewWebDAVHandler(nil, nil, nil, nil, nil, mgr, nil, nil, nil)
+	h := NewWebDAVHandler(nil, nil, nil, nil, nil, mgr, nil, nil, nil, nil)
 
 	project := testProject()
 	r := httptest.NewRequest("GET", "/dav/test-project/file.txt", nil)
@@ -361,7 +361,7 @@ func TestWebDAVNoUser(t *testing.T) {
 
 func TestWebDAVAuthorizationFailsClosedWithoutPolicyStore(t *testing.T) {
 	projectID := uuid.New()
-	h := NewWebDAVHandler(nil, nil, nil, nil, nil, storage.NewManager(model.StorageBackendLocal), nil, nil, authorization.NewEvaluator(nil))
+	h := NewWebDAVHandler(nil, nil, nil, nil, nil, storage.NewManager(model.StorageBackendLocal), nil, nil, authorization.NewEvaluator(nil), nil)
 	request := httptest.NewRequest(http.MethodPut, "/dav/project/file.txt", nil)
 	response := httptest.NewRecorder()
 
@@ -375,7 +375,7 @@ func TestWebDAVAuthorizationFailsClosedWithoutPolicyStore(t *testing.T) {
 
 func TestWebDAVAuthorizationAllowsInstanceAdminWithoutPolicyStore(t *testing.T) {
 	projectID := uuid.New()
-	h := NewWebDAVHandler(nil, nil, nil, nil, nil, storage.NewManager(model.StorageBackendLocal), nil, nil, authorization.NewEvaluator(nil))
+	h := NewWebDAVHandler(nil, nil, nil, nil, nil, storage.NewManager(model.StorageBackendLocal), nil, nil, authorization.NewEvaluator(nil), nil)
 	request := httptest.NewRequest(http.MethodPut, "/dav/project/file.txt", nil)
 	response := httptest.NewRecorder()
 

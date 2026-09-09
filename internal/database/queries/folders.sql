@@ -43,30 +43,6 @@ SELECT * FROM folders
 WHERE project_id = $1 AND parent_id IS NULL AND name != '' AND deleted_at IS NULL
 ORDER BY name;
 
--- name: GetFolderPathForSearch :one
-SELECT path FROM folders
-WHERE id = $1 AND project_id = $2 AND deleted_at IS NULL;
-
--- name: CountSearchFolders :one
-SELECT COUNT(id) FROM folders
-WHERE project_id = $1 AND name != '' AND name ILIKE $2 AND deleted_at IS NULL;
-
--- name: CountSearchFoldersInPath :one
-SELECT COUNT(id) FROM folders
-WHERE project_id = $1 AND name != '' AND name ILIKE $2 AND deleted_at IS NULL
-  AND (path = $3 OR path LIKE $4::text ESCAPE '\');
-
--- name: SearchFolders :many
-SELECT * FROM folders
-WHERE project_id = $1 AND name != '' AND name ILIKE $2 AND deleted_at IS NULL
-ORDER BY name LIMIT $3 OFFSET $4;
-
--- name: SearchFoldersInPath :many
-SELECT * FROM folders
-WHERE project_id = $1 AND name != '' AND name ILIKE $2 AND deleted_at IS NULL
-  AND (path = $3 OR path LIKE $4::text ESCAPE '\')
-ORDER BY name LIMIT $5 OFFSET $6;
-
 -- name: GetFolderTree :many
 WITH RECURSIVE root_info AS (
     SELECT COALESCE((

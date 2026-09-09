@@ -42,13 +42,16 @@ func (q *Queries) LockProjectQuota(ctx context.Context, id uuid.UUID) (interface
 }
 
 const storageUsedForProject = `-- name: StorageUsedForProject :one
-SELECT COALESCE(SUM(usage.size_bytes), 0)::bigint
-FROM files f
-JOIN file_storage_usage usage ON usage.id = f.id
-JOIN folders fo ON f.folder_id = fo.id
-WHERE fo.project_id = $1 AND f.deleted_at IS NULL
+SELECT (
+    (SELECT COALESCE(SUM(f.size_bytes), 0) FROM files f JOIN folders fo ON f.folder_id = fo.id
+     WHERE fo.project_id = $1 AND f.deleted_at IS NULL)
+  + (SELECT COALESCE(SUM(v.size_bytes), 0) FROM file_revisions v JOIN files f ON f.id = v.file_id
+     WHERE v.project_id = $1 AND f.deleted_at IS NULL)
+)::bigint
 `
 
+// Retained versions of live files count toward quota. Two covering-index sums
+// keep this off the heap; it runs under the project lock on every publication.
 func (q *Queries) StorageUsedForProject(ctx context.Context, projectID uuid.UUID) (int64, error) {
 	row := q.db.QueryRow(ctx, storageUsedForProject, projectID)
 	var column_1 int64

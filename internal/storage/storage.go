@@ -214,28 +214,10 @@ func CanExpirePresignedURLs(b Backend) bool {
 	return ok && e.PresignedURLsExpire()
 }
 
-// CompletedPart represents a completed multipart part
-type CompletedPart struct {
+// completedPart is one uploaded part of a multipart object write.
+type completedPart struct {
 	PartNumber int32
 	ETag       string
-}
-
-// MultipartBackend is a storage backend that supports multipart uploads.
-// AbortMultipartUpload is idempotent. Callers must treat an absent upload as
-// success so they can retry cleanup after an uncertain database transaction.
-// They must still return other storage errors.
-type MultipartBackend interface {
-	// CreateMultipartUpload starts a multipart upload and returns an upload ID
-	CreateMultipartUpload(ctx context.Context, key string, contentType string) (string, error)
-
-	// UploadPart uploads a single part and returns its ETag
-	UploadPart(ctx context.Context, key string, uploadID string, partNumber int32, reader io.Reader, size int64) (string, error)
-
-	// CompleteMultipartUpload completes a multipart upload
-	CompleteMultipartUpload(ctx context.Context, key string, uploadID string, parts []CompletedPart) error
-
-	// AbortMultipartUpload aborts a multipart upload
-	AbortMultipartUpload(ctx context.Context, key string, uploadID string) error
 }
 
 // Manager manages storage backends

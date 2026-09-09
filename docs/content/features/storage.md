@@ -189,7 +189,7 @@ be a deletion with no undo. The replacement goes to a fresh key, the row is
 repointed, and the **previous version is archived as a trash entry** pointing
 at the old object, so an editor that writes a truncated file is recoverable,
 and purging that entry is what finally removes the bytes. Restore gives it a
-free name beside the current version (`report (2).pdf`).
+free name beside the current version (`report (1).pdf`).
 
 Archived copies do not count against the project's quota, but they cost one
 stored copy per save until retention expires.

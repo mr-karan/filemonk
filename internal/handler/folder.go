@@ -8,7 +8,6 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
@@ -508,8 +507,7 @@ func isValidFolderName(name string) bool {
 	return true
 }
 
-// isDuplicateError checks if an error is a duplicate key error
+// isDuplicateError reports whether err means a name that already exists.
 func isDuplicateError(err error) bool {
-	var databaseError *pgconn.PgError
-	return errors.Is(err, repository.ErrUploadNameConflict) || (errors.As(err, &databaseError) && databaseError.Code == "23505")
+	return errors.Is(err, repository.ErrUploadNameConflict) || repository.IsUniqueViolation(err)
 }

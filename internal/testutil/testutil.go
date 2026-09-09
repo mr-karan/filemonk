@@ -43,6 +43,9 @@ type TestEnv struct {
 	Settings       *service.SettingsService
 	JobRunner      *jobs.Runner
 	StoragePath    string
+	// UploadHandler is exposed so tests can shorten how long requests wait on
+	// a background publication.
+	UploadHandler *handler.UploadHandler
 
 	UserRepo           *repository.UserRepository
 	ProjectRepo        *repository.ProjectRepository
@@ -122,7 +125,6 @@ func NewTestEnv(t *testing.T) *TestEnv {
 	patRepo := repository.NewPersonalAccessTokenRepository(db)
 	tokenRepo := repository.NewTokenRepository(db)
 	uploadRepo := repository.NewIncompleteUploadRepository(db)
-	uploadPartRepo := repository.NewUploadPartRepository(db)
 	authorizationRepo := repository.NewAuthorizationRepository(db)
 	authorizer := authorization.NewEvaluator(authorizationRepo)
 
@@ -161,12 +163,12 @@ func NewTestEnv(t *testing.T) *TestEnv {
 		panic(fmt.Sprintf("failed to init settings service: %v", err))
 	}
 	userRepo.WithEmailPolicy(settingsService.EmailPolicy())
-	fileHandler := handler.NewFileHandler(fileRepo, folderRepo, projectRepo, auditRepo, trashRepo, storageManager, auditService, settingsService)
+	fileHandler := handler.NewFileHandler(fileRepo, folderRepo, projectRepo, auditRepo, trashRepo, storageManager, auditService, settingsService, objectDeletionRepo)
 	limitsService := service.NewLimitsService(projectRepo, folderRepo, settingsService, logger)
-	webdavHandler := handler.NewWebDAVHandler(folderRepo, fileRepo, projectRepo, limitsService, trashRepo, storageManager, auditService, settingsService, authorizer)
+	webdavHandler := handler.NewWebDAVHandler(folderRepo, fileRepo, projectRepo, limitsService, trashRepo, storageManager, auditService, settingsService, authorizer, objectDeletionRepo)
 	shareHandler := handler.NewShareHandler(shareLinkRepo, fileRepo, folderRepo, projectRepo, storageManager, auditService, settingsService, limitsService, dropLimiter, logger)
 	sharedHandler := handler.NewSharedHandler(shareGrantRepo, fileRepo, folderRepo, projectRepo, storageManager, auditService, trashRepo, limitsService, settingsService, authorizer)
-	uploadHandler := handler.NewUploadHandler(fileRepo, folderRepo, projectRepo, uploadRepo, uploadPartRepo, storageManager, auditService, settingsService, authorizer, limitsService, 24*time.Hour, logger)
+	uploadHandler := handler.NewUploadHandler(fileRepo, folderRepo, projectRepo, uploadRepo, storageManager, auditService, settingsService, authorizer, limitsService, 24*time.Hour, logger)
 	patHandler := handler.NewPersonalAccessTokenHandler(patRepo)
 	serviceAccountHandler := handler.NewServiceAccountHandler(userRepo, patRepo)
 
@@ -395,6 +397,7 @@ func NewTestEnv(t *testing.T) *TestEnv {
 		JWTManager:         jwtManager,
 		StorageManager:     storageManager,
 		Settings:           settingsService,
+		UploadHandler:      uploadHandler,
 		JobRunner:          jobRunner,
 		StoragePath:        storagePath,
 		UserRepo:           userRepo,
@@ -431,7 +434,7 @@ func (e *TestEnv) Close() {
 // it is testing passes for the wrong reason.
 func cleanDatabase(ctx context.Context, db *repository.DB) {
 	_, _ = db.Pool.Exec(ctx, `TRUNCATE TABLE 
-		upload_parts, incomplete_uploads, share_grants, share_links,
+		incomplete_uploads, share_grants, share_links,
 		files, folders, project_members, projects,
 		group_members, groups, personal_access_tokens,
 		refresh_tokens, audit_logs, users,
