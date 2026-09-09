@@ -215,6 +215,8 @@ Migrating down past these destroys things. Migrating up is safe.
 | `000018` | Queued object deletions. Those objects are already unreferenced, so they become orphans nothing can find; the reconciler walks rows, and their rows are gone. |
 | `000019` | The `purpose` on invitations and reset tokens. Outstanding ones survive but become indistinguishable, so retirement stops being able to scope itself and retires all of them. |
 | `000020` | The relay configuration, including the sealed SMTP password. |
+| `000030` | Every staged upload session, its blocks, and every completion receipt. Migrating up also ends the sessions of the earlier upload pipeline, so deploy when nobody is mid-upload. A binary older than this migration cannot run against a schema at or past it: it writes columns that no longer exist. Rolling the image back means migrating down first. |
+| `000033` | Version history. The down migration refuses to run while any retained version or replacement upload exists, so it is not a quick exit. |
 
 Index builds in `000013` and `000017` are not `CONCURRENTLY` (golang-migrate
 runs each migration in a transaction, which forbids it). They take an exclusive
