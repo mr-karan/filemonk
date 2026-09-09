@@ -34,7 +34,7 @@ Every request, `OPTIONS` included, authenticates with HTTP Basic:
   be revoked without touching the account.
 
 The username must match the token's owner. A bad or missing token gets `401`
-with `WWW-Authenticate: Basic realm="FileMonk WebDAV"`; a revoked or expired
+with `WWW-Authenticate: Basic realm="FileMonk WebDAV"`. A revoked or expired
 token says so in the response body. Use HTTPS, since Basic auth sends the
 token on every request.
 
@@ -53,7 +53,7 @@ members of). Non-members get `403`.
 | `PROPFIND` | List a folder or stat a resource | membership |
 | `PUT` | Upload or overwrite a file | `upload` |
 | `MKCOL` | Create a folder | `create folders` |
-| `MOVE` | Rename/move within the project | `rename` |
+| `MOVE` | Rename/move within the project | `move` |
 | `COPY` | Copy a file within the project | `upload` |
 | `DELETE` | Trash a file or folder | `delete` |
 | `LOCK`, `UNLOCK` | Not implemented | `501` |
@@ -68,7 +68,7 @@ but not overwrite, delete, or move existing ones. `viewer` is read-only.
 
 ## PROPFIND
 
-`Depth: 0` returns the resource itself; `Depth: 1` adds its children. Anything
+`Depth: 0` returns the resource itself. `Depth: 1` adds its children. Anything
 else is refused:
 
 ```bash
@@ -119,12 +119,12 @@ curl -u 'you@example.com:fm_pat_…' \
 </D:multistatus>
 ```
 
-The response is always the full live-property set; the request body does not
+The response is always the full live-property set. The request body does not
 filter per-property. Beyond the standard properties, files carry
 `FM:resource-id` (the file's UUID) and `FM:sha256` (its upload digest).
 
 ETags: files get strong etags of the form
-`"{file-id}:{updated-at-unix}:{size}"`; folders get weak ones,
+`"{file-id}:{updated-at-unix}:{size}"`. Folders get weak ones,
 `W/"{folder-id}:{updated-at-unix}"`. Collections always have trailing-slash
 hrefs.
 
@@ -172,8 +172,8 @@ folder must exist (`409`).
 When the administrator enables the upload extension allowlist, `PUT`, `MOVE`
 to a new filename, and `COPY` to any filename all check it before writing bytes
 or deleting an overwrite target. A rejected file gets WebDAV's normal plain
-`415` response. Existing disallowed files can still move without a name change;
-copying one creates a new file and is therefore rejected.
+`415` response. Existing disallowed files can still move without a name change.
+Copying one creates a new file and is therefore rejected.
 
 **New file** (`201 Created` + `ETag`):
 
@@ -192,7 +192,7 @@ history, within the same quota transaction.
 File-over-file PUT, COPY, and MOVE retain the destination file ID and its
 history. The instance keeps 10 versions per file by default, including the
 current version. Restoring an older version creates a new current version.
-Retained versions count toward quota; pruning uses the two-hour deletion grace.
+Retained versions count toward quota. Pruning uses the two-hour deletion grace.
 See [Version history](../features/versions.md) for settings and recovery.
 
 Limits enforced on this path, same as everywhere:
@@ -214,7 +214,7 @@ default). A mount is not a way around expiry.
 
 Deleting a file or folder moves it to the trash (`204`), identical to the same
 act in the web UI. A mounted drive is not the one place where deleting is
-permanent; restore works for the retention window, and purging a trash entry
+permanent. Restore works for the retention window, and purging a trash entry
 is what finally removes the bytes (through the same delayed object-deletion
 queue as everything else).
 
@@ -232,10 +232,14 @@ a missing parent is `409`, and an existing resource at the path is `405`.
 ## MOVE and COPY
 
 Both take an absolute `Destination` header (URL or path form) that must point
-inside the *same* project; cross-project moves are refused (`400`). The
+inside the *same* project. Cross-project moves are refused (`400`). The
 destination parent must exist (`409`). `Overwrite: F` makes a collision a
-`412` instead of a replacement; overwriting needs `delete` permission in
-addition to the method's own, and the replaced resource goes to the trash.
+`412` instead of a replacement. Overwriting needs `delete` permission in
+addition to the method's own. A file replacing a file keeps the destination's
+old content as a version, the same as `PUT` (see
+[The previous version survives](#the-previous-version-survives)). An overwrite
+that involves a folder on either side sends the replaced resource to the
+trash instead.
 
 ```bash
 curl -u 'you@example.com:fm_pat_…' \
@@ -245,7 +249,7 @@ curl -u 'you@example.com:fm_pat_…' \
   https://files.example.com/dav/marketing/report.pdf
 ```
 
-`MOVE` renames and relocates metadata only; no bytes move. Folder moves
+`MOVE` renames and relocates metadata only. No bytes move. Folder moves
 rewrite the subtree's paths in one transaction. `COPY` duplicates a file
 (collections are refused, `400`). The object is copied server-side by the
 backend where it can, so nothing streams through the client, and the new row
@@ -260,16 +264,16 @@ was free, `204` when it replaced something.
 Things worth knowing that are not obvious from the spec:
 
 - No `Depth` header is treated as `Depth: infinity`, which is `403`. The
-  server supports `0` and `1` only; a client that omits the header entirely is
+  server supports `0` and `1` only. A client that omits the header entirely is
   refused rather than guessed at. Most clients send it.
 - `LOCK`/`UNLOCK` are `501`. Browsing, reading, and whole-file writes work
-  everywhere; the gaps are applications that demand a lock lease before
+  everywhere. The gaps are applications that demand a lock lease before
   saving in place (some Office workflows) and Finder's optimistic-move
   behaviour on shared mounts. Where it bites, save as a new file and delete
   the old one, or use rclone.
 - The `FM:` property prefix is not namespace-declared in PROPFIND output.
   Lenient clients (rclone, Cyberduck, Finder) ignore unknown properties and
-  work fine; strict XML validators may object. Standard `DAV:` properties are
+  work fine. Strict XML validators may object. Standard `DAV:` properties are
   properly declared.
 - Filenames are XML-escaped in listings by the encoder (`&`, `<`, `>` and
   friends), so a file called `Q&A<draft>.txt` lists and round-trips correctly.
@@ -290,8 +294,8 @@ Things worth knowing that are not obvious from the spec:
 https://files.example.com/dav/marketing/
 ```
 
-Name: your email. Password: the PAT (`fm_pat_…`). Read and copy are solid;
-see the locking note above for in-place saves.
+Name: your email. Password: the PAT (`fm_pat_…`). Read and copy are solid.
+See the locking note above for in-place saves.
 
 ### Windows
 
@@ -327,7 +331,7 @@ server does not have.
 
 ### curl (for scripting)
 
-Everything is plain HTTP; the examples in the sections above
+Everything is plain HTTP. The examples in the sections above
 ([PROPFIND](#propfind), [PUT](#put), [MOVE and COPY](#move-and-copy)) are
 copy-pasteable. `PROPFIND` with `-X` and a manual `Depth` header is the one
 curl-ism to remember, since curl has no native DAV verb for it beyond that.
@@ -340,8 +344,8 @@ curl-ism to remember, since curl has no native DAV verb for it beyond that.
 |---|---|
 | `webdav.file.download` | every file GET (before bytes move) |
 | `webdav.file.upload` | PUT of a new file |
-| `webdav.file.overwrite` | PUT over an existing name |
+| `webdav.file.overwrite` | PUT over an existing name, or a MOVE/COPY of a file onto an existing file |
 | `webdav.file.delete` / `webdav.folder.delete` | DELETE |
-| `webdav.file.move` / `webdav.folder.move` | MOVE |
-| `webdav.file.copy` | COPY |
+| `webdav.file.move` / `webdav.folder.move` | MOVE, except a file replacing a file (logged as `webdav.file.overwrite` instead) |
+| `webdav.file.copy` | COPY, except a file replacing a file (logged as `webdav.file.overwrite` instead) |
 | `webdav.folder.create` | MKCOL |

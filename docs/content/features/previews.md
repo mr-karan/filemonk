@@ -23,7 +23,7 @@ original bytes.
 CSV and TSV previews show at most 200 rows, 50 columns, and 2,000 characters
 per cell. A notice identifies truncated previews. Sorting affects only the
 displayed sample. Cells remain text, including values that resemble spreadsheet
-formulas. Duplicate headers and uneven row widths are preserved.
+formulas. The preview keeps duplicate headers and uneven row widths as-is.
 
 Text fetching stops at 2 MiB. Markdown and JSON rendering has an additional
 256 KiB input limit, a 2,000-element limit, and a nesting limit of 32.
@@ -54,9 +54,10 @@ Limits apply before or during processing:
 - A maximum compression ratio of 1,000 to 1.
 - Bounded storage reads and a 15-second processing deadline.
 
-The server buffers one bounded entry and verifies its size and CRC before
-returning an attachment. Corrupt entries return an error. The original archive
-remains available through the dialog's main **Download** button.
+The server verifies the selected entry's size and CRC in one bounded streaming
+pass, then streams it as an attachment in a second pass. It never buffers the
+entry whole. Corrupt entries return an error. The original archive remains
+available through the dialog's main **Download** button.
 
 ### API access and share limits
 

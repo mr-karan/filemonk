@@ -8,7 +8,7 @@
 # here explicitly rather than inherited.
 [Unit]
 Description=FileMonk restore drill
-Documentation=file:///opt/filemonk/docs/deploying.md
+Documentation=file:///opt/filemonk/docs/content/deployment.md
 After=docker.service
 Requires=docker.service
 

@@ -11,16 +11,16 @@ control.
 FileMonk is one Go binary plus PostgreSQL. The same process serves the REST
 API, the WebDAV endpoint, and the web interface. The pages are server-rendered
 templates, not a separate SPA with its own build and dev server. Files live on
-an S3-compatible store (AWS, MinIO, R2, B2) or the local filesystem, chosen per
-project. Configuration is a single HUML file plus environment variables.
+an S3-compatible store (AWS, MinIO, R2, B2) or the local filesystem, selected
+instance-wide. Configuration is a single HUML file plus environment variables.
 
 The point of all this is not minimalism for its own sake. A file server is
-infrastructure: it runs for years, somebody has to back it up, and every
+infrastructure. It runs for years, somebody has to back it up, and every
 feature that touches the bytes is a feature that can lose them. FileMonk keeps
 the moving parts few enough to reason about: one binary, one database, one
-object store. It spends its complexity budget on the parts that are easy to get
-wrong silently: sharing semantics, retention, audit history, and backups that
-are proven by restore drills rather than assumed.
+object store. It spends its complexity budget on the parts that are easy to
+get wrong silently, such as sharing semantics, retention, audit history, and
+backups proven by restore drills rather than assumed.
 
 ![The file browser, folders, files and actions for the current project](screenshots/03-file-browser.png)
 
@@ -32,7 +32,7 @@ Two mechanisms, because "send a link" and "work in this folder with someone"
 are different problems.
 
 **Share links** are public URLs for a file or a whole folder tree. Optional
-bcrypt-hashed password, expiry date, and a download limit; revocation is
+bcrypt-hashed password, expiry date, and a download limit. Revocation is
 instant. Failed password attempts are rate-limited.
 
 **Share grants** give a specific user or team access without a public URL:
@@ -51,7 +51,7 @@ Every project has members with roles:
 | **Editor** | + Upload, create folders, rename, move, delete, share. |
 | **Admin** | + Manage members, view the audit log, delete the project. |
 
-The project owner is always admin; a system admin can enter any project.
+The project owner is always admin. A system admin can enter any project.
 **Teams** carry their own storage quota, file-size ceiling and retention
 default on top of that. Where a user's team limits and the project's
 limits disagree, the most restrictive one wins. See
@@ -64,11 +64,16 @@ browser, against the rows already on the page.
 
 ![Filtering the user list: four of twenty-three rows match](screenshots/11-table-filter.png)
 
-Nested folders; rename, move, delete and bulk operations; filename search;
-SHA-256 checksums recorded at upload and verified continuously in the
-background. A sample of objects is re-read and hashed every 30 minutes, and a
-mismatch is reported rather than quietly repaired, because neither side is
-known to be the correct one.
+The browser supports nested folders, with rename, move, delete, and bulk
+operations. SHA-256 checksums are recorded at upload and verified continuously
+in the background. A sample of objects is re-read and hashed every 30 minutes,
+and a mismatch is reported rather than quietly repaired, because neither side
+is known to be the correct one.
+
+Search matches names, and the server filters the results by MIME type,
+uploader, modified date, size, and whether the entry is a file or a folder.
+Filters apply before pagination, so a page of results is a page of the whole
+match set. The URL carries the filters, which makes a search bookmarkable.
 
 Deletion is deliberately not immediate:
 
@@ -80,24 +85,32 @@ Deletion is deliberately not immediate:
   an object copy taken hours apart still describe the same state. That property
   is what backups depend on.
 
-Retention is configurable per instance; see
+Retention is configurable per instance. See
 [Storage & Retention](features/storage.md).
 
 ### Uploads
 
-Resumable uploads via [TUS](https://tus.io): an interrupted transfer continues
+Resumable uploads via [TUS](https://tus.io). An interrupted transfer continues
 from the last received byte, with the checksum state carried across the resume,
 so a connection that drops at 9 GB of a 10 GB file costs one gigabyte, not ten.
 The browser uses this path, and so does everything else. There is a separate
-simple endpoint for small files. Details in [Uploads](features/uploads.md).
+simple endpoint for small files.
+
+An upload whose name already exists follows the conflict policy the uploader
+picked. FileMonk can replace the existing file and keep the old content as a
+version, keep both by numbering the new name, or skip the upload. The choice
+applies to a whole batch, and a queued file can override it. Details in
+[Uploads](features/uploads.md).
 
 ### Storage
 
+The instance chooses one backend with `storage.default_backend`:
 S3-compatible (AWS S3, MinIO, Cloudflare R2, Backblaze B2) or the local
-filesystem, selected per project: hot data on fast disks, archives on cheap
-object storage, from one instance. Downloads are served via presigned URLs, so
-the bytes do not flow through the application. Storage locations are seeded
-from the config file on first boot and managed through the admin UI afterwards.
+filesystem. Every project on that instance uses the configured backend, and
+project settings cannot override it. Downloads are served via presigned URLs,
+so the bytes do not flow through the application. Storage locations are
+seeded from the config file on first boot and managed through the admin UI
+afterwards.
 
 ### API and automation
 
@@ -120,24 +133,25 @@ see.
 
 ### Operations
 
-Health, liveness and readiness endpoints for orchestrators; Prometheus metrics
-on request counts, upload bytes and storage state; background jobs with
-per-job control and run history in the admin UI. The jobs reap expired files,
-clean up objects and verify checksums.
+FileMonk exposes health, liveness, and readiness endpoints for orchestrators.
+It reports Prometheus metrics on request counts, upload bytes, and storage
+state, and it runs background jobs with per-job control and run history in
+the admin UI. The jobs reap expired files, clean up objects, and verify
+checksums.
 [Monitoring](operations/monitoring.md) covers the
-metrics worth alerting on; [Backups & Restore Drills](operations/backups.md)
+metrics worth alerting on. [Backups & Restore Drills](operations/backups.md)
 covers the backup script and the drill that proves it.
 
 ## What it is not
 
 Deliberately out of scope, because each one is a product of its own:
 
-- Desktop sync clients. Upload and download only; WebDAV covers the
+- Desktop sync clients. Upload and download only. WebDAV covers the
   mount-a-drive case.
 - Collaborative editing or office suites.
 - Full-text search over file *contents*. Search matches names.
 
-## The 30-second tour
+## Quick walkthrough
 
 1. [Get a stack running](getting-started.md) with `just dev` on a laptop, or
    the whole thing in Docker Compose.

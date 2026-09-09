@@ -9,7 +9,7 @@
 # services by name; on any other topology those are the two calls to replace.
 [Unit]
 Description=FileMonk backup
-Documentation=file:///opt/filemonk/docs/deploying.md
+Documentation=file:///opt/filemonk/docs/content/deployment.md
 After=docker.service
 Requires=docker.service
 

@@ -97,7 +97,7 @@ and in their own counters below.
 | `filemonk_storage_operation_errors_total` | `backend`, `operation` |
 | `filemonk_storage_bytes_transferred_total` | `backend`, `direction` (`upload`/`download`) |
 
-These are recorded by the S3 backend; the local backend is not instrumented.
+The S3 backend records these. The local backend does not instrument them.
 An instance entirely on local storage exports nothing here. That is a gap,
 not a sign of health.
 
@@ -105,19 +105,19 @@ not a sign of health.
 
 | Metric | Labels | Notes |
 |---|---|---|
-| `filemonk_upload_operations_total` | `protocol`, `action` | Actions: `created`, `completed` |
-| `filemonk_active_uploads` | none | Gauge; sessions in flight |
+| `filemonk_upload_operations_total` | `protocol`, `action` | Actions: `created`, `completed`, `canceled`, `failure` |
+| `filemonk_active_uploads` | none | Gauge. Sessions in flight |
 | `filemonk_upload_bytes_total` | none | Bytes that landed as files |
 | `filemonk_share_access_total` | `result` | `success`, `not_found`, `invalid_password`, `rate_limited` |
-| `filemonk_share_password_attempts_total` | `result` | |
-| `filemonk_auth_attempts_total` | `method`, `result` | Methods: `password`, `invite`; results: `success`, `failure` |
+| `filemonk_share_password_attempts_total` | `result` | `success`, `failure`, `missing`, `rate_limited` |
+| `filemonk_auth_attempts_total` | `method`, `result` | Methods: `password`, `invite`, `password_reset`, `refresh`. Results: `success`, `failure`, `rate_limited`, `account_cooldown` |
 
 ### Audit
 
 | Metric | Notes |
 |---|---|
 | `filemonk_audit_logs_total` | Entries accepted |
-| `filemonk_audit_logs_dropped_total` | Entries lost, buffer full for 2s. Any non-zero value is worth an alert |
+| `filemonk_audit_logs_dropped_total` | Entries lost after the buffer stays full for 100ms. Any non-zero value is worth an alert |
 | `filemonk_audit_queue_depth` | Gauge |
 | `filemonk_audit_log_write_errors_total` | The database refusing audit writes |
 
@@ -125,7 +125,7 @@ not a sign of health.
 
 | Metric | Labels | Notes |
 |---|---|---|
-| `filemonk_job_executions_total` | `job`, `status` | `success` / `failed` |
+| `filemonk_job_executions_total` | `job`, `result` | `success` / `failure` |
 | `filemonk_job_duration_seconds` | `job` | Histogram with buckets out to 30m |
 | `filemonk_job_lease_takeovers_total` | `job` | A job reclaimed from a holder whose lease lapsed. The only cause is the other instance dying mid-run |
 
@@ -148,11 +148,13 @@ The `job` label values are the five built-in jobs:
 | `filemonk_reconciler_checksum_mismatches` | Sampled files whose bytes no longer hash to the digest recorded at upload |
 | `filemonk_pending_object_deletions` | Objects queued for deletion, waiting out the grace period |
 
-All four should sit at zero (deletions: a small steady number). The
-reconciler re-reads ten random objects per pass, skipping anything over
-64 MiB, sampling rather than sweeping because verification is S3 egress.
-It reports and never repairs: the correct bytes are not available to the job,
-and overwriting either side of a mismatch would destroy what a restore needs.
+All four should sit at zero (deletions: a small steady number). Checksum
+verification checks ten files per pass, in creation order, skipping anything
+over 64 MiB. It saves its position and resumes from there next run, so every
+eligible file gets checked eventually, in batches small enough to bound the
+S3 egress each pass costs. It reports and never repairs a mismatch: the
+correct bytes are not available to the job, and overwriting either side would
+destroy what a restore needs.
 
 ### WebDAV
 
@@ -212,9 +214,14 @@ notice anyway. The alerts turn "users are complaining" into "a page at 02:00":
 | `FilemonkHighErrorRate` | 5xx above 5% of traffic for 2m (critical) |
 | `FilemonkHighLatency` / `FilemonkVeryHighLatency` | P95 above 2s (warning) / P99 above 5s (critical) |
 | `FilemonkStorageErrors` / `FilemonkStorageHighLatency` | Any storage operation error / P95 above 10s |
+| `FilemonkDBPoolSaturation` | Connection pool above 90% utilized for 5m (warning) |
+| `FilemonkDBPoolAcquireWait` / `FilemonkDBAcquireCanceled` | Acquisitions finding the pool empty above 1/s for 5m (warning) / any canceled acquisitions for 5m (warning) |
 | `FilemonkJobFailures` / `FilemonkJobHighFailureRate` / `FilemonkJobStuck` | A job failing at all / failure rate above 10% / P95 duration above 5m |
 | `FilemonkAuditDropping` | Audit entries dropped, the audit trail has holes (critical) |
-| `FilemonkTooManyActiveUploads` | Above 100 concurrent upload sessions |
+| `FilemonkHighAuthFailureRate` | Auth failure rate above 30% for 5m (warning) |
+| `FilemonkBruteForceAttempt` / `FilemonkSharePasswordBruteForce` | Above 10 failed auth attempts/s for 1m (critical) / above 5 failed share-password attempts/s for 1m (warning) |
+| `FilemonkTooManyActiveUploads` | Above 100 concurrent upload sessions for 5m (warning) |
+| `FilemonkUploadFailureRate` | Upload failure rate above 10% for 5m (warning) |
 | `FilemonkHighMemory` / `FilemonkHighGoroutines` / `FilemonkInstanceDown` | Process-level health |
 
 ### The silent failures
@@ -224,41 +231,34 @@ to install the file at all:
 
 - `FilemonkFilesWithoutObjects` (`filemonk_reconciler_missing_objects > 0`,
   30m, critical). A file whose row exists but whose bytes do not. To the
-  owner this is data loss, and nothing else reports it: the row looks
+  owner this is data loss, and nothing else reports it. The row looks
   perfectly healthy in every listing. The reconciler logs the storage keys at
-  ERROR; the recovery path is a backup. The 30-minute delay exists because
+  ERROR. The recovery path is a backup. The 30-minute delay exists because
   the reconciler already ignores files written in the last 15 minutes, so a
   value that survives this long is not an upload still settling.
 - `FilemonkObjectDeletionsNotDraining` (`> 1000` for 1h, warning). The
   deletion queue is not draining. The reaper cannot reach the object store,
   and every entry is storage being paid for with nothing referencing it. A
-  small steady number is the queue working; only sustained growth matters.
+  small steady number is the queue working. Only sustained growth matters.
 - `FilemonkStalledFinalizingUploads` (`> 0` for 1h, warning). Upload
   sessions with no progress for over a day. The dangerous subset is sessions
   stuck mid-finalization: every byte is in storage and no file row was ever
   written, so the bytes are paid for and invisible. The reconciler logs those
   separately at ERROR.
 - `FilemonkChecksumMismatch` (`> 0` for 5m, critical). A sampled file
-  downloads, lists, and looks healthy everywhere; it is simply not the file
+  downloads, lists, and looks healthy everywhere. It is simply not the file
   that was uploaded. Nothing repairs these automatically, on purpose.
   Recover the file from a backup.
 
-!!! warning "Some shipped alerts cannot fire as written"
-    Verified against `internal/metrics`: the exporter does not emit
-    `filemonk_db_pool_idle_conns`, `filemonk_db_pool_total_conns` or
-    `filemonk_db_query_duration_seconds`, so `FilemonkDBPoolExhausted`,
-    `FilemonkDBPoolSaturation` and `FilemonkDBSlowQueries` match nothing.
-    Likewise `filemonk_auth_attempts_total{result="failed"}`,
-    `filemonk_share_password_attempts_total{result="failed"}` and
-    `filemonk_upload_operations_total{status="failed"}` select label values
-    that do not exist. The exporter writes `result="failure"` and labels
-    upload operations by `protocol`/`action`, so
-    `FilemonkHighAuthFailureRate`, `FilemonkBruteForceAttempt`,
-    `FilemonkSharePasswordBruteForce` and `FilemonkUploadFailureRate` never
-    trigger. The Grafana "DB Connections" panel is empty for the same reason.
-    Until the rules are fixed, treat the database and auth-brute-force
-    alerts as documentation of intent, not coverage. The DB side is covered
-    by readiness checks and Postgres' own exporter.
+!!! note "This list once did not match the exporter"
+    Three of the database-pool alerts once named metrics the exporter had
+    not implemented yet, three alerts once selected `result="failed"` where
+    the exporter writes `failure`, and one selected a label the upload
+    counter does not carry. All seven are fixed in the shipped
+    `alerts.yml`, and `internal/metrics/contract_test.go` now fails the
+    build if a rule ever again names a metric or a label value this build
+    does not export. Treat every alert in the two tables above as coverage,
+    not aspiration.
 
 ---
 
@@ -278,7 +278,7 @@ scroll past. The expressions in section 4 are the place to start.
 
 ## 6. What the audit log tells you that metrics cannot
 
-Metrics say that something happened; the audit log says who did it. Every
+Metrics say that something happened. The audit log says who did it. Every
 state change (uploads, downloads, renames, deletes, restores, purges, share
 creation and access, membership and settings changes) is recorded
 asynchronously with actor, action, project, resource and client IP.
@@ -296,7 +296,7 @@ Two places to read it:
   `admin` role.
 
 Entries are written through a 10,000-slot buffer by a background writer. The
-buffer makes writes non-blocking; the cost is that a database that stops
+buffer makes writes non-blocking. The cost is that a database that stops
 accepting audit rows will eventually drop them, which is exactly what
 `filemonk_audit_logs_dropped_total` and `FilemonkAuditDropping` are for. An
 instance where the audit log silently stops recording is an instance where
@@ -348,21 +348,28 @@ Per-query database timing does not exist. Pool health does
 (`filemonk_db_pool_*`), which covers saturation and acquisition pressure, the
 things that degrade a whole instance. Statement-level latency would mean
 labelling by a reviewed operation name, never by SQL text, table, or any
-identifier; until there is a question that needs it, `pg_stat_statements` on the
-database answers the same thing without adding cardinality here.
+identifier. Until there is a question that needs it, `pg_stat_statements` on
+the database answers the same thing without adding cardinality here.
 
 ### Metric conventions
 
-Two rules, both enforced by tests in `internal/metrics`:
+Two conventions govern every metric here. `TestResultLabelVocabularyIsConsistent`
+in `internal/metrics/contract_test.go` enforces the first one automatically:
 
 - Outcome labels are `result`, and their values are `success`, `failure`, or a
   named rejection (`rate_limited`, `account_cooldown`, `not_found`,
-  `invalid_password`, `queue_full`). Seven shipped alerts once selected
-  `result="failed"` against an exporter that says `failure`, matched nothing,
-  and would have stayed silent through the outage they were written for.
+  `invalid_password`, `queue_full`). Seven shipped alerts once failed
+  silently: three named database-pool metrics the exporter had not
+  implemented yet, three selected `result="failed"` against an exporter that
+  says `failure`, and one selected a label the upload counter does not
+  carry. `TestShippedRulesReferenceRealMetrics` catches the first kind now,
+  and `TestResultLabelVocabularyIsConsistent` catches the other two.
+
+The second convention has no automated check, so review for it by hand:
+
 - No label may carry identity, a resource ID, a path, an address, or an error
-  string. Per-user and per-resource questions belong in the audit log, which is
-  built for them; a metric label is a time series forever.
+  string. Per-user and per-resource questions belong in the audit log, which
+  is built for them. A metric label is a time series forever.
 
 `TestShippedRulesReferenceRealMetrics` checks every metric named in
 `deploy/prometheus/alerts.yml` and the Grafana dashboard against what this build

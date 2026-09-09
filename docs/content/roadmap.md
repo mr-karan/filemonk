@@ -21,7 +21,7 @@ belongs in the non-goals at the end.
 FileMonk already has most of the groundwork these build on:
 
 - S3-compatible and local storage, selected instance-wide
-- TUS resumable and chunked uploads
+- TUS resumable uploads, staged in durable, immutable blocks
 - WebDAV
 - REST API, personal access tokens, and service accounts
 - OIDC and local-password authentication
@@ -36,6 +36,15 @@ FileMonk already has most of the groundwork these build on:
 - SHA-256 recording and background integrity sampling
 - Searchable/exportable audit history and user activity
 - Prometheus metrics, health endpoints, background jobs, and job leases
+- Structured previews for CSV, TSV, Markdown, and JSON, plus ZIP archive
+  browsing and single-member download
+- Upload recovery across a browser reload, with seven-day completion receipts
+- Upload conflict policies (replace, keep both, skip) as a batch default with
+  per-file overrides
+- Server-side search filters on MIME type, uploader, modified date, size, and
+  entry kind, applied before pagination with bookmarkable URLs
+- File version history, with a per-instance limit defaulting to 10 versions
+  including the current one
 
 The additions below should build on those controls rather than introduce a
 second authorization, storage, transfer, or audit model.
@@ -81,9 +90,9 @@ Recommended model:
 3. Stream through the storage abstraction so S3 objects do not need to be
    copied onto durable local disk.
 4. Transition atomically to one of:
-   - `clean` and visible;
+   - `clean` and visible.
    - `rejected`, with the object queued for deletion after the normal grace
-     period;
+     period.
    - `quarantined`, available only to authorized security administrators.
 5. Audit the scanner, policy version, result, duration, and final disposition.
 6. Expose queue depth, latency, errors, rejected objects, and quarantined
@@ -103,15 +112,15 @@ factor. Prefer WebAuthn/passkeys, with TOTP available for compatibility.
 
 Required controls:
 
-- enforce MFA for instance administrators;
-- allow an instance policy to require MFA for all local accounts;
-- single-use recovery codes, shown once and stored hashed;
-- reauthentication before changing factors or generating recovery codes;
-- administrator-assisted recovery with a distinct permission and audit event;
-- revoke existing sessions when factors are reset;
-- rate-limit challenge and recovery endpoints;
-- do not weaken OIDC sessions. Where OIDC is used, rely on and document the IdP's
-  MFA and authentication-context policy.
+- Enforce MFA for instance administrators.
+- Allow an instance policy to require MFA for all local accounts.
+- Single-use recovery codes, shown once and stored hashed.
+- Reauthentication before changing factors or generating recovery codes.
+- Administrator-assisted recovery with a distinct permission and audit event.
+- Revoke existing sessions when factors are reset.
+- Rate-limit challenge and recovery endpoints.
+- Do not weaken OIDC sessions. Where OIDC is used, rely on and document the
+  IdP's MFA and authentication-context policy.
 
 ### 3.3 Scoped API tokens
 
@@ -122,13 +131,13 @@ least-privilege scopes for personal tokens and service accounts.
 
 Proposed token restrictions:
 
-- one or more projects;
-- allowed actions such as read, download, upload, modify, share, or administer;
-- expiry, with a configurable default and maximum lifetime;
-- optional source CIDRs;
-- optional WebDAV use;
-- last-used timestamp and source address;
-- explicit revocation reason and actor for administrator revocation.
+- One or more projects.
+- Allowed actions such as read, download, upload, modify, share, or administer.
+- Expiry, with a configurable default and maximum lifetime.
+- Optional source CIDRs.
+- Optional WebDAV use.
+- Last-used timestamp and source address.
+- Explicit revocation reason and actor for administrator revocation.
 
 The token's effective permissions must be the intersection of its scope and
 the account's current permissions. A token must never preserve access the
@@ -141,13 +150,13 @@ stored hashed.
 
 Add project-configurable notifications for events such as:
 
-- upload completed, scanned, rejected, or approved;
-- download requested where the application can observe it;
-- file moved, deleted, restored, or purged;
-- share created, accessed, expired, or revoked;
-- quota thresholds;
-- membership and role changes;
-- background-job and retention failures.
+- Upload completed, scanned, rejected, or approved.
+- Download requested where the application can observe it.
+- File moved, deleted, restored, or purged.
+- Share created, accessed, expired, or revoked.
+- Quota thresholds.
+- Membership and role changes.
+- Background-job and retention failures.
 
 Delivery architecture:
 
@@ -185,13 +194,13 @@ Suggested flow:
 
 Optional policy:
 
-- recipient-domain restrictions;
-- source IP/CIDR restrictions;
-- legal-agreement text and acceptance timestamp;
-- read, write-only, or read/write scope;
-- access and upload limits;
-- maximum session lifetime;
-- forced re-verification after an administrator changes the share.
+- Recipient-domain restrictions.
+- Source IP/CIDR restrictions.
+- Legal-agreement text and acceptance timestamp.
+- Read, write-only, or read/write scope.
+- Access and upload limits.
+- Maximum session lifetime.
+- Forced re-verification after an administrator changes the share.
 
 Store OTPs hashed, rate-limit by share, recipient, and source address, and
 avoid revealing the recipient list. Audit accesses using the verified external
@@ -204,16 +213,16 @@ identity.
 Extend the existing instance password and expiry policies with organization
 and team governance:
 
-- allowed and denied shareable subtrees;
-- allowed share scopes: read, write-only, and read/write;
-- required passwords or email authentication by project/team;
-- maximum and default expiry;
-- allowed recipient domains;
-- source CIDRs;
-- inactivity warnings and automatic expiry;
-- delegated share management for a team;
-- enforced ownership so a share remains manageable when its creator is absent;
-- immediate reevaluation of existing shares when policy becomes stricter.
+- Allowed and denied shareable subtrees.
+- Allowed share scopes: read, write-only, and read/write.
+- Required passwords or email authentication by project/team.
+- Maximum and default expiry.
+- Allowed recipient domains.
+- Source CIDRs.
+- Inactivity warnings and automatic expiry.
+- Delegated share management for a team.
+- Enforced ownership so a share remains manageable when its creator is absent.
+- Immediate reevaluation of existing shares when policy becomes stricter.
 
 The most restrictive applicable instance, team, and project policy should win.
 Denied policy must take precedence over a user-provided allow. Existing shares
@@ -230,18 +239,18 @@ need a copy outside the application trust boundary.
 Use the same transactional-outbox pattern as webhooks to forward audit events
 to one or more of:
 
-- SQS or Kafka for SIEM ingestion;
-- a controlled HTTP collector;
-- a dedicated append-only S3 audit bucket.
+- SQS or Kafka for SIEM ingestion.
+- A controlled HTTP collector.
+- A dedicated append-only S3 audit bucket.
 
 Requirements:
 
-- stable event IDs and schema versions;
-- at-least-once delivery and consumer idempotency;
-- delivery lag, retry, drop, and dead-letter metrics;
-- explicit redaction of secrets and bearer credentials;
-- retention independent of the FileMonk database;
-- optional hash chaining or signed batches for tamper evidence.
+- Stable event IDs and schema versions.
+- At-least-once delivery and consumer idempotency.
+- Delivery lag, retry, drop, and dead-letter metrics.
+- Explicit redaction of secrets and bearer credentials.
+- Retention independent of the FileMonk database.
+- Optional hash chaining or signed batches for tamper evidence.
 
 ### 3.8 Granular instance-administrator roles
 
@@ -253,27 +262,27 @@ a full administrator role.
 
 Candidate capabilities:
 
-- view/create/edit/disable users;
-- issue invitations and recover accounts;
-- manage teams and project ownership;
-- view/export instance audit history;
-- manage share and security policies;
-- manage SMTP and storage settings;
-- operate background jobs;
-- manage scanner and webhook configuration;
-- view system status without changing it.
+- View/create/edit/disable users.
+- Issue invitations and recover accounts.
+- Manage teams and project ownership.
+- View/export instance audit history.
+- Manage share and security policies.
+- Manage SMTP and storage settings.
+- Operate background jobs.
+- Manage scanner and webhook configuration.
+- View system status without changing it.
 
 Example profiles:
 
-- user administrator;
-- project administrator;
-- helpdesk/recovery operator;
-- audit-only reviewer;
-- security administrator;
-- operations administrator;
-- full administrator.
+- User administrator.
+- Project administrator.
+- Helpdesk/recovery operator.
+- Audit-only reviewer.
+- Security administrator.
+- Operations administrator.
+- Full administrator.
 
-The server must enforce capabilities; hiding controls is not authorization.
+The server must enforce capabilities. Hiding controls is not authorization.
 Sensitive actions such as changing storage credentials, SMTP credentials, MFA,
 or another administrator's privileges should require recent reauthentication.
 
@@ -289,13 +298,13 @@ storage class before purge.
 
 Include:
 
-- folder-scoped policies;
-- archive versus delete disposition;
-- dry-run mode;
-- count/byte/path reports;
-- CSV, email, or webhook delivery;
-- legal holds that prevent expiry and purge;
-- explicit rules for whether client-modified timestamps affect retention.
+- Folder-scoped policies.
+- Archive versus delete disposition.
+- Dry-run mode.
+- Count/byte/path reports.
+- CSV, email, or webhook delivery.
+- Legal holds that prevent expiry and purge.
+- Explicit rules for whether client-modified timestamps affect retention.
 
 Archival must not silently undermine the instance-wide storage-backend policy.
 A dedicated prefix and S3 lifecycle/storage class is preferable to exposing a
@@ -322,27 +331,27 @@ exclusive write-lock leases for applications that require WebDAV locking.
 
 Locks should:
 
-- be scoped to the authenticated account and resource;
-- have bounded expiry and refresh;
-- survive requests and work across multiple FileMonk instances;
-- live in PostgreSQL rather than process memory;
-- be removed or rewritten correctly on delete and move;
-- interact correctly with `If`, ETag, overwrite, and trash semantics.
+- Be scoped to the authenticated account and resource.
+- Have bounded expiry and refresh.
+- Survive requests and work across multiple FileMonk instances.
+- Live in PostgreSQL rather than process memory.
+- Be removed or rewritten correctly on delete and move.
+- Interact correctly with `If`, ETag, overwrite, and trash semantics.
 
 ### 4.4 OIDC claim mapping and lifecycle
 
 Allow verified IdP claims to map accounts to teams and instance capabilities.
-Use stable issuer plus subject as identity; email is profile data, not the
+Use stable issuer plus subject as identity. Email is profile data, not the
 primary authorization key.
 
 Include:
 
-- allowlisted claim names and values;
-- explicit mapping precedence;
-- removal or suspension behavior when claims disappear;
-- a documented distinction between OIDC and local credentials;
-- a way to disable local password login for OIDC-managed accounts;
-- safe handling of account deprovisioning and existing PATs.
+- Allowlisted claim names and values.
+- Explicit mapping precedence.
+- Removal or suspension behavior when claims disappear.
+- A documented distinction between OIDC and local credentials.
+- A way to disable local password login for OIDC-managed accounts.
+- Safe handling of account deprovisioning and existing PATs.
 
 ### 4.5 KMS envelope encryption
 
@@ -351,11 +360,11 @@ database. Add optional AWS KMS envelope encryption and a rotation workflow.
 
 Goals:
 
-- compromise of PostgreSQL alone cannot decrypt credentials;
-- old decrypt-only keys support online rotation;
-- rewrap credentials without changing the underlying secrets;
-- audit rotations without logging key material;
-- fail startup/readiness when required key material is unavailable.
+- Compromise of PostgreSQL alone cannot decrypt credentials.
+- Old decrypt-only keys support online rotation.
+- Rewrap credentials without changing the underlying secrets.
+- Audit rotations without logging key material.
+- Fail startup/readiness when required key material is unavailable.
 
 S3 may move from SSE-S3 to SSE-KMS only when a compliance or access-control
 requirement justifies the additional IAM, recovery, cost, and operational
@@ -366,13 +375,13 @@ complexity.
 Run multiple instances against one PostgreSQL and one object store after
 validating:
 
-- upload and finalization leases;
-- background-job leases and takeover behavior;
-- password/session/token races;
-- WebDAV move/copy/delete serialization;
-- cache invalidation for settings and storage configuration;
-- shutdown during upload, scan, webhook, mail, and audit processing;
-- readiness and load-balancer draining.
+- Upload and finalization leases.
+- Background-job leases and takeover behavior.
+- Password/session/token races.
+- WebDAV move/copy/delete serialization.
+- Cache invalidation for settings and storage configuration.
+- Shutdown during upload, scan, webhook, mail, and audit processing.
+- Readiness and load-balancer draining.
 
 The shared database and object store, plus existing leases, provide a useful
 foundation. HA still requires deliberate fault-injection and concurrency tests.
@@ -388,15 +397,15 @@ network and cryptographic operations burden.
 Required shape:
 
 - SFTP only, with no shell, arbitrary SSH commands, agent forwarding, or port
-  forwarding;
-- SSH public keys or certificates rather than passwords;
-- the existing projects, roles, quotas, storage, retention, and audit model;
-- per-account/project protocol controls;
-- a separate hostname and network load balancer;
-- strict source-CIDR allowlists and connection/rate limits;
-- managed, backed-up host keys with a rotation procedure;
-- modern fixed cipher/KEX/MAC policy;
-- transfer logs and metrics consistent with HTTP and WebDAV.
+  forwarding.
+- SSH public keys or certificates rather than passwords.
+- The existing projects, roles, quotas, storage, retention, and audit model.
+- Per-account/project protocol controls.
+- A separate hostname and network load balancer.
+- Strict source-CIDR allowlists and connection/rate limits.
+- Managed, backed-up host keys with a rotation procedure.
+- Modern fixed cipher/KEX/MAC policy.
+- Transfer logs and metrics consistent with HTTP and WebDAV.
 
 Raw SFTP cannot traverse the existing proxied Cloudflare HTTP endpoint, so it
 needs separate infrastructure and firewall policy. FTPS should not be added
@@ -406,23 +415,23 @@ unless a legacy client explicitly requires it.
 
 ## 6. Features deliberately deferred or avoided
 
-- **FTP/FTPS:** passive-port, TLS, firewall, and legacy-protocol complexity for
-  little benefit.
-- **Per-user virtual storage backends:** conflicts with the instance-wide
+- **FTP/FTPS.** Passive-port, TLS, firewall, and legacy-protocol complexity
+  for little benefit.
+- **Per-user virtual storage backends.** Conflicts with the instance-wide
   backend model and makes retention, recovery, and policy harder to reason
   about.
-- **Arbitrary command actions and unrestricted plugins:** creates RCE, secret
+- **Arbitrary command actions and unrestricted plugins.** Creates RCE, secret
   leakage, and SSRF risks. Implement bounded typed actions instead.
-- **WOPI and online office collaboration:** outside FileMonk's focused
+- **WOPI and online office collaboration.** Outside FileMonk's focused
   file-sharing scope.
-- **Application-level GeoIP and broad IP allowlists:** Cloudflare Zone
+- **Application-level GeoIP and broad IP allowlists.** Cloudflare Zone
   Lockdown, the ALB security groups, and edge controls are better enforcement
   points for the current deployment. Resource-specific share CIDRs remain
   useful.
-- **FIPS and post-quantum modes:** only when a concrete regulatory or customer
+- **FIPS and post-quantum modes.** Only when a concrete regulatory or customer
   requirement justifies the build, interoperability, and operations burden.
-- **A general event template language:** begin with versioned payloads
-  and fixed actions; expand only from demonstrated use cases.
+- **A general event template language.** Begin with versioned payloads
+  and fixed actions. Expand only from demonstrated use cases.
 
 ---
 

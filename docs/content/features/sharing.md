@@ -7,13 +7,14 @@ title: Sharing
 FileMonk has two sharing mechanisms, and they answer different questions. A
 **public link** is a bearer credential: whoever holds the URL gets what the
 link allows, no account required. A **share grant** names a specific user or
-group and gives them a role over a file or folder, visible in their "Shared
-with me" view, attributed in the audit log, and revocable per person.
+group and gives them a role over a file or folder. It is visible in their
+"Shared with me" view, attributed in the audit log, and revocable per person.
 
 Everything here is enforced server-side. The dialogs in the UI only decide
-what to offer. A direct API call cannot route around any of it, and the
-Playwright suite pins exactly that (skip-a-password via the API gets a 400,
-a disabled feature gets a 403, a dead link gets a 404 on every public route).
+what to offer. A direct API call cannot route around any of it. The
+Playwright suite pins exactly that: skip-a-password via the API gets a 400,
+a disabled feature gets a 403, and a dead link gets a 404 on every public
+route.
 
 ---
 
@@ -32,14 +33,14 @@ Use a link to *send* something: a client who must not be forced to register,
 a one-off delivery, a folder of deliverables. Use a grant to *collaborate*:
 an external auditor who needs to work in the tree over weeks, a second team
 that should add files but never remove any. A grant is also the only form
-that carries a role: no link, drop links included, lets a stranger rename or
+that carries a role. No link, drop links included, lets a stranger rename or
 delete anything.
 
 Both are created from the share dialog on a file or folder row, or via the
 API:
 
 ```bash
-# Public link (the response carries the token; the URL is /s/{token})
+# Public link (the response carries the token, and the URL is /s/{token})
 curl -X POST /api/v1/projects/{slug}/share-links \
   -H "Content-Type: application/json" \
   -d '{"resource_type":"file","resource_id":"…","password":"optional","expires_at":"2026-12-31T00:00:00Z","max_downloads":10}'
@@ -66,8 +67,8 @@ https://files.example.com/s/{token}
 ```
 
 The token is 32 bytes from the cryptographic random generator, encoded as
-base64url: 43 characters, no padding. The `/s/` namespace is not enumerable;
-the only way to have a token is to be given it.
+base64url: 43 characters, no padding. The `/s/` namespace is not enumerable.
+The only way to have a token is to be given it.
 
 !!! note
     The token *is* the authorization. Treat a link the way you would treat a
@@ -101,10 +102,10 @@ which tokens exist and in what state.
 
 The expiry you request may not be the expiry you get. If the administrator
 has set a maximum (`share_max_expiry_days`), the server **clamps** the
-request: asking for a year on a 7-day instance yields a 7-day link, and
-creating a link with no expiry at all yields the maximum. It is never an
-error, and the response tells you what you actually got. Read `expires_at`
-from it, not from what you sent.
+request. Asking for a year on a 7-day instance yields a 7-day link. Creating a
+link with no expiry at all also yields the maximum. It is never an error. The
+response tells you what you actually got. Read `expires_at` from it, not from
+what you sent.
 
 ### Download limit
 
@@ -112,10 +113,10 @@ Optional `max_downloads`. The counter is incremented conditionally in one
 statement, so two simultaneous requests against a one-download link cannot
 both succeed. Once exhausted, the link is dead, the same 404 as revoked.
 
-When no limit is set, the count is reporting, not enforcement: if writing the
-counter fails, the download still succeeds and the failure is logged with the
-request's trace ID. An operator reading download counts should know they can
-undercount, not overcount.
+When no limit is set, the count is reporting, not enforcement. If writing the
+counter fails, the download still succeeds, and the failure is logged with
+the request's trace ID. An operator reading download counts should know they
+can undercount, not overcount.
 
 A limit also changes *how* the file is served. See §3.
 
@@ -129,16 +130,16 @@ disappears from the dialog rather than lingering as a zombie.
 !!! warning
     Any editor can revoke any link in the project, not only links they
     created. The route is gated on the project-level `CanCreateShares`
-    permission; there is no per-creator ownership check. For a team tool this
+    permission. There is no per-creator ownership check. For a team tool this
     is intended: the person who needs a link dead is usually not the person
     who made it. Know this before you rely on "my" link.
 
 ### One face for every dead link
 
 Unknown token, revoked, expired, exhausted, feature disabled: all return the
-same 404 with the same body on the API, and the public page renders one
+same 404 with the same body on the API. The public page renders one
 "Link unavailable" screen for all of them. There is no way to tell from the
-outside why a link does not work, which also means there is no way to learn
+outside why a link does not work. That also means there is no way to learn
 whether a guessed token ever existed.
 
 ---
@@ -150,7 +151,7 @@ listing, not a monolithic download, and behind it are three endpoints:
 
 | Route | What it does |
 |---|---|
-| `GET /api/v1/s/{token}/contents` | Lists the shared folder; `?folder_id=` descends into a subfolder |
+| `GET /api/v1/s/{token}/contents` | Lists the shared folder. `?folder_id=` descends into a subfolder |
 | `GET /api/v1/s/{token}/files/{id}/download` | Downloads one file from the listing |
 | `GET /api/v1/s/{token}/download` | Streams the whole tree as a zip |
 
@@ -169,17 +170,17 @@ shared folder.
 A share download is either a redirect or a stream, and the choice is a
 security decision:
 
-- **Redirect** (HTTP 307 to a presigned object URL) only when the link has no
-  password and no download limit, and only on a backend whose presigned URLs
-  expire. The URL lives for **2 minutes**. A presigned URL is a bearer
-  credential the server cannot withdraw, so this window is how long a
-  download can outlive a revocation.
+- **Redirect** (HTTP 307 to a presigned object URL) happens only under two
+  conditions. The link must have no password and no download limit. The
+  backend's presigned URLs must also expire. The URL lives for **2 minutes**.
+  A presigned URL is a bearer credential the server cannot withdraw, so this
+  window is how long a download can outlive a revocation.
 - **Stream** through the server in every other case. A limited link must be
-  counted on the path the bytes take (a presigned URL can be replayed without
-  passing the server again, which would make `max_downloads` decorative); a
-  password-protected link cannot ask the browser to send the password across
-  a cross-origin redirect. Streaming also gives correct `Range` handling for
-  seekable backends, so resuming and video scrubbing work.
+  counted on the path the bytes take. A presigned URL can be replayed without
+  passing the server again, which would make `max_downloads` decorative. A
+  password-protected link also cannot ask the browser to send the password
+  across a cross-origin redirect. Streaming gives correct `Range` handling
+  for seekable backends too, so resuming and video scrubbing work.
 
 ---
 
@@ -192,7 +193,7 @@ Four switches in admin settings (`/admin/settings`, or
 |---|---|---|
 | `share_links_enabled` | `true` | The kill switch. Off: creating a link returns 403, and **every existing link stops resolving**: page, downloads, contents, verify, uploads. |
 | `share_require_password` | `false` | On: a link created without a password is rejected with 400, and existing passwordless links stop resolving, returning the standard 404. |
-| `share_max_expiry_days` | `0` (off) | Caps link lifetime; longer requests are clamped to it (§2). |
+| `share_max_expiry_days` | `0` (off) | Caps link lifetime. Longer requests are clamped to it (§2). |
 | `share_default_expiry_days` | `7` | Preselects the expiry in the share dialog. Cannot exceed the maximum. |
 
 The two switches deserve their own words, because both could plausibly have
@@ -223,16 +224,16 @@ files", and nothing else.
 
 **Write-only, by construction.** The read routes are refused for a drop link:
 listing the folder and downloading from it return the standard 404. Someone
-submitting a file cannot see what anyone else submitted, and the drop can
-never be turned into a read by any combination of endpoints.
+submitting a file cannot see what anyone else submitted. The drop can never
+be turned into a read by any combination of endpoints.
 
 Two constraints at creation:
 
 - **Only a folder can be a drop.** `allow_upload` on a file link is a 400:
   a file has no interior to drop into.
 - **The feature must be switched on.** `share_allow_upload_links` defaults to
-  `false`; with it off, creating a drop returns 403 and the upload endpoint
-  itself returns 404, so drops created before the switch was turned off also
+  `false`. With it off, creating a drop returns 403, and the upload endpoint
+  itself returns 404. Drops created before the switch was turned off also
   stop accepting files.
 
 A drop link can carry a password and an expiry like any other, and the
@@ -246,7 +247,7 @@ curl -X POST https://files.example.com/api/v1/s/{token}/upload \
 The anonymous side is deliberately narrow:
 
 - **One bounded request, not a resumable session.** The resumable upload path
-  keeps server-side state keyed by an upload ID; exposing that to
+  keeps server-side state keyed by an upload ID. Exposing that to
   unauthenticated callers would let anyone hold storage open. A drop is one
   request that either lands whole or leaves nothing behind.
 - **Rate limits.** 30 uploads per 10 minutes, counted per token *and* per
@@ -256,14 +257,14 @@ The anonymous side is deliberately narrow:
   project configured as "unlimited" does not extend that to anonymous
   callers. Drops are capped at **2 GiB** regardless.
 - **Quota enforced under a lock.** The project's storage quota is checked
-  early and then decided authoritatively at publish time; a drop that would
-  exceed it is refused with 507 and no orphan object is left behind.
+  early, then decided authoritatively at publish time. A drop that would
+  exceed it is refused with 507, and no orphan object is left behind.
 - **Attribution.** The uploader is anonymous, so the file is attributed to
   whoever created the link. A drop has an owner who can be held accountable.
 
 !!! warning
     A drop link is a standing invitation to the unauthenticated internet.
-    Rate limits and the size cap bound a single abuser; only the project's
+    Rate limits and the size cap bound a single abuser. Only the project's
     storage quota bounds the aggregate. Do not enable drop links on a project
     with no quota set.
 
@@ -273,9 +274,9 @@ The anonymous side is deliberately narrow:
 
 Every link download writes a `share.access` audit row: anonymous, carrying
 the token, the file name, the client IP and the user agent. Link creation,
-revocation and each grant or grant deletion are audited as `share.create`,
-`share.revoke` and `share.grant`; a drop upload is audited as
-`share.upload` with the actor recorded as `anonymous via share link …`.
+revocation, and each grant or grant deletion are audited as `share.create`,
+`share.revoke`, and `share.grant`. A drop upload is audited as
+`share.upload`, with the actor recorded as `anonymous via share link …`.
 Project admins can read these under the audit view.
 
 Each request carries a trace ID, taken from an inbound `X-Trace-ID` header if
@@ -296,7 +297,7 @@ password-protected links.
 ![Granting access to a person or group, with the role picker](../screenshots/06-share-dialog.png)
 
 A grant gives a **user or a group** a **role** over a **file or folder**.
-Groups (managed by an admin) let a whole team receive one grant; membership
+Groups (managed by an admin) let a whole team receive one grant. Membership
 is resolved at access time, so adding someone to the group gives them the
 share without touching it.
 
@@ -307,7 +308,7 @@ make no sense on a single resource:
 
 | Role | Can | Typical use |
 |---|---|---|
-| `viewer` | View, download | The default; read-only access |
+| `viewer` | View, download | The default, read-only access |
 | `uploader` | View, download, **upload**, create folders, but no rename or delete | A drop-box: another team may add files but cannot make yours disappear |
 | `editor` | Everything except project administration | Full collaboration |
 
@@ -322,9 +323,9 @@ memberships, the **strongest** role wins.
 ### Scoping and inheritance
 
 A folder grant covers the granted folder **and everything beneath it**. A
-grant on `/reports` authorizes `/reports/2026/q3`; a grant on
+grant on `/reports` authorizes `/reports/2026/q3`. A grant on
 `/reports/2026` does not authorize `/reports`. A grant deeper than the
-target you are touching does not help; only grants at or above it count. A
+target you are touching does not help. Only grants at or above it count. A
 grant on a project's root folder covers its entire tree.
 
 Grants are scoped to the owning project. The grant row records the project,
@@ -360,13 +361,13 @@ member's is.
 Uploads through a grant obey the project's file-size limit (with the same
 2 GiB ceiling when the project is unlimited), are charged against the
 project's quota under a lock, and inherit the folder's retention. A share is
-not a way around a project's lifetime policy. Grant downloads redirect to a
-presigned URL valid for one hour; this surface is authenticated and audited
-per user, which is what makes the longer window acceptable (contrast the
-2-minute anonymous window in §3).
+not a way around a project's lifetime policy. Grant downloads redirect to the
+same 2-minute presigned URL used for anonymous share downloads (see §3). This
+surface is authenticated and audited per user, but the server does not widen
+the window for it.
 
 Deleting a grant (`DELETE /api/v1/projects/{slug}/shares/{id}`) removes it
-outright; the grantee's access ends with the row. Grants are not visible to
+outright. The grantee's access ends with the row. Grants are not visible to
 WebDAV. A mounted drive authorizes through project membership only.
 
 ---
@@ -385,8 +386,8 @@ WebDAV. A mounted drive authorizes through project membership only.
   `expires_at`, always.
 - **Download counts can undercount.** With no limit set, a counter failure
   logs (with trace ID) rather than failing the download.
-- **Revocation leaves a 2-minute window** on presigned-redirect links, and
-  grantee downloads presign for an hour. Nothing the server holds can revoke
-  a URL already handed out; the window is the compromise.
+- **Revocation leaves a 2-minute window** on every presigned-redirect
+  download, anonymous or through a grant. Nothing the server holds can
+  revoke a URL already handed out. The window is the compromise.
 - **Any editor can revoke any link** in the project (§2).
 - **Enable drop links only where a quota exists** (§5).

@@ -19,9 +19,9 @@ web UI without three copies to keep in step.
 ## 1. Roles and permissions
 
 A role is a reusable named set of typed permissions, not a hard-coded level.
-The built-in project roles are `viewer`, `editor`, and `admin`; the built-in
-share roles are `viewer`, `uploader`, and `editor`. Instance administrators can
-create custom roles under Administration -> Roles.
+The built-in project roles are `viewer`, `editor`, and `admin`. The built-in
+share roles are `viewer`, `uploader`, and `editor`. Instance administrators
+can create custom roles under Administration -> Roles.
 
 Project permissions independently cover project metadata, members, folder
 creation/rename/move/retention/deletion, file read/download/upload/rename/move/
@@ -43,7 +43,7 @@ roles replace the old need to squeeze every policy into four enum values.
 Role assignment accepts either `role_id` or a built-in slug during the
 compatibility period. New clients use `role_id`.
 
-Share grants and links themselves are covered in [Sharing](sharing.md); the
+Share grants and links themselves are covered in [Sharing](sharing.md). The
 part that matters here is that a grant confers **no project role at all**. An
 editor grant on one folder does not open the project, its other folders, its
 member list, or its audit log. A test in `internal/e2e/ownership_test.go`
@@ -60,7 +60,7 @@ or folder against the same engine.
 
 Effective permissions are the union of project ownership, direct membership,
 every matching team role, exact resource grants, and inherited grants on
-ancestor folders. Role rank is presentation metadata only; it never grants
+ancestor folders. Role rank is presentation metadata only. It never grants
 authority.
 
 The gates, as wired in `cmd/server/main.go`:
@@ -102,15 +102,21 @@ Two different things that share a word:
 
 An instance administrator is the explicit root bypass for every project. This
 rule lives once in the evaluator, not in each handler. The flag remains the
-bootstrap and recovery authority created by `-create-admin`; project and share
+bootstrap and recovery authority created by `-create-admin`. Project and share
 roles are the configurable day-to-day policy.
 
 Beyond the whole admin surface (user and team management, service accounts,
 jobs, settings, the `/admin` pages), two checks that look like project powers
 are instance-admin only: changing a project's `storage_quota_bytes` or
-`owner_group_id` (and its storage backend). The reason is the same one as the
-limit rule below: both are ways *out* of a team's quota, and the people a
-quota constrains are exactly the people who would use them.
+`owner_group_id`. The reason matches the limit rule below: both are ways
+*out* of a team's quota, and the people a quota constrains are exactly the
+people who would use them.
+
+A project's storage backend is not part of this exception, because it is not
+a project-admin power either. No caller, instance admin included, can change
+it through the API. It is fixed at creation from the instance's configured
+default, matching [Storage & retention](storage.md): moving a project's files
+to a different backend is not implemented yet.
 
 The project owner is always admin: creation writes an admin membership row for
 the creator, and the member endpoints refuse to add, re-role, or remove the
@@ -122,7 +128,7 @@ account named as owner (`409` / `400` responses, not silent behavior).
 
 A team is a group of accounts that can be addressed as a unit, can own
 projects, and carries limits its projects inherit. Creating teams, editing
-their membership, and setting their limits are instance-admin actions; any
+their membership, and setting their limits are instance-admin actions. Any
 authenticated user can list teams and their members (the share dialog needs
 that).
 
@@ -130,12 +136,12 @@ Two separate relationships between a team and a project:
 
 - **Ownership** (`owner_group_id`): exactly one team, the one accountable for
   the project and the source of its limits. A team that still owns anything
-  cannot be deleted; the API answers `409 group still owns projects` until
+  cannot be deleted. The API answers `409 group still owns projects` until
   the projects are transferred. This is a decision someone must make, not a
   side effect of deleting a team.
 - **Access** (`team_project_access`): any number of teams, each with a built-in
   or custom project role. Losing access is not losing the project, so deleting
-  a team with only access rows is fine; the rows cascade away.
+  a team with only access rows is fine. The rows cascade away.
 
 !!! note
     Ownership confers **no role** by itself. A team can own a project and be
@@ -201,8 +207,8 @@ is and is not:
   on a fresh database (a fresh install has no accounts to attribute the group
   to, so the first administrator creates it).
 - **Service accounts are excluded, deliberately.** "Everybody with an account
-  on this instance" describes people; a service account is a credential a
-  person made for a script, and putting it in the default team would silently
+  on this instance" describes people. A service account is a credential a
+  person made for a script. Putting it in the default team would silently
   grant that script whatever the team is granted, for as long as it exists.
   Access for a bot should be something someone decided: add it to a project
   or a real team by hand.
@@ -211,7 +217,7 @@ is and is not:
 
 Its value is as an address: grant Everyone `viewer` access to a project, or
 share a folder to it, and every human account gets that access in one action.
-It is otherwise an ordinary group; no code path special-cases it. Re-running
+It is otherwise an ordinary group. No code path special-cases it. Re-running
 `-create-admin` tops up membership (adds accounts not yet in it) but never
 *replaces* it, so an administrator who deliberately removed someone does not
 get them back. It can even be deleted, subject to the same `409` as any team
@@ -224,7 +230,7 @@ that still owns projects.
 Project admins (and instance admins, in any project) manage membership:
 
 ```bash
-# Add — by email, with a membership role
+# Add, by email, with a membership role
 curl -X POST https://files.example.com/api/v1/projects/marketing/members \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
@@ -244,12 +250,12 @@ curl -X DELETE https://files.example.com/api/v1/projects/marketing/members/<user
 The rules the handler adds on top of the `manage-members` gate:
 
 - The owner cannot be added (they are already admin), re-rolled, or removed.
-- You cannot remove yourself; there is no self-service leave endpoint.
+- You cannot remove yourself. There is no self-service leave endpoint.
 - Adding an existing member is a `409`, not a silent role change.
 
 Every change lands in the audit log: `member.add`, `member.update`,
 `member.remove`, visible to project admins at
 `GET /api/v1/projects/{slug}/audit` and in the admin audit view. Personal
 access tokens and service accounts authenticate as accounts and hold roles
-exactly like a person; nothing about them changes the matrix above, and
+exactly like a person. Nothing about them changes the matrix above, and
 service accounts reach nothing until someone grants it.

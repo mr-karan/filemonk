@@ -8,8 +8,8 @@ FileMonk serves a JSON API, WebDAV and the web UI from one binary. This page
 documents the JSON API: how to authenticate, what responses look like, and
 every route under `/api/v1`. Details that matter, such as which role may call
 what and which status a failure returns, come from the route table in
-`cmd/server/main.go`. WebDAV is documented separately
-([WebDAV](webdav.md)); resumable uploads in [Uploads](../features/uploads.md).
+`cmd/server/main.go`. WebDAV is documented separately in
+[WebDAV](webdav.md). Resumable uploads are documented in [Uploads](../features/uploads.md).
 
 ---
 
@@ -21,7 +21,7 @@ All endpoints live under a single prefix:
 http://localhost:8080/api/v1/projects
 ```
 
-The host is whatever `server.base_url` says in production; anything listening
+The host is whatever `server.base_url` says in production. Anything listening
 on the port works in development. The `v1` prefix is the whole versioning
 story: no content negotiation, no other version. A `v2` would be mounted
 alongside, not instead. Bodies are JSON unless the endpoint says otherwise
@@ -33,8 +33,8 @@ and `/api/v1/projects/` are the same call.
 
 ## 2. Authentication
 
-Three ways to be a caller; they differ in how the token was obtained, not in
-what it can do once presented.
+There are three ways to authenticate a caller. They differ in how the token
+was obtained, not in what it can do once presented.
 
 ### Password login (JWT pair)
 
@@ -77,7 +77,8 @@ POST /api/v1/auth/refresh
 ```
 
 `POST /api/v1/auth/logout` with the refresh token revokes it server-side and
-returns `204`. Access tokens cannot be revoked early; they are simply short.
+returns `204`. Access tokens cannot be revoked early. They are short-lived
+instead.
 
 ### Personal access tokens (PATs)
 
@@ -88,7 +89,7 @@ POST /api/v1/tokens
 {"name": "backup script", "expires_at": "2027-01-01T00:00:00Z"}
 ```
 
-`expires_at` is optional RFC3339; without it the token does not expire. The
+`expires_at` is optional RFC3339. Without it, the token does not expire. The
 response shows the token exactly once, and only its hash is stored:
 
 ```json
@@ -104,7 +105,7 @@ Every PAT starts with `fm_pat_`. Use it as a Bearer token exactly like a JWT.
 The server tries the JWT first, then falls back to a PAT lookup, so one
 `Authorization` header serves both. `GET /api/v1/tokens` lists yours
 (paginated), `DELETE /api/v1/tokens/{id}` revokes one and returns `204`.
-Revocation is immediate; expiry is checked on every use.
+Revocation is immediate. Expiry is checked on every use.
 
 For machine access that should not belong to an employee's login, create a
 service account (`POST /api/v1/service-accounts`, instance admin only)
@@ -116,7 +117,7 @@ no password and no invite.
 
 Signing in through the browser sets two cookies instead: `fm_session` (the
 JWT, short-lived) and `fm_refresh`. They are `HttpOnly` and `SameSite=Lax`, so
-the UI's JavaScript calls `/api/v1` with no token at all; the cookie rides
+the UI's JavaScript calls `/api/v1` with no token at all. The cookie rides
 along. An `Authorization` header always wins over the cookie when both
 are present. This matters for the CSRF rules below.
 
@@ -173,8 +174,8 @@ List endpoints paginate, which nests one level deeper:
 }
 ```
 
-`limit`/`offset` query parameters are accepted everywhere this shape appears;
-absent values fall back to a per-endpoint default (usually 50). Errors are a
+`limit`/`offset` query parameters are accepted everywhere this shape appears.
+Absent values fall back to a per-endpoint default (usually 50). Errors are a
 status code plus a message:
 
 ```json
@@ -192,11 +193,11 @@ Status codes, and what they mean here:
 | 401 | No token, an expired one, or bad credentials |
 | 403 | Authenticated but not allowed: wrong role, or a CSRF rejection |
 | 404 | Nothing at this path: an unknown slug, or a file/folder in another project (same answer, deliberately) |
-| 409 | A name collision: project slug, folder or file name |
+| 409 | A name collision: project slug, folder or file name. Also a stale `expected_revision_id` on revision restore |
 | 412/413 | TUS version mismatch / upload above the file-size ceiling |
 | 429 | Share-link rate limit tripped (see §8) |
-| 500 | Server-side failure; the body names no internals |
-| 507 | Storage quota would be exceeded (upload, or a trash restore) |
+| 500 | Server-side failure. The body names no internals |
+| 507 | Storage quota would be exceeded (upload, trash restore, or revision restore) |
 
 Two families do not use the JSON envelope: the TUS upload endpoints answer
 with protocol headers and plain-text errors (that is the TUS protocol), and
@@ -208,7 +209,7 @@ Middleware failures write the same `{"error": …}` shape the handlers do.
 
 ## 5. Roles
 
-Project routes check a role; instance routes check `is_admin`.
+Project routes check a role. Instance routes check `is_admin`.
 
 | Role | Permissions |
 |---|---|
@@ -232,12 +233,14 @@ bypass project checks entirely.
 
 | Method | Path | Notes |
 |---|---|---|
-| GET | `/auth/providers` | Configured OIDC providers; `[]` when none |
+| GET | `/auth/providers` | Configured OIDC providers, or `[]` when none |
+| GET | `/auth/capabilities` | `{"password_reset": bool}`, whether a mail relay is configured |
 | POST | `/auth/login` | Email + password → JWT pair |
-| POST | `/auth/invite/redeem` | Single-use invitation token + new password → JWT pair |
+| POST | `/auth/password-reset/request` | `{"email"}` → always `202`, same body and timing whether or not the address has an account |
+| POST | `/auth/invite/redeem` | Single-use invitation or password-reset token + new password → JWT pair |
 | POST | `/auth/refresh` | Refresh token → new access token |
-| POST | `/auth/logout` | Revokes the refresh token; `204` |
-| GET | `/auth/login/{provider}` · `/auth/callback/{provider}` | OIDC browser flow; exists only when OIDC is configured |
+| POST | `/auth/logout` | Revokes the refresh token, returns `204` |
+| GET | `/auth/login/{provider}` · `/auth/callback/{provider}` | OIDC browser flow, exists only when OIDC is configured |
 
 ### Users, tokens, service accounts, teams
 
@@ -246,7 +249,7 @@ bypass project checks entirely.
 | GET | `/users/me` | Any user | The authenticated user |
 | GET | `/users/search?q=` | Any user | By name or email, for pickers |
 | GET/POST | `/users` · GET/PATCH/DELETE `/users/{id}` | Instance admin | POST also issues an invite token |
-| POST | `/users/{id}/invite` | Instance admin | New invite; also the password-reset path |
+| POST | `/users/{id}/invite` | Instance admin | New invite, also the password-reset path |
 | GET/POST | `/tokens` · DELETE `/tokens/{id}` | Any user | Own PATs only |
 | GET/POST/PATCH/DELETE | `/service-accounts…` | Instance admin | Includes `POST /service-accounts/{id}/tokens` |
 | GET | `/groups`, `/groups/{id}`, `/groups/{id}/members` | Any user | Teams |
@@ -258,7 +261,7 @@ bypass project checks entirely.
 |---|---|---|---|
 | GET/POST | `/projects` | Any user | POST: any authenticated user creates one and becomes its admin |
 | GET | `/projects/{slug}` | Member | Includes file count and storage used |
-| PATCH | `/projects/{slug}` | `uploader`+ | Quota/team changes need instance admin; backend change needs project admin and an empty project |
+| PATCH | `/projects/{slug}` | `uploader`+ | Quota/team changes need instance admin. Backend change needs project admin and an empty project |
 | DELETE | `/projects/{slug}` | `admin` | Objects are queued for deletion after a grace period |
 
 ### Members
@@ -276,8 +279,12 @@ bypass project checks entirely.
 | POST | `/projects/{slug}/folders` | `uploader`+ | `{"name", "parent_id"?, "default_ttl_days"?}` |
 | PATCH | `/projects/{slug}/folders/{id}` | `editor`+ | Rename, move, or set/clear TTL (`clear_ttl: true`) |
 | DELETE | `/projects/{slug}/folders/{id}` | `editor`+ | Subtree goes to trash as one unit |
-| GET | `/projects/{slug}/files/{id}` · `/{id}/activity` | Member | Metadata; per-file audit entries |
+| GET | `/projects/{slug}/files/{id}` | Member | File metadata |
+| GET | `/projects/{slug}/files/{id}/activity` | `admin` | Per-file audit entries |
 | GET | `/projects/{slug}/files/{id}/download` | `viewer`+ | `307` to presigned URL, or streamed |
+| GET | `/projects/{slug}/files/{id}/revisions` | Member | Version history: uploader, time, size, checksum |
+| GET | `/projects/{slug}/files/{id}/revisions/{revisionID}/download` | `viewer`+ | Download one historical version |
+| POST | `/projects/{slug}/files/{id}/revisions/{revisionID}/restore` | `editor`+ | `{"expected_revision_id"}` required. Publishes the version as the new current one |
 | PATCH/DELETE | `/projects/{slug}/files/{id}` | `editor`+ | Rename, move, metadata, expiry / to trash, not gone |
 | GET | `/projects/{slug}/search` | Project file/folder read | Name and metadata filters, `folder_id`, paging |
 | GET | `/projects/{slug}/search/uploaders` | Project file/folder read | People with live files, for the uploader filter |
@@ -290,7 +297,7 @@ of these URL parameters:
 | Parameter | Meaning |
 |-----------|---------|
 | `q` | Literal filename substring, at most 200 bytes |
-| `type` | `file` or `folder`; omit for both |
+| `type` | `file` or `folder`. Omit the parameter for both |
 | `mime` | Exact MIME type, such as `application/pdf`, or a family such as `image/*` |
 | `uploader` | Uploader UUID |
 | `modified_from`, `modified_to` | Inclusive UTC calendar dates, `YYYY-MM-DD` |
@@ -305,9 +312,9 @@ MIME, uploader, and size filters return files only. Combining them with
 reversed ranges also return 400. The API requires a filter or `search=1`.
 
 The response contains `files`, `folders`, and `total`. Both arrays share one page
-budget. Folders sort first, followed by files; each group sorts by lowercase
+budget. Folders sort first, followed by files. Each group sorts by lowercase
 name, original name, then ID. `total` counts all matches, including when the
-requested page is empty. Browsing stops at 10,000 results; narrow the filters to
+requested page is empty. Browsing stops at 10,000 results. Narrow the filters to
 find entries beyond that limit. Each search has a five-second database deadline.
 
 Search requires project-wide file and folder read permissions. A resource grant
@@ -317,25 +324,40 @@ excluded. Permissions are checked on each request.
 The browser keeps filters and pagination in the URL. Each active filter has a
 clear link, and **Clear all** returns to the current folder. The uploader field
 suggests up to 100 users with live files in this project and also accepts a UUID.
-Search results use the server's order; folder listings retain local sorting.
+Search results use the server's order. Folder listings retain local sorting.
 
 ### Uploads (TUS)
-
-For revision listing, historical downloads, restore, and TUS replacement
-metadata, see [Version history](../features/versions.md).
 
 All under `CanUpload` (`uploader` and up):
 
 | Method | Path | Notes |
 |---|---|---|
-| POST | `/projects/{slug}/upload` | Create a session; `Tus-Resumable: 1.0.0`, `Upload-Length`, `Upload-Metadata` → `201` + `Location` |
-| HEAD | `/projects/{slug}/upload/{id}` | Current `Upload-Offset`; resume from here. At full size, `X-File-Id` appears once background publication finishes |
-| PATCH | `/projects/{slug}/upload/{id}` | `application/offset+octet-stream` at `Upload-Offset` → `204`; the final chunk carries `X-File-Id` when publication finishes within ten seconds, else poll `HEAD` |
+| POST | `/projects/{slug}/upload` | Create a session with `Tus-Resumable: 1.0.0`, `Upload-Length`, `Upload-Metadata` → `201` + `Location` |
+| HEAD | `/projects/{slug}/upload/{id}` | Current `Upload-Offset`. Resume from here. At full size, `X-File-Id` appears only if publication finished before this request answered. Otherwise poll again |
+| PATCH | `/projects/{slug}/upload/{id}` | `application/offset+octet-stream` at `Upload-Offset` → `204` with `Upload-Offset`. The final chunk carries `X-File-Id` only when publication finishes inside the request's ten-second wait, otherwise poll `HEAD` |
 | DELETE | `/projects/{slug}/upload/{id}` | Cancel and clean up |
 
+A client must not assume `X-File-Id` is present on the final `PATCH`. A large
+upload can take longer to publish than the ten-second wait, in which case the
+header is absent and the client polls `HEAD` until it appears.
+
 Sessions expire after 24 hours. Metadata keys are base64: `filename`
-(required), `folder_id`, `content_type` or `filetype`, `ttl_days`, `clear_ttl`.
-The protocol itself is described in [Uploads](../features/uploads.md).
+(required), `folder_id`, `content_type` or `filetype`, `ttl_days`, `clear_ttl`,
+`conflict_policy`, `replace_file_id`, `expected_revision_id`.
+
+`conflict_policy` decides what happens when the planned name already exists in
+the destination folder:
+
+| Value | Behavior |
+|---|---|
+| `error` (default) | `409` with `Upload-Conflict: filename_conflict` |
+| `skip` | `409` with `Upload-Conflict: upload_skipped` |
+| `keep_both` | Publishes under the next free numbered name, such as `report (1).pdf` |
+| `replace` | Overwrites a specific file. Requires `replace_file_id` and `expected_revision_id`, and the caller needs upload and delete permissions |
+
+The protocol itself is described in [Uploads](../features/uploads.md). For
+revision listing, historical downloads, restore, and the mechanics of a
+`replace` upload, see [Version history](../features/versions.md).
 
 ### Trash
 
@@ -343,14 +365,14 @@ The protocol itself is described in [Uploads](../features/uploads.md).
 |---|---|---|---|
 | GET | `/projects/{slug}/trash` | Member | What was deleted and is still recoverable |
 | POST | `/projects/{slug}/trash/{id}/restore` | `editor`+ | Returns the name it came back under (it changes on collision) |
-| DELETE | `/projects/{slug}/trash/{id}` | `admin` | Purge now; objects removed after the grace period |
+| DELETE | `/projects/{slug}/trash/{id}` | `admin` | Purge now. Objects are removed after the grace period |
 
 ### Sharing
 
 | Method | Path | Role | Notes |
 |---|---|---|---|
 | GET/POST | `/projects/{slug}/shares` · DELETE `/{id}` | `editor`+ | Direct grants to users/teams for a file or folder |
-| GET/POST | `/projects/{slug}/share-links` · DELETE `/{token}` | `editor`+ | Public `/s/{token}` URLs; password, expiry, download cap, file-drop mode |
+| GET/POST | `/projects/{slug}/share-links` · DELETE `/{token}` | `editor`+ | Public `/s/{token}` URLs, with password, expiry, download cap, file-drop mode |
 | GET | `/shared` | Any user | Everything shared with me, across projects |
 | GET | `/shared/files/{id}` · `/{id}/download` · `/shared/folders/{id}` | Grantee | Metadata, bytes, folder contents |
 | POST | `/shared/folders/{id}/files` | `uploader` grantee | **Multipart** upload, field `file` |
@@ -375,10 +397,15 @@ endpoint cannot be used to discover which tokens exist. File-drop links
 | Method | Path | Notes |
 |---|---|---|
 | GET | `/admin/jobs` · `/{id}` · `/{id}/runs` | Background job status and history |
-| POST/PATCH | `/admin/jobs/{id}/run` · `/{id}` | Trigger now; `{"enabled": bool}` |
-| GET/PUT | `/admin/settings` · GET `/admin/settings/system` | Runtime settings (in the database); bootstrap config, redacted |
-| GET/POST | `/admin/settings/storage…` · PUT `/{id}` · PUT `/{id}/credentials` | Storage locations; credentials never come back out |
-| GET | `/projects/{slug}/audit` | Project audit log (`admin`; filters: `action`, `user_id`, `from`, `to`) |
+| POST/PATCH | `/admin/jobs/{id}/run` · `/{id}` | POST triggers now. PATCH sets `{"enabled": bool}` |
+| GET | `/admin/roles` · `/admin/roles/permissions` | Custom project/share roles, and the permissions valid for a scope |
+| POST/PATCH/DELETE | `/admin/roles` · `/{id}` | Create, change, or delete a custom role. Built-in roles are immutable |
+| GET/PUT | `/admin/settings` · GET `/admin/settings/system` | Runtime settings, stored in the database. Bootstrap config, redacted |
+| GET/POST | `/admin/settings/storage…` · PUT `/{id}` · PUT `/{id}/credentials` | Storage locations. Credentials never come back out |
+| GET/PUT/DELETE | `/admin/settings/smtp` | The mail relay configuration. Never returns the stored secret |
+| GET | `/admin/settings/smtp/recipients` | Preview who a test message would reach |
+| POST | `/admin/settings/smtp/test` | Send a test message through the configured relay |
+| GET | `/projects/{slug}/audit` | Project audit log (`admin` role, filters `action`, `user_id`, `from`, `to`) |
 
 All instance-admin only except the last, which needs the project `admin` role.
 Health and metrics live outside the API: `GET /health/live`, `/health/ready`,
@@ -388,7 +415,7 @@ Health and metrics live outside the API: `GET /health/live`, `/health/ready`,
 
 ## 7. Examples
 
-Against a development stack on `:8080` (the compose default); `jq` pulls fields
+Against a development stack on `:8080` (the compose default). `jq` pulls fields
 out of the envelope.
 
 **Log in and keep the token:**
@@ -409,7 +436,7 @@ curl -s -X POST http://localhost:8080/api/v1/projects \
 ```
 
 `201` with the project in `data`. The slug is generated from the name
-(`field-photos`) unless you pass one; the same slug twice is `409`.
+(`field-photos`) unless you pass one. The same slug twice is `409`.
 
 **List the project root:**
 
@@ -441,10 +468,11 @@ curl -s -D - -o /dev/null -X PATCH "http://localhost:8080${LOC}" \
 ```
 
 The first call returns `201` and a `Location` path, host-relative, so prefix
-your base URL. The PATCH returns `204` with `Upload-Offset: <size>`; the
-`X-File-Id: <file uuid>` header is present once the server has published the
-file, which for a large upload may take longer than the request. Poll `HEAD`
-until it appears.
+your base URL. The PATCH returns `204` with `Upload-Offset: <size>`. The
+`X-File-Id: <file uuid>` header appears only if the server finished
+publishing the file within the request's ten-second wait. A large upload can
+take longer than that, so a client must not assume the header is present.
+Poll `HEAD` until it appears.
 
 **Upload via multipart:** multipart bodies are accepted on the share
 endpoints, not the TUS route. As a grantee with an `uploader`-or-better grant:
@@ -477,7 +505,7 @@ curl -s -X DELETE http://localhost:8080/api/v1/projects/field-photos/trash/$ENTR
 
 Restore returns `200` with the name the entry came back under. A collision
 with something live means it was renamed, and the response says what it is
-called now. Purge needs the project `admin` role; the bytes leave via the
+called now. Purge needs the project `admin` role. The bytes leave via the
 deletion queue, not immediately.
 
 ---
@@ -497,7 +525,7 @@ Nothing else throttles, so a misbehaving authenticated client is a monitoring
 problem, not an API one.
 
 No endpoint takes an idempotency key. Retrying a create can produce a
-duplicate or a `409`; name collisions are the guard. The two operations
+duplicate or a `409`. Name collisions are the guard. The two operations
 where retry semantics matter are covered another way: uploads are resumable
 (HEAD the offset, PATCH from there, no retransmit), and destructive deletes
 are reversible (trash first, purge deliberately).

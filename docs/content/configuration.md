@@ -26,12 +26,12 @@ Administration → Settings in the web UI.
 Administration → Settings → Files can restrict new files to a list of filename
 extensions. `allowed_file_extensions` is empty by default, which means uploads
 remain unrestricted. When the list is active, the server matches complete,
-case-insensitive suffixes only: `.tar.gz` matches `backup.tar.gz`; `.sh` does
-not match `script.sh.txt`. This is not MIME validation, content inspection, or
+case-insensitive suffixes only. `.tar.gz` matches `backup.tar.gz`, and `.sh`
+does not match `script.sh.txt`. This is not MIME validation, content inspection, or
 malware scanning.
 
 Extensions are normalised to lowercase dotted values, deduplicated, and sorted.
-The policy accepts up to 100 entries, each up to 32 bytes; the server refuses
+The policy accepts up to 100 entries, each up to 32 bytes. The server refuses
 paths, whitespace, wildcards, and dot-only values. Files without a dot are
 rejected while the list is active, unless `allow_extensionless_files` is
 enabled. Dotfiles remain ordinary suffix matches, so `.env` needs an explicit
@@ -43,6 +43,26 @@ introduced by rename or move. Existing files are unaffected: they can still be
 read, downloaded, deleted, or moved without changing their name. An API
 rejection is `415` with the `file_type_not_allowed` code and the active
 policy, so integrations should treat the server as authoritative.
+
+## Other upload settings on the same page
+
+Two more upload settings live on Administration → Settings → Files,
+alongside the extension policy above. Neither is a HUML or environment key.
+Both are instance settings, stored in the same `settings` row as everything
+else in this section.
+
+**`file_version_limit`** caps how many versions of a file the server keeps.
+The count includes the current version, so the default of 10 keeps up to 9
+older versions per file. The range is 1 to 100. A lower limit takes effect
+on each file's next replacement or restore, not retroactively, and every
+retained version counts toward the project's storage quota. See
+[Architecture](architecture.md) for how versions are stored.
+
+**`chunk_size_bytes`** is only a preference the browser client sends as its
+`PATCH` size, with a 5 MiB floor. The server stages each `PATCH` as its own
+block regardless of size and accepts any body length, so other TUS clients
+may use different chunk sizes without the server rejecting them. A larger
+browser chunk means fewer round trips, nothing more.
 
 ---
 
@@ -69,7 +89,7 @@ auth::
 
 `config.sample.huml` in the repository root is the annotated reference. Copy
 it to `config.huml`, adjust it, and pass it with `-config config.huml`. A
-missing file is not an error; the server falls back to defaults plus
+missing file is not an error. The server falls back to defaults plus
 environment variables.
 
 Comments in the sample are worth reading rather than deleting: they carry
@@ -125,7 +145,7 @@ mode that would otherwise be silent:
 `server.base_url` deserves the emphasis it gets in
 [Deployment](deployment.md): it must be the URL browsers actually reach, not
 a container-internal address. The server compares every browser POST's
-`Origin` against it; behind a proxy with the wrong value, every login and
+`Origin` against it. Behind a proxy with the wrong value, every login and
 upload returns 403 `cross-origin request rejected`, which looks like a
 broken app rather than a configuration error.
 
@@ -142,9 +162,9 @@ key. Copy the key names exactly, underscores and all.
 |---|---|---|---|
 | `host` | string | `"0.0.0.0"` | Bind address. |
 | `port` | int | `8080` | |
-| `base_url` | string | none (required) | Absolute URL browsers reach. Drives CSRF and share links; decides whether session cookies are marked `Secure`. |
+| `base_url` | string | none (required) | Absolute URL browsers reach. Drives CSRF and share links, and decides whether session cookies are marked `Secure`. |
 | `read_timeout` | duration | `"30s"` | Bounds request headers and ordinary request-body reads. Streaming uploads use it as an idle timeout and transfer-rate grace period. |
-| `write_timeout` | duration | `"120s"` | Retained for config compatibility; streamed responses are not cut off by a global deadline. |
+| `write_timeout` | duration | `"120s"` | Retained for config compatibility. Streamed responses are not cut off by a global deadline. |
 | `idle_timeout` | duration | `"120s"` | |
 | `max_request_body_bytes` | int | `1048576` | 1 MiB default for ordinary JSON and form requests. TUS, WebDAV, and upload routes use their route-specific limits. |
 | `trusted_proxies` | list of CIDRs | none | See section 5. |
@@ -155,8 +175,8 @@ key. Copy the key names exactly, underscores and all.
 |---|---|---|---|
 | `url` | string | none (required) | One URL, not separate host/port/user fields. |
 | `max_conns` | int | `20` | Connection pool size. |
-| `migrations_dir` | string | `"internal/database/migrations"` | Displayed in the System tab. The migration runner always uses the copy embedded in the binary; editing this key changes nothing. |
-| `auto_migrate` | bool | `false` | Runs pending migrations at startup. Convenient in development; in production prefer migrating as a separate, reviewable step. |
+| `migrations_dir` | string | `"internal/database/migrations"` | Displayed in the System tab. The migration runner always uses the copy embedded in the binary, so editing this key changes nothing. |
+| `auto_migrate` | bool | `false` | Runs pending migrations at startup. Convenient in development. In production, prefer migrating as a separate, reviewable step. |
 
 ### `auth`
 
@@ -165,7 +185,7 @@ key. Copy the key names exactly, underscores and all.
 | `jwt_secret` | string | none (required) | See section 3. |
 | `access_token_expiry` | duration | `"15m"` | |
 | `refresh_token_expiry` | duration | `"168h"` | 7 days. |
-| `pat_prefix` | string | `"fm_pat_"` | Plaintext prefix for personal access tokens; also what WebDAV Basic auth requires. |
+| `pat_prefix` | string | `"fm_pat_"` | Plaintext prefix for personal access tokens, and also what WebDAV Basic auth requires. |
 | `oidc.<name>.client_id` | string | none | Providers are keyed by name (`auth.oidc.google...`). Requires `features.enable_oidc`. |
 | `oidc.<name>.client_secret` | string | none | |
 | `oidc.<name>.issuer_url` | string | none | |
@@ -181,14 +201,14 @@ key. Copy the key names exactly, underscores and all.
 
 | Key | Type | Default | Notes |
 |---|---|---|---|
-| `default_backend` | `"local"` or `"s3"` | `"local"` | Instance-wide backend assigned to every project; project clients cannot override it. |
+| `default_backend` | `"local"` or `"s3"` | `"local"` | Instance-wide backend assigned to every project. Project clients cannot override it. |
 
 `storage.local`:
 
 | Key | Type | Default | Notes |
 |---|---|---|---|
 | `root_dir` | path | `"data/storage"` | Resolved to an absolute path at startup. This value is seeded into `storage_locations` on first boot: a path that means different things depending on the working directory cannot serve as a stable location. |
-| `base_url` | string | `""` | Prepended to keys for local "presigned" URLs. These never expire; code that needs expiry does not redirect to them. |
+| `base_url` | string | `""` | Prepended to keys for local "presigned" URLs. These never expire, so code that needs expiry does not redirect to them. |
 
 `storage.s3`:
 
@@ -202,7 +222,7 @@ key. Copy the key names exactly, underscores and all.
 | `secret_access_key` | string | `""` | |
 | `force_path_style` | bool | `false` | `true` for MinIO/RustFS. |
 | `disable_ssl` | bool | `false` | Reaches a scheme-less endpoint over plain HTTP. Ignored when the endpoint already has a scheme. |
-| `presign_expiry` | duration | `"1h"` | Capped at 7 days; SigV4 refuses to honour more. |
+| `presign_expiry` | duration | `"1h"` | Inert today. Every download signs a fixed 2-minute URL, so nothing reads this fallback. Capped at 7 days, because SigV4 refuses to honour more. |
 
 ### `log`
 
@@ -238,9 +258,9 @@ Two details about how trust is applied, both in `internal/middleware/real_ip.go`
 
 - The server walks the forwarded list from the right, skipping addresses
   that are themselves trusted proxies. nginx *appends* the peer to whatever
-  the client already sent, so the leftmost entry is attacker-chosen; taking
-  it is a bypass that makes rate limits and audit records report a number
-  the caller picked.
+  the client already sent, so the leftmost entry is attacker-chosen.
+  Taking it is a bypass that makes rate limits and audit records report a
+  number the caller picked.
 - The server drops an unparseable CIDR entry rather than treating it as a
   wildcard, so a typo cannot silently widen trust.
 
@@ -259,12 +279,12 @@ all come from the environment does not need the key at all.
 
 Mechanics, from `internal/service/storageconfig.go`:
 
-- AES-256-GCM; each stored row is an envelope (format version, key id,
+- AES-256-GCM. Each stored row is an envelope (format version, key id,
   nonce, ciphertext).
 - The ciphertext is bound to the location's identity: type, endpoint,
   bucket, root, and addressing, all added as authenticated data. A
   credential lifted onto another location does not decrypt into that
-  location's keys; it does not decrypt at all.
+  location's keys. It does not decrypt at all.
 
 ```bash
 openssl rand -base64 32
@@ -272,7 +292,7 @@ openssl rand -base64 32
 
 !!! warning
     **Back it up separately from the database.** Together, key and database
-    are equivalent to the plaintext credential; separately, neither is.
+    are equivalent to the plaintext credential. Separately, neither is.
     That separation is the entire protection: it covers stolen dumps,
     read-only SQL compromise, and leaked replicas, and nothing else.
 
@@ -329,19 +349,19 @@ a secret whose value cannot be shown can still say where it came from.
 
 ## 8. S3 gotchas
 
-Four values in `storage.s3` have traps the sample file annotates; they are
+Four values in `storage.s3` have traps the sample file annotates. They are
 worth reading in one place.
 
 **`endpoint` stays empty on AWS.** The region picks the endpoint, and
 pinning `s3.amazonaws.com` sends every request to us-east-1 and collects a
 redirect for buckets that live anywhere else. Set the endpoint for MinIO,
-RustFS, R2 and friends; leave it empty on AWS.
+RustFS, R2 and friends. Leave it empty on AWS.
 
 **`public_endpoint` is for presigned URLs, not requests.** It names where a
 *browser* reaches the store when that differs from where the server does. A
 MinIO container on a private network is the usual case. SigV4 signs the
 `Host` header, so a URL built against `http://minio:9000` cannot be
-rewritten after the fact; it has to be signed against the host the browser
+rewritten after the fact. It has to be signed against the host the browser
 will actually send. Leave it empty when both paths are the same.
 
 **`force_path_style: true` for MinIO and RustFS.** They address buckets by
@@ -349,9 +369,9 @@ path (`host/bucket`) rather than by subdomain (`bucket.host`).
 
 **Empty credentials use the ambient AWS chain.** That means environment
 variables, IRSA, or an instance profile, which is preferable to keys in a
-file. Static keys in the config file work; a stored credential in the
-database (sealed under `settings.encryption_key`) works; the ambient chain
-leaves no long-lived key anywhere FileMonk can leak it from.
+file. Static keys in the config file work. A stored credential in the
+database (sealed under `settings.encryption_key`) works too, and the ambient
+chain leaves no long-lived key anywhere FileMonk can leak it from.
 
 !!! note
     The `storage` section of the file only matters until the first boot:

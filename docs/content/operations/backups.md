@@ -1,11 +1,11 @@
 ---
-title: Backups and Restore Drills
+title: Backups and restore drills
 ---
 
-# Backups and Restore Drills
+# Backups and restore drills
 
 FileMonk's state has two halves, and a backup of one without the other is not
-a backup. `scripts/backup.sh` takes both; `scripts/restore-drill.sh` proves,
+a backup. `scripts/backup.sh` takes both. `scripts/restore-drill.sh` proves,
 on a schedule, that what you are keeping actually restores.
 
 ---
@@ -21,7 +21,7 @@ They drift independently, and each one-without-the-other has its own failure
 mode:
 
 - Database only restores to a system that lists files it cannot serve.
-  Every page renders; every download fails. This reads to a user as corruption.
+  Every page renders. Every download fails. This reads to a user as corruption.
 - Objects only restores to a system that holds bytes nothing references,
   storage nobody pays attention to, billed indefinitely, invisible from the UI.
 
@@ -39,7 +39,7 @@ backup takes the pair and the drill checks downloads, not listings.
 1. Dumps the database first, `pg_dump --format=custom --clean
    --if-exists`, so the restore does not need an empty database and can be
    selective if it ever has to be.
-2. Fires `BACKUP_MIDPOINT_HOOK`, if set (a seam for the drill; a no-op
+2. Fires `BACKUP_MIDPOINT_HOOK`, if set (a seam for the drill, a no-op
    otherwise).
 3. Mirrors the objects with `mc mirror --overwrite` from the bucket into
    `destination/objects/`. The mirror runs against the object listing rather
@@ -100,7 +100,7 @@ On a deployment that is not this compose project, a managed Postgres, a
 systemd unit, real S3, those two calls are what you replace: point the
 dump at your database directly, and run the `mc mirror` (or `aws s3 sync`)
 from the host or a cron container. There is no point pretending otherwise
-with a connection string that gets accepted and then ignored; a `PGURL`
+with a connection string that gets accepted and then ignored. A `PGURL`
 variable that was read here and never used has been removed for exactly that
 reason.
 
@@ -119,7 +119,7 @@ The manifest will report success anyway, so this list matters:
 !!! warning
     A database restored without its encryption key will not boot if any
     storage location is in `stored` credential mode. The two together are
-    equivalent to the plaintext credential; the two apart are each useless to
+    equivalent to the plaintext credential. The two apart are each useless to
     an attacker. Keep that property: back the key up separately, not inside
     the database backup.
 
@@ -132,17 +132,22 @@ COMPOSE_PROJECT_NAME=filemonk-drill ./scripts/restore-drill.sh /tmp/filemonk-dri
 ```
 
 A backup nobody has restored is a hope, not a plan. The drill runs the whole
-loop end to end against a throwaway stack:
+loop end to end against a throwaway stack, and it is even more tightly bound
+to this repository's `docker-compose.yml` than `backup.sh` is: it logs in as
+the seeded dev admin account and drives the real TUS upload API on the
+compose app container. Pointing it at another deployment means rewriting the
+script, not swapping two calls.
 
-1. Bring up a clean compose project, always with `--build`, reusing whatever
-   image happens to exist once spent two runs validating a binary from the
-   day before.
+1. Bring up a clean compose project, always with `--build`. Without
+   `--build`, compose reuses whatever image already exists, which once cost
+   two drill runs validating a binary from the day before instead of the
+   code actually being tested.
 2. Seed three files through the real TUS upload path, so what is backed up is
    what the application actually writes.
 3. Take a backup, with `BACKUP_MIDPOINT_HOOK` deleting and purging
    `before-3.txt` between the dump and the mirror, the exact window the
    ordering exists to protect.
-4. Write two more files during the gap. These are expected to be lost; the
+4. Write two more files during the gap. These are expected to be lost. The
    point is to find out how, because a row without its object is worse than
    a clean absence.
 5. Destroy everything: `docker compose down -v`.
@@ -156,7 +161,7 @@ It reports two numbers:
   and, notably, `rows without objects`, which must be zero.
 - RTO, the recovery time: destroy-to-serving-seconds.
 
-The exit code is the signal. Zero means `DRILL PASSED`; non-zero means
+The exit code is the signal. Zero means `DRILL PASSED`. Non-zero means
 the backup you are keeping would not have restored. Let the unit fail loudly
 rather than logging and returning success.
 
@@ -290,13 +295,13 @@ Adjust `WorkingDirectory`, `User` and the destination first: they assume
 
 The jitter keeps a fleet from stampeding the object store at the same second.
 `Persistent=true` means a backup that was missed because the machine was off
-runs on the next boot; a skipped backup should not stay skipped. Destinations
+runs on the next boot. A skipped backup should not stay skipped. Destinations
 are timestamped, so a bad backup never overwrites the last good one, and both
 units run at low CPU and I/O priority (`Nice`, `IOSchedulingClass=idle`) so
 they never compete with serving files.
 
 Weekly rather than nightly for the drill, because it rebuilds an image and
-runs a full destroy-and-restore; the thing it protects against changes slowly.
+runs a full destroy-and-restore. The thing it protects against changes slowly.
 
 ### Two decisions deliberately left open
 
@@ -341,7 +346,7 @@ Back these up apart from the database dumps, not inside them:
   has the data and not the plumbing.
 
 Losing the key while any location is in `stored` mode stops the server
-booting; recovery is manual SQL: set that location's `credential_mode` to
+booting. Recovery is manual SQL: set that location's `credential_mode` to
 `external` and delete its `storage_credentials` row. Rotation is
 `previous_encryption_key`: credentials re-seal under the new key the first
 time they are read, which happens at startup. The full procedure, and every

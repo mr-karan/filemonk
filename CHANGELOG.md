@@ -12,7 +12,7 @@ with a header toggle and a source view, and cope with quoted fields and uneven
 rows. Markdown renders with raw HTML disabled and no automatic image requests.
 JSON previews keep large numbers, the original numeric notation, and duplicate
 keys. ZIP archives list their members and serve one at a time without
-extracting to disk; members are verified before a download is admitted and
+extracting to disk. A member is verified before the download is admitted and
 then streamed, so a 32 MiB member costs a handful of range requests and the
 decompressor's working set rather than an in-memory copy. Processing limits,
 cancellation, and archive validation bound all of it.
@@ -20,7 +20,7 @@ cancellation, and archive validation bound all of it.
 **Upload recovery that survives a server restart.** Acknowledged progress lives
 in immutable, backend-stored staging blocks, so a PATCH of any size is accepted
 and nothing depends on S3 part boundaries or a scratch file on one server. The
-final object is assembled in the background once the last byte lands; a
+final object is assembled in the background once the last byte lands. A
 request waits up to ten seconds for it and otherwise returns the offset, and
 the client polls `HEAD` until `X-File-Id` appears. Completion receipts answer
 `HEAD` for seven days, so a lost final response never costs another upload.
@@ -46,7 +46,7 @@ Trashed and expired files are excluded.
 by WebDAV `PUT`, `COPY`, or `MOVE`, keeps the previous content as an immutable
 version under the same file ID. The version history page lists uploader,
 timestamp, size, and checksum with download and restore for each. Restore
-creates a fresh object and a new current version; stale replacements are
+creates a fresh object and a new current version. A stale replacement is
 rejected against the expected revision. **Versions per file** is an instance
 setting defaulting to 10, including the current one, and retained versions of
 live files count toward quota. Pruning, trash recovery, final purge, the
@@ -72,14 +72,25 @@ creation as well as at publication.
 **WebDAV overwrites** longer than the object grace period extend their cleanup
 deadline as bytes stream in, instead of being reaped and rejected at the end.
 
+**The upload conflict control defaults to Replace existing** for members who
+may delete files, because a replacement keeps the previous version. Members
+without that permission keep Keep both. The control was a stacked form field
+that stood a row taller than the buttons beside it, and is now one inline
+control at button height.
+
 **Reset and dev workflow.** `just dev` starts MinIO and its bucket initializer
 alongside the database, which the default configuration expects.
+
+**Documentation.** Every page was rewritten for plainer English and checked
+against the code. `docs/deploying.md` moved to `docs/content/deployment.md`, so
+it lives in the documentation tree with every other page. Links from the README
+changed with it.
 
 ### Removed
 
 **The scratch-file and S3 multipart upload pipeline.** Every session is staged.
 Sessions from the earlier pipeline end at the staging migration and are
-uploaded again; open S3 multipart uploads they leave behind fall to the
+uploaded again. Open S3 multipart uploads they leave behind fall to the
 bucket's lifecycle rule.
 
 ### Fixed
@@ -89,7 +100,7 @@ bucket's lifecycle rule.
   instead of a conflict, so a client recovering from a lost final response no
   longer counts the upload as failed.
 - The browser's recovery budget resets after every successful chunk.
-- Fresh uploads start sending immediately; the recovery fingerprint is computed
+- Fresh uploads start sending immediately. The recovery fingerprint is computed
   alongside rather than before the first byte.
 - A search scoped to a folder no longer returns that folder itself.
 - The uploader picker no longer runs a project-wide scan on every folder view.
@@ -102,6 +113,12 @@ Migrations `000030_upload_staging` to `000033_file_revisions`. `000030` drops
 `cleanup_claimed_at` columns of `incomplete_uploads`, and deletes any session
 in that table. Indexes are added on `files(storage_key)`,
 `file_revisions(created_at, id)`, and `file_revisions(project_id)`.
+
+Rolling an image back past `000030` is not a plain version change. The previous
+binary writes columns that migration drops, so the database has to come down
+with it, and `000033` refuses to migrate down while any version history exists.
+Take a dump before deploying. [Deployment](docs/content/deployment.md) lists
+both cases with the rest of the rollbacks that lose data.
 
 ## v0.1.0 - 2026-09-03
 
@@ -135,7 +152,7 @@ download limit. A share grant gives a named user or team viewer or editor
 access with no public URL, on a single file or as a cascading folder grant.
 Both are revocable, and revocation takes effect immediately.
 
-**Project roles and teams.** Every project has members with roles; the owner is
+**Project roles and teams.** Every project has members with roles. The owner is
 always an admin and a system administrator can enter any project. Teams carry
 their own storage quota, file-size ceiling, and retention default. Where a
 user's team limits and the project's limits disagree, the more restrictive one
@@ -161,7 +178,7 @@ so a record stays readable after the project or user is deleted. Users see a
 lighter activity stream covering the files they can already read.
 
 **Accounts without passwords over chat.** An administrator creates the account
-and issues a single-use invitation link that expires in seven days; the
+and issues a single-use invitation link that expires in seven days. The
 recipient sets their own password. The token travels in the URL fragment, so it
 never reaches a request line, an access log, or a `Referer` header, and the
 page clears it from the address bar with `history.replaceState`. Password reset

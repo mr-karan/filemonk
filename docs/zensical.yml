@@ -41,11 +41,6 @@ markdown_extensions:
   - pymdownx.details
   - pymdownx.highlight
   - pymdownx.inlinehilite
-  - pymdownx.snippets:
-      # Pages can include repo-level docs (deploying.md) so the site never
-      # drifts from the file linked around the repository. Paths resolve
-      # against the project root, not the content directory.
-      base_path: .
   - pymdownx.superfences:
       custom_fences:
         - name: mermaid
@@ -57,14 +52,14 @@ markdown_extensions:
 nav:
   - Overview: index.md
   - Roadmap: roadmap.md
-  - Getting Started: getting-started.md
+  - Getting started: getting-started.md
   - Architecture: architecture.md
   - Configuration: configuration.md
   - Deployment: deployment.md
   - Features:
       - Sharing: features/sharing.md
-      - Roles & Teams: features/rbac.md
-      - Storage & Retention: features/storage.md
+      - Roles & teams: features/rbac.md
+      - Storage & retention: features/storage.md
       - Uploads: features/uploads.md
       - Version history: features/versions.md
       - File previews: features/previews.md
@@ -72,5 +67,5 @@ nav:
       - REST: api/overview.md
       - WebDAV: api/webdav.md
   - Operations:
-      - Backups & Restore Drills: operations/backups.md
+      - Backups and restore drills: operations/backups.md
       - Monitoring: operations/monitoring.md

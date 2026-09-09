@@ -13,16 +13,16 @@ covered in [WebDAV](../api/webdav.md). A public drop link accepts one
 `multipart/form-data` request from someone with no account at all. The last
 section covers how that differs.
 
-The common thread: an upload is a distributed transaction between a client, a
-Postgres row, and an object store. Every rule below exists because some part of
-that trio can fail after the others have committed.
+The common thread is a shared design. An upload is a distributed transaction
+between a client, a Postgres row, and an object store. Every rule below exists
+because some part of that trio can fail after the others have committed.
 
 An administrator can also restrict new filenames to an extension allowlist in
-Administration → Settings → Files. The empty default is unrestricted. An active
-list is matched case-insensitively against complete suffixes, not MIME type or
-file contents, and applies to TUS creation plus every later chunk. If the policy
-changes while a session is paused, its next `PATCH` is rejected with `415`
-without advancing the offset.
+Administration → Settings → Files. The empty default is unrestricted. FileMonk
+matches an active list case-insensitively against complete suffixes, not MIME
+type or file contents. The check applies to TUS creation and every later
+chunk. If the policy changes while a session is paused, its next `PATCH` gets
+`415` without advancing the offset.
 
 ---
 
@@ -41,12 +41,13 @@ so viewers cannot start a session.
 | `PATCH /upload/{id}` | Send one chunk at the offset the server last reported. |
 | `DELETE /upload/{id}` | Cancel and discard everything the session holds. |
 
-Except for `OPTIONS`, requests must carry `Tus-Resumable: 1.0.0`; other versions
-or a missing header receive `412 Precondition Failed`. TUS responses include
-the version header and disable caching. `OPTIONS` advertises the project's
-effective maximum file size as `Tus-Max-Size` when a limit is configured.
-Session operations require both current upload permission and the original
-uploader's identity. Knowing another uploader's session ID does not grant access.
+Except for `OPTIONS`, requests must carry `Tus-Resumable: 1.0.0`. A missing
+header or another version receives `412 Precondition Failed`. TUS responses
+include the version header and disable caching. `OPTIONS` advertises the
+project's effective maximum file size as `Tus-Max-Size` when a limit is
+configured. Session operations require both current upload permission and the
+original uploader's identity. Knowing another uploader's session ID does not
+grant access.
 
 A minimal exchange:
 
@@ -80,7 +81,7 @@ curl -I -X HEAD https://files.example.com/api/v1/projects/marketing/upload/<uplo
 
 Once the last byte lands, the server assembles and publishes the file in the
 background. A response that arrives within ten seconds of that finishing
-carries the created file's ID in `X-File-Id`; otherwise the final `PATCH`
+carries the created file's ID in `X-File-Id`. Otherwise, the final `PATCH`
 returns only `Upload-Offset: <size>`, and the client polls `HEAD` until
 `X-File-Id` appears. The browser client polls every two seconds. For seven
 days after completion, `HEAD` on the same upload URL returns the full offset,
@@ -95,24 +96,24 @@ keys FileMonk reads:
 
 | Key | Meaning |
 |---|---|
-| `filename` | Required. Any path components are stripped to the basename; a name that is empty or only traversal after that is a `400`. |
+| `filename` | Required. FileMonk strips any path components to the basename. A name that is empty or only traversal after that is a `400`. |
 | `folder_id` | Target folder UUID. Omitted means the project's root folder. A folder from another project is a `400`. |
-| `content_type` | MIME type. The conventional TUS key `filetype` is accepted as a fallback; anything else lands as `application/octet-stream`. |
+| `content_type` | MIME type. FileMonk accepts the conventional TUS key `filetype` as a fallback. Anything else lands as `application/octet-stream`. |
 | `ttl_days` | Per-upload expiry, a positive number. |
 | `clear_ttl` | `true` means keep this file indefinitely, overriding any folder or project default. |
-| `conflict_policy` | `error` by default, `skip`, `keep_both`, or `replace`. Stored for the lifetime of the session. `replace` also needs `replace_file_id` and `expected_revision_id`; see [Versions](versions.md). |
+| `conflict_policy` | `error` by default, `skip`, `keep_both`, or `replace`. Stored for the lifetime of the session. `replace` also needs `replace_file_id` and `expected_revision_id`. See [Versions](versions.md). |
 
-These limits are checked before the session exists:
+FileMonk checks these limits before the session exists:
 
 - **File size** (`413`): resolved per project. A team's ceiling overrides the
   instance setting in either direction, so a project can allow more or less
   than the instance default.
 - **Storage quota** (`507`): used bytes plus the declared length against the
-  project's quota. A quota that cannot be *read* is a `500`, not a pass:
-  admitting the upload on a database hiccup would turn the hiccup into an
+  project's quota. A quota that cannot be *read* is a `500`, not a pass.
+  Admitting the upload on a database hiccup would turn the hiccup into an
   unenforced quota.
 - **File extension policy** (`415`): when enabled, the filename must end in a
-  configured extension. The response code is `file_type_not_allowed`; an empty
+  configured extension. The response code is `file_type_not_allowed`. An empty
   extension list disables this check exactly as older installations expect.
 
 New sessions stage data in the configured storage backend. S3 uploads do not
@@ -121,9 +122,10 @@ storage root rather than the operating system's temporary directory.
 
 ### Empty files
 
-An `Upload-Length: 0` is published at creation time: the file row, the empty
-object, and the checksum of nothing. There is nothing to send. The completion
-receipt lets `HEAD` confirm this result just as it does for a nonempty file.
+FileMonk publishes an `Upload-Length: 0` upload at creation time: the file
+row, the empty object, and the checksum of nothing. There is nothing to send.
+The completion receipt lets `HEAD` confirm this result just as it does for a
+nonempty file.
 
 ---
 
@@ -139,7 +141,7 @@ The configured browser chunk size does not constrain storage block boundaries.
 | Offset does not match the session | `409`, recover with `HEAD` |
 | Wrong content type | `415` |
 | Declared chunk would pass the end of the file | `413` |
-| Interrupted body or a declared length that does not match the body | `400`; recover with `HEAD` |
+| Interrupted body or a declared length that does not match the body | `400`, recover with `HEAD` |
 
 Success is `204 No Content` with the new `Upload-Offset`.
 
@@ -152,19 +154,20 @@ Two mechanisms guard a session, and they answer different questions.
 **The lease** answers "who is allowed to write right now". Each `PATCH` takes
 a lease on the session, held for the duration of the chunk and expiring after
 5 minutes. A second `PATCH` while one is in flight gets `409 another request
-is writing to this upload`; busy is worth retrying. A session that no longer
+is writing to this upload`. Busy is worth retrying. A session that no longer
 exists reports `404`, which is not.
 
 **The offset compare-and-swap** answers "may this request commit its result".
-Bytes reach storage *before* the offset is written, so a lease can expire
+Bytes reach storage *before* the database writes the offset, so a lease can expire
 mid-chunk and another request can take over while the first is still running.
 When the first finally tries to record its progress, the swap from its stale
-offset fails and the client sees `409 upload offset changed; re-read it with
-HEAD and resume`. The takeover's result stands; the loser's does not.
+offset fails and the client sees `409 upload offset changed`. Re-read the
+offset with `HEAD` and resume from it. The takeover's result stands. The
+loser's does not.
 
-For a client this collapses to one rule: **any `409` means `HEAD` first, then
-decide**. The `HEAD` tells you whether to resume from a new offset, restart
-from zero, or give up because the session is gone.
+For a client this rule always holds. Any `409` means call `HEAD` first, then
+decide. The `HEAD` response tells you whether to resume from a new offset,
+restart from zero, or give up because the session is gone.
 
 ---
 
@@ -200,35 +203,35 @@ sessions require a new upload. If browser storage is unavailable, the upload
 panel warns that reload recovery is unavailable.
 
 Sessions live 24 hours without progress. `HEAD` and
-`PATCH` check inline and return `404 upload expired` (after cleaning up); a
+`PATCH` check inline and return `404 upload expired` (after cleaning up). A
 background sweep, triggered at most every five minutes from session creations,
 removes the rest.
 Active sessions advertise their expiry in `Upload-Expires`. Checking an offset
 or acquiring a lease does not count as progress and does not extend expiry.
 
 The staging migration ends sessions from the earlier scratch-file and S3
-multipart pipelines; clients start those uploads again.
+multipart pipelines. Clients start those uploads again.
 
 ---
 
 ## Finalization
 
-After all blocks are staged, FileMonk streams them into a new final object and
-checks its SHA-256 digest against the persisted checksum state. Publication runs
-in the background under the upload lease, detached from the request that
-completed the upload, so a closed connection or a client timeout cannot abort
-it; one publication is bounded at an hour. Each publication attempt has a
-distinct object key, so an expired writer cannot damage a file published by
-another request. Name conflicts and quota are checked before assembly, so a
-doomed upload is not assembled again on every retry.
+After the client stages all blocks, FileMonk streams them into a new final
+object and checks its SHA-256 digest against the persisted checksum state.
+Publication runs in the background under the upload lease, detached from the
+request that completed the upload, so a closed connection or a client timeout
+cannot abort it. One publication runs for at most an hour. Each publication
+attempt has a distinct object key, so an expired writer cannot damage a file
+published by another request. FileMonk checks name conflicts and quota before
+assembly, so it does not assemble a doomed upload again on every retry.
 
 ```mermaid
 stateDiagram-v2
     [*] --> uploading: POST creates session
     uploading --> uploading: chunk lands (offset CAS)
-    uploading --> finalizing: all blocks stored, background publication starts
-    finalizing --> published: object verified and publication committed
-    finalizing --> finalizing: HEAD reports the offset while publication runs, or restarts it after a crash
+    uploading --> publishing: all blocks stored, background publication starts
+    publishing --> published: object verified and publication committed
+    publishing --> publishing: HEAD reports the offset while publication runs, or restarts it after a crash
     published --> [*]: completion receipt retained
 ```
 
@@ -238,7 +241,7 @@ receipt, and removes the session. If publication fails after all bytes arrive,
 It returns an error if the file still cannot be published. No retransmission is
 needed after all blocks have reached storage.
 
-Staging trades storage I/O for recovery: publication reads the staged data and
+Staging trades storage I/O for recovery. Publication reads the staged data and
 writes the final object. Staged data and replaced tails remain during the
 existing two-hour object-deletion grace period. Plan for this temporary storage
 overhead in addition to the published file's size.
@@ -247,11 +250,11 @@ overhead in addition to the published file's size.
 
 The project browser's **On conflict** control defaults to **Replace existing**
 for members who may delete files, since a replacement keeps the previous
-version, and to **Keep both** for everyone else; **Skip existing** is the third
-choice. The batch choice applies to uploads that have not started; queued rows
-can override it. Skipped and renamed outcomes stay visible until cleared or the
-listing is refreshed. The browser shows the server's planned destination name
-while the upload runs and the actual name when it completes.
+version, and to **Keep both** for everyone else. **Skip existing** is the third
+choice. The batch choice applies to uploads that have not started. Queued rows
+can override it. Skipped and renamed outcomes stay visible until the user
+clears them or refreshes the listing. The browser shows the server's planned
+destination name while the upload runs and the actual name when it completes.
 
 API clients select `conflict_policy` in TUS metadata:
 
@@ -259,7 +262,7 @@ API clients select `conflict_policy` in TUS metadata:
   name exists at publication. Clear the conflict and retry with `HEAD`.
 - `skip` returns `409` with code `upload_skipped`. An existing conflict found
   during creation creates no upload session. A conflict found during publication
-  leaves the session available for explicit `DELETE`; the browser cancels it.
+  leaves the session available for explicit `DELETE`. The browser cancels it.
 - `keep_both` chooses the first available numbered name, such as
   `report (1).tar.gz`. The counter goes before the extension, which starts at
   the last dot except for `.tar.*` compounds, so `v1.2.3-notes.txt` becomes
@@ -273,11 +276,11 @@ PostgreSQL enforces the rule with a trigger on each table that locks the parent
 folder row, so two writers claiming one name serialize and the loser gets
 `409`. Publication selects the name under the project quota lock and then the
 folder lock, always in that order. A name shown at creation
-is a plan, not a reservation: another upload can finish first. Publication
+is a plan, not a reservation. Another upload can finish first. Publication
 rechecks it and returns the actual name.
 
 `Upload-Filename` contains the UTF-8 filename encoded as Base64. Creation
-returns the planned name; completion and the completion receipt return the
+returns the planned name. Completion and the completion receipt return the
 actual name. `Upload-Conflict` carries the stable conflict code, including on
 `HEAD`, whose response has no body. Ordinary conflict responses also include
 the code in their JSON body.
@@ -298,24 +301,25 @@ not be mistaken for a file:
   queue. This also covers cancellation, expiry, and cascading project deletion.
 - A block registered before a crash is still tracked even if its write did not
   finish or its offset was never committed.
-- A final object referenced by the published file is excluded from staging cleanup.
+- Staging cleanup excludes a final object referenced by the published file.
 
 ---
 
 ## Checksums
 
-Every upload is SHA-256 hashed as it arrives and verified again during assembly:
+FileMonk hashes every upload with SHA-256 as it arrives and verifies it again
+during assembly:
 
-- The hash state itself is persisted with each chunk (`checksum_state`), so a
-  resumed session continues hashing from where it stopped. The invariant is
-  that the stored state describes exactly `offset_bytes` worth of bytes, no
+- FileMonk persists the hash state itself with each chunk (`checksum_state`),
+  so a resumed session continues hashing from where it stopped. The invariant
+  is that the stored state describes exactly `offset_bytes` worth of bytes, no
   more, no less.
-- The final digest is written on the file row, exposed as a `Digest` header on
-  WebDAV reads, and verified later by the reconciler, which re-hashes a sample
-  of stored objects against it.
+- FileMonk writes the final digest on the file row and exposes it as a
+  `Digest` header on WebDAV reads. The reconciler verifies it later by
+  re-hashing a sample of stored objects against it.
 
-Rewriting a short tail hashes only the newly received bytes. Previously
-acknowledged bytes are not counted twice. Publication verifies the assembled
+Rewriting a short tail hashes only the newly received bytes. FileMonk does not
+count previously acknowledged bytes twice. Publication verifies the assembled
 bytes before it creates the file record.
 
 ---
@@ -330,9 +334,9 @@ Two checks, on purpose:
    the project's usage under its row lock and charges the new bytes atomically
    (`507` again if full).
 
-The first check is advisory: it stops an upload that obviously cannot fit.
+The first check is advisory. It stops an upload that obviously cannot fit.
 The second is the quota. Two sessions that both read the same "room available"
-conclusion can still both be wrong; only the locked insert decides.
+conclusion can still both be wrong. Only the locked insert decides.
 
 File-size ceilings resolve per project: project override, else the owning
 team, else the instance setting. A team's number wins even when it is
@@ -344,7 +348,7 @@ higher than the instance's. An administrator who set it meant it.
 
 A public upload link (`AllowUpload` on a folder share) accepts a single
 `multipart/form-data` `POST` with a `file` field, no TUS, no session, no
-account. This is a deliberate trade: resumability needs server-side session
+account. This is a deliberate trade. Resumability needs server-side session
 state keyed by an id, and handing that to unauthenticated callers would let
 anyone hold storage and rows open. A drop is one request that either lands
 whole or leaves nothing behind.
@@ -358,7 +362,7 @@ What still applies:
 - **Rate limiting**: 30 drops per 10 minutes per link token *and* per client
   address, because a public link is a standing invitation and the size cap
   says nothing about aggregate volume.
-- **Attribution**: the file is owned by whoever created the link; the audit
+- **Attribution**: whoever created the link owns the file. The audit
   entry records the anonymous actor and the token prefix.
 - **Write-only**: a drop link never lists or serves the folder, so people who
   submit cannot read what others submitted.
