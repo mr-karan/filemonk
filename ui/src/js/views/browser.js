@@ -10,7 +10,7 @@ import * as u from '../utils.js';
 // Uploads are sequential. A file manager's bottleneck is usually the link,
 // not request concurrency, and one at a time keeps progress honest and the
 // server's per-upload state simple.
-function component({ slug, folderID, userID, canUpload, groups = [], projectRoles = [], shareRoles = [], ownerID = null }) {
+function component({ slug, folderID, userID, canUpload, canDelete = false, groups = [], projectRoles = [], shareRoles = [], ownerID = null }) {
   // mixin(), not spread: spreading would freeze the share manager's computed
   // properties at their construction-time values.
   return mixin(shareMixin({ slug, groups, roles: shareRoles }), previewMixin(), membersMixin({ slug, ownerID, roles: projectRoles }), {
@@ -25,7 +25,9 @@ function component({ slug, folderID, userID, canUpload, groups = [], projectRole
 
     uploads: [],
     isUploading: false,
-    uploadConflictPolicy: 'keep_both',
+    // Replacing keeps the previous version, so it is the safe default for
+    // anyone allowed to delete; others get the non-destructive choice.
+    uploadConflictPolicy: canDelete ? 'replace' : 'keep_both',
 
     get uploadAccept() {
       return uploadAccept(this.uploadPolicy);

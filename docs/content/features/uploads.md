@@ -100,7 +100,7 @@ keys FileMonk reads:
 | `content_type` | MIME type. The conventional TUS key `filetype` is accepted as a fallback; anything else lands as `application/octet-stream`. |
 | `ttl_days` | Per-upload expiry, a positive number. |
 | `clear_ttl` | `true` means keep this file indefinitely, overriding any folder or project default. |
-| `conflict_policy` | `error` by default, `skip`, or `keep_both`. Stored for the lifetime of the session. `replace` is rejected. |
+| `conflict_policy` | `error` by default, `skip`, `keep_both`, or `replace`. Stored for the lifetime of the session. `replace` also needs `replace_file_id` and `expected_revision_id`; see [Versions](versions.md). |
 
 These limits are checked before the session exists:
 
@@ -245,9 +245,11 @@ overhead in addition to the published file's size.
 
 ### Duplicate names
 
-The project browser offers **Keep both** and **Skip existing** before starting
-an upload. The batch choice applies to remaining uploads; queued rows can
-override it. Skipped and renamed outcomes stay visible until cleared or the
+The project browser's **On conflict** control defaults to **Replace existing**
+for members who may delete files, since a replacement keeps the previous
+version, and to **Keep both** for everyone else; **Skip existing** is the third
+choice. The batch choice applies to uploads that have not started; queued rows
+can override it. Skipped and renamed outcomes stay visible until cleared or the
 listing is refreshed. The browser shows the server's planned destination name
 while the upload runs and the actual name when it completes.
 
