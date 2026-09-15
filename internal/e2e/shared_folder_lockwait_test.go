@@ -29,6 +29,40 @@ import (
 //
 // READ COMMITTED is what makes it work: each statement after the lock is
 // granted sees the committed change, so the guard reads the tree the owner left.
+// replacementKey registers a new object in the deletion queue and returns its
+// key, which is what the handlers do before writing the bytes: publication
+// claims the object back out of that queue, and a key that was never queued
+// fails the claim. Without this a test would fail at the claim rather than at
+// whatever it meant to exercise.
+func replacementKey(t *testing.T, env *testutil.TestEnv, project *model.Project) string {
+	t.Helper()
+	key := "k/" + repository.NewUUID().String()
+	if err := env.ObjectDeletionRepo.Enqueue(context.Background(), project.StorageBackend, []string{key}); err != nil {
+		t.Fatalf("failed to register the replacement object: %v", err)
+	}
+	return key
+}
+
+// overwriteCheck is the pair an overwrite needs, as the handlers build it.
+func overwriteCheck(env *testutil.TestEnv, user *model.User) repository.FileMutationCheck {
+	principal := middleware.PrincipalFromUser(user)
+	return authorization.AllFileMutationChecks(
+		env.Authorizer.FileMutationCheck(principal, authorization.ActionFileUpload),
+		env.Authorizer.FileMutationCheck(principal, authorization.ActionFileDelete),
+	)
+}
+
+// backendPID reports which server process a transaction is running on, so a
+// test can ask Postgres who is waiting on it rather than guess from a clock.
+func backendPID(t *testing.T, tx pgx.Tx) int32 {
+	t.Helper()
+	var pid int32
+	if err := tx.QueryRow(context.Background(), "SELECT pg_backend_pid()").Scan(&pid); err != nil {
+		t.Fatalf("failed to read the backend pid: %v", err)
+	}
+	return pid
+}
+
 func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 	env := testutil.NewTestEnv(t)
 	defer env.Close()
@@ -57,7 +91,7 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 	// holdLock opens a transaction and takes the same advisory lock every
 	// folder mutation takes, so anything that tries to mutate blocks until the
 	// returned commit runs.
-	holdLock := func(t *testing.T) pgx.Tx {
+	holdLock := func(t *testing.T) (pgx.Tx, int32) {
 		t.Helper()
 		tx, err := env.DB.Pool.Begin(ctx)
 		if err != nil {
@@ -67,7 +101,7 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 			repository.AdvisoryLockFolderMutation, project.ID.String()); err != nil {
 			t.Fatalf("failed to take the advisory lock: %v", err)
 		}
-		return tx
+		return tx, backendPID(t, tx)
 	}
 
 	// relocate moves a folder with plain SQL, because it runs inside the
@@ -82,21 +116,20 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 		}
 	}
 
-	// assertBlocked waits until the mutation is observably stuck on the
-	// advisory lock.
+	// assertBlocked waits until something is observably blocked *by the
+	// blocker*, identified by its backend pid.
 	//
-	// A timer cannot do this. "Nothing came back in 500ms" is also what a
-	// goroutine that has not been scheduled yet looks like, and in that case the
-	// relocation commits before the mutation reads anything, so even a check
-	// hoisted above the lock would see the new tree and refuse. The test would
-	// pass while proving nothing. Asking Postgres which backends are waiting
-	// removes the guess: the row only appears once a backend has genuinely
-	// requested the lock and been refused.
+	// Two weaker predicates do not work. A timer cannot tell a blocked mutation
+	// from a goroutine that has not been scheduled yet, and in the second case
+	// the relocation commits first, so even a check wrongly hoisted above the
+	// lock would see the new tree and refuse: the test would pass while proving
+	// nothing. Counting any ungranted lock is not much better, because the test
+	// harness itself takes pg_advisory_lock to serialize test binaries against
+	// this database, so a second binary waiting on that would satisfy it.
 	//
-	// Any ungranted lock, not only advisory: a mutation can also be held on a
-	// row lock, and that wait is just as real. Tests in this package run one at
-	// a time, so an ungranted lock in the database is this one.
-	assertBlocked := func(t *testing.T, done <-chan error) {
+	// pg_blocking_pids names the actual dependency, which is the thing being
+	// asserted.
+	assertBlocked := func(t *testing.T, done <-chan error, blockerPID int32) {
 		t.Helper()
 
 		deadline := time.Now().Add(10 * time.Second)
@@ -109,14 +142,15 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 
 			var waiting int
 			if err := env.DB.Pool.QueryRow(ctx,
-				"SELECT count(*) FROM pg_locks WHERE NOT granted").Scan(&waiting); err != nil {
-				t.Fatalf("failed to read pg_locks: %v", err)
+				"SELECT count(*) FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))",
+				blockerPID).Scan(&waiting); err != nil {
+				t.Fatalf("failed to read pg_blocking_pids: %v", err)
 			}
 			if waiting > 0 {
 				return
 			}
 			if time.Now().After(deadline) {
-				t.Fatal("no backend ever blocked, so the interleaving never happened")
+				t.Fatal("nothing ever blocked on the held lock, so the interleaving never happened")
 			}
 			time.Sleep(20 * time.Millisecond)
 		}
@@ -142,7 +176,7 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 		target := env.CreateFolder(project, owner, "rtarget", &shared.ID)
 		grantEditor(t, user.ID, shared.ID)
 
-		tx := holdLock(t)
+		tx, blockerPID := holdLock(t)
 		defer func() { _ = tx.Rollback(ctx) }()
 
 		check := env.Authorizer.FolderMutationCheck(middleware.PrincipalFromUser(user), authorization.ActionFolderRename)
@@ -152,7 +186,7 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 			done <- err
 		}()
 
-		assertBlocked(t, done)
+		assertBlocked(t, done, blockerPID)
 
 		// The owner moves it out of the share while the rename waits.
 		relocate(t, tx, target.ID, outside.ID, outside.Path+"/rtarget")
@@ -186,7 +220,7 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 		file := env.CreateFile(holder, owner, "report.txt", []byte("hello"))
 		grantEditor(t, user.ID, shared.ID)
 
-		tx := holdLock(t)
+		tx, blockerPID := holdLock(t)
 		defer func() { _ = tx.Rollback(ctx) }()
 
 		check := env.Authorizer.FileMutationCheck(middleware.PrincipalFromUser(user), authorization.ActionFileRename)
@@ -196,7 +230,7 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 			done <- err
 		}()
 
-		assertBlocked(t, done)
+		assertBlocked(t, done, blockerPID)
 
 		relocate(t, tx, holder.ID, outside.ID, outside.Path+"/fholder")
 		if err := tx.Commit(ctx); err != nil {
@@ -226,7 +260,7 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 		file := env.CreateFile(holder, owner, "secret.txt", []byte("hello"))
 		grantEditor(t, user.ID, shared.ID)
 
-		tx := holdLock(t)
+		tx, blockerPID := holdLock(t)
 		defer func() { _ = tx.Rollback(ctx) }()
 
 		check := env.Authorizer.FileMutationCheck(middleware.PrincipalFromUser(user), authorization.ActionFileDelete)
@@ -235,7 +269,7 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 			done <- env.TrashRepo.TrashFileChecked(ctx, project.ID, file.ID, user.ID, check)
 		}()
 
-		assertBlocked(t, done)
+		assertBlocked(t, done, blockerPID)
 
 		relocate(t, tx, holder.ID, outside.ID, outside.Path+"/fdholder")
 		if err := tx.Commit(ctx); err != nil {
@@ -266,7 +300,7 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 		dest := env.CreateFolder(project, owner, "udest", &shared.ID)
 		grantEditor(t, user.ID, shared.ID)
 
-		tx := holdLock(t)
+		tx, blockerPID := holdLock(t)
 		defer func() { _ = tx.Rollback(ctx) }()
 
 		record := &model.File{
@@ -280,7 +314,7 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 			done <- env.ProjectRepo.CreateFileWithinQuotaChecked(ctx, project.ID, record, env.FileRepo, check)
 		}()
 
-		assertBlocked(t, done)
+		assertBlocked(t, done, blockerPID)
 
 		relocate(t, tx, dest.ID, outside.ID, outside.Path+"/udest")
 		if err := tx.Commit(ctx); err != nil {
@@ -309,7 +343,7 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 		parent := env.CreateFolder(project, owner, "cparent", &shared.ID)
 		grantEditor(t, user.ID, shared.ID)
 
-		tx := holdLock(t)
+		tx, blockerPID := holdLock(t)
 		defer func() { _ = tx.Rollback(ctx) }()
 
 		child := &model.Folder{ProjectID: project.ID, ParentID: &parent.ID, Name: "child", CreatedBy: user.ID}
@@ -319,7 +353,7 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 			done <- env.FolderRepo.CreateWithin(ctx, child, check)
 		}()
 
-		assertBlocked(t, done)
+		assertBlocked(t, done, blockerPID)
 
 		relocate(t, tx, parent.ID, outside.ID, outside.Path+"/cparent")
 		if err := tx.Commit(ctx); err != nil {
@@ -356,17 +390,17 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 			t.Fatalf("failed to reload file: %v", err)
 		}
 
-		tx := holdLock(t)
+		tx, blockerPID := holdLock(t)
 		defer func() { _ = tx.Rollback(ctx) }()
 
-		next := &model.File{StorageKey: "k/" + repository.NewUUID().String(), SizeBytes: 3, MimeType: "text/plain", UploadedBy: user.ID}
-		check := env.Authorizer.FileMutationCheck(middleware.PrincipalFromUser(user), authorization.ActionFileUpload)
+		next := &model.File{StorageKey: replacementKey(t, env, project), SizeBytes: 3, MimeType: "text/plain", UploadedBy: user.ID}
+		check := overwriteCheck(env, user)
 		done := make(chan error, 1)
 		go func() {
 			done <- env.ProjectRepo.ReplaceFileContentWithinQuotaChecked(ctx, project.ID, file.ID, next, current.RevisionID, 3, check)
 		}()
 
-		assertBlocked(t, done)
+		assertBlocked(t, done, blockerPID)
 
 		relocate(t, tx, holder.ID, outside.ID, outside.Path+"/oholder")
 		if err := tx.Commit(ctx); err != nil {
@@ -406,6 +440,7 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 			t.Fatalf("failed to begin the blocking transaction: %v", err)
 		}
 		defer func() { _ = tx.Rollback(ctx) }()
+		blockerPID := backendPID(t, tx)
 		var held uuid.UUID
 		if err := tx.QueryRow(ctx, "SELECT id FROM files WHERE id = $1 FOR UPDATE", file.ID).Scan(&held); err != nil {
 			t.Fatalf("failed to lock the file row: %v", err)
@@ -417,7 +452,7 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 			done <- env.TrashRepo.TrashFileChecked(ctx, project.ID, file.ID, user.ID, check)
 		}()
 
-		assertBlocked(t, done)
+		assertBlocked(t, done, blockerPID)
 
 		if _, err := tx.Exec(ctx, "UPDATE files SET folder_id = $1, updated_at = NOW() WHERE id = $2",
 			outside.ID, file.ID); err != nil {
@@ -442,6 +477,168 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 		}
 	})
 
+	t.Run("an anonymous drop that waited sees its link revoked", func(t *testing.T) {
+		// An anonymous upload has no principal to re-authorize, so the link is
+		// the authority and it is what gets looked at again. The body is the
+		// window, and the uploader controls how long it lasts.
+		dest := env.CreateFolder(project, owner, "droplink", &root.ID)
+		link := &model.ShareLink{
+			Token:        "tok-" + repository.NewUUID().String(),
+			ResourceType: model.ResourceTypeFolder,
+			ResourceID:   dest.ID,
+			AllowUpload:  true,
+			IsActive:     true,
+			CreatedBy:    owner.ID,
+		}
+		if err := env.ShareLinkRepo.Create(ctx, link); err != nil {
+			t.Fatalf("failed to create the upload link: %v", err)
+		}
+
+		tx, blockerPID := holdLock(t)
+		defer func() { _ = tx.Rollback(ctx) }()
+
+		record := &model.File{
+			ID: repository.NewUUID(), FolderID: dest.ID, Name: "dropped.txt",
+			SizeBytes: 4, MimeType: "text/plain",
+			StorageKey: "k/" + repository.NewUUID().String(), UploadedBy: owner.ID,
+		}
+		done := make(chan error, 1)
+		go func() {
+			done <- env.ProjectRepo.CreateFileWithinQuotaChecked(ctx, project.ID, record, env.FileRepo,
+				handler.UploadLinkStillUsable(link.ID))
+		}()
+
+		assertBlocked(t, done, blockerPID)
+
+		if _, err := tx.Exec(ctx, "UPDATE share_links SET is_active = FALSE WHERE id = $1", link.ID); err != nil {
+			t.Fatalf("failed to revoke the link: %v", err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatalf("failed to commit the blocking transaction: %v", err)
+		}
+
+		if err := awaitResult(t, done); !errors.Is(err, handler.ErrShareLinkNoLongerUsable) {
+			t.Fatalf("drop after the wait: got %v, want ErrShareLinkNoLongerUsable", err)
+		}
+
+		files, err := env.FileRepo.ListByFolder(ctx, dest.ID)
+		if err != nil {
+			t.Fatalf("failed to list the drop folder: %v", err)
+		}
+		if len(files) != 0 {
+			t.Errorf("revoked link still landed a file: %+v", files)
+		}
+	})
+
+	t.Run("a move whose source left the grant does not delete the source", func(t *testing.T) {
+		// A MOVE deletes its source. The revision fence pins id, revision,
+		// folder and name, none of which change when the folder the file sits
+		// in is moved somewhere the caller cannot reach.
+		user := env.CreateUser("lockwait-movesrc@test.com", "Grantee", false)
+		shared := env.CreateFolder(project, owner, "mvshare", &root.ID)
+		outside := env.CreateFolder(project, owner, "mvoutside", &root.ID)
+		srcHolder := env.CreateFolder(project, owner, "mvsrc", &shared.ID)
+		source := env.CreateFile(srcHolder, owner, "source.txt", []byte("src"))
+		destination := env.CreateFile(shared, owner, "dest.txt", []byte("dst"))
+		grantEditor(t, user.ID, shared.ID)
+
+		src, err := env.FileRepo.GetByID(ctx, source.ID)
+		if err != nil || src == nil {
+			t.Fatalf("failed to reload source: %v", err)
+		}
+		dst, err := env.FileRepo.GetByID(ctx, destination.ID)
+		if err != nil || dst == nil {
+			t.Fatalf("failed to reload destination: %v", err)
+		}
+
+		tx, blockerPID := holdLock(t)
+		defer func() { _ = tx.Rollback(ctx) }()
+
+		principal := middleware.PrincipalFromUser(user)
+		target := authorization.AllFileMutationChecks(
+			env.Authorizer.FileMutationCheck(principal, authorization.ActionFileUpload),
+			env.Authorizer.FileMutationCheck(principal, authorization.ActionFileDelete),
+		)
+		sourceCheck := env.Authorizer.FileMutationCheck(principal, authorization.ActionFileDelete)
+
+		done := make(chan error, 1)
+		go func() {
+			done <- env.ProjectRepo.ReplaceFileByMoveChecked(ctx, project.ID, dst, src,
+				replacementKey(t, env, project), user.ID, 3, target, sourceCheck)
+		}()
+
+		assertBlocked(t, done, blockerPID)
+
+		relocate(t, tx, srcHolder.ID, outside.ID, outside.Path+"/mvsrc")
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatalf("failed to commit the blocking transaction: %v", err)
+		}
+
+		err = awaitResult(t, done)
+		var denied *authorization.DeniedError
+		if !errors.As(err, &denied) {
+			t.Fatalf("move after the wait: got %v, want DeniedError", err)
+		}
+
+		still, err := env.FileRepo.GetByID(ctx, source.ID)
+		if err != nil {
+			t.Fatalf("failed to reload source: %v", err)
+		}
+		if still == nil {
+			t.Error("refused move still deleted the source outside the grant")
+		}
+	})
+
+	t.Run("an overwrite that waited sees the grant downgraded to uploader", func(t *testing.T) {
+		// Overwriting needs upload and delete together. The file never moves
+		// here; the caller's role does, from editor to uploader, which keeps
+		// upload and takes delete away. Re-checking only upload would let the
+		// overwrite through.
+		user := env.CreateUser("lockwait-downgrade@test.com", "Grantee", false)
+		shared := env.CreateFolder(project, owner, "dgshare", &root.ID)
+		file := env.CreateFile(shared, owner, "target.txt", []byte("original"))
+		grantEditor(t, user.ID, shared.ID)
+
+		current, err := env.FileRepo.GetByID(ctx, file.ID)
+		if err != nil || current == nil {
+			t.Fatalf("failed to reload file: %v", err)
+		}
+
+		tx, blockerPID := holdLock(t)
+		defer func() { _ = tx.Rollback(ctx) }()
+
+		next := &model.File{StorageKey: replacementKey(t, env, project), SizeBytes: 3, MimeType: "text/plain", UploadedBy: user.ID}
+		done := make(chan error, 1)
+		go func() {
+			done <- env.ProjectRepo.ReplaceFileContentWithinQuotaChecked(ctx, project.ID, file.ID, next, current.RevisionID, 3, overwriteCheck(env, user))
+		}()
+
+		assertBlocked(t, done, blockerPID)
+
+		if _, err := tx.Exec(ctx,
+			`UPDATE share_grants SET role_id = (SELECT id FROM rbac_roles WHERE scope = 'share' AND slug = 'uploader')
+			 WHERE resource_id = $1 AND subject_id = $2`, shared.ID, user.ID); err != nil {
+			t.Fatalf("failed to downgrade the grant: %v", err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatalf("failed to commit the blocking transaction: %v", err)
+		}
+
+		err = awaitResult(t, done)
+		var denied *authorization.DeniedError
+		if !errors.As(err, &denied) {
+			t.Fatalf("overwrite after the downgrade: got %v, want DeniedError", err)
+		}
+
+		after, err := env.FileRepo.GetByID(ctx, file.ID)
+		if err != nil {
+			t.Fatalf("failed to reload file: %v", err)
+		}
+		if after == nil || after.RevisionID != current.RevisionID {
+			t.Errorf("refused overwrite still published a revision: %+v", after)
+		}
+	})
+
 	t.Run("a delete that waited sees a grant root move into the subtree", func(t *testing.T) {
 		user := env.CreateUser("lockwait-delete@test.com", "Grantee", false)
 		shared := env.CreateFolder(project, owner, "dshare2", &root.ID)
@@ -450,7 +647,7 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 		grantEditor(t, user.ID, shared.ID)
 		grantEditor(t, user.ID, protected.ID)
 
-		tx := holdLock(t)
+		tx, blockerPID := holdLock(t)
 		defer func() { _ = tx.Rollback(ctx) }()
 
 		done := make(chan error, 1)
@@ -459,7 +656,7 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 				handler.FolderDeleteCheck(env.Authorizer, user))
 		}()
 
-		assertBlocked(t, done)
+		assertBlocked(t, done, blockerPID)
 
 		// The separately granted folder moves into the target while the delete
 		// waits, so a guard that already looked found nothing there.

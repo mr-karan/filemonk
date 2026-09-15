@@ -8,7 +8,9 @@ import (
 	"net/http"
 	"time"
 
+	"fmt"
 	"github.com/go-chi/chi/v5"
+
 	"github.com/google/uuid"
 
 	"errors"
@@ -169,11 +171,19 @@ func (h *ShareHandler) UploadToLink(w http.ResponseWriter, r *http.Request) {
 	// trusting the check above. Two anonymous drops that both read the same
 	// "used" total would otherwise both conclude there was room and both
 	// commit, and the endpoint needs no credentials to reach.
-	if err := h.projectRepo.CreateFileWithinQuota(r.Context(), project.ID, record, h.fileRepo); err != nil {
+	//
+	// The link is re-read there too. It was checked at the door, before a body
+	// of the uploader's choosing arrived, and it can be revoked or expire in
+	// between. An anonymous drop has no principal to re-authorize, so the link
+	// is the authority and it is the thing to look at again.
+	if err := h.projectRepo.CreateFileWithinQuotaChecked(r.Context(), project.ID, record, h.fileRepo,
+		UploadLinkStillUsable(share.ID)); err != nil {
 		// Don't leave an orphaned object behind if the row can't be written.
 		_ = backend.Delete(context.Background(), storageKey)
 
 		switch {
+		case errors.Is(err, ErrShareLinkNoLongerUsable):
+			NotFound(w, "share link not found")
 		case errors.Is(err, repository.ErrQuotaExceeded):
 			Error(w, http.StatusInsufficientStorage, "storage quota exceeded")
 		case isDuplicateError(err):
@@ -206,3 +216,20 @@ func (h *ShareHandler) UploadToLink(w http.ResponseWriter, r *http.Request) {
 // documents a drop link is for, small enough that one request cannot be a
 // denial-of-service on its own.
 const maxAnonymousDropBytes = 2 << 30 // 2 GiB
+// ErrShareLinkNoLongerUsable means the upload link stopped being valid while
+// the upload it authorized was still in flight.
+var ErrShareLinkNoLongerUsable = errors.New("share link is no longer usable")
+
+// UploadLinkStillUsable re-reads the link inside the publication transaction.
+func UploadLinkStillUsable(linkID uuid.UUID) repository.FolderMutationCheck {
+	return func(ctx context.Context, folder repository.FolderSnapshot, access repository.TxAccess) error {
+		usable, err := access.ShareLinkUsableForUpload(ctx, linkID, folder.ID)
+		if err != nil {
+			return fmt.Errorf("re-reading upload link: %w", err)
+		}
+		if !usable {
+			return ErrShareLinkNoLongerUsable
+		}
+		return nil
+	}
+}

@@ -170,6 +170,15 @@ func (r *ProjectRepository) DeleteWithCleanup(ctx context.Context, id uuid.UUID,
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	queries := r.db.Queries.WithTx(tx)
+
+	// Advisory lock first, like every other path that touches the tree. Without
+	// it this holds the project row and then cascades into folders and files,
+	// while a restore holds a trashed folder and reaches for the project row,
+	// and Postgres has to abort one of them.
+	if err := queries.LockProjectForFolderMutation(ctx, sqlc.LockProjectForFolderMutationParams{PgAdvisoryXactLock: AdvisoryLockFolderMutation, Column2: id.String()}); err != nil {
+		return fmt.Errorf("failed to lock project for deletion: %w", err)
+	}
+
 	backend, err := queries.LockProjectStorageBackend(ctx, id)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {

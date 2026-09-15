@@ -43,6 +43,11 @@ type TxAccess interface {
 	// SubtreeHasGrantRoot reports whether folderPath, or anything beneath it,
 	// was shared with userID directly.
 	SubtreeHasGrantRoot(ctx context.Context, userID, projectID uuid.UUID, folderPath string) (bool, error)
+
+	// ShareLinkUsableForUpload reports whether an upload link is still active,
+	// unexpired, and still pointed at this folder. An anonymous drop has no
+	// principal to re-authorize, so the link itself is the authority.
+	ShareLinkUsableForUpload(ctx context.Context, linkID, folderID uuid.UUID) (bool, error)
 }
 
 // FolderMutationCheck re-establishes a caller's authority over a folder from
@@ -98,6 +103,10 @@ func (a *txAccess) EffectiveAccess(ctx context.Context, userID, projectID uuid.U
 		return EffectiveAccess{}, err
 	}
 	return EffectiveAccess{PermissionCodes: row.PermissionCodes, HasBinding: row.HasBinding}, nil
+}
+
+func (a *txAccess) ShareLinkUsableForUpload(ctx context.Context, linkID, folderID uuid.UUID) (bool, error) {
+	return a.queries.ShareLinkStillUsableForUpload(ctx, sqlc.ShareLinkStillUsableForUploadParams{ID: linkID, ResourceID: folderID})
 }
 
 func (a *txAccess) SubtreeHasGrantRoot(ctx context.Context, userID, projectID uuid.UUID, folderPath string) (bool, error) {

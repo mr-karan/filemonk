@@ -92,6 +92,12 @@ func (r *ProjectRepository) createFileWithinQuota(ctx context.Context, projectID
 	if err := queries.LockProjectForFolderMutation(ctx, sqlc.LockProjectForFolderMutationParams{PgAdvisoryXactLock: AdvisoryLockFolderMutation, Column2: projectID.String()}); err != nil {
 		return fmt.Errorf("locking project for upload: %w", err)
 	}
+	// Quota before the upload row, so the order stays advisory, quota, rows.
+	limit, err := lockProjectQuota(ctx, tx, projectID)
+	if err != nil {
+		return err
+	}
+
 	uploadID := file.ID
 	policy := model.UploadConflictError
 	var replaceID, expected *uuid.UUID
@@ -105,10 +111,6 @@ func (r *ProjectRepository) createFileWithinQuota(ctx context.Context, projectID
 		}
 		policy = model.UploadConflictPolicy(upload.ConflictPolicy)
 		replaceID, expected = database.NullableToUUIDPtr(upload.ReplaceFileID), database.NullableToUUIDPtr(upload.ExpectedRevisionID)
-	}
-	limit, err := lockProjectQuota(ctx, tx, projectID)
-	if err != nil {
-		return err
 	}
 	if replaceID != nil {
 		if err := replaceContentTx(ctx, tx, projectID, *replaceID, *expected, file, limit, versionLimit, target); err != nil {
@@ -162,29 +164,29 @@ func (r *ProjectRepository) createFileWithinQuota(ctx context.Context, projectID
 // next's object fields are read; identity comes from the current row. The
 // expected revision fences stale writers.
 func (r *ProjectRepository) ReplaceFileContentWithinQuota(ctx context.Context, projectID, fileID uuid.UUID, next *model.File, expected uuid.UUID, versionLimit int) error {
-	return r.replaceFileContentWithinQuota(ctx, projectID, fileID, next, expected, versionLimit, nil, nil)
+	return r.replaceFileContentWithinQuota(ctx, projectID, fileID, next, expected, versionLimit, nil, nil, nil)
 }
 
 // ReplaceFileContentWithinQuotaChecked re-checks the caller's authority over
 // the file being overwritten, inside the transaction that overwrites it.
 func (r *ProjectRepository) ReplaceFileContentWithinQuotaChecked(ctx context.Context, projectID, fileID uuid.UUID, next *model.File, expected uuid.UUID, versionLimit int, target FileMutationCheck) error {
-	return r.replaceFileContentWithinQuota(ctx, projectID, fileID, next, expected, versionLimit, nil, target)
+	return r.replaceFileContentWithinQuota(ctx, projectID, fileID, next, expected, versionLimit, nil, target, nil)
 }
 
 // ReplaceFileByMove publishes a copy of source as destination's next version
 // and trashes source in the same transaction.
 func (r *ProjectRepository) ReplaceFileByMove(ctx context.Context, projectID uuid.UUID, destination, source *model.File, key string, userID uuid.UUID, versionLimit int) error {
-	return r.ReplaceFileByMoveChecked(ctx, projectID, destination, source, key, userID, versionLimit, nil)
+	return r.ReplaceFileByMoveChecked(ctx, projectID, destination, source, key, userID, versionLimit, nil, nil)
 }
 
 // ReplaceFileByMoveChecked re-checks the caller's authority over the
 // destination file inside the transaction that replaces it.
-func (r *ProjectRepository) ReplaceFileByMoveChecked(ctx context.Context, projectID uuid.UUID, destination, source *model.File, key string, userID uuid.UUID, versionLimit int, target FileMutationCheck) error {
+func (r *ProjectRepository) ReplaceFileByMoveChecked(ctx context.Context, projectID uuid.UUID, destination, source *model.File, key string, userID uuid.UUID, versionLimit int, target, sourceCheck FileMutationCheck) error {
 	next := &model.File{StorageKey: key, SizeBytes: source.SizeBytes, MimeType: source.MimeType, ChecksumSHA256: source.ChecksumSHA256, UploadedBy: userID}
-	return r.replaceFileContentWithinQuota(ctx, projectID, destination.ID, next, destination.RevisionID, versionLimit, source, target)
+	return r.replaceFileContentWithinQuota(ctx, projectID, destination.ID, next, destination.RevisionID, versionLimit, source, target, sourceCheck)
 }
 
-func (r *ProjectRepository) replaceFileContentWithinQuota(ctx context.Context, projectID, fileID uuid.UUID, next *model.File, expected uuid.UUID, versionLimit int, source *model.File, target FileMutationCheck) error {
+func (r *ProjectRepository) replaceFileContentWithinQuota(ctx context.Context, projectID, fileID uuid.UUID, next *model.File, expected uuid.UUID, versionLimit int, source *model.File, target, sourceCheck FileMutationCheck) error {
 	tx, err := r.db.Pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("beginning content replacement: %w", err)
@@ -203,6 +205,31 @@ func (r *ProjectRepository) replaceFileContentWithinQuota(ctx context.Context, p
 		return err
 	}
 	if source != nil {
+		// A MOVE deletes its source, so the source needs the same treatment the
+		// destination gets. The fence below pins id, revision, folder and name,
+		// which catches a source that changed but not one whose folder moved
+		// out of the caller's reach while the object was being copied.
+		if sourceCheck != nil {
+			folderID, err := queries.LockFileForTrash(ctx, source.ID)
+			if err != nil {
+				if errors.Is(err, pgx.ErrNoRows) {
+					return ErrRevisionConflict
+				}
+				return fmt.Errorf("locking move source: %w", err)
+			}
+			owner, err := queries.GetFolderProject(ctx, folderID)
+			if err != nil || owner != projectID {
+				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+					return fmt.Errorf("resolving move source project: %w", err)
+				}
+				return ErrRevisionConflict
+			}
+			snapshot := FileSnapshot{ID: source.ID, ProjectID: projectID, FolderID: folderID}
+			if err := sourceCheck(ctx, snapshot, newTxAccessTx(tx)); err != nil {
+				return err
+			}
+		}
+
 		rows, err := queries.TrashRevisionMoveSource(ctx, sqlc.TrashRevisionMoveSourceParams{ID: source.ID, RevisionID: source.RevisionID, FolderID: source.FolderID, Name: source.Name, ProjectID: projectID, DeletedBy: database.UUIDToNullable(&next.UploadedBy)})
 		if err != nil {
 			return fmt.Errorf("trashing moved version source: %w", err)
@@ -236,19 +263,23 @@ func replaceContentTx(ctx context.Context, tx pgx.Tx, projectID, fileID, expecte
 	if err != nil {
 		return fmt.Errorf("locking current version: %w", err)
 	}
-	if current.RevisionID != expected {
-		return ErrRevisionConflict
-	}
-
-	// Overwriting is a write to the file that is already there, so it needs the
-	// same authority as deleting it. The revision fence catches a file whose
-	// content changed; it says nothing about a file that moved out of the
-	// caller's reach while their upload body was still arriving.
+	// Authority first, then the concurrency fence. Overwriting is a write to the
+	// file that is already there, so it needs the same authority as deleting it,
+	// and the fence says nothing about a file that moved out of the caller's
+	// reach while their bytes were arriving.
+	//
+	// Order matters for what the caller is told as much as for correctness: a
+	// caller who may not touch this file should hear that, not "the version
+	// changed", which would answer a question they were never entitled to ask.
 	if target != nil {
 		snapshot := FileSnapshot{ID: fileID, ProjectID: projectID, FolderID: current.FolderID}
 		if err := target(ctx, snapshot, newTxAccessTx(tx)); err != nil {
 			return err
 		}
+	}
+
+	if current.RevisionID != expected {
+		return ErrRevisionConflict
 	}
 	if next.FolderID != uuid.Nil && (next.FolderID != current.FolderID || next.Name != current.Name) {
 		return ErrRevisionConflict

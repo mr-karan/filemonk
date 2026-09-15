@@ -45,14 +45,26 @@ func (h *WebDAVHandler) replaceDAVFile(w http.ResponseWriter, r *http.Request, p
 	// it stands there. The object copy above can run for minutes, which is more
 	// than enough for the destination to be moved out of the caller's reach,
 	// and replacing a file needs the same authority as removing it.
-	target := h.authorizer.FileMutationCheck(middleware.PrincipalFromUser(user), authorization.ActionFileUpload)
+	// Both permissions, because overwriting is both: it destroys the
+	// destination's current content and publishes new content over it. Callers
+	// establish the same pair before getting here — COPY and MOVE authorize
+	// file.delete on the destination in their overwrite branch, and this
+	// function authorizes file.upload above — but those answers were given
+	// before the object copy, which can run for minutes. Re-checking only one
+	// of them would leave the other stale.
+	principal := middleware.PrincipalFromUser(user)
+	target := authorization.AllFileMutationChecks(
+		h.authorizer.FileMutationCheck(principal, authorization.ActionFileUpload),
+		h.authorizer.FileMutationCheck(principal, authorization.ActionFileDelete),
+	)
 
 	var err error
 	if r.Method == "MOVE" {
 		if !h.authorize(w, r, user, authorization.ActionFileDelete, authorization.FileResource(project.ID, source.ID)) {
 			return
 		}
-		err = h.projectRepo.ReplaceFileByMoveChecked(ctx, project.ID, destination, source, key, user.ID, versionLimit, target)
+		err = h.projectRepo.ReplaceFileByMoveChecked(ctx, project.ID, destination, source, key, user.ID, versionLimit, target,
+			h.authorizer.FileMutationCheck(principal, authorization.ActionFileDelete))
 	} else {
 		next := &model.File{StorageKey: key, SizeBytes: source.SizeBytes, MimeType: source.MimeType, ChecksumSHA256: source.ChecksumSHA256, UploadedBy: user.ID}
 		err = h.projectRepo.ReplaceFileContentWithinQuotaChecked(ctx, project.ID, destination.ID, next, destination.RevisionID, versionLimit, target)

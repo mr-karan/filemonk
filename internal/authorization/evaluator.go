@@ -175,3 +175,23 @@ func (e *Evaluator) FileMutationCheck(principal Principal, action Action) reposi
 		return nil
 	}
 }
+
+// AllFileMutationChecks runs checks in order and fails on the first denial.
+//
+// Some writes need more than one permission at once. Overwriting a file is the
+// case here: it destroys what is there as surely as a delete does and puts new
+// content in its place, so it needs both, and re-checking only one of them
+// inside the transaction leaves the other stale.
+func AllFileMutationChecks(checks ...repository.FileMutationCheck) repository.FileMutationCheck {
+	return func(ctx context.Context, file repository.FileSnapshot, access repository.TxAccess) error {
+		for _, check := range checks {
+			if check == nil {
+				continue
+			}
+			if err := check(ctx, file, access); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+}

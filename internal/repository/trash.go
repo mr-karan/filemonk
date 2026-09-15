@@ -137,6 +137,16 @@ func (r *TrashRepository) TrashFileChecked(ctx context.Context, projectID, fileI
 		return fmt.Errorf("failed to lock file for trash: %w", err)
 	}
 
+	// Scope, re-established after the join-free lock, so a file in another
+	// project is refused before its authorization is even considered.
+	owner, err := q.GetFolderProject(ctx, folderID)
+	if err != nil || owner != projectID {
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("failed to resolve file project: %w", err)
+		}
+		return ErrTrashEntryNotFound
+	}
+
 	if check != nil {
 		snapshot := FileSnapshot{ID: fileID, ProjectID: projectID, FolderID: folderID}
 		if err := check(ctx, snapshot, newTxAccess(r.db, tx)); err != nil {
@@ -172,13 +182,14 @@ func (r *TrashRepository) TrashFileChecked(ctx context.Context, projectID, fileI
 // change their mind, and the error says so rather than reporting a generic
 // failure. Same lock and same resolution as an upload, because a quota decided
 // from a figure read before the lock guarantees nothing.
-func checkRestoreFitsQuota(ctx context.Context, tx pgx.Tx, projectID uuid.UUID, incoming int64) error {
+// The limit is taken by the caller, immediately after the advisory lock and
+// before any row lock, so restores keep the same order as every other path:
+// advisory, then quota, then rows. Taking it here instead would put a row lock
+// in front of the project row and let a restore and a project deletion hold
+// each other's next lock.
+func checkRestoreFitsQuota(ctx context.Context, tx pgx.Tx, projectID uuid.UUID, limit *int64, incoming int64) error {
 	if incoming <= 0 {
 		return nil
-	}
-	limit, err := lockProjectQuota(ctx, tx, projectID)
-	if err != nil {
-		return err
 	}
 	return checkQuotaTx(ctx, tx, projectID, limit, incoming)
 }
@@ -303,6 +314,11 @@ func (r *TrashRepository) RestoreFile(ctx context.Context, projectID, fileID uui
 		return "", fmt.Errorf("failed to lock project for restore: %w", err)
 	}
 
+	limit, err := lockProjectQuota(ctx, tx, projectID)
+	if err != nil {
+		return "", err
+	}
+
 	row, err := sqlc.New(tx).GetTrashedFileForRestore(ctx, sqlc.GetTrashedFileForRestoreParams{ID: fileID, ProjectID: projectID})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -312,7 +328,7 @@ func (r *TrashRepository) RestoreFile(ctx context.Context, projectID, fileID uui
 	}
 	name, folderID, folderDeleted, sizeBytes := row.Name, row.FolderID, row.FolderDeleted, row.SizeBytes
 
-	if err := checkRestoreFitsQuota(ctx, tx, projectID, sizeBytes); err != nil {
+	if err := checkRestoreFitsQuota(ctx, tx, projectID, limit, sizeBytes); err != nil {
 		return "", err
 	}
 
@@ -367,6 +383,11 @@ func (r *TrashRepository) RestoreFolder(ctx context.Context, projectID, folderID
 		return "", fmt.Errorf("failed to lock project for restore: %w", err)
 	}
 
+	limit, err := lockProjectQuota(ctx, tx, projectID)
+	if err != nil {
+		return "", err
+	}
+
 	row, err := sqlc.New(tx).GetTrashedFolderForRestore(ctx, sqlc.GetTrashedFolderForRestoreParams{ID: folderID, ProjectID: projectID})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -387,7 +408,7 @@ func (r *TrashRepository) RestoreFolder(ctx context.Context, projectID, folderID
 		return "", fmt.Errorf("failed to size the restore: %w", err)
 	}
 
-	if err := checkRestoreFitsQuota(ctx, tx, projectID, incoming); err != nil {
+	if err := checkRestoreFitsQuota(ctx, tx, projectID, limit, incoming); err != nil {
 		return "", err
 	}
 

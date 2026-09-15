@@ -626,8 +626,12 @@ func (h *WebDAVHandler) handlePut(w http.ResponseWriter, r *http.Request) {
 		// same authority as deleting it, so a file that left the caller's reach
 		// while the bytes were arriving must not be replaced.
 		next := &model.File{StorageKey: newKey, SizeBytes: contentLength, MimeType: ct, ChecksumSHA256: hex.EncodeToString(hasher.Sum(nil)), UploadedBy: user.ID}
+		principal := middleware.PrincipalFromUser(user)
 		err := h.projectRepo.ReplaceFileContentWithinQuotaChecked(r.Context(), project.ID, existing.ID, next, existing.RevisionID, h.settings.Get().FileVersionLimit,
-			h.authorizer.FileMutationCheck(middleware.PrincipalFromUser(user), authorization.ActionFileDelete))
+			authorization.AllFileMutationChecks(
+				h.authorizer.FileMutationCheck(principal, authorization.ActionFileUpload),
+				h.authorizer.FileMutationCheck(principal, authorization.ActionFileDelete),
+			))
 		h.finishDAVReplacement(w, r, project, user, existing.ID, err, model.JSONB{"name": existing.Name, "size_bytes": contentLength})
 		return
 	}
@@ -658,8 +662,15 @@ func (h *WebDAVHandler) handlePut(w http.ResponseWriter, r *http.Request) {
 		ExpiresAt:      h.limits.ExpiresAt(r.Context(), project.ID, parentFolder.ID, nil),
 	}
 
-	if err := h.projectRepo.CreateFileWithinQuota(r.Context(), project.ID, file, h.fileRepo); err != nil {
+	// The destination is re-checked inside the publication transaction: the body
+	// above arrives at whatever pace the client chooses, and the folder can be
+	// moved out of the caller's reach while it does.
+	if err := h.projectRepo.CreateFileWithinQuotaChecked(r.Context(), project.ID, file, h.fileRepo,
+		h.authorizer.FolderMutationCheck(middleware.PrincipalFromUser(user), authorization.ActionFileUpload)); err != nil {
 		_ = backend.Delete(context.Background(), storageKey)
+		if h.writeDeniedError(w, "PUT", err) {
+			return
+		}
 		if errors.Is(err, repository.ErrQuotaExceeded) {
 			http.Error(w, "storage quota exceeded", http.StatusInsufficientStorage)
 			metrics.WebDAVRequestsTotal.WithLabelValues("PUT", "507").Inc()
@@ -835,7 +846,13 @@ func (h *WebDAVHandler) handleMkcol(w http.ResponseWriter, r *http.Request) {
 		CreatedBy: user.ID,
 	}
 
-	if err := h.folderRepo.Create(r.Context(), folder); err != nil {
+	// Re-checked against the parent inside the create transaction, so a parent
+	// moved out of reach while this request waited cannot still receive it.
+	if err := h.folderRepo.CreateWithin(r.Context(), folder,
+		h.authorizer.FolderMutationCheck(middleware.PrincipalFromUser(user), authorization.ActionFolderCreate)); err != nil {
+		if h.writeDeniedError(w, "MKCOL", err) {
+			return
+		}
 		if isDuplicateError(err) {
 			http.Error(w, "folder already exists", http.StatusMethodNotAllowed)
 			metrics.WebDAVRequestsTotal.WithLabelValues("MKCOL", "405").Inc()
@@ -1163,8 +1180,14 @@ func (h *WebDAVHandler) handleCopy(w http.ResponseWriter, r *http.Request) {
 		ExpiresAt: h.limits.ExpiresAt(r.Context(), project.ID, destParent.ID, nil),
 	}
 
-	if err := h.projectRepo.CreateFileWithinQuota(r.Context(), project.ID, newFile, h.fileRepo); err != nil {
+	// Re-checked for the same reason as PUT, with the object copy above as the
+	// window rather than the request body.
+	if err := h.projectRepo.CreateFileWithinQuotaChecked(r.Context(), project.ID, newFile, h.fileRepo,
+		h.authorizer.FolderMutationCheck(middleware.PrincipalFromUser(user), authorization.ActionFileUpload)); err != nil {
 		_ = backend.Delete(context.Background(), newStorageKey)
+		if h.writeDeniedError(w, "COPY", err) {
+			return
+		}
 		if errors.Is(err, repository.ErrQuotaExceeded) {
 			http.Error(w, "storage quota exceeded", http.StatusInsufficientStorage)
 			metrics.WebDAVRequestsTotal.WithLabelValues("COPY", "507").Inc()
@@ -1354,6 +1377,19 @@ func (h *WebDAVHandler) deleteResource(ctx context.Context, project *model.Proje
 	}
 
 	return nil
+}
+
+// writeDeniedError reports a refusal from inside a mutation transaction as 403
+// and says whether it handled the error, so callers keep their own mapping for
+// everything else.
+func (h *WebDAVHandler) writeDeniedError(w http.ResponseWriter, method string, err error) bool {
+	var denied *authorization.DeniedError
+	if !errors.As(err, &denied) {
+		return false
+	}
+	http.Error(w, "forbidden", http.StatusForbidden)
+	metrics.WebDAVRequestsTotal.WithLabelValues(method, "403").Inc()
+	return true
 }
 
 // writeDeleteError maps a refused folder delete to 403 and anything else to

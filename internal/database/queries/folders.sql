@@ -87,6 +87,12 @@ SET name = $2, path = $3, parent_id = $4, default_ttl_days = $5, updated_at = NO
 WHERE id = $1 AND project_id = $6 AND deleted_at IS NULL
 RETURNING updated_at;
 
+-- name: GetFolderProject :one
+-- Which project a folder belongs to. Used to re-establish scope after a row
+-- lock that deliberately does not join, so the lock cannot be confused by
+-- EvalPlanQual but the caller still refuses a resource from another project.
+SELECT project_id FROM folders WHERE id = $1 AND deleted_at IS NULL;
+
 -- name: GetFolderForRenameForUpdate :one
 -- The folder's own row, locked, for a rename that must preserve everything
 -- except the name: parent and retention come back as they are right now, not

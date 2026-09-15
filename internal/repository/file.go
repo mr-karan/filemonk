@@ -128,6 +128,16 @@ func (r *FileRepository) RenameWithin(ctx context.Context, projectID, fileID uui
 		return time.Time{}, fmt.Errorf("failed to lock file for rename: %w", err)
 	}
 
+	// Scope, re-established after the join-free lock. Without it this would
+	// rename a file in another project under this project's lock.
+	owner, err := q.GetFolderProject(ctx, folderID)
+	if err != nil || owner != projectID {
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return time.Time{}, fmt.Errorf("failed to resolve file project: %w", err)
+		}
+		return time.Time{}, fmt.Errorf("file not found")
+	}
+
 	if check != nil {
 		snapshot := FileSnapshot{ID: fileID, ProjectID: projectID, FolderID: folderID}
 		if err := check(ctx, snapshot, newTxAccess(r.db, tx)); err != nil {

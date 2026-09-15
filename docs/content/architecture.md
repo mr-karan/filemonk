@@ -387,3 +387,21 @@ This division is what makes the operational claims in
 object copy can be verified against each other, restores recover a
 consistent namespace, and the reconciler can state precisely when the two
 sides disagree.
+
+## Lock order
+
+Anything that places, moves or removes an entry takes the same locks in the
+same order: the project's **advisory** lock, then the project row for
+**quota**, then **rows**. Folder create, rename, relocate, trash, restore and
+purge, file rename, trash, upload publication and content replacement, project
+deletion and direct file updates all follow it.
+
+The order is not arbitrary. A file move locks the file row and then, through
+the entry-name trigger, the folder it is moving into; trashing a folder locks
+the folder and then reaches its files. Run those two at once without a lock
+they both take first and each holds what the other wants next, which Postgres
+resolves by killing one of them.
+
+`repository.AdvisoryLockFolderMutation` names the domain, and is exported so
+nothing carries a second copy of the number.
+

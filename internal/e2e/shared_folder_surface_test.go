@@ -196,5 +196,55 @@ func TestWebDAVHonoursTheGrantRootRule(t *testing.T) {
 		}
 	})
 
+	t.Run("an uploader grant cannot overwrite by COPY", func(t *testing.T) {
+		// Locks in behaviour that already held: the COPY overwrite branch
+		// authorizes file.delete on the destination, so an uploader tier cannot
+		// make a file's contents disappear by copying over it. The fix in this
+		// area is the transactional half, covered by the lock-wait suite.
+		user := env.CreateUser("dav-copy-uploader@test.com", "Uploader", false)
+		env.AddMember(project.ID, user.ID, model.RoleViewer)
+
+		drop := env.CreateFolder(project, owner, "copy-drop", &root.ID)
+		if err := env.ShareGrantRepo.Create(ctx, &model.ShareGrant{
+			ProjectID:    project.ID,
+			ResourceType: model.ResourceTypeFolder,
+			ResourceID:   drop.ID,
+			SubjectType:  model.ShareSubjectUser,
+			SubjectID:    user.ID,
+			Role:         model.RoleUploader,
+			CreatedBy:    owner.ID,
+		}); err != nil {
+			t.Fatalf("failed to create grant: %v", err)
+		}
+
+		source := env.CreateFile(drop, owner, "incoming.txt", []byte("new bytes"))
+		victim := env.CreateFile(drop, owner, "existing.txt", []byte("original bytes"))
+
+		_, pat, err := env.PATRepo.Create(ctx, user.ID, "webdav", nil)
+		if err != nil {
+			t.Fatalf("failed to create a token: %v", err)
+		}
+
+		req := httptest.NewRequest("COPY", "/dav/"+project.Slug+"/copy-drop/incoming.txt", nil)
+		req.Header.Set("Destination", "/dav/"+project.Slug+"/copy-drop/existing.txt")
+		req.Header.Set("Overwrite", "T")
+		req.SetBasicAuth(user.Email, pat)
+		w := httptest.NewRecorder()
+		env.Router.ServeHTTP(w, req)
+
+		if w.Code != http.StatusForbidden {
+			t.Errorf("COPY overwrite by an uploader returned %d, want 403: %s", w.Code, w.Body.String())
+		}
+
+		after, err := env.FileRepo.GetByID(ctx, victim.ID)
+		if err != nil {
+			t.Fatalf("failed to reload the target: %v", err)
+		}
+		if after == nil || after.SizeBytes != int64(len("original bytes")) {
+			t.Errorf("the uploader overwrote a file it cannot delete: %+v", after)
+		}
+		_ = source
+	})
+
 	_ = handler.ErrFolderIsGrantRoot
 }
