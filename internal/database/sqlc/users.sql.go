@@ -18,15 +18,38 @@ WITH
 cleared_audit_actor AS (UPDATE audit_logs SET user_id = NULL WHERE user_id = $1 RETURNING 1),
 cleared_settings_actor AS (UPDATE settings SET updated_by = NULL WHERE updated_by = $1 RETURNING 1),
 cleared_invite_actor AS (UPDATE user_invites SET created_by = NULL WHERE created_by = $1 RETURNING 1),
-cleared_file_deleter AS (UPDATE files SET deleted_by = NULL WHERE deleted_by = $1 RETURNING 1),
-cleared_folder_deleter AS (UPDATE folders SET deleted_by = NULL WHERE deleted_by = $1 RETURNING 1),
 cleared_storage_actor AS (UPDATE storage_locations SET created_by = NULL WHERE created_by = $1 RETURNING 1),
 cleared_credentials_actor AS (UPDATE storage_credentials SET updated_by = NULL WHERE updated_by = $1 RETURNING 1)
 UPDATE smtp_config SET updated_by = NULL WHERE smtp_config.updated_by = $1
 `
 
+// Everything that is not a tree entry. Files and folders are cleared per
+// project instead, under that project's advisory lock, because they are the
+// rows a restore or a relocation also locks.
 func (q *Queries) ClearDeletedUserAttribution(ctx context.Context, updatedBy pgtype.UUID) error {
 	_, err := q.db.Exec(ctx, clearDeletedUserAttribution, updatedBy)
+	return err
+}
+
+const clearUserEntryAttributionForProject = `-- name: ClearUserEntryAttributionForProject :exec
+WITH cleared_files AS (
+    UPDATE files f SET deleted_by = NULL
+    WHERE f.deleted_by = $1
+      AND f.folder_id IN (SELECT id FROM folders WHERE project_id = $2)
+    RETURNING 1
+)
+UPDATE folders fo SET deleted_by = NULL WHERE fo.deleted_by = $1 AND fo.project_id = $2
+`
+
+type ClearUserEntryAttributionForProjectParams struct {
+	DeletedBy pgtype.UUID `db:"deleted_by" json:"deleted_by"`
+	ProjectID uuid.UUID   `db:"project_id" json:"project_id"`
+}
+
+// One project's worth, run while that project's advisory lock is held, so this
+// cannot interleave with a restore that locks a parent and then its subtree.
+func (q *Queries) ClearUserEntryAttributionForProject(ctx context.Context, arg ClearUserEntryAttributionForProjectParams) error {
+	_, err := q.db.Exec(ctx, clearUserEntryAttributionForProject, arg.DeletedBy, arg.ProjectID)
 	return err
 }
 
@@ -604,6 +627,39 @@ func (q *Queries) LockUserForInviteRedemption(ctx context.Context, tokenHash str
 	var user_id uuid.UUID
 	err := row.Scan(&user_id)
 	return user_id, err
+}
+
+const projectsWithUserEntryAttribution = `-- name: ProjectsWithUserEntryAttribution :many
+SELECT DISTINCT project_id FROM (
+    SELECT fo.project_id
+    FROM files f JOIN folders fo ON fo.id = f.folder_id
+    WHERE f.deleted_by = $1
+    UNION
+    SELECT project_id FROM folders WHERE deleted_by = $1
+) AS owning
+ORDER BY project_id
+`
+
+// Which projects hold a tree entry this user deleted, so each one's attribution
+// can be cleared inside that project's lock.
+func (q *Queries) ProjectsWithUserEntryAttribution(ctx context.Context, deletedBy pgtype.UUID) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, projectsWithUserEntryAttribution, deletedBy)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var project_id uuid.UUID
+		if err := rows.Scan(&project_id); err != nil {
+			return nil, err
+		}
+		items = append(items, project_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const redeemUserInvite = `-- name: RedeemUserInvite :one

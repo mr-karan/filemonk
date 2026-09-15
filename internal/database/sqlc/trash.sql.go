@@ -437,7 +437,7 @@ const projectsWithExpiredFiles = `-- name: ProjectsWithExpiredFiles :many
 SELECT DISTINCT fo.project_id
 FROM files f
 JOIN folders fo ON fo.id = f.folder_id
-WHERE f.expires_at IS NOT NULL AND f.expires_at <= clock_timestamp()
+WHERE f.expires_at IS NOT NULL AND f.expires_at <= statement_timestamp()
   AND f.deleted_at IS NULL AND fo.deleted_at IS NULL
 ORDER BY fo.project_id
 LIMIT $1
@@ -446,6 +446,10 @@ LIMIT $1
 // Which projects have anything to expire, so the reaper can take each one's
 // advisory lock and work inside it rather than sweeping every project in one
 // unordered statement.
+// statement_timestamp() rather than clock_timestamp(): it is equally fresh for
+// a statement issued now, and being stable within the statement it can still
+// serve as a range bound over the expiry index, which a volatile function
+// cannot.
 func (q *Queries) ProjectsWithExpiredFiles(ctx context.Context, limit int32) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, projectsWithExpiredFiles, limit)
 	if err != nil {
@@ -612,13 +616,13 @@ func (q *Queries) RestoreFolderSubtree(ctx context.Context, arg RestoreFolderSub
 
 const trashExpiredFilesForProject = `-- name: TrashExpiredFilesForProject :execrows
 UPDATE files
-SET deleted_at = NOW(), updated_at = NOW()
+SET deleted_at = statement_timestamp(), updated_at = statement_timestamp()
 WHERE id IN (
     SELECT f.id
     FROM files f
     JOIN folders fo ON fo.id = f.folder_id
     WHERE fo.project_id = $1
-      AND f.expires_at IS NOT NULL AND f.expires_at <= clock_timestamp()
+      AND f.expires_at IS NOT NULL AND f.expires_at <= statement_timestamp()
       AND f.deleted_at IS NULL AND fo.deleted_at IS NULL
     ORDER BY f.id
     LIMIT $2
@@ -630,8 +634,16 @@ type TrashExpiredFilesForProjectParams struct {
 	Limit     int32     `db:"limit" json:"limit"`
 }
 
-// Expiry re-tested against clock_timestamp(), because the transaction may have
-// waited on the project lock after its own start time was taken.
+// statement_timestamp() throughout, not NOW().
+//
+// NOW() is the transaction's start time, and this transaction starts before it
+// waits for the project's advisory lock. Using it to test expiry would ask a
+// question about the past, and using it for deleted_at would backdate the trash
+// entry by the whole wait, cutting that much off the retention window the file
+// is owed. A long enough wait could see the same job purge what it just
+// trashed. statement_timestamp() is the time this statement began, which is
+// after the lock was granted, and it is stable across the rows it stamps, so
+// the batch still lands on one instant.
 func (q *Queries) TrashExpiredFilesForProject(ctx context.Context, arg TrashExpiredFilesForProjectParams) (int64, error) {
 	result, err := q.db.Exec(ctx, trashExpiredFilesForProject, arg.ProjectID, arg.Limit)
 	if err != nil {

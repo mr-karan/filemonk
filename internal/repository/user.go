@@ -292,6 +292,31 @@ func (r *UserRepository) Delete(ctx context.Context, id uuid.UUID) error {
 		return fmt.Errorf("failed to clear user attribution: %w", err)
 	}
 
+	// Tree entries separately, one project at a time under that project's
+	// advisory lock. Clearing deleted_by across every project in one unordered
+	// statement takes folder and file rows in whatever order the plan picks,
+	// while a restore takes a parent and then its subtree, so the two can hold
+	// what the other wants next. This is the same lock every other entry write
+	// takes, so it cannot interleave with them at all.
+	//
+	// This is the one place that holds more than one project lock at a time,
+	// which is safe for two reasons: the list is ordered by project id, so two
+	// concurrent user deletions ask in the same order, and every other holder
+	// takes exactly one, so none of them can hold one lock while waiting for
+	// another.
+	projects, err := queries.ProjectsWithUserEntryAttribution(ctx, database.UUIDToNullable(&id))
+	if err != nil {
+		return fmt.Errorf("failed to find projects with user attribution: %w", err)
+	}
+	for _, projectID := range projects {
+		if err := queries.LockProjectForFolderMutation(ctx, sqlc.LockProjectForFolderMutationParams{PgAdvisoryXactLock: AdvisoryLockFolderMutation, Column2: projectID.String()}); err != nil {
+			return fmt.Errorf("failed to lock project for attribution cleanup: %w", err)
+		}
+		if err := queries.ClearUserEntryAttributionForProject(ctx, sqlc.ClearUserEntryAttributionForProjectParams{DeletedBy: database.UUIDToNullable(&id), ProjectID: projectID}); err != nil {
+			return fmt.Errorf("failed to clear entry attribution: %w", err)
+		}
+	}
+
 	// Access, credentials, and live grants must disappear immediately. Authored
 	// files, folders, projects, and teams retain their truthful creator IDs.
 	updated, err := queries.SoftDeleteUser(ctx, id)

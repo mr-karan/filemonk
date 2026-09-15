@@ -69,22 +69,34 @@ FOR UPDATE;
 SELECT DISTINCT fo.project_id
 FROM files f
 JOIN folders fo ON fo.id = f.folder_id
-WHERE f.expires_at IS NOT NULL AND f.expires_at <= clock_timestamp()
+-- statement_timestamp() rather than clock_timestamp(): it is equally fresh for
+-- a statement issued now, and being stable within the statement it can still
+-- serve as a range bound over the expiry index, which a volatile function
+-- cannot.
+WHERE f.expires_at IS NOT NULL AND f.expires_at <= statement_timestamp()
   AND f.deleted_at IS NULL AND fo.deleted_at IS NULL
 ORDER BY fo.project_id
 LIMIT sqlc.arg('limit');
 
 -- name: TrashExpiredFilesForProject :execrows
--- Expiry re-tested against clock_timestamp(), because the transaction may have
--- waited on the project lock after its own start time was taken.
+-- statement_timestamp() throughout, not NOW().
+--
+-- NOW() is the transaction's start time, and this transaction starts before it
+-- waits for the project's advisory lock. Using it to test expiry would ask a
+-- question about the past, and using it for deleted_at would backdate the trash
+-- entry by the whole wait, cutting that much off the retention window the file
+-- is owed. A long enough wait could see the same job purge what it just
+-- trashed. statement_timestamp() is the time this statement began, which is
+-- after the lock was granted, and it is stable across the rows it stamps, so
+-- the batch still lands on one instant.
 UPDATE files
-SET deleted_at = NOW(), updated_at = NOW()
+SET deleted_at = statement_timestamp(), updated_at = statement_timestamp()
 WHERE id IN (
     SELECT f.id
     FROM files f
     JOIN folders fo ON fo.id = f.folder_id
     WHERE fo.project_id = sqlc.arg('project_id')
-      AND f.expires_at IS NOT NULL AND f.expires_at <= clock_timestamp()
+      AND f.expires_at IS NOT NULL AND f.expires_at <= statement_timestamp()
       AND f.deleted_at IS NULL AND fo.deleted_at IS NULL
     ORDER BY f.id
     LIMIT sqlc.arg('limit')

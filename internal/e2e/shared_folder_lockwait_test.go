@@ -690,6 +690,54 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 		}
 	})
 
+	t.Run("expiry stamps the trash after its lock wait, not before", func(t *testing.T) {
+		// The expiry transaction opens before it waits for the project lock, so
+		// stamping deleted_at with the transaction's own start time would
+		// backdate the trash entry by the whole wait and take that long off the
+		// retention window the file is owed.
+		holder := env.CreateFolder(project, owner, "expshare", &root.ID)
+		file := env.CreateFile(holder, owner, "expiring.txt", []byte("bye"))
+		if _, err := env.DB.Pool.Exec(ctx,
+			"UPDATE files SET expires_at = NOW() - INTERVAL '1 minute' WHERE id = $1", file.ID); err != nil {
+			t.Fatalf("failed to expire the file: %v", err)
+		}
+
+		tx, blockerPID := holdLock(t)
+		defer func() { _ = tx.Rollback(ctx) }()
+
+		done := make(chan error, 1)
+		go func() {
+			_, err := env.TrashRepo.TrashExpired(ctx, 10)
+			done <- err
+		}()
+
+		assertBlocked(t, done, blockerPID)
+
+		// Everything from here happens after the expiry transaction began, so
+		// a correct stamp cannot be earlier than this.
+		var releasedAt time.Time
+		if err := env.DB.Pool.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&releasedAt); err != nil {
+			t.Fatalf("failed to read the clock: %v", err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatalf("failed to commit the blocking transaction: %v", err)
+		}
+
+		if err := awaitResult(t, done); err != nil {
+			t.Fatalf("expiry failed: %v", err)
+		}
+
+		var deletedAt time.Time
+		if err := env.DB.Pool.QueryRow(ctx,
+			"SELECT deleted_at FROM files WHERE id = $1", file.ID).Scan(&deletedAt); err != nil {
+			t.Fatalf("failed to read deleted_at: %v", err)
+		}
+		if deletedAt.Before(releasedAt) {
+			t.Errorf("trash stamped at %v, before the lock was released at %v: the retention window is short by the wait",
+				deletedAt, releasedAt)
+		}
+	})
+
 	t.Run("a delete that waited sees a grant root move into the subtree", func(t *testing.T) {
 		user := env.CreateUser("lockwait-delete@test.com", "Grantee", false)
 		shared := env.CreateFolder(project, owner, "dshare2", &root.ID)
