@@ -373,6 +373,27 @@ func (q *Queries) ListTrashRoots(ctx context.Context, arg ListTrashRootsParams) 
 	return items, nil
 }
 
+const lockFileForTrash = `-- name: LockFileForTrash :one
+SELECT f.folder_id FROM files f
+JOIN folders fo ON fo.id = f.folder_id AND fo.project_id = $2
+WHERE f.id = $1 AND f.deleted_at IS NULL
+FOR UPDATE OF f
+`
+
+type LockFileForTrashParams struct {
+	ID        uuid.UUID `db:"id" json:"id"`
+	ProjectID uuid.UUID `db:"project_id" json:"project_id"`
+}
+
+// Locks the file row inside the trash transaction so a concurrent move cannot
+// land between the authorization check and the delete.
+func (q *Queries) LockFileForTrash(ctx context.Context, arg LockFileForTrashParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, lockFileForTrash, arg.ID, arg.ProjectID)
+	var folder_id uuid.UUID
+	err := row.Scan(&folder_id)
+	return folder_id, err
+}
+
 const lockProjectForTrashMutation = `-- name: LockProjectForTrashMutation :exec
 SELECT pg_advisory_xact_lock($1, hashtext($2::text))
 `

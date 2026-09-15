@@ -41,7 +41,7 @@ func (r *FolderRepository) Create(ctx context.Context, folder *model.Folder) err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	if err := r.db.Queries.WithTx(tx).LockProjectForFolderMutation(ctx, sqlc.LockProjectForFolderMutationParams{PgAdvisoryXactLock: advisoryLockFolderRelocate, Column2: folder.ProjectID.String()}); err != nil {
+	if err := r.db.Queries.WithTx(tx).LockProjectForFolderMutation(ctx, sqlc.LockProjectForFolderMutationParams{PgAdvisoryXactLock: AdvisoryLockFolderMutation, Column2: folder.ProjectID.String()}); err != nil {
 		return fmt.Errorf("failed to lock project for create: %w", err)
 	}
 
@@ -327,11 +327,16 @@ func (r *FolderRepository) GetAncestorDetails(ctx context.Context, projectID uui
 // The folder, its destination parent and its descendants are locked in the
 // transaction, so a concurrent rename of an ancestor cannot interleave and
 // leave a child pointing at a path its parent no longer has.
-// advisoryLockFolderRelocate namespaces the advisory lock every path-writing
-// operation takes — relocation and creation both — so it cannot collide with
-// any other use of the advisory lock space. The value is arbitrary; only its
-// uniqueness matters.
-const advisoryLockFolderRelocate = 4271
+// AdvisoryLockFolderMutation namespaces the advisory lock every path-writing
+// operation takes — relocation, creation and trashing alike — so it cannot
+// collide with any other use of the advisory lock space. The value is
+// arbitrary; only its uniqueness matters.
+//
+// It is exported because it is part of the concurrency contract, not an
+// implementation detail: anything that wants to serialize against a folder
+// mutation, a test holding the lock to force an interleaving included, has to
+// name the same domain, and a second copy of the number would drift.
+const AdvisoryLockFolderMutation = 4271
 
 func (r *FolderRepository) Relocate(ctx context.Context, projectID uuid.UUID, folder *model.Folder) error {
 	tx, err := r.db.Pool.Begin(ctx)
@@ -355,7 +360,7 @@ func (r *FolderRepository) Relocate(ctx context.Context, projectID uuid.UUID, fo
 	// costs nothing in practice and removes the cycle entirely. The lock is
 	// transaction-scoped, so it is released on commit or rollback without any
 	// unlock path to get wrong.
-	if err := r.db.Queries.WithTx(tx).LockProjectForFolderMutation(ctx, sqlc.LockProjectForFolderMutationParams{PgAdvisoryXactLock: advisoryLockFolderRelocate, Column2: projectID.String()}); err != nil {
+	if err := r.db.Queries.WithTx(tx).LockProjectForFolderMutation(ctx, sqlc.LockProjectForFolderMutationParams{PgAdvisoryXactLock: AdvisoryLockFolderMutation, Column2: projectID.String()}); err != nil {
 		return fmt.Errorf("failed to lock project for relocate: %w", err)
 	}
 
@@ -427,7 +432,7 @@ func (r *FolderRepository) RenameWithin(ctx context.Context, projectID, folderID
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	if err := r.db.Queries.WithTx(tx).LockProjectForFolderMutation(ctx, sqlc.LockProjectForFolderMutationParams{PgAdvisoryXactLock: advisoryLockFolderRelocate, Column2: projectID.String()}); err != nil {
+	if err := r.db.Queries.WithTx(tx).LockProjectForFolderMutation(ctx, sqlc.LockProjectForFolderMutationParams{PgAdvisoryXactLock: AdvisoryLockFolderMutation, Column2: projectID.String()}); err != nil {
 		return "", time.Time{}, fmt.Errorf("failed to lock project for rename: %w", err)
 	}
 

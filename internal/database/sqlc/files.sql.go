@@ -190,6 +190,30 @@ func (q *Queries) GetFileByNameInFolder(ctx context.Context, arg GetFileByNameIn
 	return i, err
 }
 
+const getFileForRenameForUpdate = `-- name: GetFileForRenameForUpdate :one
+SELECT f.folder_id FROM files f
+JOIN folders fo ON fo.id = f.folder_id AND fo.project_id = $2
+WHERE f.id = $1 AND f.deleted_at IS NULL
+FOR UPDATE OF f
+`
+
+type GetFileForRenameForUpdateParams struct {
+	ID        uuid.UUID `db:"id" json:"id"`
+	ProjectID uuid.UUID `db:"project_id" json:"project_id"`
+}
+
+// The file's own row, locked, for a rename that must preserve everything except
+// the name. Locking the row serializes against a concurrent move of the file;
+// the caller takes the folder advisory lock as well, which serializes against a
+// move of the folder it sits in. Together those are the two ways a file can
+// leave the subtree a share grant covers.
+func (q *Queries) GetFileForRenameForUpdate(ctx context.Context, arg GetFileForRenameForUpdateParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, getFileForRenameForUpdate, arg.ID, arg.ProjectID)
+	var folder_id uuid.UUID
+	err := row.Scan(&folder_id)
+	return folder_id, err
+}
+
 const getFileWithProject = `-- name: GetFileWithProject :one
 SELECT f.id AS file_id, f.folder_id AS file_folder_id, f.name AS file_name,
        f.size_bytes AS file_size_bytes, f.mime_type AS file_mime_type,
@@ -452,6 +476,28 @@ func (q *Queries) ListProjectStorageKeys(ctx context.Context, projectID uuid.UUI
 		return nil, err
 	}
 	return items, nil
+}
+
+const renameFileInPlace = `-- name: RenameFileInPlace :one
+UPDATE files
+SET name = $2, updated_at = NOW()
+WHERE id = $1 AND deleted_at IS NULL
+RETURNING updated_at
+`
+
+type RenameFileInPlaceParams struct {
+	ID   uuid.UUID `db:"id" json:"id"`
+	Name string    `db:"name" json:"name"`
+}
+
+// Name only. folder_id, metadata and expires_at are deliberately absent: a
+// rename must not move a file or reset its expiry, and writing back values read
+// before the transaction did both.
+func (q *Queries) RenameFileInPlace(ctx context.Context, arg RenameFileInPlaceParams) (pgtype.Timestamptz, error) {
+	row := q.db.QueryRow(ctx, renameFileInPlace, arg.ID, arg.Name)
+	var updated_at pgtype.Timestamptz
+	err := row.Scan(&updated_at)
+	return updated_at, err
 }
 
 const updateFile = `-- name: UpdateFile :one

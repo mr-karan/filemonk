@@ -340,6 +340,12 @@ when anything beneath it was granted to the same person in its own right.
 Without that, deleting a parent would destroy a separately shared folder that
 the grantee is refused when they name it directly.
 
+File renames and deletes through a share carry the same guarantee. A grant
+reaches a file through the folder it sits in, so the file leaves that reach
+either by moving itself or by its folder moving; both are serialized before
+the check runs, and a rename writes the name alone rather than the folder and
+expiry its caller last read.
+
 Both rules are re-evaluated **inside the transaction that does the write**,
 under the same lock a move takes, and not only when the request arrives. A
 grant covers a subtree, so a folder that leaves that subtree stops being the
@@ -349,7 +355,7 @@ can hold a request open. A folder moved out of the grant mid-request, or a
 separately granted folder moved into a subtree being deleted, is therefore
 seen and refused with `403`.
 
-The rule follows the folder, not the endpoint. WebDAV authorizes against the
+The rule follows the resource, not the endpoint. WebDAV authorizes against the
 same union of project and share permissions, so a project viewer who also
 holds an editor grant reaches the granted folder there too; that surface
 applies the same rule. Someone with `folder.delete` over the whole project is

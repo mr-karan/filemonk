@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -94,6 +95,56 @@ func (r *FileRepository) GetFileWithProject(ctx context.Context, fileID uuid.UUI
 	file := &model.File{ID: result.FileID, FolderID: result.FileFolderID, Name: result.FileName, SizeBytes: result.FileSizeBytes, MimeType: result.FileMimeType, StorageKey: result.FileStorageKey, ChecksumSHA256: result.FileChecksumSha256, Metadata: database.BytesToJSONB(result.FileMetadata), UploadedBy: result.FileUploadedBy, CreatedAt: database.TimestamptzToTime(result.FileCreatedAt), UpdatedAt: database.TimestamptzToTime(result.FileUpdatedAt), ExpiresAt: database.TimestamptzToTimePtr(result.FileExpiresAt)}
 	project := &model.Project{ID: result.ProjectID, Name: result.ProjectName, Slug: result.ProjectSlug, Description: result.ProjectDescription, OwnerID: result.ProjectOwnerID, StorageBackend: model.StorageBackend(result.ProjectStorageBackend), StorageQuotaBytes: result.ProjectStorageQuotaBytes, CreatedAt: database.TimestamptzToTime(result.ProjectCreatedAt), UpdatedAt: database.TimestamptzToTime(result.ProjectUpdatedAt)}
 	return &FileWithProject{File: file, Project: project}, nil
+}
+
+// RenameWithin changes a file's name and nothing else.
+//
+// Update is the general writer and sets folder_id, metadata and expires_at from
+// whatever its caller loaded beforehand, which reverts a concurrent move or
+// expiry change. At share scope it does worse: writing back a stale folder_id
+// pulls a file that has been moved out of the grant back inside it.
+//
+// check re-establishes the caller's authority inside the transaction. Both
+// locks are held first, the file row and the folder advisory lock, because a
+// file leaves a grant's reach either by moving itself or by its folder moving.
+func (r *FileRepository) RenameWithin(ctx context.Context, projectID, fileID uuid.UUID, newName string, check FileMutationCheck) (time.Time, error) {
+	tx, err := r.db.Pool.Begin(ctx)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("failed to begin file rename: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	q := r.db.Queries.WithTx(tx)
+
+	if err := q.LockProjectForFolderMutation(ctx, sqlc.LockProjectForFolderMutationParams{PgAdvisoryXactLock: AdvisoryLockFolderMutation, Column2: projectID.String()}); err != nil {
+		return time.Time{}, fmt.Errorf("failed to lock project for file rename: %w", err)
+	}
+
+	folderID, err := q.GetFileForRenameForUpdate(ctx, sqlc.GetFileForRenameForUpdateParams{ID: fileID, ProjectID: projectID})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return time.Time{}, fmt.Errorf("file not found")
+		}
+		return time.Time{}, fmt.Errorf("failed to lock file for rename: %w", err)
+	}
+
+	if check != nil {
+		snapshot := FileSnapshot{ID: fileID, ProjectID: projectID, FolderID: folderID}
+		if err := check(ctx, snapshot, newTxAccess(r.db, tx)); err != nil {
+			return time.Time{}, err
+		}
+	}
+
+	updatedAt, err := q.RenameFileInPlace(ctx, sqlc.RenameFileInPlaceParams{ID: fileID, Name: newName})
+	if err != nil {
+		return time.Time{}, fmt.Errorf("failed to rename file: %w", err)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return time.Time{}, fmt.Errorf("failed to commit file rename: %w", err)
+	}
+
+	return database.TimestamptzToTime(updatedAt), nil
 }
 
 func (r *FileRepository) Update(ctx context.Context, file *model.File) error {

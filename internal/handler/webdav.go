@@ -751,9 +751,13 @@ func (h *WebDAVHandler) handleDelete(w http.ResponseWriter, r *http.Request) {
 		// To the trash, not destroyed. A mounted drive was the one place where
 		// deleting was permanent, and nothing at the keyboard distinguished it
 		// from the same act in the browser.
-		if err := h.trashRepo.TrashFile(r.Context(), project.ID, file.ID, user.ID); err != nil {
-			h.internalError(w, "failed to delete file record", err)
-			metrics.WebDAVRequestsTotal.WithLabelValues("DELETE", "500").Inc()
+		// Checked for the same reason the folder delete is: authorization above
+		// resolved the file resource, which unions project and share
+		// permissions, so this may be share-derived authority over a file that
+		// can move out from under it.
+		if err := h.trashRepo.TrashFileChecked(r.Context(), project.ID, file.ID, user.ID,
+			h.authorizer.FileMutationCheck(middleware.PrincipalFromUser(user), authorization.ActionFileDelete)); err != nil {
+			h.writeDeleteError(w, "DELETE", "failed to delete file record", err)
 			return
 		}
 
@@ -1329,7 +1333,8 @@ func (h *WebDAVHandler) destinationPath(r *http.Request, project *model.Project)
 func (h *WebDAVHandler) deleteResource(ctx context.Context, project *model.Project, user *model.User, r *service.ResolveResult) error {
 	switch r.Kind {
 	case service.ResourceFile:
-		return h.trashRepo.TrashFile(ctx, project.ID, r.File.ID, user.ID)
+		return h.trashRepo.TrashFileChecked(ctx, project.ID, r.File.ID, user.ID,
+			h.authorizer.FileMutationCheck(middleware.PrincipalFromUser(user), authorization.ActionFileDelete))
 
 	case service.ResourceFolder:
 		return h.trashRepo.TrashFolderChecked(ctx, project.ID, r.Folder.ID, user.ID, FolderDeleteCheck(h.authorizer, user))

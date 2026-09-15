@@ -140,3 +140,38 @@ func (e *Evaluator) FolderMutationCheck(principal Principal, action Action) repo
 		return nil
 	}
 }
+
+// FileMutationCheck is FolderMutationCheck for a file.
+//
+// A share grant reaches a file through the folder it sits in, so both a move of
+// the file and a move of that folder change who may touch it. Resolving the
+// file resource inside the mutation answers against wherever it actually is
+// when the write happens.
+func (e *Evaluator) FileMutationCheck(principal Principal, action Action) repository.FileMutationCheck {
+	return func(ctx context.Context, file repository.FileSnapshot, access repository.TxAccess) error {
+		resource := FileResource(file.ProjectID, file.ID)
+
+		if !principal.Authenticated() {
+			return &DeniedError{Action: action, Resource: resource, Reason: DenialUnauthenticated}
+		}
+		if !action.IsValid() {
+			return &DeniedError{Action: action, Resource: resource, Reason: DenialInvalidAction}
+		}
+		if principal.IsInstanceAdmin {
+			return nil
+		}
+		if e == nil {
+			return fmt.Errorf("authorization evaluator is required")
+		}
+
+		resolved, err := access.EffectiveAccess(ctx, principal.ID, file.ProjectID, string(ResourceFile), &file.ID)
+		if err != nil {
+			return fmt.Errorf("resolve effective access in transaction: %w", err)
+		}
+
+		if decision := DecideFrom(principal, action, resolved); !decision.Allow {
+			return &DeniedError{Action: action, Resource: resource, Reason: decision.Reason}
+		}
+		return nil
+	}
+}

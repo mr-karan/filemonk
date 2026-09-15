@@ -49,6 +49,14 @@ FROM folders fo
 WHERE f.id = $1 AND fo.id = f.folder_id AND fo.project_id = $2
   AND f.deleted_at IS NULL;
 
+-- name: LockFileForTrash :one
+-- Locks the file row inside the trash transaction so a concurrent move cannot
+-- land between the authorization check and the delete.
+SELECT f.folder_id FROM files f
+JOIN folders fo ON fo.id = f.folder_id AND fo.project_id = $2
+WHERE f.id = $1 AND f.deleted_at IS NULL
+FOR UPDATE OF f;
+
 -- name: TrashExpiredFiles :execrows
 UPDATE files
 SET deleted_at = NOW(), updated_at = NOW()

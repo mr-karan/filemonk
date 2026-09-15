@@ -95,3 +95,23 @@ UNION ALL
 SELECT v.storage_key FROM file_revisions v
 JOIN files f ON f.id = v.file_id JOIN folders fo ON fo.id = f.folder_id
 WHERE fo.project_id = $1;
+
+-- name: GetFileForRenameForUpdate :one
+-- The file's own row, locked, for a rename that must preserve everything except
+-- the name. Locking the row serializes against a concurrent move of the file;
+-- the caller takes the folder advisory lock as well, which serializes against a
+-- move of the folder it sits in. Together those are the two ways a file can
+-- leave the subtree a share grant covers.
+SELECT f.folder_id FROM files f
+JOIN folders fo ON fo.id = f.folder_id AND fo.project_id = $2
+WHERE f.id = $1 AND f.deleted_at IS NULL
+FOR UPDATE OF f;
+
+-- name: RenameFileInPlace :one
+-- Name only. folder_id, metadata and expires_at are deliberately absent: a
+-- rename must not move a file or reset its expiry, and writing back values read
+-- before the transaction did both.
+UPDATE files
+SET name = $2, updated_at = NOW()
+WHERE id = $1 AND deleted_at IS NULL
+RETURNING updated_at;

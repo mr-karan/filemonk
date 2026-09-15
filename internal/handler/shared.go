@@ -615,9 +615,22 @@ func (h *SharedHandler) UpdateFile(w http.ResponseWriter, r *http.Request) {
 	}
 
 	oldName := file.Name
-	file.Name = req.Name
 
-	if err := h.fileRepo.Update(r.Context(), file); err != nil {
+	// RenameWithin, not Update: Update writes back the folder, metadata and
+	// expiry its caller loaded, so a file moved out of the share since this
+	// request arrived would be dragged back into it by a stale folder_id. The
+	// check re-settles authorization inside the transaction, with the file row
+	// and the folder advisory lock both held.
+	updatedAt, err := h.fileRepo.RenameWithin(
+		r.Context(), folder.ProjectID, file.ID, req.Name,
+		h.authorizer.FileMutationCheck(middleware.PrincipalFromUser(user), authorization.ActionFileRename),
+	)
+	if err != nil {
+		var denied *authorization.DeniedError
+		if errors.As(err, &denied) {
+			Forbidden(w, "access denied")
+			return
+		}
 		if isDuplicateError(err) {
 			Conflict(w, "file with this name already exists")
 			return
@@ -625,6 +638,9 @@ func (h *SharedHandler) UpdateFile(w http.ResponseWriter, r *http.Request) {
 		InternalError(w, "failed to update file")
 		return
 	}
+
+	file.Name = req.Name
+	file.UpdatedAt = updatedAt
 
 	h.auditService.Log(r.Context(), &service.AuditEntry{
 		UserID:       &user.ID,
@@ -660,8 +676,32 @@ func (h *SharedHandler) DeleteFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Logged before the row is gone, so the record survives the deletion it
-	// describes.
+	// Goes to the trash, like every other delete. This path destroyed the row
+	// and the object outright, so the same file was recoverable when a project
+	// member removed it and gone forever when a collaborator did — with nothing
+	// distinguishing the two acts to the person performing them.
+	//
+	// Checked, for the reason the folder delete is: the grant that allows this
+	// reaches the file through its folder, and either can move between the
+	// decision above and the write.
+	if err := h.trashRepo.TrashFileChecked(r.Context(), project.ID, file.ID, user.ID,
+		h.authorizer.FileMutationCheck(middleware.PrincipalFromUser(user), authorization.ActionFileDelete)); err != nil {
+		var denied *authorization.DeniedError
+		if errors.As(err, &denied) {
+			Forbidden(w, "access denied")
+			return
+		}
+		if errors.Is(err, repository.ErrTrashEntryNotFound) {
+			NotFound(w, "file not found")
+			return
+		}
+		InternalError(w, "failed to delete file")
+		return
+	}
+
+	// After the trash, not before: the name and size are already in hand, and
+	// the check inside the transaction can refuse this call after every earlier
+	// check has passed, so logging first would record deletes that never were.
 	h.auditService.Log(r.Context(), &service.AuditEntry{
 		UserID:       &user.ID,
 		Action:       "file.delete",
@@ -670,15 +710,6 @@ func (h *SharedHandler) DeleteFile(w http.ResponseWriter, r *http.Request) {
 		ProjectID:    project.ID,
 		Metadata:     model.JSONB{"name": file.Name, "size_bytes": file.SizeBytes, "shared": true, "role": role},
 	})
-
-	// Goes to the trash, like every other delete. This path destroyed the row
-	// and the object outright, so the same file was recoverable when a project
-	// member removed it and gone forever when a collaborator did — with nothing
-	// distinguishing the two acts to the person performing them.
-	if err := h.trashRepo.TrashFile(r.Context(), project.ID, file.ID, user.ID); err != nil {
-		InternalError(w, "failed to delete file")
-		return
-	}
 
 	NoContent(w)
 }

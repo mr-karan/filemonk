@@ -55,6 +55,23 @@ type TxAccess interface {
 // grant.
 type FolderMutationCheck func(ctx context.Context, folder FolderSnapshot, access TxAccess) error
 
+// FileSnapshot is a file as it stands inside a mutation transaction, read after
+// that transaction's locks are held.
+//
+// FolderID is where it actually sits at that moment, which is what a share
+// grant's reach is decided from.
+type FileSnapshot struct {
+	ID        uuid.UUID
+	ProjectID uuid.UUID
+	FolderID  uuid.UUID
+}
+
+// FileMutationCheck is FolderMutationCheck for a file. A file can leave the
+// subtree a grant covers two ways, by moving itself or by its folder moving, so
+// callers hold both the file row lock and the folder advisory lock before it
+// runs.
+type FileMutationCheck func(ctx context.Context, file FileSnapshot, access TxAccess) error
+
 // txAccess binds the resolution queries to one transaction.
 type txAccess struct {
 	queries *sqlc.Queries

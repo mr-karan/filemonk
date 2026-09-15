@@ -109,6 +109,56 @@ func (r *TrashRepository) TrashFile(ctx context.Context, projectID, fileID, user
 	return nil
 }
 
+// TrashFileChecked is TrashFile for a caller whose authority over the file
+// depends on where it sits.
+//
+// A share grant reaches a file through its folder, so the file can leave that
+// reach either by moving itself or by its folder moving. Both locks are taken
+// before check runs: the folder advisory lock serializes folder relocation, the
+// file row lock serializes a direct move.
+func (r *TrashRepository) TrashFileChecked(ctx context.Context, projectID, fileID, userID uuid.UUID, check FileMutationCheck) error {
+	tx, err := r.db.Pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to begin file trash: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	q := r.db.Queries.WithTx(tx)
+
+	if err := q.LockProjectForTrashMutation(ctx, sqlc.LockProjectForTrashMutationParams{PgAdvisoryXactLock: AdvisoryLockFolderMutation, Column2: projectID.String()}); err != nil {
+		return fmt.Errorf("failed to lock project for file trash: %w", err)
+	}
+
+	folderID, err := q.LockFileForTrash(ctx, sqlc.LockFileForTrashParams{ID: fileID, ProjectID: projectID})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrTrashEntryNotFound
+		}
+		return fmt.Errorf("failed to lock file for trash: %w", err)
+	}
+
+	if check != nil {
+		snapshot := FileSnapshot{ID: fileID, ProjectID: projectID, FolderID: folderID}
+		if err := check(ctx, snapshot, newTxAccess(r.db, tx)); err != nil {
+			return err
+		}
+	}
+
+	tag, err := q.TrashFile(ctx, sqlc.TrashFileParams{ID: fileID, ProjectID: projectID, DeletedBy: database.UUIDToNullable(&userID)})
+	if err != nil {
+		return fmt.Errorf("failed to trash file: %w", err)
+	}
+	if tag == 0 {
+		return ErrTrashEntryNotFound
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("failed to commit file trash: %w", err)
+	}
+
+	return nil
+}
+
 // checkRestoreFitsQuota refuses a restore that would put the project over its
 // storage quota.
 //
@@ -200,7 +250,7 @@ func (r *TrashRepository) trashFolder(ctx context.Context, projectID, folderID, 
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	if err := sqlc.New(tx).LockProjectForTrashMutation(ctx, sqlc.LockProjectForTrashMutationParams{PgAdvisoryXactLock: advisoryLockFolderRelocate, Column2: projectID.String()}); err != nil {
+	if err := sqlc.New(tx).LockProjectForTrashMutation(ctx, sqlc.LockProjectForTrashMutationParams{PgAdvisoryXactLock: AdvisoryLockFolderMutation, Column2: projectID.String()}); err != nil {
 		return fmt.Errorf("failed to lock project for trash: %w", err)
 	}
 
@@ -249,7 +299,7 @@ func (r *TrashRepository) RestoreFile(ctx context.Context, projectID, fileID uui
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	if err := sqlc.New(tx).LockProjectForTrashMutation(ctx, sqlc.LockProjectForTrashMutationParams{PgAdvisoryXactLock: advisoryLockFolderRelocate, Column2: projectID.String()}); err != nil {
+	if err := sqlc.New(tx).LockProjectForTrashMutation(ctx, sqlc.LockProjectForTrashMutationParams{PgAdvisoryXactLock: AdvisoryLockFolderMutation, Column2: projectID.String()}); err != nil {
 		return "", fmt.Errorf("failed to lock project for restore: %w", err)
 	}
 
@@ -313,7 +363,7 @@ func (r *TrashRepository) RestoreFolder(ctx context.Context, projectID, folderID
 
 	// Same lock as Relocate and TrashFolder: this rewrites a subtree's paths,
 	// which is the operation that lock exists for.
-	if err := sqlc.New(tx).LockProjectForTrashMutation(ctx, sqlc.LockProjectForTrashMutationParams{PgAdvisoryXactLock: advisoryLockFolderRelocate, Column2: projectID.String()}); err != nil {
+	if err := sqlc.New(tx).LockProjectForTrashMutation(ctx, sqlc.LockProjectForTrashMutationParams{PgAdvisoryXactLock: AdvisoryLockFolderMutation, Column2: projectID.String()}); err != nil {
 		return "", fmt.Errorf("failed to lock project for restore: %w", err)
 	}
 
@@ -512,7 +562,7 @@ func (r *TrashRepository) PurgeFolder(ctx context.Context, projectID, folderID u
 }
 
 func (r *TrashRepository) purgeFolderTx(ctx context.Context, tx pgx.Tx, projectID, folderID uuid.UUID) ([]string, error) {
-	if err := sqlc.New(tx).LockProjectForTrashMutation(ctx, sqlc.LockProjectForTrashMutationParams{PgAdvisoryXactLock: advisoryLockFolderRelocate, Column2: projectID.String()}); err != nil {
+	if err := sqlc.New(tx).LockProjectForTrashMutation(ctx, sqlc.LockProjectForTrashMutationParams{PgAdvisoryXactLock: AdvisoryLockFolderMutation, Column2: projectID.String()}); err != nil {
 		return nil, fmt.Errorf("failed to lock project for purge: %w", err)
 	}
 
