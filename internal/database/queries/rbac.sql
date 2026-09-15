@@ -137,10 +137,17 @@ WITH candidate_roles AS (
     UNION
 
     -- Folder grants inherit to descendants of the requested file or folder.
+    --
+    -- The granted folder must still be live. Trashing keeps a folder's path, and
+    -- the unique index over paths covers only live rows, so a trashed folder's
+    -- path can be taken by a new one. Without this filter a grant on a trashed
+    -- folder kept matching whatever later occupied its path, handing the grantee
+    -- authority over a subtree nobody had shared with them.
     SELECT sg.role_id
     FROM share_grants sg
     JOIN folders granted ON granted.id = sg.resource_id
                         AND granted.project_id = sg.project_id
+                        AND granted.deleted_at IS NULL
     JOIN LATERAL (
         SELECT f.folder_id
         FROM files f

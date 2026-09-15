@@ -719,9 +719,14 @@ func (h *WebDAVHandler) handleDelete(w http.ResponseWriter, r *http.Request) {
 		// trash lost its row while its object was never in the list — bytes
 		// left in the bucket with nothing pointing at them, and invisible to
 		// the reconciler, which walks rows.
-		if err := h.trashRepo.TrashFolder(r.Context(), project.ID, folder.ID, user.ID); err != nil {
-			h.internalError(w, "failed to delete folder", err)
-			metrics.WebDAVRequestsTotal.WithLabelValues("DELETE", "500").Inc()
+		// Authorization above resolved the folder resource, which unions
+		// project and share permissions, so folder.delete here may have come
+		// from a grant. FolderDeleteCheck re-settles that inside the
+		// transaction and refuses a grantee the grant root, which is the rule
+		// the /shared endpoints enforce and which this surface reaches the same
+		// folders through.
+		if err := h.trashRepo.TrashFolderChecked(r.Context(), project.ID, folder.ID, user.ID, FolderDeleteCheck(h.authorizer, user)); err != nil {
+			h.writeDeleteError(w, "DELETE", "failed to delete folder", err)
 			return
 		}
 
@@ -943,9 +948,8 @@ func (h *WebDAVHandler) handleMove(w http.ResponseWriter, r *http.Request) {
 			h.replaceDAVFile(w, r, project, user, src.File, dst.File)
 			return
 		}
-		if err := h.deleteResource(r.Context(), project, user.ID, dst); err != nil {
-			h.internalError(w, "failed to remove destination", err)
-			metrics.WebDAVRequestsTotal.WithLabelValues("MOVE", "500").Inc()
+		if err := h.deleteResource(r.Context(), project, user, dst); err != nil {
+			h.writeDeleteError(w, "MOVE", "failed to remove destination", err)
 			return
 		}
 	}
@@ -1108,9 +1112,8 @@ func (h *WebDAVHandler) handleCopy(w http.ResponseWriter, r *http.Request) {
 			h.replaceDAVFile(w, r, project, user, src.File, dst.File)
 			return
 		}
-		if err := h.deleteResource(r.Context(), project, user.ID, dst); err != nil {
-			h.internalError(w, "failed to remove destination", err)
-			metrics.WebDAVRequestsTotal.WithLabelValues("COPY", "500").Inc()
+		if err := h.deleteResource(r.Context(), project, user, dst); err != nil {
+			h.writeDeleteError(w, "COPY", "failed to remove destination", err)
 			return
 		}
 	}
@@ -1319,16 +1322,39 @@ func (h *WebDAVHandler) destinationPath(r *http.Request, project *model.Project)
 // invisible even to the reconciler, which walks rows. Trashing the subtree
 // leaves every object exactly where it is and lets purge collect them by
 // parentage later.
-func (h *WebDAVHandler) deleteResource(ctx context.Context, project *model.Project, userID uuid.UUID, r *service.ResolveResult) error {
+//
+// user, not just their id: clearing a destination folder out of the way is a
+// delete like any other, so it carries the same rule, and that rule needs the
+// principal to re-settle authorization inside the transaction.
+func (h *WebDAVHandler) deleteResource(ctx context.Context, project *model.Project, user *model.User, r *service.ResolveResult) error {
 	switch r.Kind {
 	case service.ResourceFile:
-		return h.trashRepo.TrashFile(ctx, project.ID, r.File.ID, userID)
+		return h.trashRepo.TrashFile(ctx, project.ID, r.File.ID, user.ID)
 
 	case service.ResourceFolder:
-		return h.trashRepo.TrashFolder(ctx, project.ID, r.Folder.ID, userID)
+		return h.trashRepo.TrashFolderChecked(ctx, project.ID, r.Folder.ID, user.ID, FolderDeleteCheck(h.authorizer, user))
 	}
 
 	return nil
+}
+
+// writeDeleteError maps a refused folder delete to 403 and anything else to
+// 500. A grantee denied the folder that was shared with them, or denied by the
+// re-check inside the transaction, has been refused on purpose; reporting that
+// as a server error would tell them something went wrong when nothing did.
+func (h *WebDAVHandler) writeDeleteError(w http.ResponseWriter, method, msg string, err error) {
+	var denied *authorization.DeniedError
+	switch {
+	case errors.Is(err, ErrFolderIsGrantRoot):
+		http.Error(w, "a folder shared with you cannot be deleted", http.StatusForbidden)
+		metrics.WebDAVRequestsTotal.WithLabelValues(method, "403").Inc()
+	case errors.As(err, &denied):
+		http.Error(w, "forbidden", http.StatusForbidden)
+		metrics.WebDAVRequestsTotal.WithLabelValues(method, "403").Inc()
+	default:
+		h.internalError(w, msg, err)
+		metrics.WebDAVRequestsTotal.WithLabelValues(method, "500").Inc()
+	}
 }
 
 // internalError logs and writes a 500 response.

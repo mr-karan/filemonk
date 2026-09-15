@@ -349,6 +349,18 @@ can hold a request open. A folder moved out of the grant mid-request, or a
 separately granted folder moved into a subtree being deleted, is therefore
 seen and refused with `403`.
 
+The rule follows the folder, not the endpoint. WebDAV authorizes against the
+same union of project and share permissions, so a project viewer who also
+holds an editor grant reaches the granted folder there too; that surface
+applies the same rule. Someone with `folder.delete` over the whole project is
+exempt, because they are not a grantee and could delete the folder through the
+project routes anyway.
+
+A grant whose folder has been trashed confers nothing. Trashing keeps a
+folder's path and the uniqueness rule over paths covers only live folders, so
+the path can be reused; a grant that kept matching by path would hand its
+holder a subtree nobody shared with them.
+
 Where grants overlap, a folder grant and a file grant, or user and group
 memberships, the **strongest** role wins.
 

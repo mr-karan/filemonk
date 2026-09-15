@@ -807,13 +807,13 @@ func (h *SharedHandler) DeleteFolder(w http.ResponseWriter, r *http.Request) {
 	// file handlers: the name and path it needs are already in hand, and this
 	// call can be refused from inside the transaction, so logging first would
 	// record deletes that never happened.
-	if err := h.trashRepo.TrashFolderChecked(r.Context(), folder.ProjectID, folder.ID, user.ID, SharedFolderDeleteCheck(h.authorizer, user)); err != nil {
+	if err := h.trashRepo.TrashFolderChecked(r.Context(), folder.ProjectID, folder.ID, user.ID, FolderDeleteCheck(h.authorizer, user)); err != nil {
 		var denied *authorization.DeniedError
 		if errors.As(err, &denied) {
 			Forbidden(w, "access denied")
 			return
 		}
-		if errors.Is(err, ErrSharedFolderIsGrantRoot) {
+		if errors.Is(err, ErrFolderIsGrantRoot) {
 			Forbidden(w, "a folder shared with you cannot be deleted; ask its owner")
 			return
 		}
@@ -841,20 +841,28 @@ func (h *SharedHandler) DeleteFolder(w http.ResponseWriter, r *http.Request) {
 	NoContent(w)
 }
 
-// ErrSharedFolderIsGrantRoot means the delete would take a folder that was
-// shared with the caller in its own right.
-var ErrSharedFolderIsGrantRoot = errors.New("folder is a grant root for this caller")
+// ErrFolderIsGrantRoot means the delete would take a folder that was shared
+// with the caller in its own right.
+var ErrFolderIsGrantRoot = errors.New("folder is a grant root for this caller")
 
-// SharedFolderDeleteCheck is the rule for deleting a folder through a share,
-// run inside the trash transaction: the caller must still hold folder.delete on
-// the folder, and the subtree about to be trashed must not contain anything
-// shared with them directly.
+// FolderDeleteCheck is the rule for deleting a folder, run inside the trash
+// transaction. It belongs to every surface that can reach a folder through a
+// share grant, not just the /shared endpoints: WebDAV authorizes against the
+// same union of project and share permissions.
 //
-// The second half is not a permission, which is why it is composed here rather
-// than expressed as one. It says what a grantee may not do to the thing that
-// was shared with them, and whether a folder is that thing depends on who is
-// asking.
-func SharedFolderDeleteCheck(authorizer *authorization.Evaluator, user *model.User) repository.FolderMutationCheck {
+// Two parts. The caller must still hold folder.delete on the folder, resolved
+// under the mutation's lock. Then, if that authority came from a share rather
+// than from the project, the subtree about to be trashed must not contain
+// anything shared with them directly.
+//
+// The project-scope test is what keeps the second part from firing on a member
+// who happens to also hold a grant. Resolving the project resource passes no
+// resource id, and both share branches of the query require one, so what comes
+// back is project authority alone. Someone with folder.delete over the whole
+// project is not a grantee being told what they may not do to the thing that
+// was shared with them; they could delete the folder through the REST route
+// regardless.
+func FolderDeleteCheck(authorizer *authorization.Evaluator, user *model.User) repository.FolderMutationCheck {
 	authorized := authorizer.FolderMutationCheck(middleware.PrincipalFromUser(user), authorization.ActionFolderDelete)
 
 	return func(ctx context.Context, folder repository.FolderSnapshot, access repository.TxAccess) error {
@@ -862,12 +870,21 @@ func SharedFolderDeleteCheck(authorizer *authorization.Evaluator, user *model.Us
 			return err
 		}
 
+		projectAccess, err := access.EffectiveAccess(ctx, user.ID, folder.ProjectID, string(authorization.ResourceProject), nil)
+		if err != nil {
+			return fmt.Errorf("resolve project access: %w", err)
+		}
+		principal := middleware.PrincipalFromUser(user)
+		if authorization.DecideFrom(principal, authorization.ActionFolderDelete, projectAccess).Allow || principal.IsInstanceAdmin {
+			return nil
+		}
+
 		hasGrantRoot, err := access.SubtreeHasGrantRoot(ctx, user.ID, folder.ProjectID, folder.Path)
 		if err != nil {
 			return fmt.Errorf("check subtree grant roots: %w", err)
 		}
 		if hasGrantRoot {
-			return ErrSharedFolderIsGrantRoot
+			return ErrFolderIsGrantRoot
 		}
 		return nil
 	}

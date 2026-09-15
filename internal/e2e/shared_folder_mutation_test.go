@@ -439,7 +439,7 @@ func TestSharedFolderMutationChecks(t *testing.T) {
 		move(t, target.ID, reused.ID)
 
 		err := env.TrashRepo.TrashFolderChecked(ctx, project.ID, target.ID, user.ID,
-			handler.SharedFolderDeleteCheck(env.Authorizer, user))
+			handler.FolderDeleteCheck(env.Authorizer, user))
 
 		var denied *authorization.DeniedError
 		if !errors.As(err, &denied) {
@@ -468,8 +468,8 @@ func TestSharedFolderMutationChecks(t *testing.T) {
 		move(t, protected.ID, container.ID)
 
 		err := env.TrashRepo.TrashFolderChecked(ctx, project.ID, container.ID, user.ID,
-			handler.SharedFolderDeleteCheck(env.Authorizer, user))
-		if !errors.Is(err, handler.ErrSharedFolderIsGrantRoot) {
+			handler.FolderDeleteCheck(env.Authorizer, user))
+		if !errors.Is(err, handler.ErrFolderIsGrantRoot) {
 			t.Fatalf("delete over a relocated grant root: got %v, want ErrSharedFolderIsGrantRoot", err)
 		}
 
