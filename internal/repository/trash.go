@@ -215,10 +215,55 @@ func checkRestoreFitsQuota(ctx context.Context, tx pgx.Tx, projectID uuid.UUID, 
 // Rows already in the trash are skipped by the deleted_at IS NULL predicate, so
 // a file cannot be re-stamped on the next pass and have its retention window
 // restarted forever.
+// One project at a time, each under that project's advisory lock and in its own
+// transaction.
+//
+// It used to be a single UPDATE across every project, which took row locks in
+// whatever order the plan produced and took the advisory lock never. That is
+// one half of a cycle: a MOVE-overwrite holds its source row and reaches for
+// its destination while the reaper, having locked the destination, reaches for
+// the source. Working inside the same lock every other entry mutation takes
+// removes it, and a project whose lock is busy simply waits its turn.
 func (r *TrashRepository) TrashExpired(ctx context.Context, limit int) (int, error) {
-	tag, err := r.db.Queries.TrashExpiredFiles(ctx, int32(limit))
+	projects, err := r.db.Queries.ProjectsWithExpiredFiles(ctx, int32(limit))
+	if err != nil {
+		return 0, fmt.Errorf("failed to find projects with expired files: %w", err)
+	}
+
+	total := 0
+	for _, projectID := range projects {
+		if total >= limit {
+			break
+		}
+		trashed, err := r.trashExpiredForProject(ctx, projectID, limit-total)
+		if err != nil {
+			return total, err
+		}
+		total += trashed
+	}
+
+	return total, nil
+}
+
+func (r *TrashRepository) trashExpiredForProject(ctx context.Context, projectID uuid.UUID, limit int) (int, error) {
+	tx, err := r.db.Pool.Begin(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("failed to begin expiry: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	queries := r.db.Queries.WithTx(tx)
+	if err := queries.LockProjectForTrashMutation(ctx, sqlc.LockProjectForTrashMutationParams{PgAdvisoryXactLock: AdvisoryLockFolderMutation, Column2: projectID.String()}); err != nil {
+		return 0, fmt.Errorf("failed to lock project for expiry: %w", err)
+	}
+
+	tag, err := queries.TrashExpiredFilesForProject(ctx, sqlc.TrashExpiredFilesForProjectParams{ProjectID: projectID, Limit: int32(limit)})
 	if err != nil {
 		return 0, fmt.Errorf("failed to trash expired files: %w", err)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return 0, fmt.Errorf("failed to commit expiry: %w", err)
 	}
 
 	return int(tag), nil
@@ -316,6 +361,12 @@ func (r *TrashRepository) RestoreFile(ctx context.Context, projectID, fileID uui
 
 	limit, err := lockProjectQuota(ctx, tx, projectID)
 	if err != nil {
+		// A project that is already gone has nothing in its trash, which is the
+		// answer the caller was asking for. Taking the quota lock before the
+		// lookup must not turn that into a server error.
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", ErrTrashEntryNotFound
+		}
 		return "", err
 	}
 
@@ -385,6 +436,9 @@ func (r *TrashRepository) RestoreFolder(ctx context.Context, projectID, folderID
 
 	limit, err := lockProjectQuota(ctx, tx, projectID)
 	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", ErrTrashEntryNotFound
+		}
 		return "", err
 	}
 
@@ -547,6 +601,14 @@ func (r *TrashRepository) PurgeFile(ctx context.Context, projectID, fileID uuid.
 }
 
 func (r *TrashRepository) purgeFileTx(ctx context.Context, tx pgx.Tx, projectID, fileID uuid.UUID) (string, error) {
+	// The folder purge already takes this; the single-file one did not, and a
+	// purge queues object keys for deletion while a project deletion queues the
+	// same keys and then cascades the rows away. Each then waits on what the
+	// other holds, and Postgres settles it by killing one.
+	if err := sqlc.New(tx).LockProjectForTrashMutation(ctx, sqlc.LockProjectForTrashMutationParams{PgAdvisoryXactLock: AdvisoryLockFolderMutation, Column2: projectID.String()}); err != nil {
+		return "", fmt.Errorf("failed to lock project for purge: %w", err)
+	}
+
 	key, err := sqlc.New(tx).PurgeFile(ctx, sqlc.PurgeFileParams{ID: fileID, ProjectID: projectID})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {

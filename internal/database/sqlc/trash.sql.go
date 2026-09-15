@@ -433,6 +433,39 @@ func (q *Queries) MoveRestoredFolderDescendants(ctx context.Context, arg MoveRes
 	return result.RowsAffected(), nil
 }
 
+const projectsWithExpiredFiles = `-- name: ProjectsWithExpiredFiles :many
+SELECT DISTINCT fo.project_id
+FROM files f
+JOIN folders fo ON fo.id = f.folder_id
+WHERE f.expires_at IS NOT NULL AND f.expires_at <= clock_timestamp()
+  AND f.deleted_at IS NULL AND fo.deleted_at IS NULL
+ORDER BY fo.project_id
+LIMIT $1
+`
+
+// Which projects have anything to expire, so the reaper can take each one's
+// advisory lock and work inside it rather than sweeping every project in one
+// unordered statement.
+func (q *Queries) ProjectsWithExpiredFiles(ctx context.Context, limit int32) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, projectsWithExpiredFiles, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var project_id uuid.UUID
+		if err := rows.Scan(&project_id); err != nil {
+			return nil, err
+		}
+		items = append(items, project_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const purgeFile = `-- name: PurgeFile :one
 DELETE FROM files f
 USING folders fo
@@ -577,22 +610,30 @@ func (q *Queries) RestoreFolderSubtree(ctx context.Context, arg RestoreFolderSub
 	return result.RowsAffected(), nil
 }
 
-const trashExpiredFiles = `-- name: TrashExpiredFiles :execrows
+const trashExpiredFilesForProject = `-- name: TrashExpiredFilesForProject :execrows
 UPDATE files
 SET deleted_at = NOW(), updated_at = NOW()
 WHERE id IN (
     SELECT f.id
     FROM files f
     JOIN folders fo ON fo.id = f.folder_id
-    WHERE f.expires_at IS NOT NULL AND f.expires_at <= NOW()
+    WHERE fo.project_id = $1
+      AND f.expires_at IS NOT NULL AND f.expires_at <= clock_timestamp()
       AND f.deleted_at IS NULL AND fo.deleted_at IS NULL
-    ORDER BY f.expires_at
-    LIMIT $1
+    ORDER BY f.id
+    LIMIT $2
 )
 `
 
-func (q *Queries) TrashExpiredFiles(ctx context.Context, limit int32) (int64, error) {
-	result, err := q.db.Exec(ctx, trashExpiredFiles, limit)
+type TrashExpiredFilesForProjectParams struct {
+	ProjectID uuid.UUID `db:"project_id" json:"project_id"`
+	Limit     int32     `db:"limit" json:"limit"`
+}
+
+// Expiry re-tested against clock_timestamp(), because the transaction may have
+// waited on the project lock after its own start time was taken.
+func (q *Queries) TrashExpiredFilesForProject(ctx context.Context, arg TrashExpiredFilesForProjectParams) (int64, error) {
+	result, err := q.db.Exec(ctx, trashExpiredFilesForProject, arg.ProjectID, arg.Limit)
 	if err != nil {
 		return 0, err
 	}

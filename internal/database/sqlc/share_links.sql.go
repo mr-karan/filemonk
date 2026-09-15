@@ -168,7 +168,11 @@ SELECT EXISTS (
       AND allow_upload = TRUE
       AND resource_type = 'folder'
       AND resource_id = $2
-      AND (expires_at IS NULL OR expires_at > NOW())
+      -- clock_timestamp(), not NOW(): NOW() is the transaction's start time, so
+      -- a link that expired while this transaction waited on the project lock
+      -- would still read as live. The wait is exactly the window this check
+      -- exists to close.
+      AND (expires_at IS NULL OR expires_at > clock_timestamp())
 )
 `
 

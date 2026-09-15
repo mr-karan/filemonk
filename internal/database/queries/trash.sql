@@ -62,17 +62,32 @@ SELECT folder_id FROM files
 WHERE id = $1 AND deleted_at IS NULL
 FOR UPDATE;
 
--- name: TrashExpiredFiles :execrows
+-- name: ProjectsWithExpiredFiles :many
+-- Which projects have anything to expire, so the reaper can take each one's
+-- advisory lock and work inside it rather than sweeping every project in one
+-- unordered statement.
+SELECT DISTINCT fo.project_id
+FROM files f
+JOIN folders fo ON fo.id = f.folder_id
+WHERE f.expires_at IS NOT NULL AND f.expires_at <= clock_timestamp()
+  AND f.deleted_at IS NULL AND fo.deleted_at IS NULL
+ORDER BY fo.project_id
+LIMIT sqlc.arg('limit');
+
+-- name: TrashExpiredFilesForProject :execrows
+-- Expiry re-tested against clock_timestamp(), because the transaction may have
+-- waited on the project lock after its own start time was taken.
 UPDATE files
 SET deleted_at = NOW(), updated_at = NOW()
 WHERE id IN (
     SELECT f.id
     FROM files f
     JOIN folders fo ON fo.id = f.folder_id
-    WHERE f.expires_at IS NOT NULL AND f.expires_at <= NOW()
+    WHERE fo.project_id = sqlc.arg('project_id')
+      AND f.expires_at IS NOT NULL AND f.expires_at <= clock_timestamp()
       AND f.deleted_at IS NULL AND fo.deleted_at IS NULL
-    ORDER BY f.expires_at
-    LIMIT $1
+    ORDER BY f.id
+    LIMIT sqlc.arg('limit')
 );
 
 -- name: LockProjectForTrashMutation :exec

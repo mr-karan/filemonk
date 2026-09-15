@@ -36,19 +36,16 @@ func (r *ProjectRepository) PublishUpload(ctx context.Context, projectID uuid.UU
 	return r.createFileWithinQuota(ctx, projectID, file, fileRepo, &lease, versionLimit, nil, nil)
 }
 
-// PublishUploadChecked is PublishUpload with the destination re-checked inside
-// the transaction. A staged upload can sit for a long time before publication,
-// so the tree it was authorized against is the one least likely to still be
-// current. destination guards a new file, target guards a replacement.
-func (r *ProjectRepository) PublishUploadChecked(ctx context.Context, projectID uuid.UUID, file *model.File, fileRepo *FileRepository, lease uuid.UUID, versionLimit int, destination FolderMutationCheck, target FileMutationCheck) error {
-	return r.createFileWithinQuota(ctx, projectID, file, fileRepo, &lease, versionLimit, destination, target)
-}
-
 // lockProjectQuota takes the project row lock that serializes every write
 // charging quota and returns the effective limit, nil when unlimited.
 func lockProjectQuota(ctx context.Context, tx pgx.Tx, projectID uuid.UUID) (*int64, error) {
 	quota, err := sqlc.New(tx).LockProjectQuota(ctx, projectID)
 	if err != nil {
+		// Unwrapped, so a caller can tell "this project is gone" from "the
+		// lock failed" and answer accordingly.
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, err
+		}
 		return nil, fmt.Errorf("locking project quota: %w", err)
 	}
 	if quota == nil {

@@ -351,6 +351,15 @@ Anonymous drops re-read their upload link, which is the only authority they
 have. Reads are settled when they happen and are not re-checked, because a copy
 of bytes already served cannot be unserved.
 
+The line is drawn at authority that **depends on where a resource sits**. A
+grant covers a subtree, so moving a resource changes who may touch it, and the
+caller can hold a request open across that move. Project membership is not like
+that: a member's authority does not change when a folder moves, so the project
+routes decide once. Revoking someone's membership while a request of theirs is
+in flight does not stop that request, which is true of every request in the
+system and is not specific to sharing. Resumable uploads and version restores
+are gated on project-scope permissions, so they sit on that side of the line.
+
 File renames and deletes through a share carry the same guarantee. A grant
 reaches a file through the folder it sits in, so the file leaves that reach
 either by moving itself or by its folder moving; both are serialized before

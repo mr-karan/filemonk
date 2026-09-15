@@ -3,6 +3,7 @@ package e2e
 import (
 	"context"
 	"errors"
+	"net/http"
 	"testing"
 	"time"
 
@@ -636,6 +637,56 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 		}
 		if after == nil || after.RevisionID != current.RevisionID {
 			t.Errorf("refused overwrite still published a revision: %+v", after)
+		}
+	})
+
+	t.Run("the HTTP rename route itself refuses after the wait", func(t *testing.T) {
+		// Every other case here calls the repository and supplies the check, so
+		// it proves the check works, not that the handler passes one. This
+		// drives the real route through the same window: if UpdateFolder
+		// stopped supplying its check, the rename would land and this would
+		// fail.
+		user := env.CreateUser("lockwait-http@test.com", "Grantee", false)
+		shared := env.CreateFolder(project, owner, "httpshare", &root.ID)
+		outside := env.CreateFolder(project, owner, "httpoutside", &root.ID)
+		target := env.CreateFolder(project, owner, "httptarget", &shared.ID)
+		grantEditor(t, user.ID, shared.ID)
+		token := env.GetToken(user)
+
+		tx, blockerPID := holdLock(t)
+		defer func() { _ = tx.Rollback(ctx) }()
+
+		codes := make(chan int, 1)
+		errs := make(chan error, 1)
+		go func() {
+			w := env.Request(http.MethodPatch, "/api/v1/shared/folders/"+target.ID.String(),
+				map[string]any{"name": "changed"}, token)
+			codes <- w.Code
+			errs <- nil
+		}()
+
+		assertBlocked(t, errs, blockerPID)
+
+		relocate(t, tx, target.ID, outside.ID, outside.Path+"/httptarget")
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatalf("failed to commit the blocking transaction: %v", err)
+		}
+
+		select {
+		case code := <-codes:
+			if code != http.StatusForbidden {
+				t.Fatalf("the shared rename route returned %d after the wait, want 403", code)
+			}
+		case <-time.After(30 * time.Second):
+			t.Fatal("the request never returned after the lock was released")
+		}
+
+		after, err := env.FolderRepo.GetByID(ctx, target.ID)
+		if err != nil {
+			t.Fatalf("failed to reload target: %v", err)
+		}
+		if after == nil || after.Name != "httptarget" {
+			t.Errorf("refused rename still wrote: %+v", after)
 		}
 	})
 
