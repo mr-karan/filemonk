@@ -224,6 +224,7 @@ Migrating down past these destroys things. Migrating up is safe.
 | `000020` | The relay configuration, including the sealed SMTP password. |
 | `000030` | Every staged upload session, its blocks, and every completion receipt. Migrating up also ends the sessions of the earlier upload pipeline, so deploy when nobody is mid-upload. A binary older than this migration cannot run against a schema at or past it: it writes columns that no longer exist. Rolling the image back means migrating down first. |
 | `000033` | Version history. The down migration refuses to run while any retained version or replacement upload exists, so it is not a quick exit. |
+| `000034` | `folder.rename` and `folder.delete` on **every** share-scoped role, custom ones included, not just the built-in editor. The down migration has to remove them from all of them, because leaving a role holding a permission its scope no longer allows is a state the scope trigger rejects on the next write. Re-granting a custom role's folder permissions after rolling back up is manual. |
 
 Index builds in `000013` and `000017` are not `CONCURRENTLY` (golang-migrate
 runs each migration in a transaction, which forbids it). They take an exclusive
