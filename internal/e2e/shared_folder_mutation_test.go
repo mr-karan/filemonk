@@ -235,10 +235,10 @@ func TestSharedFolderMutations(t *testing.T) {
 	})
 
 	t.Run("a rename preserves parent and retention", func(t *testing.T) {
-		// Regression: the rename used to write back the parent and retention
-		// its handler loaded before the transaction, so a concurrent move or
-		// retention edit was silently reverted. At share scope that also
-		// dragged a folder back inside the grant.
+		// Behaviour lock for the ordinary case, not a regression test: with no
+		// concurrent change the old handler passed this too, because it wrote
+		// back the same values it had just read. TestFolderRenameWithinGuards
+		// is the one that opens the window where those values go stale.
 		token := grantee(t, "folder-mut-preserve@test.com", model.RoleEditor)
 		sub := env.CreateFolder(project, owner, "preserve-me", &shared.ID)
 
@@ -267,10 +267,11 @@ func TestSharedFolderMutations(t *testing.T) {
 	})
 
 	t.Run("a rename of a folder that moved is refused", func(t *testing.T) {
-		// The handler authorizes against the path it loaded and passes that
-		// path into the transaction. Moving the folder first stands in for the
-		// race, where an owner moves it out of the share while the request is
-		// held open at the body read.
+		// A folder moved out of the share before the request starts is refused
+		// by the outer containment check, so this returns 403 rather than the
+		// 409 the expected-path guard produces. It covers the ordinary case;
+		// the guard itself is exercised in TestFolderRenameWithinGuards, which
+		// is the only place the stale window can be opened deterministically.
 		token := grantee(t, "folder-mut-moved@test.com", model.RoleEditor)
 		sub := env.CreateFolder(project, owner, "will-move", &shared.ID)
 
