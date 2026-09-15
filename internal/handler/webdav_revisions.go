@@ -12,6 +12,7 @@ import (
 
 	"github.com/mr-karan/filemonk/internal/authorization"
 	"github.com/mr-karan/filemonk/internal/metrics"
+	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
 	"github.com/mr-karan/filemonk/internal/service"
@@ -39,15 +40,22 @@ func (h *WebDAVHandler) replaceDAVFile(w http.ResponseWriter, r *http.Request, p
 		return
 	}
 	versionLimit := h.settings.Get().FileVersionLimit
+
+	// Re-checked inside the replacement transaction, against the destination as
+	// it stands there. The object copy above can run for minutes, which is more
+	// than enough for the destination to be moved out of the caller's reach,
+	// and replacing a file needs the same authority as removing it.
+	target := h.authorizer.FileMutationCheck(middleware.PrincipalFromUser(user), authorization.ActionFileUpload)
+
 	var err error
 	if r.Method == "MOVE" {
 		if !h.authorize(w, r, user, authorization.ActionFileDelete, authorization.FileResource(project.ID, source.ID)) {
 			return
 		}
-		err = h.projectRepo.ReplaceFileByMove(ctx, project.ID, destination, source, key, user.ID, versionLimit)
+		err = h.projectRepo.ReplaceFileByMoveChecked(ctx, project.ID, destination, source, key, user.ID, versionLimit, target)
 	} else {
 		next := &model.File{StorageKey: key, SizeBytes: source.SizeBytes, MimeType: source.MimeType, ChecksumSHA256: source.ChecksumSHA256, UploadedBy: user.ID}
-		err = h.projectRepo.ReplaceFileContentWithinQuota(ctx, project.ID, destination.ID, next, destination.RevisionID, versionLimit)
+		err = h.projectRepo.ReplaceFileContentWithinQuotaChecked(ctx, project.ID, destination.ID, next, destination.RevisionID, versionLimit, target)
 	}
 	h.finishDAVReplacement(w, r, project, user, destination.ID, err, model.JSONB{"source_file_id": source.ID, "method": r.Method})
 }
@@ -59,7 +67,11 @@ func (h *WebDAVHandler) finishDAVReplacement(w http.ResponseWriter, r *http.Requ
 		http.Error(w, message, status)
 		metrics.WebDAVRequestsTotal.WithLabelValues(r.Method, strconv.Itoa(status)).Inc()
 	}
+	var denied *authorization.DeniedError
 	switch {
+	case errors.As(err, &denied):
+		fail(http.StatusForbidden, "access denied")
+		return
 	case errors.Is(err, repository.ErrRevisionConflict):
 		fail(http.StatusPreconditionFailed, err.Error())
 		return

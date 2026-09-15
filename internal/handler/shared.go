@@ -483,9 +483,21 @@ func (h *SharedHandler) UploadFile(w http.ResponseWriter, r *http.Request) {
 	// total first: concurrent uploads that each read the same "used" figure
 	// would each conclude there was room. This path is reachable by people who
 	// are not members of the project paying for the storage.
-	if err := h.projectRepo.CreateFileWithinQuota(r.Context(), project.ID, record, h.fileRepo); err != nil {
+	//
+	// The destination is re-checked inside that transaction too. The body
+	// arrives between the permission check above and this write, and the caller
+	// decides how long that takes, so a folder moved out of the share meanwhile
+	// would otherwise still receive the upload.
+	if err := h.projectRepo.CreateFileWithinQuotaChecked(r.Context(), project.ID, record, h.fileRepo,
+		h.authorizer.FolderMutationCheck(middleware.PrincipalFromUser(user), authorization.ActionFileUpload)); err != nil {
 		// Don't leave an orphaned object behind if the row can't be written.
 		_ = backend.Delete(context.Background(), storageKey)
+
+		var denied *authorization.DeniedError
+		if errors.As(err, &denied) {
+			Forbidden(w, "access denied")
+			return
+		}
 
 		switch {
 		case errors.Is(err, repository.ErrQuotaExceeded):
@@ -551,7 +563,16 @@ func (h *SharedHandler) CreateFolder(w http.ResponseWriter, r *http.Request) {
 		CreatedBy: user.ID,
 	}
 
-	if err := h.folderRepo.Create(r.Context(), folder); err != nil {
+	// Checked against the parent inside the create transaction: the parent can
+	// move out of the share between the decision above and this write, and a
+	// folder created under it then sits outside the grant that allowed it.
+	if err := h.folderRepo.CreateWithin(r.Context(), folder,
+		h.authorizer.FolderMutationCheck(middleware.PrincipalFromUser(user), authorization.ActionFolderCreate)); err != nil {
+		var denied *authorization.DeniedError
+		if errors.As(err, &denied) {
+			Forbidden(w, "access denied")
+			return
+		}
 		if isDuplicateError(err) {
 			Conflict(w, "folder with this name already exists")
 			return

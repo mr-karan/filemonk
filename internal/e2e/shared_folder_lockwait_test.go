@@ -82,14 +82,56 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 		}
 	}
 
-	// assertBlocked fails if the mutation completed while the lock was held,
-	// which would mean it never waited and the rest of the test proves nothing.
+	// assertBlocked waits until the mutation is observably stuck on the
+	// advisory lock.
+	//
+	// A timer cannot do this. "Nothing came back in 500ms" is also what a
+	// goroutine that has not been scheduled yet looks like, and in that case the
+	// relocation commits before the mutation reads anything, so even a check
+	// hoisted above the lock would see the new tree and refuse. The test would
+	// pass while proving nothing. Asking Postgres which backends are waiting
+	// removes the guess: the row only appears once a backend has genuinely
+	// requested the lock and been refused.
+	//
+	// Any ungranted lock, not only advisory: a mutation can also be held on a
+	// row lock, and that wait is just as real. Tests in this package run one at
+	// a time, so an ungranted lock in the database is this one.
 	assertBlocked := func(t *testing.T, done <-chan error) {
+		t.Helper()
+
+		deadline := time.Now().Add(10 * time.Second)
+		for {
+			select {
+			case err := <-done:
+				t.Fatalf("the mutation did not wait for the lock, it returned %v", err)
+			default:
+			}
+
+			var waiting int
+			if err := env.DB.Pool.QueryRow(ctx,
+				"SELECT count(*) FROM pg_locks WHERE NOT granted").Scan(&waiting); err != nil {
+				t.Fatalf("failed to read pg_locks: %v", err)
+			}
+			if waiting > 0 {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("no backend ever blocked, so the interleaving never happened")
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+
+	// awaitResult bounds the wait, so a mutation that never returns fails the
+	// test instead of hanging it.
+	awaitResult := func(t *testing.T, done <-chan error) error {
 		t.Helper()
 		select {
 		case err := <-done:
-			t.Fatalf("the mutation did not wait for the lock, it returned %v", err)
-		case <-time.After(500 * time.Millisecond):
+			return err
+		case <-time.After(30 * time.Second):
+			t.Fatal("the mutation never returned after the lock was released")
+			return nil
 		}
 	}
 
@@ -118,7 +160,7 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 			t.Fatalf("failed to commit the blocking transaction: %v", err)
 		}
 
-		err := <-done
+		err := awaitResult(t, done)
 		var denied *authorization.DeniedError
 		if !errors.As(err, &denied) {
 			t.Fatalf("rename after the wait: got %v, want DeniedError", err)
@@ -161,7 +203,7 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 			t.Fatalf("failed to commit the blocking transaction: %v", err)
 		}
 
-		err := <-done
+		err := awaitResult(t, done)
 		var denied *authorization.DeniedError
 		if !errors.As(err, &denied) {
 			t.Fatalf("file rename after the wait: got %v, want DeniedError", err)
@@ -200,7 +242,7 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 			t.Fatalf("failed to commit the blocking transaction: %v", err)
 		}
 
-		err := <-done
+		err := awaitResult(t, done)
 		var denied *authorization.DeniedError
 		if !errors.As(err, &denied) {
 			t.Fatalf("file delete after the wait: got %v, want DeniedError", err)
@@ -212,6 +254,191 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 		}
 		if still == nil {
 			t.Error("refused delete still trashed the file that had left the share")
+		}
+	})
+
+	t.Run("an upload that waited sees its destination leave the grant", func(t *testing.T) {
+		// The upload body arrives between the permission check and the write,
+		// and the caller decides how long that takes.
+		user := env.CreateUser("lockwait-upload@test.com", "Grantee", false)
+		shared := env.CreateFolder(project, owner, "ushare", &root.ID)
+		outside := env.CreateFolder(project, owner, "uoutside", &root.ID)
+		dest := env.CreateFolder(project, owner, "udest", &shared.ID)
+		grantEditor(t, user.ID, shared.ID)
+
+		tx := holdLock(t)
+		defer func() { _ = tx.Rollback(ctx) }()
+
+		record := &model.File{
+			ID: repository.NewUUID(), FolderID: dest.ID, Name: "landed.txt",
+			SizeBytes: 5, MimeType: "text/plain",
+			StorageKey: "k/" + repository.NewUUID().String(), UploadedBy: user.ID,
+		}
+		check := env.Authorizer.FolderMutationCheck(middleware.PrincipalFromUser(user), authorization.ActionFileUpload)
+		done := make(chan error, 1)
+		go func() {
+			done <- env.ProjectRepo.CreateFileWithinQuotaChecked(ctx, project.ID, record, env.FileRepo, check)
+		}()
+
+		assertBlocked(t, done)
+
+		relocate(t, tx, dest.ID, outside.ID, outside.Path+"/udest")
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatalf("failed to commit the blocking transaction: %v", err)
+		}
+
+		err := awaitResult(t, done)
+		var denied *authorization.DeniedError
+		if !errors.As(err, &denied) {
+			t.Fatalf("upload after the wait: got %v, want DeniedError", err)
+		}
+
+		files, err := env.FileRepo.ListByFolder(ctx, dest.ID)
+		if err != nil {
+			t.Fatalf("failed to list destination: %v", err)
+		}
+		if len(files) != 0 {
+			t.Errorf("refused upload still landed: %+v", files)
+		}
+	})
+
+	t.Run("a folder create that waited sees its parent leave the grant", func(t *testing.T) {
+		user := env.CreateUser("lockwait-create@test.com", "Grantee", false)
+		shared := env.CreateFolder(project, owner, "cshare", &root.ID)
+		outside := env.CreateFolder(project, owner, "coutside", &root.ID)
+		parent := env.CreateFolder(project, owner, "cparent", &shared.ID)
+		grantEditor(t, user.ID, shared.ID)
+
+		tx := holdLock(t)
+		defer func() { _ = tx.Rollback(ctx) }()
+
+		child := &model.Folder{ProjectID: project.ID, ParentID: &parent.ID, Name: "child", CreatedBy: user.ID}
+		check := env.Authorizer.FolderMutationCheck(middleware.PrincipalFromUser(user), authorization.ActionFolderCreate)
+		done := make(chan error, 1)
+		go func() {
+			done <- env.FolderRepo.CreateWithin(ctx, child, check)
+		}()
+
+		assertBlocked(t, done)
+
+		relocate(t, tx, parent.ID, outside.ID, outside.Path+"/cparent")
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatalf("failed to commit the blocking transaction: %v", err)
+		}
+
+		err := awaitResult(t, done)
+		var denied *authorization.DeniedError
+		if !errors.As(err, &denied) {
+			t.Fatalf("create after the wait: got %v, want DeniedError", err)
+		}
+
+		kids, err := env.FolderRepo.ListByParent(ctx, project.ID, &parent.ID)
+		if err != nil {
+			t.Fatalf("failed to list parent: %v", err)
+		}
+		if len(kids) != 0 {
+			t.Errorf("refused create still landed: %+v", kids)
+		}
+	})
+
+	t.Run("an overwrite that waited sees the file leave the grant", func(t *testing.T) {
+		// The object copy or the upload body runs before this transaction, so
+		// the window here is as long as the bytes take.
+		user := env.CreateUser("lockwait-overwrite@test.com", "Grantee", false)
+		shared := env.CreateFolder(project, owner, "oshare", &root.ID)
+		outside := env.CreateFolder(project, owner, "ooutside", &root.ID)
+		holder := env.CreateFolder(project, owner, "oholder", &shared.ID)
+		file := env.CreateFile(holder, owner, "target.txt", []byte("original"))
+		grantEditor(t, user.ID, shared.ID)
+
+		current, err := env.FileRepo.GetByID(ctx, file.ID)
+		if err != nil || current == nil {
+			t.Fatalf("failed to reload file: %v", err)
+		}
+
+		tx := holdLock(t)
+		defer func() { _ = tx.Rollback(ctx) }()
+
+		next := &model.File{StorageKey: "k/" + repository.NewUUID().String(), SizeBytes: 3, MimeType: "text/plain", UploadedBy: user.ID}
+		check := env.Authorizer.FileMutationCheck(middleware.PrincipalFromUser(user), authorization.ActionFileUpload)
+		done := make(chan error, 1)
+		go func() {
+			done <- env.ProjectRepo.ReplaceFileContentWithinQuotaChecked(ctx, project.ID, file.ID, next, current.RevisionID, 3, check)
+		}()
+
+		assertBlocked(t, done)
+
+		relocate(t, tx, holder.ID, outside.ID, outside.Path+"/oholder")
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatalf("failed to commit the blocking transaction: %v", err)
+		}
+
+		err = awaitResult(t, done)
+		var denied *authorization.DeniedError
+		if !errors.As(err, &denied) {
+			t.Fatalf("overwrite after the wait: got %v, want DeniedError", err)
+		}
+
+		after, err := env.FileRepo.GetByID(ctx, file.ID)
+		if err != nil {
+			t.Fatalf("failed to reload file: %v", err)
+		}
+		if after == nil || after.RevisionID != current.RevisionID {
+			t.Errorf("refused overwrite still published a revision: %+v", after)
+		}
+	})
+
+	t.Run("a file delete blocked on the file row sees a direct move", func(t *testing.T) {
+		// The other file cases move the containing folder, which the advisory
+		// lock covers. This one moves the file itself, which it does not: the
+		// file row lock is what makes that wait, so this is the case that shows
+		// the second lock earns its place.
+		user := env.CreateUser("lockwait-file-row@test.com", "Grantee", false)
+		shared := env.CreateFolder(project, owner, "rowshare", &root.ID)
+		outside := env.CreateFolder(project, owner, "rowoutside", &root.ID)
+		holder := env.CreateFolder(project, owner, "rowholder", &shared.ID)
+		file := env.CreateFile(holder, owner, "moved.txt", []byte("hello"))
+		grantEditor(t, user.ID, shared.ID)
+
+		// Hold the file row only, leaving the advisory lock free.
+		tx, err := env.DB.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("failed to begin the blocking transaction: %v", err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		var held uuid.UUID
+		if err := tx.QueryRow(ctx, "SELECT id FROM files WHERE id = $1 FOR UPDATE", file.ID).Scan(&held); err != nil {
+			t.Fatalf("failed to lock the file row: %v", err)
+		}
+
+		check := env.Authorizer.FileMutationCheck(middleware.PrincipalFromUser(user), authorization.ActionFileDelete)
+		done := make(chan error, 1)
+		go func() {
+			done <- env.TrashRepo.TrashFileChecked(ctx, project.ID, file.ID, user.ID, check)
+		}()
+
+		assertBlocked(t, done)
+
+		if _, err := tx.Exec(ctx, "UPDATE files SET folder_id = $1, updated_at = NOW() WHERE id = $2",
+			outside.ID, file.ID); err != nil {
+			t.Fatalf("failed to move the file: %v", err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatalf("failed to commit the blocking transaction: %v", err)
+		}
+
+		err = awaitResult(t, done)
+		var denied *authorization.DeniedError
+		if !errors.As(err, &denied) {
+			t.Fatalf("file delete after the row wait: got %v, want DeniedError", err)
+		}
+
+		still, err := env.FileRepo.GetByID(ctx, file.ID)
+		if err != nil {
+			t.Fatalf("failed to reload file: %v", err)
+		}
+		if still == nil {
+			t.Error("refused delete still trashed the moved file")
 		}
 	})
 
@@ -241,7 +468,7 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 			t.Fatalf("failed to commit the blocking transaction: %v", err)
 		}
 
-		if err := <-done; !errors.Is(err, handler.ErrFolderIsGrantRoot) {
+		if err := awaitResult(t, done); !errors.Is(err, handler.ErrFolderIsGrantRoot) {
 			t.Fatalf("delete after the wait: got %v, want ErrFolderIsGrantRoot", err)
 		}
 

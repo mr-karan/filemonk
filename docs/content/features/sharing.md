@@ -340,6 +340,13 @@ when anything beneath it was granted to the same person in its own right.
 Without that, deleting a parent would destroy a separately shared folder that
 the grantee is refused when they name it directly.
 
+Every write through a share carries this guarantee, not only renames and
+deletes: uploading into a folder, creating a folder in one, and overwriting an
+existing file all re-check the destination inside the transaction that writes
+it. An upload's body, or the object copy behind a WebDAV `COPY`, is exactly
+the window an attacker would hold open. Reads are settled when they happen and
+are not re-checked, because a copy of bytes already served cannot be unserved.
+
 File renames and deletes through a share carry the same guarantee. A grant
 reaches a file through the folder it sits in, so the file leaves that reach
 either by moving itself or by its folder moving; both are serialized before

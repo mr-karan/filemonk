@@ -621,8 +621,13 @@ func (h *WebDAVHandler) handlePut(w http.ResponseWriter, r *http.Request) {
 
 		metrics.WebDAVBytesIn.AddInt64(contentLength)
 
+		// Re-checked inside the replacement transaction. The body above is as
+		// long as the client cares to make it, and overwriting a file needs the
+		// same authority as deleting it, so a file that left the caller's reach
+		// while the bytes were arriving must not be replaced.
 		next := &model.File{StorageKey: newKey, SizeBytes: contentLength, MimeType: ct, ChecksumSHA256: hex.EncodeToString(hasher.Sum(nil)), UploadedBy: user.ID}
-		err := h.projectRepo.ReplaceFileContentWithinQuota(r.Context(), project.ID, existing.ID, next, existing.RevisionID, h.settings.Get().FileVersionLimit)
+		err := h.projectRepo.ReplaceFileContentWithinQuotaChecked(r.Context(), project.ID, existing.ID, next, existing.RevisionID, h.settings.Get().FileVersionLimit,
+			h.authorizer.FileMutationCheck(middleware.PrincipalFromUser(user), authorization.ActionFileDelete))
 		h.finishDAVReplacement(w, r, project, user, existing.ID, err, model.JSONB{"name": existing.Name, "size_bytes": contentLength})
 		return
 	}
@@ -965,7 +970,7 @@ func (h *WebDAVHandler) handleMove(w http.ResponseWriter, r *http.Request) {
 		file := src.File
 		file.FolderID = destParent.ID
 		file.Name = destName
-		if err := h.fileRepo.Update(r.Context(), file); err != nil {
+		if err := h.fileRepo.Update(r.Context(), project.ID, file); err != nil {
 			h.internalError(w, "failed to move file", err)
 			metrics.WebDAVRequestsTotal.WithLabelValues("MOVE", "500").Inc()
 			return
@@ -1060,6 +1065,14 @@ func (h *WebDAVHandler) handleCopy(w http.ResponseWriter, r *http.Request) {
 		metrics.WebDAVRequestsTotal.WithLabelValues("COPY", "400").Inc()
 		return
 	}
+	// Read authority on the source is settled here and not re-checked while the
+	// bytes are copied, deliberately. Every write in this handler is re-checked
+	// inside its transaction because a write lands after the window and must
+	// obey the tree as it is then. A read is different: it is authorized when it
+	// happens, and the copy is the read. Someone allowed to read this file at
+	// the moment the request arrived is allowed to have read it, and revoking
+	// access afterwards cannot unread bytes already served. The destination,
+	// which is a write, is re-checked.
 	if !h.authorize(w, r, user, authorization.ActionFileRead, authorization.FileResource(project.ID, src.File.ID)) {
 		return
 	}

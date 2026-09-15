@@ -243,7 +243,7 @@ func (h *FileHandler) update(w http.ResponseWriter, r *http.Request, mode fileUp
 		file.ExpiresAt = req.ExpiresAt
 	}
 
-	if err := h.fileRepo.Update(r.Context(), file); err != nil {
+	if err := h.fileRepo.Update(r.Context(), project.ID, file); err != nil {
 		if isDuplicateError(err) {
 			Conflict(w, "file with this name already exists in the destination folder")
 			return

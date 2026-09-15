@@ -120,7 +120,7 @@ func (r *FileRepository) RenameWithin(ctx context.Context, projectID, fileID uui
 		return time.Time{}, fmt.Errorf("failed to lock project for file rename: %w", err)
 	}
 
-	folderID, err := q.GetFileForRenameForUpdate(ctx, sqlc.GetFileForRenameForUpdateParams{ID: fileID, ProjectID: projectID})
+	folderID, err := q.GetFileForRenameForUpdate(ctx, fileID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return time.Time{}, fmt.Errorf("file not found")
@@ -147,8 +147,26 @@ func (r *FileRepository) RenameWithin(ctx context.Context, projectID, fileID uui
 	return database.TimestamptzToTime(updatedAt), nil
 }
 
-func (r *FileRepository) Update(ctx context.Context, file *model.File) error {
-	result, err := r.db.Queries.UpdateFile(ctx, sqlc.UpdateFileParams{
+// Update writes a file's name, folder, metadata and expiry.
+//
+// projectID is here for the advisory lock, not for scoping. Changing folder_id
+// moves the file, and the entry-name trigger then locks the destination folder,
+// so without taking the folder mutation lock first this deadlocks against a
+// trash of that folder, which locks the folder and then reaches its files.
+// Taking the lock first puts every entry-placing path in the same order.
+func (r *FileRepository) Update(ctx context.Context, projectID uuid.UUID, file *model.File) error {
+	tx, err := r.db.Pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to begin file update: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	queries := r.db.Queries.WithTx(tx)
+	if err := queries.LockProjectForFolderMutation(ctx, sqlc.LockProjectForFolderMutationParams{PgAdvisoryXactLock: AdvisoryLockFolderMutation, Column2: projectID.String()}); err != nil {
+		return fmt.Errorf("failed to lock project for file update: %w", err)
+	}
+
+	result, err := queries.UpdateFile(ctx, sqlc.UpdateFileParams{
 		ID:        file.ID,
 		Name:      file.Name,
 		FolderID:  file.FolderID,
@@ -160,6 +178,10 @@ func (r *FileRepository) Update(ctx context.Context, file *model.File) error {
 			return fmt.Errorf("file not found")
 		}
 		return fmt.Errorf("failed to update file: %w", err)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("failed to commit file update: %w", err)
 	}
 
 	file.UpdatedAt = database.TimestamptzToTime(result.UpdatedAt)

@@ -81,6 +81,12 @@ func newTxAccess(db *DB, tx pgx.Tx) TxAccess {
 	return &txAccess{queries: db.Queries.WithTx(tx)}
 }
 
+// newTxAccessTx is newTxAccess for code that holds the transaction but not the
+// pool it came from.
+func newTxAccessTx(tx pgx.Tx) TxAccess {
+	return &txAccess{queries: sqlc.New(tx)}
+}
+
 func (a *txAccess) EffectiveAccess(ctx context.Context, userID, projectID uuid.UUID, resourceType string, resourceID *uuid.UUID) (EffectiveAccess, error) {
 	row, err := a.queries.ResolveEffectiveAccess(ctx, sqlc.ResolveEffectiveAccessParams{
 		ProjectID:    projectID,

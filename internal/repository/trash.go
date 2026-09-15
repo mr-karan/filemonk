@@ -129,7 +129,7 @@ func (r *TrashRepository) TrashFileChecked(ctx context.Context, projectID, fileI
 		return fmt.Errorf("failed to lock project for file trash: %w", err)
 	}
 
-	folderID, err := q.LockFileForTrash(ctx, sqlc.LockFileForTrashParams{ID: fileID, ProjectID: projectID})
+	folderID, err := q.LockFileForTrash(ctx, fileID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrTrashEntryNotFound

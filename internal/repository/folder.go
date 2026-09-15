@@ -35,6 +35,21 @@ func NewFolderRepository(db *DB) *FolderRepository {
 // containment is decided by path prefixes, so that folder was reachable through
 // a share of a subtree it had already been moved out of.
 func (r *FolderRepository) Create(ctx context.Context, folder *model.Folder) error {
+	return r.create(ctx, folder, nil)
+}
+
+// CreateWithin is Create for a caller whose authority over the destination
+// depends on where that destination sits.
+//
+// check runs against the parent, read under the same lock the create takes, so
+// a parent moved out of the caller's reach after the request arrived cannot
+// still receive the new folder. Creating is a write to the parent as much as a
+// rename is a write to the folder itself.
+func (r *FolderRepository) CreateWithin(ctx context.Context, folder *model.Folder, check FolderMutationCheck) error {
+	return r.create(ctx, folder, check)
+}
+
+func (r *FolderRepository) create(ctx context.Context, folder *model.Folder, check FolderMutationCheck) error {
 	tx, err := r.db.Pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to begin folder create: %w", err)
@@ -57,8 +72,19 @@ func (r *FolderRepository) Create(ctx context.Context, folder *model.Folder) err
 			}
 			return fmt.Errorf("failed to get parent folder: %w", err)
 		}
+
+		if check != nil {
+			snapshot := FolderSnapshot{ID: *folder.ParentID, ProjectID: folder.ProjectID, Path: parentPath}
+			if err := check(ctx, snapshot, newTxAccess(r.db, tx)); err != nil {
+				return err
+			}
+		}
+
 		folder.Path = path.Join(parentPath, folder.Name)
 	} else {
+		if check != nil {
+			return fmt.Errorf("a checked create needs a parent folder")
+		}
 		folder.Path = "/" + folder.Name
 	}
 

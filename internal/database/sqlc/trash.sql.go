@@ -374,21 +374,21 @@ func (q *Queries) ListTrashRoots(ctx context.Context, arg ListTrashRootsParams) 
 }
 
 const lockFileForTrash = `-- name: LockFileForTrash :one
-SELECT f.folder_id FROM files f
-JOIN folders fo ON fo.id = f.folder_id AND fo.project_id = $2
-WHERE f.id = $1 AND f.deleted_at IS NULL
-FOR UPDATE OF f
+SELECT folder_id FROM files
+WHERE id = $1 AND deleted_at IS NULL
+FOR UPDATE
 `
-
-type LockFileForTrashParams struct {
-	ID        uuid.UUID `db:"id" json:"id"`
-	ProjectID uuid.UUID `db:"project_id" json:"project_id"`
-}
 
 // Locks the file row inside the trash transaction so a concurrent move cannot
 // land between the authorization check and the delete.
-func (q *Queries) LockFileForTrash(ctx context.Context, arg LockFileForTrashParams) (uuid.UUID, error) {
-	row := q.db.QueryRow(ctx, lockFileForTrash, arg.ID, arg.ProjectID)
+//
+// No join. FOR UPDATE over one goes through EvalPlanQual when the row was
+// updated by a transaction this one waited for, and the re-check can drop the
+// row even though it still matches, which surfaced as "not found" for a file
+// that had merely moved. The project is established by the caller and enforced
+// again by the delete itself.
+func (q *Queries) LockFileForTrash(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, lockFileForTrash, id)
 	var folder_id uuid.UUID
 	err := row.Scan(&folder_id)
 	return folder_id, err

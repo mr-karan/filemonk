@@ -362,14 +362,22 @@ func (q *Queries) ListEntryNamesLike(ctx context.Context, arg ListEntryNamesLike
 }
 
 const lockFolderForEntry = `-- name: LockFolderForEntry :one
-SELECT id FROM folders WHERE id = $1 AND deleted_at IS NULL FOR UPDATE
+SELECT id, path FROM folders WHERE id = $1 AND deleted_at IS NULL FOR UPDATE
 `
 
-func (q *Queries) LockFolderForEntry(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {
+type LockFolderForEntryRow struct {
+	ID   uuid.UUID `db:"id" json:"id"`
+	Path string    `db:"path" json:"path"`
+}
+
+// Returns the path as well as the id: a caller re-checking its authority over
+// this destination needs to know where the folder actually is, not only that it
+// still exists.
+func (q *Queries) LockFolderForEntry(ctx context.Context, id uuid.UUID) (LockFolderForEntryRow, error) {
 	row := q.db.QueryRow(ctx, lockFolderForEntry, id)
-	var id_2 uuid.UUID
-	err := row.Scan(&id_2)
-	return id_2, err
+	var i LockFolderForEntryRow
+	err := row.Scan(&i.ID, &i.Path)
+	return i, err
 }
 
 const registerUploadBlock = `-- name: RegisterUploadBlock :execrows

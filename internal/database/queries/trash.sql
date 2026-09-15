@@ -52,10 +52,15 @@ WHERE f.id = $1 AND fo.id = f.folder_id AND fo.project_id = $2
 -- name: LockFileForTrash :one
 -- Locks the file row inside the trash transaction so a concurrent move cannot
 -- land between the authorization check and the delete.
-SELECT f.folder_id FROM files f
-JOIN folders fo ON fo.id = f.folder_id AND fo.project_id = $2
-WHERE f.id = $1 AND f.deleted_at IS NULL
-FOR UPDATE OF f;
+--
+-- No join. FOR UPDATE over one goes through EvalPlanQual when the row was
+-- updated by a transaction this one waited for, and the re-check can drop the
+-- row even though it still matches, which surfaced as "not found" for a file
+-- that had merely moved. The project is established by the caller and enforced
+-- again by the delete itself.
+SELECT folder_id FROM files
+WHERE id = $1 AND deleted_at IS NULL
+FOR UPDATE;
 
 -- name: TrashExpiredFiles :execrows
 UPDATE files
