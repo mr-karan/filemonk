@@ -378,8 +378,8 @@ revision listing, historical downloads, restore, and the mechanics of a
 | POST | `/shared/folders/{id}/files` | `uploader` grantee | **Multipart** upload, field `file` |
 | POST | `/shared/folders/{id}/folders` | `uploader` grantee | |
 | PATCH/DELETE | `/shared/files/{id}` | `editor` grantee | |
-| PATCH | `/shared/folders/{id}` | `editor` grantee | Rename (`name` only; no move through a share). `409` if the folder moved |
-| DELETE | `/shared/folders/{id}` | `editor` grantee | Trashes the subtree. `403` if the subtree holds a folder granted to the caller; `409` if it moved |
+| PATCH | `/shared/folders/{id}` | `editor` grantee | Rename (`name` only; no move through a share) |
+| DELETE | `/shared/folders/{id}` | `editor` grantee | Trashes the subtree. `403` if the subtree holds a folder granted to the caller |
 
 ### Public share links (no auth)
 

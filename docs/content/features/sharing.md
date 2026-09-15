@@ -340,9 +340,14 @@ when anything beneath it was granted to the same person in its own right.
 Without that, deleting a parent would destroy a separately shared folder that
 the grantee is refused when they name it directly.
 
-A rename or delete is also refused with `409` when the folder moved between
-the permission check and the write. The permission is decided against a path,
-so the write is pinned to that same path; reload and try again.
+Both rules are re-evaluated **inside the transaction that does the write**,
+under the same lock a move takes, and not only when the request arrives. A
+grant covers a subtree, so a folder that leaves that subtree stops being the
+caller's to change; a check made before the write describes a tree that may
+have moved since, and the gap between the two is long enough to exploit if you
+can hold a request open. A folder moved out of the grant mid-request, or a
+separately granted folder moved into a subtree being deleted, is therefore
+seen and refused with `403`.
 
 Where grants overlap, a folder grant and a file grant, or user and group
 memberships, the **strongest** role wins.

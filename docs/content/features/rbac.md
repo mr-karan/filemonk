@@ -33,9 +33,17 @@ are project-scope only, so no share role can hold them. A project role must
 include `project.read`, because every project route establishes that boundary
 first.
 
-`folder.delete` at share scope stops at the granted folder itself. That check
-lives in the shared handler, not in the role: whether a folder is the root of
-a grant depends on who is asking, so it is not a property of a permission.
+`folder.delete` at share scope stops at the granted folder itself, and at any
+folder that contains one. That check lives in the shared handler, not in the
+role: whether a folder is the root of a grant depends on who is asking, so it
+is not a property of a permission.
+
+Both shared folder mutations re-evaluate authorization **inside the
+transaction that writes**, through `Evaluator.FolderMutationCheck`, against
+the tree as it stands under that transaction's lock. A share grant's authority
+depends on where a folder sits, so a decision made when the request arrived
+can be stale by the time the write lands. Project membership does not depend
+on position, so the project routes decide once and do not re-check.
 [Sharing](sharing.md) covers the reasoning.
 
 `rbac_roles`, `rbac_permissions`, `rbac_permission_scopes`, and

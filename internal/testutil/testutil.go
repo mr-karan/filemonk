@@ -60,6 +60,7 @@ type TestEnv struct {
 	ShareLinkRepo      *repository.ShareRepository
 	AuditRepo          *repository.AuditRepository
 	AuthorizationRepo  *repository.AuthorizationRepository
+	Authorizer         *authorization.Evaluator
 	UploadRepo         *repository.IncompleteUploadRepository
 	PATRepo            *repository.PersonalAccessTokenRepository
 	TokenRepo          *repository.TokenRepository
@@ -413,6 +414,7 @@ func NewTestEnv(t *testing.T) *TestEnv {
 		ShareLinkRepo:      shareLinkRepo,
 		AuditRepo:          auditRepo,
 		AuthorizationRepo:  authorizationRepo,
+		Authorizer:         authorizer,
 		UploadRepo:         uploadRepo,
 		PATRepo:            patRepo,
 		TokenRepo:          tokenRepo,

@@ -408,15 +408,6 @@ func (r *FolderRepository) Relocate(ctx context.Context, projectID uuid.UUID, fo
 	return nil
 }
 
-// ErrFolderMoved means the folder is no longer where the caller last saw it.
-//
-// Callers that authorized against a path must pass that path to RenameWithin.
-// Permission is decided outside the transaction, so without this the window
-// between the check and the write is exploitable: a caller whose authority
-// stops at a subtree could hold a request open, wait for the folder to be
-// moved out of that subtree, and then complete the write.
-var ErrFolderMoved = errors.New("folder has moved since it was loaded")
-
 // RenameWithin changes a folder's name and nothing else.
 //
 // Everything it needs it reads inside the transaction, under the same lock
@@ -425,9 +416,11 @@ var ErrFolderMoved = errors.New("folder has moved since it was loaded")
 // move or retention edit. A rename has no business doing either, so this keeps
 // the current parent and derives the new path from it.
 //
-// expectedPath is the path the caller authorized against. The rename applies
-// only if the folder is still there, and returns ErrFolderMoved if it is not.
-func (r *FolderRepository) RenameWithin(ctx context.Context, projectID, folderID uuid.UUID, newName, expectedPath string) (string, time.Time, error) {
+// check, when set, re-establishes the caller's authority over the folder from
+// inside this transaction, against the tree as it is under the lock rather than
+// as it was when the request arrived. It runs after the folder is read and
+// before anything is written, and any error it returns aborts the rename.
+func (r *FolderRepository) RenameWithin(ctx context.Context, projectID, folderID uuid.UUID, newName string, check FolderMutationCheck) (string, time.Time, error) {
 	tx, err := r.db.Pool.Begin(ctx)
 	if err != nil {
 		return "", time.Time{}, fmt.Errorf("failed to begin folder rename: %w", err)
@@ -445,11 +438,17 @@ func (r *FolderRepository) RenameWithin(ctx context.Context, projectID, folderID
 		}
 		return "", time.Time{}, fmt.Errorf("failed to lock folder for rename: %w", err)
 	}
-	if current.Path != expectedPath {
-		return "", time.Time{}, ErrFolderMoved
+
+	parentID := database.NullableToUUIDPtr(current.ParentID)
+
+	if check != nil {
+		snapshot := FolderSnapshot{ID: folderID, ProjectID: projectID, ParentID: parentID, Path: current.Path}
+		if err := check(ctx, snapshot, newTxAccess(r.db, tx)); err != nil {
+			return "", time.Time{}, err
+		}
 	}
 
-	newPath, err := r.derivePath(ctx, tx, projectID, &model.Folder{ParentID: database.NullableToUUIDPtr(current.ParentID), Name: newName})
+	newPath, err := r.derivePath(ctx, tx, projectID, &model.Folder{ParentID: parentID, Name: newName})
 	if err != nil {
 		return "", time.Time{}, err
 	}

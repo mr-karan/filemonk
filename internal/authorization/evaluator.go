@@ -51,18 +51,34 @@ func (e *Evaluator) Authorize(ctx context.Context, principal Principal, action A
 	if err != nil {
 		return denied(DenialPolicyUnavailable), fmt.Errorf("resolve effective access: %w", err)
 	}
+
+	return DecideFrom(principal, action, access), nil
+}
+
+// DecideFrom applies the permission rules to an access set that has already
+// been resolved. Authorize resolves and then calls it.
+//
+// It exists for callers that must resolve inside their own transaction, so the
+// decision is made against the tree as it is under their lock rather than as it
+// was when the request arrived. Those callers get the same rules as everybody
+// else rather than a second, drifting copy of them.
+//
+// The instance-admin short circuit is not repeated here: it needs no lookup, so
+// Authorize settles it before any resolution happens, and a transactional
+// caller settles it the same way.
+func DecideFrom(principal Principal, action Action, access repository.EffectiveAccess) Decision {
 	if !access.HasBinding {
-		return denied(DenialNoBinding), nil
+		return denied(DenialNoBinding)
 	}
 
 	required := string(PermissionFor(action))
 	for _, code := range access.PermissionCodes {
 		if code == required {
-			return Decision{Allow: true, GrantedBy: GrantSourceRoleBinding}, nil
+			return Decision{Allow: true, GrantedBy: GrantSourceRoleBinding}
 		}
 	}
 
-	return denied(DenialActionNotGranted), nil
+	return denied(DenialActionNotGranted)
 }
 
 // Require is a convenience for command services. It returns a typed denial so
@@ -85,4 +101,42 @@ func resourceIDForLookup(resource Resource) *uuid.UUID {
 		return nil
 	}
 	return &resource.ID
+}
+
+// FolderMutationCheck returns a check that re-runs this evaluator's decision
+// for action against a folder, from inside the transaction that changes it.
+//
+// It is the same decision Authorize makes, resolved against the tree as it
+// stands under the mutation's lock. Pass it to a repository mutation whenever
+// the caller's authority over a folder depends on where that folder sits: a
+// share grant covers a subtree, so a folder moved out of that subtree after the
+// request arrived is no longer the caller's to change, and a check made before
+// the transaction cannot see that it moved.
+func (e *Evaluator) FolderMutationCheck(principal Principal, action Action) repository.FolderMutationCheck {
+	return func(ctx context.Context, folder repository.FolderSnapshot, access repository.TxAccess) error {
+		resource := FolderResource(folder.ProjectID, folder.ID)
+
+		if !principal.Authenticated() {
+			return &DeniedError{Action: action, Resource: resource, Reason: DenialUnauthenticated}
+		}
+		if !action.IsValid() {
+			return &DeniedError{Action: action, Resource: resource, Reason: DenialInvalidAction}
+		}
+		if principal.IsInstanceAdmin {
+			return nil
+		}
+		if e == nil {
+			return fmt.Errorf("authorization evaluator is required")
+		}
+
+		resolved, err := access.EffectiveAccess(ctx, principal.ID, folder.ProjectID, string(ResourceFolder), &folder.ID)
+		if err != nil {
+			return fmt.Errorf("resolve effective access in transaction: %w", err)
+		}
+
+		if decision := DecideFrom(principal, action, resolved); !decision.Allow {
+			return &DeniedError{Action: action, Resource: resource, Reason: decision.Reason}
+		}
+		return nil
+	}
 }

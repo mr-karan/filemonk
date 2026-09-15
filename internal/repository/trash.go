@@ -177,20 +177,23 @@ func (r *TrashRepository) TrashExpired(ctx context.Context, limit int) (int, err
 // exact equality to know what was deleted together.
 // TrashFolder moves a folder and its subtree to the trash.
 func (r *TrashRepository) TrashFolder(ctx context.Context, projectID, folderID, userID uuid.UUID) error {
-	return r.trashFolder(ctx, projectID, folderID, userID, "")
+	return r.trashFolder(ctx, projectID, folderID, userID, nil)
 }
 
-// TrashFolderAt is TrashFolder for a caller whose authority depends on where
-// the folder sits. expectedPath is the path the caller authorized against; the
-// delete applies only if the folder is still there, and returns ErrFolderMoved
-// if it is not. Without it the window between the permission check and this
-// transaction is exploitable: a caller confined to a subtree could hold a
-// request open until the folder is moved out of it, then complete the delete.
-func (r *TrashRepository) TrashFolderAt(ctx context.Context, projectID, folderID, userID uuid.UUID, expectedPath string) error {
-	return r.trashFolder(ctx, projectID, folderID, userID, expectedPath)
+// TrashFolderChecked is TrashFolder for a caller whose authority depends on
+// where the folder sits, or on what sits beneath it.
+//
+// check re-establishes that authority from inside this transaction, after the
+// lock is held and against the subtree as it is at that moment. Both facts a
+// share grant turns on can change under a caller: the folder can be moved out
+// of the grant, and a separately granted folder can be moved into the subtree
+// about to be trashed. Checking either beforehand answers a question about a
+// tree that no longer exists.
+func (r *TrashRepository) TrashFolderChecked(ctx context.Context, projectID, folderID, userID uuid.UUID, check FolderMutationCheck) error {
+	return r.trashFolder(ctx, projectID, folderID, userID, check)
 }
 
-func (r *TrashRepository) trashFolder(ctx context.Context, projectID, folderID, userID uuid.UUID, expectedPath string) error {
+func (r *TrashRepository) trashFolder(ctx context.Context, projectID, folderID, userID uuid.UUID, check FolderMutationCheck) error {
 	tx, err := r.db.Pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to begin folder trash: %w", err)
@@ -213,8 +216,11 @@ func (r *TrashRepository) trashFolder(ctx context.Context, projectID, folderID, 
 		return ErrCannotTrashRoot
 	}
 
-	if expectedPath != "" && folderPath != expectedPath {
-		return ErrFolderMoved
+	if check != nil {
+		snapshot := FolderSnapshot{ID: folderID, ProjectID: projectID, Path: folderPath}
+		if err := check(ctx, snapshot, newTxAccess(r.db, tx)); err != nil {
+			return err
+		}
 	}
 
 	if _, err := sqlc.New(tx).TrashFolderSubtree(ctx, sqlc.TrashFolderSubtreeParams{ID: folderID, DeletedBy: database.UUIDToNullable(&userID)}); err != nil {

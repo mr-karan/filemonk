@@ -147,18 +147,6 @@ func (r *ShareGrantRepository) GetMaxRoleForFolderPath(ctx context.Context, user
 	return model.Role(role), true, nil
 }
 
-// SubtreeContainsGrantRoot reports whether this folder, or anything beneath it,
-// was shared with the caller directly. Deleting a folder trashes its whole
-// subtree, so a check on the named folder alone would let a caller destroy a
-// separately granted folder by deleting its parent.
-func (r *ShareGrantRepository) SubtreeContainsGrantRoot(ctx context.Context, userID, projectID uuid.UUID, folderPath string) (bool, error) {
-	found, err := r.db.Queries.SubtreeHasShareGrantRootForSubject(ctx, sqlc.SubtreeHasShareGrantRootForSubjectParams{SubjectID: userID, ProjectID: projectID, Path: folderPath})
-	if err != nil {
-		return false, fmt.Errorf("failed to check folder grant root: %w", err)
-	}
-	return found, nil
-}
-
 // GetMaxRolesForFolderPaths resolves all breadcrumb paths in one query.
 func (r *ShareGrantRepository) GetMaxRolesForFolderPaths(ctx context.Context, userID, projectID uuid.UUID, paths []string) (map[string]model.Role, error) {
 	if len(paths) == 0 {

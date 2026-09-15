@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -735,13 +736,19 @@ func (h *SharedHandler) UpdateFolder(w http.ResponseWriter, r *http.Request) {
 
 	// RenameWithin, not Relocate: Relocate writes back the parent and retention
 	// its caller loaded, which would revert a concurrent move or retention edit.
-	// oldPath is the path this request was authorized against, so a folder moved
-	// out of the share since that check fails here instead of being dragged back
-	// into it. One transaction covers the folder and every descendant path.
-	newPath, updatedAt, err := h.folderRepo.RenameWithin(r.Context(), folder.ProjectID, folder.ID, req.Name, oldPath)
+	//
+	// The check re-runs this request's authorization inside the transaction. The
+	// grant that allows this rename covers a subtree, and the decision above was
+	// made before the body was even read, so it describes a tree that may have
+	// moved since. One transaction covers the folder and every descendant path.
+	newPath, updatedAt, err := h.folderRepo.RenameWithin(
+		r.Context(), folder.ProjectID, folder.ID, req.Name,
+		h.authorizer.FolderMutationCheck(middleware.PrincipalFromUser(user), authorization.ActionFolderRename),
+	)
 	if err != nil {
-		if errors.Is(err, repository.ErrFolderMoved) {
-			Conflict(w, "the folder moved while this request was in flight; reload and try again")
+		var denied *authorization.DeniedError
+		if errors.As(err, &denied) {
+			Forbidden(w, "access denied")
 			return
 		}
 		if isDuplicateError(err) {
@@ -791,38 +798,31 @@ func (h *SharedHandler) DeleteFolder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The whole subtree, not just this folder: a delete trashes everything
-	// below it, so a grant root anywhere underneath would go with it.
-	hasGrantRoot, err := h.shareRepo.SubtreeContainsGrantRoot(r.Context(), user.ID, folder.ProjectID, folder.Path)
-	if err != nil {
-		InternalError(w, "failed to check share access")
-		return
-	}
-	if hasGrantRoot {
-		Forbidden(w, "a folder shared with you cannot be deleted; ask its owner")
-		return
-	}
-
-	// folder.Path is what the checks above ran against, so a folder moved out
-	// of the share since then fails rather than being deleted from wherever it
-	// now sits.
+	// Both rules run inside the trash transaction, under its lock. Either fact
+	// they turn on can change after this request arrived: the folder can be
+	// moved out of the grant, and a separately granted folder can be moved into
+	// the subtree that is about to go.
 	//
 	// The audit entry follows the trash rather than preceding it, unlike the
-	// file handlers: the name and path this entry needs are already in hand, and
-	// the expected-path guard gives this call a failure mode that a request can
-	// reach after passing every check. Logging first would record deletes that
-	// were refused.
-	if err := h.trashRepo.TrashFolderAt(r.Context(), folder.ProjectID, folder.ID, user.ID, folder.Path); err != nil {
+	// file handlers: the name and path it needs are already in hand, and this
+	// call can be refused from inside the transaction, so logging first would
+	// record deletes that never happened.
+	if err := h.trashRepo.TrashFolderChecked(r.Context(), folder.ProjectID, folder.ID, user.ID, SharedFolderDeleteCheck(h.authorizer, user)); err != nil {
+		var denied *authorization.DeniedError
+		if errors.As(err, &denied) {
+			Forbidden(w, "access denied")
+			return
+		}
+		if errors.Is(err, ErrSharedFolderIsGrantRoot) {
+			Forbidden(w, "a folder shared with you cannot be deleted; ask its owner")
+			return
+		}
 		if errors.Is(err, repository.ErrTrashEntryNotFound) {
 			NotFound(w, "folder not found")
 			return
 		}
 		if errors.Is(err, repository.ErrCannotTrashRoot) {
 			Forbidden(w, "the project root cannot be deleted")
-			return
-		}
-		if errors.Is(err, repository.ErrFolderMoved) {
-			Conflict(w, "the folder moved while this request was in flight; reload and try again")
 			return
 		}
 		InternalError(w, "failed to delete folder")
@@ -839,6 +839,38 @@ func (h *SharedHandler) DeleteFolder(w http.ResponseWriter, r *http.Request) {
 	})
 
 	NoContent(w)
+}
+
+// ErrSharedFolderIsGrantRoot means the delete would take a folder that was
+// shared with the caller in its own right.
+var ErrSharedFolderIsGrantRoot = errors.New("folder is a grant root for this caller")
+
+// SharedFolderDeleteCheck is the rule for deleting a folder through a share,
+// run inside the trash transaction: the caller must still hold folder.delete on
+// the folder, and the subtree about to be trashed must not contain anything
+// shared with them directly.
+//
+// The second half is not a permission, which is why it is composed here rather
+// than expressed as one. It says what a grantee may not do to the thing that
+// was shared with them, and whether a folder is that thing depends on who is
+// asking.
+func SharedFolderDeleteCheck(authorizer *authorization.Evaluator, user *model.User) repository.FolderMutationCheck {
+	authorized := authorizer.FolderMutationCheck(middleware.PrincipalFromUser(user), authorization.ActionFolderDelete)
+
+	return func(ctx context.Context, folder repository.FolderSnapshot, access repository.TxAccess) error {
+		if err := authorized(ctx, folder, access); err != nil {
+			return err
+		}
+
+		hasGrantRoot, err := access.SubtreeHasGrantRoot(ctx, user.ID, folder.ProjectID, folder.Path)
+		if err != nil {
+			return fmt.Errorf("check subtree grant roots: %w", err)
+		}
+		if hasGrantRoot {
+			return ErrSharedFolderIsGrantRoot
+		}
+		return nil
+	}
 }
 
 // sharedFolder resolves the folder named by the {id} URL parameter along with
