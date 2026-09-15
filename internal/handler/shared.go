@@ -78,6 +78,8 @@ func (h *SharedHandler) RegisterRoutes(r chi.Router) {
 	r.Post("/folders/{id}/folders", h.CreateFolder)
 	r.Patch("/files/{id}", h.UpdateFile)
 	r.Delete("/files/{id}", h.DeleteFile)
+	r.Patch("/folders/{id}", h.UpdateFolder)
+	r.Delete("/folders/{id}", h.DeleteFolder)
 }
 
 // SharedProjectInfo represents project metadata in shared responses
@@ -674,6 +676,141 @@ func (h *SharedHandler) DeleteFile(w http.ResponseWriter, r *http.Request) {
 	// distinguishing the two acts to the person performing them.
 	if err := h.trashRepo.TrashFile(r.Context(), project.ID, file.ID, user.ID); err != nil {
 		InternalError(w, "failed to delete file")
+		return
+	}
+
+	NoContent(w)
+}
+
+// UpdateSharedFolderRequest is the body of a folder rename through a share.
+//
+// Name only, deliberately. A move would need a destination parent, and any
+// parent the caller could name is either already inside the share — where the
+// rename they actually want is simpler — or outside it, which is the one thing
+// a grant must never let them reach.
+type UpdateSharedFolderRequest struct {
+	Name string `json:"name"`
+}
+
+// UpdateFolder renames a folder inside a share.
+//
+// The grant root may be renamed: grants bind to a folder id, not a path, so a
+// rename cannot detach the grant, and a grantee who can reorganise the inside
+// of a share but not correct the name on the box is being told a distinction
+// that means nothing to them.
+func (h *SharedHandler) UpdateFolder(w http.ResponseWriter, r *http.Request) {
+	user := middleware.GetUserFromContext(r.Context())
+	if user == nil {
+		Unauthorized(w, "not authenticated")
+		return
+	}
+
+	folder, role, ok := h.sharedFolder(w, r, user)
+	if !ok {
+		return
+	}
+	if !h.authorize(w, r, user, authorization.ActionFolderRename, authorization.FolderResource(folder.ProjectID, folder.ID)) {
+		return
+	}
+
+	// The project root carries the whole project's tree and is not a thing a
+	// grantee renames, even when the grant sits on it.
+	if folder.Path == "/" {
+		Forbidden(w, "the project root cannot be renamed")
+		return
+	}
+
+	var req UpdateSharedFolderRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		BadRequest(w, "invalid request body")
+		return
+	}
+	if !isValidFolderName(req.Name) {
+		BadRequest(w, "invalid folder name")
+		return
+	}
+
+	oldName := folder.Name
+	oldPath := folder.Path
+	folder.Name = req.Name
+
+	// One transaction: the folder's own row and every descendant path must
+	// both land, or neither.
+	if err := h.folderRepo.Relocate(r.Context(), folder.ProjectID, folder); err != nil {
+		if isDuplicateError(err) {
+			Conflict(w, "folder with this name already exists")
+			return
+		}
+		InternalError(w, "failed to update folder")
+		return
+	}
+
+	h.auditService.Log(r.Context(), &service.AuditEntry{
+		UserID:       &user.ID,
+		Action:       "folder.rename",
+		ResourceType: "folder",
+		ResourceID:   folder.ID,
+		ProjectID:    folder.ProjectID,
+		Metadata:     model.JSONB{"old_name": oldName, "new_name": folder.Name, "old_path": oldPath, "new_path": folder.Path, "shared": true, "role": role},
+	})
+
+	Success(w, folder)
+}
+
+// DeleteFolder moves a folder inside a share, and everything under it, to the
+// project's trash.
+//
+// The grant root is refused. Deleting it would destroy the shared resource,
+// take the caller's own access with it, and leave them unable to undo either:
+// a share role carries no trash permission, so only a project admin can put it
+// back. The rule that falls out is the one worth stating plainly — a grantee
+// has full authority inside the share and none over the share itself.
+func (h *SharedHandler) DeleteFolder(w http.ResponseWriter, r *http.Request) {
+	user := middleware.GetUserFromContext(r.Context())
+	if user == nil {
+		Unauthorized(w, "not authenticated")
+		return
+	}
+
+	folder, role, ok := h.sharedFolder(w, r, user)
+	if !ok {
+		return
+	}
+	if !h.authorize(w, r, user, authorization.ActionFolderDelete, authorization.FolderResource(folder.ProjectID, folder.ID)) {
+		return
+	}
+
+	isGrantRoot, err := h.shareRepo.IsGrantRootForFolder(r.Context(), user.ID, folder.ProjectID, folder.ID)
+	if err != nil {
+		InternalError(w, "failed to check share access")
+		return
+	}
+	if isGrantRoot {
+		Forbidden(w, "a folder shared with you cannot be deleted; ask its owner")
+		return
+	}
+
+	// Logged before the rows move, so the record survives the deletion it
+	// describes.
+	h.auditService.Log(r.Context(), &service.AuditEntry{
+		UserID:       &user.ID,
+		Action:       "folder.delete",
+		ResourceType: "folder",
+		ResourceID:   folder.ID,
+		ProjectID:    folder.ProjectID,
+		Metadata:     model.JSONB{"name": folder.Name, "path": folder.Path, "shared": true, "role": role},
+	})
+
+	if err := h.trashRepo.TrashFolder(r.Context(), folder.ProjectID, folder.ID, user.ID); err != nil {
+		if errors.Is(err, repository.ErrTrashEntryNotFound) {
+			NotFound(w, "folder not found")
+			return
+		}
+		if errors.Is(err, repository.ErrCannotTrashRoot) {
+			Forbidden(w, "the project root cannot be deleted")
+			return
+		}
+		InternalError(w, "failed to delete folder")
 		return
 	}
 

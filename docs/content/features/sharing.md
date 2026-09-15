@@ -310,12 +310,29 @@ make no sense on a single resource:
 |---|---|---|
 | `viewer` | View, download | The default, read-only access |
 | `uploader` | View, download, **upload**, create folders, but no rename or delete | A drop-box: another team may add files but cannot make yours disappear |
-| `editor` | Everything except project administration | Full collaboration |
+| `editor` | View, download, upload, and create, rename and delete files and folders inside the share | Full collaboration |
 
 `admin` is not a shareable role, and it is rejected rather than silently
 downgraded: a grant delegates access to one resource, and the admin tier is
 about the *project*: members, deletion, audit. Nothing a grant covers could
 use it. If a role is omitted the grant is `viewer`.
+
+A share role is not a project role with a smaller number attached. It carries
+only the actions the shared-resource API implements, so a share `editor` has
+no project metadata, membership, audit, move, or trash permission whatever the
+grant says. [RBAC](rbac.md) lists the scope rules.
+
+### The grant root
+
+An `editor` may rename and delete folders **inside** the share, including ones
+it created. It may rename the granted folder itself, because a grant binds to
+a folder id rather than a path, so renaming cannot detach it.
+
+It may **not delete the granted folder**. That would destroy the shared
+resource, take the grantee's own access with it, and leave them unable to undo
+either: no share role carries a trash permission, so only a project admin can
+restore it. The rule in one line: a grantee has full authority inside the
+share and none over the share itself.
 
 Where grants overlap, a folder grant and a file grant, or user and group
 memberships, the **strongest** role wins.

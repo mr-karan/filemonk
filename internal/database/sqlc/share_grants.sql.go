@@ -63,6 +63,34 @@ func (q *Queries) DeleteShareGrant(ctx context.Context, id uuid.UUID) (uuid.UUID
 	return id_2, err
 }
 
+const folderIsShareGrantRootForSubject = `-- name: FolderIsShareGrantRootForSubject :one
+SELECT EXISTS (
+    SELECT 1
+    FROM share_grants sg
+    LEFT JOIN group_members gm ON sg.subject_type = 'group' AND sg.subject_id = gm.group_id
+    WHERE sg.resource_type = 'folder'
+      AND sg.resource_id = $2
+      AND sg.project_id = $3
+      AND ((sg.subject_type = 'user' AND sg.subject_id = $1) OR (sg.subject_type = 'group' AND gm.user_id = $1))
+)
+`
+
+type FolderIsShareGrantRootForSubjectParams struct {
+	SubjectID  uuid.UUID `db:"subject_id" json:"subject_id"`
+	ResourceID uuid.UUID `db:"resource_id" json:"resource_id"`
+	ProjectID  uuid.UUID `db:"project_id" json:"project_id"`
+}
+
+// Whether the caller's access to this folder comes from a grant on the folder
+// itself rather than on an ancestor. A grant root is the thing that was shared:
+// the grantee works inside it, but removing it is the granter's call.
+func (q *Queries) FolderIsShareGrantRootForSubject(ctx context.Context, arg FolderIsShareGrantRootForSubjectParams) (bool, error) {
+	row := q.db.QueryRow(ctx, folderIsShareGrantRootForSubject, arg.SubjectID, arg.ResourceID, arg.ProjectID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const getMaxShareGrantRoleForFile = `-- name: GetMaxShareGrantRoleForFile :one
 SELECT rr.slug
 FROM share_grants sg

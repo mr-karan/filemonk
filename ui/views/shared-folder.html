@@ -97,9 +97,34 @@
 							<td class="actions">
 								<div class="row-actions">
 									{{ if .IsFolder }}
-										{{/* Folders offer no rename or delete here: a share deliberately
-										     has no way to move or remove a folder. */}}
 										<a href="{{ .URL }}" class="button ghost small">{{ Icon "folder-open" }} Open</a>
+										{{/* Rename and delete reach folders below the grant. The folder
+										     that was shared is not one of these rows — it is the page
+										     itself — so nothing here can remove the share. */}}
+										{{ if or $perms.CanRenameFolders $perms.CanDeleteFolders }}
+											<ot-dropdown>
+												<button popovertarget="entry-menu-{{ .ID }}" type="button" class="ghost small" aria-label="Actions for {{ .Name }}">
+													{{ Icon "more-vertical" }}
+												</button>
+												<menu popover id="entry-menu-{{ .ID }}">
+													{{ if $perms.CanRenameFolders }}
+														<button type="button" role="menuitem" class="ghost"
+															@click="openRename({{ ToJSON .ID }}, {{ ToJSON .Name }}, true)"
+															data-cy="btn-rename-folder">
+															{{ Icon "pencil" }} Rename
+														</button>
+													{{ end }}
+													{{ if $perms.CanDeleteFolders }}
+														{{ if $perms.CanRenameFolders }}<hr />{{ end }}
+														<button type="button" role="menuitem" class="ghost" data-variant="danger"
+															@click="remove({{ ToJSON .ID }}, {{ ToJSON .Name }}, true)"
+															data-cy="btn-delete-folder">
+															{{ Icon "trash-2" }} Delete
+														</button>
+													{{ end }}
+												</menu>
+											</ot-dropdown>
+										{{ end }}
 									{{ else if or $perms.CanRenameFiles $perms.CanDeleteFiles }}
 										<button type="button" class="ghost small" data-spinner="small"
 											:aria-busy="rowBusy[{{ ToJSON .ID }}] || null" :disabled="rowBusy[{{ ToJSON .ID }}] || null"
@@ -220,7 +245,7 @@
 		</dialog>
 	{{ end }}
 
-	{{ if $perms.CanRenameFiles }}
+	{{ if or $perms.CanRenameFiles $perms.CanRenameFolders }}
 		<dialog x-ref="renameDialog" closedby="any">
 			<form @submit.prevent="submitRename">
 				<header><h3>Rename</h3></header>

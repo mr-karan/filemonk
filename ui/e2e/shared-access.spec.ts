@@ -77,9 +77,9 @@ test.describe('Shared-with-me access', () => {
     const option = page.locator(`[data-cy="grant-subject"] option:has-text("${OUTSIDER.email}")`)
     await expect(option).toHaveCount(1, { timeout: 15_000 })
     await page.selectOption('[data-cy="grant-subject"]', { label: `${OUTSIDER.name} (${OUTSIDER.email})` })
-    await page.selectOption('[data-cy="grant-role"]', 'uploader')
+    await page.selectOption('[data-cy="grant-role"]', { label: 'Uploader' })
     await page.click('[data-cy="btn-add-grant"]')
-    await expect(page.locator('.share-list li .badge')).toContainText('uploader')
+    await expect(page.locator('.share-list li .badge')).toContainText(/uploader/i)
 
     const ctx = await browser.newContext()
     const uploader = await ctx.newPage()
@@ -126,5 +126,71 @@ test.describe('Shared-with-me access', () => {
     await page.locator('tr[data-name="append-only.txt"] .row-actions > ot-dropdown > button').click()
     await expect(page.getByRole('menuitem', { name: 'Rename' })).toBeVisible()
     await expect(page.getByRole('menuitem', { name: 'Delete' })).toBeVisible()
+  })
+
+  // The bug this covers: an editor grantee saw only "Open" on every subfolder,
+  // so they could delete any file in the share but could not rename a folder
+  // they had just created themselves.
+  test('an editor renames and deletes subfolders but not the share itself', async ({ page, browser }) => {
+    await login(page)
+    slug = await createProject(page, 'E2E Shared Editor Folders')
+
+    await page.goto(`/p/${slug}`)
+    await page.click('[data-cy="btn-new-folder"]')
+    await page.fill('[data-cy="folder-name"]', 'Secure Share')
+    await page.click('[data-cy="btn-create-folder"]')
+    await expect(page.locator('tr[data-name="Secure Share"]')).toBeVisible({ timeout: 15_000 })
+
+    await page.locator('tr[data-name="Secure Share"] .row-actions > ot-dropdown > button').click()
+    await page.locator('tr[data-name="Secure Share"] [data-cy="btn-share"]').click()
+    await page.fill('[data-cy="grant-search"]', OUTSIDER.email)
+    const option = page.locator(`[data-cy="grant-subject"] option:has-text("${OUTSIDER.email}")`)
+    await expect(option).toHaveCount(1, { timeout: 15_000 })
+    await page.selectOption('[data-cy="grant-subject"]', { label: `${OUTSIDER.name} (${OUTSIDER.email})` })
+    await page.selectOption('[data-cy="grant-role"]', { label: 'Editor' })
+    await page.click('[data-cy="btn-add-grant"]')
+    await expect(page.locator('.share-list li .badge')).toContainText(/editor/i)
+
+    const ctx = await browser.newContext()
+    const editor = await ctx.newPage()
+    await signIn(editor, OUTSIDER.email, OUTSIDER.password)
+    await editor.goto('/shared')
+    await editor.locator('tr[data-name="Secure Share"] a').first().click()
+    await expect(editor.getByRole('heading', { name: 'Secure Share' })).toBeVisible()
+
+    // Create a subfolder, then rename it — the pair the old build broke.
+    await editor.click('[data-cy="btn-new-folder"]')
+    await editor.fill('[data-cy="folder-name"]', 'test1')
+    await editor.click('[data-cy="btn-create-folder"]')
+    await expect(editor.locator('tr[data-name="test1"]')).toBeVisible({ timeout: 15_000 })
+
+    await editor.locator('tr[data-name="test1"] .row-actions > ot-dropdown > button').click()
+    await editor.locator('tr[data-name="test1"] [data-cy="btn-rename-folder"]').click()
+    await editor.fill('[data-cy="rename-name"]', 'test1-renamed')
+    await editor.getByRole('button', { name: 'Rename', exact: true }).click()
+    await expect(editor.locator('tr[data-name="test1-renamed"]')).toBeVisible({ timeout: 15_000 })
+
+    await editor.locator('tr[data-name="test1-renamed"] .row-actions > ot-dropdown > button').click()
+    await editor.locator('tr[data-name="test1-renamed"] [data-cy="btn-delete-folder"]').click()
+    await editor.getByRole('button', { name: 'Delete', exact: true }).click()
+    await expect(editor.locator('tr[data-name="test1-renamed"]')).toHaveCount(0, { timeout: 15_000 })
+
+    // The granted folder itself is not theirs to remove. The UI never offers
+    // it — it is the page, not a row — so drive the API directly.
+    const folderID = editor.url().split('/').at(-1)
+    const removeRoot = await editor.request.delete(`/api/v1/shared/folders/${folderID}`)
+    expect(removeRoot.status()).toBe(403)
+
+    // Renaming the share is allowed: a grant binds to the folder id.
+    const renameRoot = await editor.request.patch(`/api/v1/shared/folders/${folderID}`, {
+      data: { name: 'Secure Share Renamed' },
+    })
+    expect(renameRoot.status()).toBe(200)
+
+    await ctx.close()
+
+    // The owner still sees the folder, under its new name.
+    await page.goto(`/p/${slug}`)
+    await expect(page.locator('tr[data-name="Secure Share Renamed"]')).toBeVisible({ timeout: 15_000 })
   })
 })

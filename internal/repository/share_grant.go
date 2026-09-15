@@ -147,6 +147,16 @@ func (r *ShareGrantRepository) GetMaxRoleForFolderPath(ctx context.Context, user
 	return model.Role(role), true, nil
 }
 
+// IsGrantRootForFolder reports whether the caller holds a grant on this exact
+// folder, as opposed to reaching it through a grant on an ancestor.
+func (r *ShareGrantRepository) IsGrantRootForFolder(ctx context.Context, userID, projectID, folderID uuid.UUID) (bool, error) {
+	isRoot, err := r.db.Queries.FolderIsShareGrantRootForSubject(ctx, sqlc.FolderIsShareGrantRootForSubjectParams{SubjectID: userID, ResourceID: folderID, ProjectID: projectID})
+	if err != nil {
+		return false, fmt.Errorf("failed to check folder grant root: %w", err)
+	}
+	return isRoot, nil
+}
+
 // GetMaxRolesForFolderPaths resolves all breadcrumb paths in one query.
 func (r *ShareGrantRepository) GetMaxRolesForFolderPaths(ctx context.Context, userID, projectID uuid.UUID, paths []string) (map[string]model.Role, error) {
 	if len(paths) == 0 {

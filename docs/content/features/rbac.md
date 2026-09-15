@@ -26,8 +26,17 @@ can create custom roles under Administration -> Roles.
 Project permissions independently cover project metadata, members, folder
 creation/rename/move/retention/deletion, file read/download/upload/rename/move/
 metadata/deletion, sharing, audit, and trash. Share roles contain only actions
-implemented by the shared-resource API. A project role must include
-`project.read`, because every project route establishes that boundary first.
+implemented by the shared-resource API: `folder.read`, `folder.create`,
+`folder.rename`, `folder.delete`, `file.read`, `file.download`, `file.upload`,
+`file.rename`, and `file.delete`. Move, retention, metadata, audit, and trash
+are project-scope only, so no share role can hold them. A project role must
+include `project.read`, because every project route establishes that boundary
+first.
+
+`folder.delete` at share scope stops at the granted folder itself. That check
+lives in the shared handler, not in the role: whether a folder is the root of
+a grant depends on who is asking, so it is not a property of a permission.
+[Sharing](sharing.md) covers the reasoning.
 
 `rbac_roles`, `rbac_permissions`, `rbac_permission_scopes`, and
 `rbac_role_permissions` are authoritative. Membership, team access, and share

@@ -86,6 +86,8 @@ var builtInRolePermissions = map[Scope]map[string][]Permission{
 		"editor": {
 			PermissionFor(ActionFolderRead),
 			PermissionFor(ActionFolderCreate),
+			PermissionFor(ActionFolderRename),
+			PermissionFor(ActionFolderDelete),
 			PermissionFor(ActionFileRead),
 			PermissionFor(ActionFileDownload),
 			PermissionFor(ActionFileUpload),

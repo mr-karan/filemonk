@@ -39,7 +39,7 @@ function component({ folderID, canUpload }) {
     },
 
     folderName: '',
-    renameTarget: { id: null, name: '' },
+    renameTarget: { id: null, name: '', isFolder: false },
 
     // ===============
     // Drag and drop. Counting enter/leave pairs avoids the flicker from
@@ -172,31 +172,34 @@ function component({ folderID, canUpload }) {
     },
 
     // ===============
-    // Rename. Files only: a share offers no way to rename or move a folder.
-    openRename(id, name) {
-      this.renameTarget = { id, name };
+    // Rename. Name only, for a file or a folder: the shared endpoints take no
+    // destination, so there is no way to move anything out of the share.
+    openRename(id, name, isFolder = false) {
+      this.renameTarget = { id, name, isFolder };
       this.$refs.renameDialog.showModal();
     },
 
     async submitRename() {
-      const { id, name } = this.renameTarget;
-      await api('rename', `/shared/files/${id}`, 'PATCH', { name });
+      const { id, name, isFolder } = this.renameTarget;
+      await api('rename', `/shared/${isFolder ? 'folders' : 'files'}/${id}`, 'PATCH', { name });
       this.$refs.renameDialog.close();
       u.reload('Renamed');
     },
 
     // ===============
-    // Delete.
-    async remove(id, name) {
-      if (!(await u.confirm(
-        `Delete "${name}"? It will move to trash, where a project admin can restore or permanently delete it.`,
-        'Delete',
-      ))) {
+    // Delete. A folder takes its contents with it, and a grantee holds no
+    // trash permission, so the prompt names who can actually undo it.
+    async remove(id, name, isFolder = false) {
+      const prompt = isFolder
+        ? `Delete the folder "${name}" and everything inside it? It will move to trash, where a project admin can restore or permanently delete it.`
+        : `Delete "${name}"? It will move to trash, where a project admin can restore or permanently delete it.`;
+
+      if (!(await u.confirm(prompt, 'Delete'))) {
         return;
       }
 
-      await api('delete', `/shared/files/${id}`, 'DELETE');
-      u.reload('File deleted');
+      await api('delete', `/shared/${isFolder ? 'folders' : 'files'}/${id}`, 'DELETE');
+      u.reload(isFolder ? 'Folder deleted' : 'File deleted');
     },
   });
 }
