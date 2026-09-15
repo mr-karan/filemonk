@@ -334,6 +334,16 @@ either: no share role carries a trash permission, so only a project admin can
 restore it. The rule in one line: a grantee has full authority inside the
 share and none over the share itself.
 
+The refusal covers the whole subtree, not just the folder named in the
+request. A delete trashes everything below its target, so a folder is refused
+when anything beneath it was granted to the same person in its own right.
+Without that, deleting a parent would destroy a separately shared folder that
+the grantee is refused when they name it directly.
+
+A rename or delete is also refused with `409` when the folder moved between
+the permission check and the write. The permission is decided against a path,
+so the write is pinned to that same path; reload and try again.
+
 Where grants overlap, a folder grant and a file grant, or user and group
 memberships, the **strongest** role wins.
 

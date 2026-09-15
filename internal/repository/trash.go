@@ -175,7 +175,22 @@ func (r *TrashRepository) TrashExpired(ctx context.Context, limit int) (int, err
 // Both statements read NOW(), which is the transaction's clock rather than the
 // statement's — so every row lands on the same instant. Restore relies on that
 // exact equality to know what was deleted together.
+// TrashFolder moves a folder and its subtree to the trash.
 func (r *TrashRepository) TrashFolder(ctx context.Context, projectID, folderID, userID uuid.UUID) error {
+	return r.trashFolder(ctx, projectID, folderID, userID, "")
+}
+
+// TrashFolderAt is TrashFolder for a caller whose authority depends on where
+// the folder sits. expectedPath is the path the caller authorized against; the
+// delete applies only if the folder is still there, and returns ErrFolderMoved
+// if it is not. Without it the window between the permission check and this
+// transaction is exploitable: a caller confined to a subtree could hold a
+// request open until the folder is moved out of it, then complete the delete.
+func (r *TrashRepository) TrashFolderAt(ctx context.Context, projectID, folderID, userID uuid.UUID, expectedPath string) error {
+	return r.trashFolder(ctx, projectID, folderID, userID, expectedPath)
+}
+
+func (r *TrashRepository) trashFolder(ctx context.Context, projectID, folderID, userID uuid.UUID, expectedPath string) error {
 	tx, err := r.db.Pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to begin folder trash: %w", err)
@@ -196,6 +211,10 @@ func (r *TrashRepository) TrashFolder(ctx context.Context, projectID, folderID, 
 
 	if folderPath == "/" {
 		return ErrCannotTrashRoot
+	}
+
+	if expectedPath != "" && folderPath != expectedPath {
+		return ErrFolderMoved
 	}
 
 	if _, err := sqlc.New(tx).TrashFolderSubtree(ctx, sqlc.TrashFolderSubtreeParams{ID: folderID, DeletedBy: database.UUIDToNullable(&userID)}); err != nil {

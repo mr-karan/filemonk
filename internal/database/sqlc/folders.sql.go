@@ -189,6 +189,32 @@ func (q *Queries) GetFolderByPath(ctx context.Context, arg GetFolderByPathParams
 	return i, err
 }
 
+const getFolderForRenameForUpdate = `-- name: GetFolderForRenameForUpdate :one
+SELECT parent_id, path FROM folders
+WHERE id = $1 AND project_id = $2 AND deleted_at IS NULL
+FOR UPDATE
+`
+
+type GetFolderForRenameForUpdateParams struct {
+	ID        uuid.UUID `db:"id" json:"id"`
+	ProjectID uuid.UUID `db:"project_id" json:"project_id"`
+}
+
+type GetFolderForRenameForUpdateRow struct {
+	ParentID pgtype.UUID `db:"parent_id" json:"parent_id"`
+	Path     string      `db:"path" json:"path"`
+}
+
+// The folder's own row, locked, for a rename that must preserve everything
+// except the name: parent and retention come back as they are right now, not
+// as some caller loaded them before the transaction.
+func (q *Queries) GetFolderForRenameForUpdate(ctx context.Context, arg GetFolderForRenameForUpdateParams) (GetFolderForRenameForUpdateRow, error) {
+	row := q.db.QueryRow(ctx, getFolderForRenameForUpdate, arg.ID, arg.ProjectID)
+	var i GetFolderForRenameForUpdateRow
+	err := row.Scan(&i.ParentID, &i.Path)
+	return i, err
+}
+
 const getFolderTree = `-- name: GetFolderTree :many
 WITH RECURSIVE root_info AS (
     SELECT COALESCE((
@@ -431,6 +457,35 @@ type LockProjectForFolderMutationParams struct {
 func (q *Queries) LockProjectForFolderMutation(ctx context.Context, arg LockProjectForFolderMutationParams) error {
 	_, err := q.db.Exec(ctx, lockProjectForFolderMutation, arg.PgAdvisoryXactLock, arg.Column2)
 	return err
+}
+
+const renameFolderInPlace = `-- name: RenameFolderInPlace :one
+UPDATE folders
+SET name = $2, path = $3, updated_at = NOW()
+WHERE id = $1 AND project_id = $4 AND deleted_at IS NULL
+RETURNING updated_at
+`
+
+type RenameFolderInPlaceParams struct {
+	ID        uuid.UUID `db:"id" json:"id"`
+	Name      string    `db:"name" json:"name"`
+	Path      string    `db:"path" json:"path"`
+	ProjectID uuid.UUID `db:"project_id" json:"project_id"`
+}
+
+// Name and derived path only. parent_id and default_ttl_days are deliberately
+// absent: a rename must never relocate a folder or reset its retention, and
+// writing values read before the transaction did both.
+func (q *Queries) RenameFolderInPlace(ctx context.Context, arg RenameFolderInPlaceParams) (pgtype.Timestamptz, error) {
+	row := q.db.QueryRow(ctx, renameFolderInPlace,
+		arg.ID,
+		arg.Name,
+		arg.Path,
+		arg.ProjectID,
+	)
+	var updated_at pgtype.Timestamptz
+	err := row.Scan(&updated_at)
+	return updated_at, err
 }
 
 const updateDescendantFolderPaths = `-- name: UpdateDescendantFolderPaths :exec

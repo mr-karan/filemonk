@@ -2,10 +2,12 @@ package e2e
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"testing"
 
 	"github.com/mr-karan/filemonk/internal/model"
+	"github.com/mr-karan/filemonk/internal/repository"
 	"github.com/mr-karan/filemonk/internal/testutil"
 )
 
@@ -175,6 +177,126 @@ func TestSharedFolderMutations(t *testing.T) {
 		}
 	})
 
+	t.Run("deleting a parent cannot take a nested grant root with it", func(t *testing.T) {
+		// U reaches /share/container through the editor grant on /share, and
+		// /share/container/protected was shared with U in its own right.
+		// Deleting the container would trash protected, which U is refused
+		// directly, so the guard has to look at the whole subtree.
+		user := env.CreateUser("folder-mut-nested@test.com", "Grantee", false)
+		if err := env.ShareGrantRepo.Create(ctx, &model.ShareGrant{
+			ProjectID:    project.ID,
+			ResourceType: model.ResourceTypeFolder,
+			ResourceID:   shared.ID,
+			SubjectType:  model.ShareSubjectUser,
+			SubjectID:    user.ID,
+			Role:         model.RoleEditor,
+			CreatedBy:    owner.ID,
+		}); err != nil {
+			t.Fatalf("failed to create outer grant: %v", err)
+		}
+
+		container := env.CreateFolder(project, owner, "container", &shared.ID)
+		protected := env.CreateFolder(project, owner, "protected", &container.ID)
+
+		if err := env.ShareGrantRepo.Create(ctx, &model.ShareGrant{
+			ProjectID:    project.ID,
+			ResourceType: model.ResourceTypeFolder,
+			ResourceID:   protected.ID,
+			SubjectType:  model.ShareSubjectUser,
+			SubjectID:    user.ID,
+			Role:         model.RoleEditor,
+			CreatedBy:    owner.ID,
+		}); err != nil {
+			t.Fatalf("failed to create inner grant: %v", err)
+		}
+		token := env.GetToken(user)
+
+		env.AssertStatus(env.Request(http.MethodDelete, "/api/v1/shared/folders/"+protected.ID.String(),
+			nil, token), http.StatusForbidden)
+
+		env.AssertStatus(env.Request(http.MethodDelete, "/api/v1/shared/folders/"+container.ID.String(),
+			nil, token), http.StatusForbidden)
+
+		for _, f := range []*model.Folder{container, protected} {
+			still, err := env.FolderRepo.GetByID(ctx, f.ID)
+			if err != nil {
+				t.Fatalf("failed to reload %s: %v", f.Name, err)
+			}
+			if still == nil {
+				t.Errorf("deleting the container removed %s", f.Name)
+			}
+		}
+
+		// A sibling with no grant under it is still deletable, so the guard
+		// has not simply frozen the whole share.
+		plain := env.CreateFolder(project, owner, "plain-container", &shared.ID)
+		env.AssertStatus(env.Request(http.MethodDelete, "/api/v1/shared/folders/"+plain.ID.String(),
+			nil, token), http.StatusNoContent)
+	})
+
+	t.Run("a rename preserves parent and retention", func(t *testing.T) {
+		// Regression: the rename used to write back the parent and retention
+		// its handler loaded before the transaction, so a concurrent move or
+		// retention edit was silently reverted. At share scope that also
+		// dragged a folder back inside the grant.
+		token := grantee(t, "folder-mut-preserve@test.com", model.RoleEditor)
+		sub := env.CreateFolder(project, owner, "preserve-me", &shared.ID)
+
+		ttl := 9
+		sub.DefaultTTLDays = &ttl
+		if err := env.FolderRepo.Relocate(ctx, project.ID, sub); err != nil {
+			t.Fatalf("failed to set retention: %v", err)
+		}
+
+		env.AssertStatus(env.Request(http.MethodPatch, "/api/v1/shared/folders/"+sub.ID.String(),
+			map[string]any{"name": "preserved"}, token), http.StatusOK)
+
+		after, err := env.FolderRepo.GetByID(ctx, sub.ID)
+		if err != nil {
+			t.Fatalf("failed to reload folder: %v", err)
+		}
+		if after == nil || after.Name != "preserved" {
+			t.Fatalf("rename did not persist: %+v", after)
+		}
+		if after.ParentID == nil || *after.ParentID != shared.ID {
+			t.Errorf("rename changed the parent: %+v", after.ParentID)
+		}
+		if after.DefaultTTLDays == nil || *after.DefaultTTLDays != ttl {
+			t.Errorf("rename reset retention to %v, want %d", after.DefaultTTLDays, ttl)
+		}
+	})
+
+	t.Run("a rename of a folder that moved is refused", func(t *testing.T) {
+		// The handler authorizes against the path it loaded and passes that
+		// path into the transaction. Moving the folder first stands in for the
+		// race, where an owner moves it out of the share while the request is
+		// held open at the body read.
+		token := grantee(t, "folder-mut-moved@test.com", model.RoleEditor)
+		sub := env.CreateFolder(project, owner, "will-move", &shared.ID)
+
+		moved, err := env.FolderRepo.GetByID(ctx, sub.ID)
+		if err != nil || moved == nil {
+			t.Fatalf("failed to reload folder: %v", err)
+		}
+		moved.ParentID = &other.ID
+		if err := env.FolderRepo.Relocate(ctx, project.ID, moved); err != nil {
+			t.Fatalf("failed to move folder: %v", err)
+		}
+
+		// Out of the share entirely now, so the request cannot even resolve a
+		// role for it, let alone drag it back.
+		env.AssertStatus(env.Request(http.MethodPatch, "/api/v1/shared/folders/"+sub.ID.String(),
+			map[string]any{"name": "dragged-back"}, token), http.StatusForbidden)
+
+		after, err := env.FolderRepo.GetByID(ctx, sub.ID)
+		if err != nil {
+			t.Fatalf("failed to reload folder: %v", err)
+		}
+		if after == nil || after.Path != other.Path+"/will-move" {
+			t.Errorf("folder did not stay where it was moved: %+v", after)
+		}
+	})
+
 	t.Run("a grant on one folder does not authorise a sibling", func(t *testing.T) {
 		token := grantee(t, "folder-mut-containment@test.com", model.RoleEditor)
 		outside := env.CreateFolder(project, owner, "outside", &other.ID)
@@ -193,6 +315,98 @@ func TestSharedFolderMutations(t *testing.T) {
 			t.Fatalf("failed to reload folder: %v", err)
 		} else if still == nil {
 			t.Error("a grant on /share deleted a folder in /other")
+		}
+	})
+}
+
+// TestFolderRenameWithinGuards drives the repository directly, because the two
+// defects it covers live in the window between a handler's permission check and
+// its transaction. An HTTP test cannot open that window deterministically: it
+// would have to interleave a second request inside the first one's body read.
+//
+// Both guards are checked against a change made after the caller's snapshot,
+// which is exactly what the race produces.
+func TestFolderRenameWithinGuards(t *testing.T) {
+	env := testutil.NewTestEnv(t)
+	defer env.Close()
+
+	ctx := context.Background()
+
+	owner := env.CreateUser("rename-guard-owner@test.com", "Owner", true)
+	project := env.CreateProject(owner, "Rename Guards", "rename-guards")
+	root := env.GetRootFolder(project)
+	inside := env.CreateFolder(project, owner, "inside", &root.ID)
+	outside := env.CreateFolder(project, owner, "outside", &root.ID)
+
+	t.Run("a stale path is refused", func(t *testing.T) {
+		target := env.CreateFolder(project, owner, "stale", &inside.ID)
+		authorizedPath := target.Path
+
+		// Someone moves it out from under the caller.
+		moved, err := env.FolderRepo.GetByID(ctx, target.ID)
+		if err != nil || moved == nil {
+			t.Fatalf("failed to reload folder: %v", err)
+		}
+		moved.ParentID = &outside.ID
+		if err := env.FolderRepo.Relocate(ctx, project.ID, moved); err != nil {
+			t.Fatalf("failed to move folder: %v", err)
+		}
+
+		_, _, err = env.FolderRepo.RenameWithin(ctx, project.ID, target.ID, "renamed", authorizedPath)
+		if !errors.Is(err, repository.ErrFolderMoved) {
+			t.Fatalf("stale path: got %v, want ErrFolderMoved", err)
+		}
+
+		// Nothing was written, and above all the folder was not dragged back
+		// under the path the caller had been authorized for.
+		after, err := env.FolderRepo.GetByID(ctx, target.ID)
+		if err != nil {
+			t.Fatalf("failed to reload folder: %v", err)
+		}
+		if after == nil || after.Path != outside.Path+"/stale" {
+			t.Fatalf("refused rename still moved the folder: %+v", after)
+		}
+	})
+
+	t.Run("a rename keeps a retention set after the caller's snapshot", func(t *testing.T) {
+		target := env.CreateFolder(project, owner, "retention", &inside.ID)
+
+		// The caller's snapshot: no retention. Relocate would write this back.
+		snapshot, err := env.FolderRepo.GetByID(ctx, target.ID)
+		if err != nil || snapshot == nil {
+			t.Fatalf("failed to reload folder: %v", err)
+		}
+		if snapshot.DefaultTTLDays != nil {
+			t.Fatalf("fixture already has retention: %+v", snapshot.DefaultTTLDays)
+		}
+
+		// The owner sets retention while the caller's request is in flight.
+		ttl := 11
+		concurrent, err := env.FolderRepo.GetByID(ctx, target.ID)
+		if err != nil || concurrent == nil {
+			t.Fatalf("failed to reload folder: %v", err)
+		}
+		concurrent.DefaultTTLDays = &ttl
+		if err := env.FolderRepo.Relocate(ctx, project.ID, concurrent); err != nil {
+			t.Fatalf("failed to set retention: %v", err)
+		}
+
+		if _, _, err := env.FolderRepo.RenameWithin(ctx, project.ID, target.ID, "retention-renamed", snapshot.Path); err != nil {
+			t.Fatalf("rename failed: %v", err)
+		}
+
+		after, err := env.FolderRepo.GetByID(ctx, target.ID)
+		if err != nil {
+			t.Fatalf("failed to reload folder: %v", err)
+		}
+		if after == nil || after.Name != "retention-renamed" {
+			t.Fatalf("rename did not persist: %+v", after)
+		}
+		if after.DefaultTTLDays == nil || *after.DefaultTTLDays != ttl {
+			t.Errorf("rename reverted retention to %v, want %d", after.DefaultTTLDays, ttl)
+		}
+		if after.ParentID == nil || *after.ParentID != inside.ID {
+			t.Errorf("rename changed the parent: %+v", after.ParentID)
 		}
 	})
 }

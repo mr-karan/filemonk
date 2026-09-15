@@ -732,11 +732,18 @@ func (h *SharedHandler) UpdateFolder(w http.ResponseWriter, r *http.Request) {
 
 	oldName := folder.Name
 	oldPath := folder.Path
-	folder.Name = req.Name
 
-	// One transaction: the folder's own row and every descendant path must
-	// both land, or neither.
-	if err := h.folderRepo.Relocate(r.Context(), folder.ProjectID, folder); err != nil {
+	// RenameWithin, not Relocate: Relocate writes back the parent and retention
+	// its caller loaded, which would revert a concurrent move or retention edit.
+	// oldPath is the path this request was authorized against, so a folder moved
+	// out of the share since that check fails here instead of being dragged back
+	// into it. One transaction covers the folder and every descendant path.
+	newPath, updatedAt, err := h.folderRepo.RenameWithin(r.Context(), folder.ProjectID, folder.ID, req.Name, oldPath)
+	if err != nil {
+		if errors.Is(err, repository.ErrFolderMoved) {
+			Conflict(w, "the folder moved while this request was in flight; reload and try again")
+			return
+		}
 		if isDuplicateError(err) {
 			Conflict(w, "folder with this name already exists")
 			return
@@ -744,6 +751,10 @@ func (h *SharedHandler) UpdateFolder(w http.ResponseWriter, r *http.Request) {
 		InternalError(w, "failed to update folder")
 		return
 	}
+
+	folder.Name = req.Name
+	folder.Path = newPath
+	folder.UpdatedAt = updatedAt
 
 	h.auditService.Log(r.Context(), &service.AuditEntry{
 		UserID:       &user.ID,
@@ -780,28 +791,28 @@ func (h *SharedHandler) DeleteFolder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	isGrantRoot, err := h.shareRepo.IsGrantRootForFolder(r.Context(), user.ID, folder.ProjectID, folder.ID)
+	// The whole subtree, not just this folder: a delete trashes everything
+	// below it, so a grant root anywhere underneath would go with it.
+	hasGrantRoot, err := h.shareRepo.SubtreeContainsGrantRoot(r.Context(), user.ID, folder.ProjectID, folder.Path)
 	if err != nil {
 		InternalError(w, "failed to check share access")
 		return
 	}
-	if isGrantRoot {
+	if hasGrantRoot {
 		Forbidden(w, "a folder shared with you cannot be deleted; ask its owner")
 		return
 	}
 
-	// Logged before the rows move, so the record survives the deletion it
-	// describes.
-	h.auditService.Log(r.Context(), &service.AuditEntry{
-		UserID:       &user.ID,
-		Action:       "folder.delete",
-		ResourceType: "folder",
-		ResourceID:   folder.ID,
-		ProjectID:    folder.ProjectID,
-		Metadata:     model.JSONB{"name": folder.Name, "path": folder.Path, "shared": true, "role": role},
-	})
-
-	if err := h.trashRepo.TrashFolder(r.Context(), folder.ProjectID, folder.ID, user.ID); err != nil {
+	// folder.Path is what the checks above ran against, so a folder moved out
+	// of the share since then fails rather than being deleted from wherever it
+	// now sits.
+	//
+	// The audit entry follows the trash rather than preceding it, unlike the
+	// file handlers: the name and path this entry needs are already in hand, and
+	// the expected-path guard gives this call a failure mode that a request can
+	// reach after passing every check. Logging first would record deletes that
+	// were refused.
+	if err := h.trashRepo.TrashFolderAt(r.Context(), folder.ProjectID, folder.ID, user.ID, folder.Path); err != nil {
 		if errors.Is(err, repository.ErrTrashEntryNotFound) {
 			NotFound(w, "folder not found")
 			return
@@ -810,9 +821,22 @@ func (h *SharedHandler) DeleteFolder(w http.ResponseWriter, r *http.Request) {
 			Forbidden(w, "the project root cannot be deleted")
 			return
 		}
+		if errors.Is(err, repository.ErrFolderMoved) {
+			Conflict(w, "the folder moved while this request was in flight; reload and try again")
+			return
+		}
 		InternalError(w, "failed to delete folder")
 		return
 	}
+
+	h.auditService.Log(r.Context(), &service.AuditEntry{
+		UserID:       &user.ID,
+		Action:       "folder.delete",
+		ResourceType: "folder",
+		ResourceID:   folder.ID,
+		ProjectID:    folder.ProjectID,
+		Metadata:     model.JSONB{"name": folder.Name, "path": folder.Path, "shared": true, "role": role},
+	})
 
 	NoContent(w)
 }

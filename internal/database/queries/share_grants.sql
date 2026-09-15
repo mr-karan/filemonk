@@ -60,18 +60,27 @@ WHERE ((sg.subject_type = 'user' AND sg.subject_id = $1) OR (sg.subject_type = '
 ORDER BY rr.rank DESC, rr.display_name, rr.id
 LIMIT 1;
 
--- name: FolderIsShareGrantRootForSubject :one
--- Whether the caller's access to this folder comes from a grant on the folder
--- itself rather than on an ancestor. A grant root is the thing that was shared:
--- the grantee works inside it, but removing it is the granter's call.
+-- name: SubtreeHasShareGrantRootForSubject :one
+-- Whether deleting this folder would take a grant root of the caller's with it.
+-- A grant root is the thing that was shared: the grantee works inside it, but
+-- removing it is the granter's call. The whole subtree counts, because a delete
+-- trashes every folder below the target too — checking only the named folder
+-- let a caller destroy a separately granted folder by deleting its parent.
 SELECT EXISTS (
     SELECT 1
     FROM share_grants sg
+    JOIN folders fo
+      ON fo.id = sg.resource_id
+      AND fo.project_id = sg.project_id
+      AND fo.deleted_at IS NULL
     LEFT JOIN group_members gm ON sg.subject_type = 'group' AND sg.subject_id = gm.group_id
     WHERE sg.resource_type = 'folder'
-      AND sg.resource_id = $2
-      AND sg.project_id = $3
-      AND ((sg.subject_type = 'user' AND sg.subject_id = $1) OR (sg.subject_type = 'group' AND gm.user_id = $1))
+      AND sg.project_id = sqlc.arg('project_id')
+      AND ((sg.subject_type = 'user' AND sg.subject_id = sqlc.arg('subject_id')) OR (sg.subject_type = 'group' AND gm.user_id = sqlc.arg('subject_id')))
+      AND (
+          fo.path = sqlc.arg('path')::text
+          OR fo.path LIKE replace(replace(replace(sqlc.arg('path')::text, '\', '\\'), '%', '\%'), '_', '\_') || '/%' ESCAPE '\'
+      )
 );
 
 -- name: GetMaxShareGrantRolesForFolderPaths :many

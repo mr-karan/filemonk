@@ -87,6 +87,23 @@ SET name = $2, path = $3, parent_id = $4, default_ttl_days = $5, updated_at = NO
 WHERE id = $1 AND project_id = $6 AND deleted_at IS NULL
 RETURNING updated_at;
 
+-- name: GetFolderForRenameForUpdate :one
+-- The folder's own row, locked, for a rename that must preserve everything
+-- except the name: parent and retention come back as they are right now, not
+-- as some caller loaded them before the transaction.
+SELECT parent_id, path FROM folders
+WHERE id = $1 AND project_id = $2 AND deleted_at IS NULL
+FOR UPDATE;
+
+-- name: RenameFolderInPlace :one
+-- Name and derived path only. parent_id and default_ttl_days are deliberately
+-- absent: a rename must never relocate a folder or reset its retention, and
+-- writing values read before the transaction did both.
+UPDATE folders
+SET name = $2, path = $3, updated_at = NOW()
+WHERE id = $1 AND project_id = $4 AND deleted_at IS NULL
+RETURNING updated_at;
+
 -- name: UpdateDescendantFolderPaths :exec
 -- trash-exempt: trashed descendants move with their parent so later restore paths remain valid.
 UPDATE folders

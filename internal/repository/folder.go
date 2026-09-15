@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -405,6 +406,71 @@ func (r *FolderRepository) Relocate(ctx context.Context, projectID uuid.UUID, fo
 	folder.UpdatedAt = database.TimestamptzToTime(updatedAt)
 
 	return nil
+}
+
+// ErrFolderMoved means the folder is no longer where the caller last saw it.
+//
+// Callers that authorized against a path must pass that path to RenameWithin.
+// Permission is decided outside the transaction, so without this the window
+// between the check and the write is exploitable: a caller whose authority
+// stops at a subtree could hold a request open, wait for the folder to be
+// moved out of that subtree, and then complete the write.
+var ErrFolderMoved = errors.New("folder has moved since it was loaded")
+
+// RenameWithin changes a folder's name and nothing else.
+//
+// Everything it needs it reads inside the transaction, under the same lock
+// Relocate takes. Relocate is the general mover and writes back the parent and
+// retention its caller loaded beforehand, which silently reverts a concurrent
+// move or retention edit. A rename has no business doing either, so this keeps
+// the current parent and derives the new path from it.
+//
+// expectedPath is the path the caller authorized against. The rename applies
+// only if the folder is still there, and returns ErrFolderMoved if it is not.
+func (r *FolderRepository) RenameWithin(ctx context.Context, projectID, folderID uuid.UUID, newName, expectedPath string) (string, time.Time, error) {
+	tx, err := r.db.Pool.Begin(ctx)
+	if err != nil {
+		return "", time.Time{}, fmt.Errorf("failed to begin folder rename: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if err := r.db.Queries.WithTx(tx).LockProjectForFolderMutation(ctx, sqlc.LockProjectForFolderMutationParams{PgAdvisoryXactLock: advisoryLockFolderRelocate, Column2: projectID.String()}); err != nil {
+		return "", time.Time{}, fmt.Errorf("failed to lock project for rename: %w", err)
+	}
+
+	current, err := r.db.Queries.WithTx(tx).GetFolderForRenameForUpdate(ctx, sqlc.GetFolderForRenameForUpdateParams{ID: folderID, ProjectID: projectID})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", time.Time{}, fmt.Errorf("folder not found")
+		}
+		return "", time.Time{}, fmt.Errorf("failed to lock folder for rename: %w", err)
+	}
+	if current.Path != expectedPath {
+		return "", time.Time{}, ErrFolderMoved
+	}
+
+	newPath, err := r.derivePath(ctx, tx, projectID, &model.Folder{ParentID: database.NullableToUUIDPtr(current.ParentID), Name: newName})
+	if err != nil {
+		return "", time.Time{}, err
+	}
+
+	updatedAt, err := r.db.Queries.WithTx(tx).RenameFolderInPlace(ctx, sqlc.RenameFolderInPlaceParams{ID: folderID, Name: newName, Path: newPath, ProjectID: projectID})
+	if err != nil {
+		return "", time.Time{}, fmt.Errorf("failed to rename folder: %w", err)
+	}
+
+	if newPath != current.Path {
+		// Trashed descendants move too, for the reason Relocate gives.
+		if err := r.db.Queries.WithTx(tx).UpdateDescendantFolderPaths(ctx, sqlc.UpdateDescendantFolderPathsParams{NewPath: newPath, OldPath: current.Path, ProjectID: projectID, OldPathEscaped: escapeLike(current.Path)}); err != nil {
+			return "", time.Time{}, fmt.Errorf("failed to update descendant paths: %w", err)
+		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return "", time.Time{}, fmt.Errorf("failed to commit folder rename: %w", err)
+	}
+
+	return newPath, database.TimestamptzToTime(updatedAt), nil
 }
 
 // derivePath computes where a folder will live, from its destination parent
