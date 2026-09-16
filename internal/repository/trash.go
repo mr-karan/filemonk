@@ -98,12 +98,30 @@ func (r *TrashRepository) Get(ctx context.Context, projectID, id uuid.UUID) (*Tr
 // TrashFile stamps one file. The object it points at is left alone: that is
 // the whole point, and purge is the only thing that touches storage.
 func (r *TrashRepository) TrashFile(ctx context.Context, projectID, fileID, userID uuid.UUID) error {
-	tag, err := r.db.Queries.TrashFile(ctx, sqlc.TrashFileParams{ID: fileID, ProjectID: projectID, DeletedBy: database.UUIDToNullable(&userID)})
+	tx, err := r.db.Pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to begin file trash: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	queries := r.db.Queries.WithTx(tx)
+
+	// The same lock every other entry write takes. This was the last one-
+	// statement entry mutation outside it.
+	if err := queries.LockProjectForTrashMutation(ctx, sqlc.LockProjectForTrashMutationParams{PgAdvisoryXactLock: AdvisoryLockFolderMutation, Column2: projectID.String()}); err != nil {
+		return fmt.Errorf("failed to lock project for file trash: %w", err)
+	}
+
+	tag, err := queries.TrashFile(ctx, sqlc.TrashFileParams{ID: fileID, ProjectID: projectID, DeletedBy: database.UUIDToNullable(&userID)})
 	if err != nil {
 		return fmt.Errorf("failed to trash file: %w", err)
 	}
 	if tag == 0 {
 		return ErrTrashEntryNotFound
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("failed to commit file trash: %w", err)
 	}
 
 	return nil
@@ -329,14 +347,24 @@ func (r *TrashRepository) trashFolder(ctx context.Context, projectID, folderID, 
 		}
 	}
 
-	if _, err := sqlc.New(tx).TrashFolderSubtree(ctx, sqlc.TrashFolderSubtreeParams{ID: folderID, DeletedBy: database.UUIDToNullable(&userID)}); err != nil {
+	// After the lock, not before: the transaction's own start time would take
+	// the whole wait off the retention window these rows are owed. One value for
+	// both statements, because restore matches the exact instant to find what
+	// was deleted together.
+	deletedAt, err := sqlc.New(tx).StatementNow(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to read the database clock: %w", err)
+	}
+	stamp := database.TimeToTimestamptz(deletedAt)
+
+	if _, err := sqlc.New(tx).TrashFolderSubtree(ctx, sqlc.TrashFolderSubtreeParams{ID: folderID, DeletedBy: database.UUIDToNullable(&userID), DeletedAt: stamp}); err != nil {
 		return fmt.Errorf("failed to trash folder subtree: %w", err)
 	}
 
 	// Rows already in the trash keep their earlier stamp, so something deleted
 	// on its own last week stays its own trash entry rather than being
 	// absorbed into today's delete.
-	if _, err := sqlc.New(tx).TrashFolderFiles(ctx, sqlc.TrashFolderFilesParams{ID: folderID, DeletedBy: database.UUIDToNullable(&userID)}); err != nil {
+	if _, err := sqlc.New(tx).TrashFolderFiles(ctx, sqlc.TrashFolderFilesParams{ID: folderID, DeletedBy: database.UUIDToNullable(&userID), DeletedAt: stamp}); err != nil {
 		return fmt.Errorf("failed to trash folder contents: %w", err)
 	}
 

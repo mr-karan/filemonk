@@ -269,7 +269,33 @@ func modelUser(row sqlc.User) *model.User {
 	}
 }
 
+// Delete tombstones a user.
+//
+// Entry attribution is cleared first, one project per transaction, and only
+// then does the deletion transaction take the user row. Doing both in one
+// transaction inverts two lock orders at once.
+//
+// The first is against the user row. A folder create holds its project's
+// advisory lock and then touches the user row for the created_by foreign key,
+// which Postgres takes as a KEY SHARE lock. Holding the user row FOR UPDATE and
+// then asking for that project's lock is the same pair in the opposite order.
+//
+// The second is between two deletions. The advisory lock is keyed by
+// hashtext(project_id), and hashing does not preserve id order, so ordering the
+// list by project id does not order the locks it takes. Two colliding ids are
+// enough for two deletions to ask for the same two keys in opposite orders.
+//
+// One lock at a time answers both, and bounds what a user attributed across
+// very many projects holds at once. The cost is that cleanup is no longer
+// atomic with the tombstone: if the deletion then fails, some entries have had
+// deleted_by cleared for a user who still exists. That is the same value a
+// successful deletion writes, it is invisible except as a missing actor name on
+// an old trash entry, and repeating the deletion finishes the job.
 func (r *UserRepository) Delete(ctx context.Context, id uuid.UUID) error {
+	if err := r.clearEntryAttribution(ctx, id); err != nil {
+		return err
+	}
+
 	tx, err := r.db.Pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to begin user deletion: %w", err)
@@ -288,33 +314,11 @@ func (r *UserRepository) Delete(ctx context.Context, id uuid.UUID) error {
 	// provide. Attribution columns backed by RESTRICT keep the stable tombstone
 	// ID; nullable actor fields are cleared so their existing API semantics do
 	// not change.
+	//
+	// Tree entries are not here: they were cleared above, under the lock that
+	// every other entry write takes.
 	if err := queries.ClearDeletedUserAttribution(ctx, database.UUIDToNullable(&id)); err != nil {
 		return fmt.Errorf("failed to clear user attribution: %w", err)
-	}
-
-	// Tree entries separately, one project at a time under that project's
-	// advisory lock. Clearing deleted_by across every project in one unordered
-	// statement takes folder and file rows in whatever order the plan picks,
-	// while a restore takes a parent and then its subtree, so the two can hold
-	// what the other wants next. This is the same lock every other entry write
-	// takes, so it cannot interleave with them at all.
-	//
-	// This is the one place that holds more than one project lock at a time,
-	// which is safe for two reasons: the list is ordered by project id, so two
-	// concurrent user deletions ask in the same order, and every other holder
-	// takes exactly one, so none of them can hold one lock while waiting for
-	// another.
-	projects, err := queries.ProjectsWithUserEntryAttribution(ctx, database.UUIDToNullable(&id))
-	if err != nil {
-		return fmt.Errorf("failed to find projects with user attribution: %w", err)
-	}
-	for _, projectID := range projects {
-		if err := queries.LockProjectForFolderMutation(ctx, sqlc.LockProjectForFolderMutationParams{PgAdvisoryXactLock: AdvisoryLockFolderMutation, Column2: projectID.String()}); err != nil {
-			return fmt.Errorf("failed to lock project for attribution cleanup: %w", err)
-		}
-		if err := queries.ClearUserEntryAttributionForProject(ctx, sqlc.ClearUserEntryAttributionForProjectParams{DeletedBy: database.UUIDToNullable(&id), ProjectID: projectID}); err != nil {
-			return fmt.Errorf("failed to clear entry attribution: %w", err)
-		}
 	}
 
 	// Access, credentials, and live grants must disappear immediately. Authored
@@ -329,6 +333,47 @@ func (r *UserRepository) Delete(ctx context.Context, id uuid.UUID) error {
 
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("failed to commit user deletion: %w", err)
+	}
+	return nil
+}
+
+// clearEntryAttribution drops this user from the deleted_by of every folder and
+// file that carries it, one project at a time.
+//
+// Each project gets its own transaction holding only that project's advisory
+// lock, so nothing here ever holds two of them, and nothing here holds a lock
+// any other path would want while waiting for one it holds.
+func (r *UserRepository) clearEntryAttribution(ctx context.Context, id uuid.UUID) error {
+	projects, err := r.db.Queries.ProjectsWithUserEntryAttribution(ctx, database.UUIDToNullable(&id))
+	if err != nil {
+		return fmt.Errorf("failed to find projects with user attribution: %w", err)
+	}
+
+	for _, projectID := range projects {
+		if err := r.clearEntryAttributionForProject(ctx, id, projectID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *UserRepository) clearEntryAttributionForProject(ctx context.Context, id, projectID uuid.UUID) error {
+	tx, err := r.db.Pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to begin attribution cleanup: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	queries := r.db.Queries.WithTx(tx)
+	if err := queries.LockProjectForFolderMutation(ctx, sqlc.LockProjectForFolderMutationParams{PgAdvisoryXactLock: AdvisoryLockFolderMutation, Column2: projectID.String()}); err != nil {
+		return fmt.Errorf("failed to lock project for attribution cleanup: %w", err)
+	}
+	if err := queries.ClearUserEntryAttributionForProject(ctx, sqlc.ClearUserEntryAttributionForProjectParams{DeletedBy: database.UUIDToNullable(&id), ProjectID: projectID}); err != nil {
+		return fmt.Errorf("failed to clear entry attribution: %w", err)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("failed to commit attribution cleanup: %w", err)
 	}
 	return nil
 }

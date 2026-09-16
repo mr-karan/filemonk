@@ -89,8 +89,10 @@ LIMIT sqlc.arg('limit');
 -- trashed. statement_timestamp() is the time this statement began, which is
 -- after the lock was granted, and it is stable across the rows it stamps, so
 -- the batch still lands on one instant.
+-- updated_at is deliberately absent: a BEFORE UPDATE trigger sets it, and an
+-- assignment here would be silently overwritten.
 UPDATE files
-SET deleted_at = statement_timestamp(), updated_at = statement_timestamp()
+SET deleted_at = statement_timestamp()
 WHERE id IN (
     SELECT f.id
     FROM files f
@@ -101,6 +103,11 @@ WHERE id IN (
     ORDER BY f.id
     LIMIT sqlc.arg('limit')
 );
+
+-- name: StatementNow :one
+-- The database clock, read as its own statement so a caller can take it after
+-- a lock wait rather than inheriting its transaction's start time.
+SELECT statement_timestamp()::timestamptz;
 
 -- name: LockProjectForTrashMutation :exec
 SELECT pg_advisory_xact_lock($1, hashtext($2::text));
@@ -113,13 +120,17 @@ SELECT path FROM folders
 WHERE id = $1 AND project_id = $2 AND deleted_at IS NULL FOR UPDATE;
 
 -- name: TrashFolderSubtree :execrows
+-- deleted_at comes in as a parameter rather than being read here. The caller
+-- takes it after acquiring the project lock, so a long wait cannot backdate the
+-- retention window, and passes the same value to TrashFolderFiles, because
+-- restore finds what was deleted together by matching that exact instant.
 WITH RECURSIVE subtree AS (
     SELECT folders.id FROM folders WHERE folders.id = $1
     UNION ALL
     SELECT f.id FROM folders f JOIN subtree s ON f.parent_id = s.id
 )
 UPDATE folders
-SET deleted_at = NOW(), deleted_by = $2, updated_at = NOW()
+SET deleted_at = sqlc.arg('deleted_at'), deleted_by = $2
 WHERE folders.id IN (SELECT id FROM subtree) AND folders.deleted_at IS NULL;
 
 -- name: TrashFolderFiles :execrows
@@ -129,7 +140,7 @@ WITH RECURSIVE subtree AS (
     SELECT f.id FROM folders f JOIN subtree s ON f.parent_id = s.id
 )
 UPDATE files
-SET deleted_at = NOW(), deleted_by = $2, updated_at = NOW()
+SET deleted_at = sqlc.arg('deleted_at'), deleted_by = $2
 WHERE files.folder_id IN (SELECT id FROM subtree) AND files.deleted_at IS NULL;
 
 -- name: GetTrashedFileForRestore :one

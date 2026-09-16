@@ -7,6 +7,7 @@ package sqlc
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -614,9 +615,22 @@ func (q *Queries) RestoreFolderSubtree(ctx context.Context, arg RestoreFolderSub
 	return result.RowsAffected(), nil
 }
 
+const statementNow = `-- name: StatementNow :one
+SELECT statement_timestamp()::timestamptz
+`
+
+// The database clock, read as its own statement so a caller can take it after
+// a lock wait rather than inheriting its transaction's start time.
+func (q *Queries) StatementNow(ctx context.Context) (time.Time, error) {
+	row := q.db.QueryRow(ctx, statementNow)
+	var column_1 time.Time
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const trashExpiredFilesForProject = `-- name: TrashExpiredFilesForProject :execrows
 UPDATE files
-SET deleted_at = statement_timestamp(), updated_at = statement_timestamp()
+SET deleted_at = statement_timestamp()
 WHERE id IN (
     SELECT f.id
     FROM files f
@@ -644,6 +658,8 @@ type TrashExpiredFilesForProjectParams struct {
 // trashed. statement_timestamp() is the time this statement began, which is
 // after the lock was granted, and it is stable across the rows it stamps, so
 // the batch still lands on one instant.
+// updated_at is deliberately absent: a BEFORE UPDATE trigger sets it, and an
+// assignment here would be silently overwritten.
 func (q *Queries) TrashExpiredFilesForProject(ctx context.Context, arg TrashExpiredFilesForProjectParams) (int64, error) {
 	result, err := q.db.Exec(ctx, trashExpiredFilesForProject, arg.ProjectID, arg.Limit)
 	if err != nil {
@@ -681,17 +697,18 @@ WITH RECURSIVE subtree AS (
     SELECT f.id FROM folders f JOIN subtree s ON f.parent_id = s.id
 )
 UPDATE files
-SET deleted_at = NOW(), deleted_by = $2, updated_at = NOW()
+SET deleted_at = $3, deleted_by = $2
 WHERE files.folder_id IN (SELECT id FROM subtree) AND files.deleted_at IS NULL
 `
 
 type TrashFolderFilesParams struct {
-	ID        uuid.UUID   `db:"id" json:"id"`
-	DeletedBy pgtype.UUID `db:"deleted_by" json:"deleted_by"`
+	ID        uuid.UUID          `db:"id" json:"id"`
+	DeletedBy pgtype.UUID        `db:"deleted_by" json:"deleted_by"`
+	DeletedAt pgtype.Timestamptz `db:"deleted_at" json:"deleted_at"`
 }
 
 func (q *Queries) TrashFolderFiles(ctx context.Context, arg TrashFolderFilesParams) (int64, error) {
-	result, err := q.db.Exec(ctx, trashFolderFiles, arg.ID, arg.DeletedBy)
+	result, err := q.db.Exec(ctx, trashFolderFiles, arg.ID, arg.DeletedBy, arg.DeletedAt)
 	if err != nil {
 		return 0, err
 	}
@@ -705,17 +722,22 @@ WITH RECURSIVE subtree AS (
     SELECT f.id FROM folders f JOIN subtree s ON f.parent_id = s.id
 )
 UPDATE folders
-SET deleted_at = NOW(), deleted_by = $2, updated_at = NOW()
+SET deleted_at = $3, deleted_by = $2
 WHERE folders.id IN (SELECT id FROM subtree) AND folders.deleted_at IS NULL
 `
 
 type TrashFolderSubtreeParams struct {
-	ID        uuid.UUID   `db:"id" json:"id"`
-	DeletedBy pgtype.UUID `db:"deleted_by" json:"deleted_by"`
+	ID        uuid.UUID          `db:"id" json:"id"`
+	DeletedBy pgtype.UUID        `db:"deleted_by" json:"deleted_by"`
+	DeletedAt pgtype.Timestamptz `db:"deleted_at" json:"deleted_at"`
 }
 
+// deleted_at comes in as a parameter rather than being read here. The caller
+// takes it after acquiring the project lock, so a long wait cannot backdate the
+// retention window, and passes the same value to TrashFolderFiles, because
+// restore finds what was deleted together by matching that exact instant.
 func (q *Queries) TrashFolderSubtree(ctx context.Context, arg TrashFolderSubtreeParams) (int64, error) {
-	result, err := q.db.Exec(ctx, trashFolderSubtree, arg.ID, arg.DeletedBy)
+	result, err := q.db.Exec(ctx, trashFolderSubtree, arg.ID, arg.DeletedBy, arg.DeletedAt)
 	if err != nil {
 		return 0, err
 	}
