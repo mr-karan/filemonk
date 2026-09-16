@@ -56,7 +56,7 @@ func createAdmin(logger *slog.Logger, email, name string, isAdmin bool) error {
 	// failed with "relation \"users\" does not exist" — and in the compose
 	// stack the server waits on this step, so nothing came up at all.
 	if cfg.Database.AutoMigrate {
-		if err := database.RunMigrations(cfg.Database.URL); err != nil {
+		if err := database.RunMigrations(logger, cfg.Database.URL); err != nil {
 			return fmt.Errorf("failed to run migrations: %w", err)
 		}
 	}

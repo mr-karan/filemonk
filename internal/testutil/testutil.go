@@ -80,7 +80,7 @@ func NewTestEnv(t *testing.T) *TestEnv {
 
 	ensureTestDatabase(t, connStr)
 
-	if err := database.RunMigrations(connStr); err != nil {
+	if err := database.RunMigrations(slog.New(slog.DiscardHandler), connStr); err != nil {
 		t.Fatalf("Failed to run migrations: %v", err)
 	}
 

@@ -129,7 +129,7 @@ func run() error {
 	// ── Database ──────────────────────────────────────────────────────────
 	ctx := context.Background()
 	if cfg.Database.AutoMigrate {
-		if err := database.RunMigrations(cfg.Database.URL); err != nil {
+		if err := database.RunMigrations(logger, cfg.Database.URL); err != nil {
 			return fmt.Errorf("failed to run migrations: %w", err)
 		}
 	}

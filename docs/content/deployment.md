@@ -240,7 +240,12 @@ small scale. On a table with millions of rows, build them by hand with
   checks the bucket on startup. With `restart: unless-stopped` or systemd
   `Restart=on-failure` this self-heals.
 - Migrations are embedded in the binary, not read from disk. `auto_migrate`
-  is the only in-repo path to applying them.
+  is the only in-repo path to applying them. Startup says which schema version
+  it reached: `applied database migrations from=N to=M`, or `database schema
+  already current version=N` when there was nothing to do. After a release that
+  depends on a migration, that line is what distinguishes "the new binary is
+  serving" from "the new behaviour is live"; a dirty schema is refused loudly
+  and needs a person.
 - Alerts for the silent failures are in `deploy/prometheus/alerts.yml`. Most
   of that file fires when the service is visibly unwell. The last group fires
   when it is working fine and quietly losing track of data.
