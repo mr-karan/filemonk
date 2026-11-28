@@ -4,87 +4,113 @@ title: Getting started
 
 # Getting started
 
-Two ways to run FileMonk on a development machine, and what to do the first
-time each one comes up. Both end with a server on
-[http://localhost:8080](http://localhost:8080) and a way to sign in.
+Three ways to run FileMonk: the standalone release Compose file (no git clone),
+the local host development loop (`just dev`), or the full development Compose
+stack (`just dev-docker`). Every path serves FileMonk at
+`http://localhost:8080`.
 
-Everything below runs through `just` targets defined in the repository's
-`justfile`. If a command here fails, check that file first. It is the
-authority on what each target does.
+The development targets below are defined in the repository's `justfile`. If a
+target fails, check `justfile` for the exact commands.
 
 ---
 
-## Prerequisites
+## Quick start without cloning (release Compose)
+
+Use [`deploy/docker-compose.yml`](https://raw.githubusercontent.com/mr-karan/filemonk/main/deploy/docker-compose.yml)
+to run published multi-arch images (`linux/amd64` and `linux/arm64`) from
+`ghcr.io/mr-karan/filemonk`:
+
+```bash
+mkdir filemonk && cd filemonk
+curl -fsSLO https://raw.githubusercontent.com/mr-karan/filemonk/main/deploy/docker-compose.yml
+
+cat > .env <<EOF
+POSTGRES_PASSWORD=$(openssl rand -hex 32)
+S3_SECRET_ACCESS_KEY=$(openssl rand -hex 32)
+FILEMONK_JWT_SECRET=$(openssl rand -hex 32)
+FILEMONK_ENCRYPTION_KEY=$(openssl rand -base64 32)
+EOF
+chmod 600 .env
+
+FILEMONK_ADMIN_PASSWORD=change-this-password \
+  docker compose run --rm -e FILEMONK_ADMIN_PASSWORD api -create-admin you@example.com
+docker compose up -d --wait
+```
+
+The `migrate` service runs `filemonk-server -migrate` before `-create-admin` or
+`api` starts. Ports bind to `127.0.0.1:8080` and `127.0.0.1:9000` for a reverse
+proxy. Set `FILEMONK_BASE_URL` and `FILEMONK_S3_PUBLIC_ENDPOINT` in `.env` when
+serving browsers behind a proxy.
+
+You can also download prebuilt `filemonk-server` archives and `checksums.txt`
+for Linux and macOS (`amd64` and `arm64`) from GitHub Releases.
+
+---
+
+## Prerequisites for development
 
 | Tool | Version | Why |
 |---|---|---|
-| [Docker](https://docs.docker.com/get-docker/) | any recent | Runs PostgreSQL, and on one path the whole stack. You do not install PostgreSQL yourself. The compose file runs `postgres:17-alpine`. FileMonk itself requires 16 or newer. |
-| [just](https://github.com/casey/just) | any recent | Command runner. Every workflow here is a `just` target. |
-| [Go](https://go.dev/dl/) | 1.26+ | What `go.mod` requires. Needed for the `just dev` path, and for `just create-admin` / `just seed`, which run the server from source. Not needed for `just dev-docker`: the image compiles Go inside Docker. |
-| [bun](https://bun.sh) | any recent | Frontend asset pipeline (`ui/`). Not needed on the `just dev-docker` path for the same reason. |
+| [Docker](https://docs.docker.com/get-docker/) | any recent | Runs PostgreSQL (`postgres:17-alpine`) and SeaweedFS, or the whole stack. FileMonk requires PostgreSQL 16 or newer. |
+| [just](https://github.com/casey/just) | any recent | Command runner for development, seeding, and test targets. |
+| [Go](https://go.dev/dl/) | 1.26+ | Required by `go.mod`. Needed for `just dev`, `just create-admin`, and `just seed`. Not needed for `docker compose up -d`. |
+| [bun](https://bun.sh) | any recent | Frontend asset pipeline (`ui/`). Not needed for the Docker path. |
 
-As a rule, Path A needs the full toolchain. Path B needs only Docker and
-`just`.
+Path A needs the full toolchain. Path B needs Docker and `just`.
 
 ---
 
 ## The config file
 
-The server reads `config.huml`, which is gitignored. Copy the sample:
+For `just dev`, the server reads `config.huml`, which is gitignored. Copy the
+sample:
 
 ```bash
 cp config.sample.huml config.huml
 ```
 
-The sample's defaults already point at the Docker Compose database
-(`postgres://filemonk:devpassword@localhost:5432`) and at local storage under
-`data/storage`, so for the `just dev` path the only value you *must* change is
-the JWT secret:
+The sample defaults already point at the Docker Compose database
+(`postgres://filemonk:devpassword@localhost:5432/filemonk?sslmode=disable`) and
+local storage under `data/storage`. Change `auth.jwt_secret` before starting:
 
 ```bash
-# auth.jwt_secret: generate one, do not keep the sample value
+# Generate a value for auth.jwt_secret
 openssl rand -base64 48
 ```
 
-!!! warning "The sample JWT secret is refused, not warned about"
+!!! warning "The sample JWT secret is refused at startup"
     `config.sample.huml` ships with `jwt_secret: "change-this-in-production"`.
-    The server refuses to start on that exact value. It is published in the
-    repository, so anyone holding it can mint a session token for any account.
-    A startup error mentioning the sample value means exactly what it says.
+    The server refuses to start with that value because anyone holding it can
+    sign a session token for any account.
 
-The compose stack does not read `config.huml`. It configures the container
-entirely through environment variables, so on the `just dev-docker` path you
-can leave the file untouched.
+You can also omit `-config` and configure FileMonk through `FILEMONK_*`
+environment variables alone. Both `docker-compose.yml` and
+`deploy/docker-compose.yml` configure the container through environment
+variables without a HUML file.
 
 ---
 
-## Path A: `just dev`, containers for the database, everything else on the host
+## Path A: `just dev`, containers for dependencies and server on the host
 
 ```bash
 just dev
 ```
 
 This runs `docker compose up -d --wait db seaweedfs` and
-`docker compose run --rm --no-deps -T s3-init` (the database and the object
-store, with its bucket created once), an asset watcher (`just dev-assets`,
-rebuilding `ui/dist` on save), and the server (`just dev-backend`, `go run`
-with `config.huml`). Files land on the **local** backend under `data/storage`,
-per the sample config.
+`docker compose run --rm --no-deps -T s3-init`, starts the frontend asset
+watcher (`just dev-assets`), and runs `go run ./cmd/server -config config.huml`.
+Files land on the **local** backend under `data/storage`.
 
-SeaweedFS must also be running, even on this path. See **The server starts,
-then stops, complaining about the S3 bucket** under First-run failure modes
-below for why, and what breaks if it is not.
+SeaweedFS starts on this path too. See **The server stops, complaining about
+the S3 bucket** under First-run failure modes below for why.
 
-Pick this path when you are working on the code. There is no frontend dev
-server and no second port. The Go process renders every page. Templates
-re-parse per request, and the watcher rebuilds CSS/JS on save, so only Go
-changes need a restart.
+Pick this path while working on code. There is no separate frontend dev server.
+Templates re-parse per request and the watcher rebuilds `ui/dist` on save, so
+only Go edits need a restart.
 
-Two smaller targets exist for narrower loops: `just dev-backend` (server only,
-assumes assets are already built) and `just dev-assets` (watcher only). If you
-start the backend on a fresh checkout without ever building assets, the pages
-will be missing their CSS and JS. Run `just build-assets` once, or use
-`just dev`.
+Narrower targets exist for smaller loops: `just dev-backend` (server only,
+assumes `ui/dist` is built) and `just dev-assets` (watcher only). On a fresh
+checkout, run `just build-assets` before `just dev-backend`.
 
 ## Path B: `just dev-docker`, the whole stack in Compose
 
@@ -92,90 +118,90 @@ will be missing their CSS and JS. Run `just build-assets` once, or use
 just dev-docker
 ```
 
-This is `docker compose up -d` followed by `just seed`. The stack:
+This runs `docker compose up -d` followed by `just seed`. The root
+`docker-compose.yml` builds the server image once and shares it across
+`migrate`, `seed`, `seed-outsider`, and `api`:
 
-| Service | What it is |
+| Service | What it does |
 |---|---|
 | `db` | PostgreSQL 17. |
-| `seaweedfs` | SeaweedFS in `mini` mode, serving the S3 API on `localhost:9000` with credentials from the compose `seaweedfs_s3` config. |
+| `seaweedfs` | SeaweedFS in `mini` mode, serving the S3 API on `127.0.0.1:9000`. |
 | `s3-init` | Runs `amazon/aws-cli` to wait for the S3 API, create the `filemonk` bucket once, and exit. |
-| `seed` | Runs migrations and creates the first administrator, then exits. |
-| `seed-outsider` | Creates a second account, `sam@example.com`, with no project membership, then exits. Browser tests use it to check authorization for someone outside a project. |
-| `api` | The server, built from the `Dockerfile`, on `localhost:8080`. Storage is S3 against SeaweedFS on purpose. Local storage is what runs on a developer's machine, so this path needs something that exercises the S3 code. |
+| `migrate` | Builds the server image and runs `filemonk-server -migrate`, then exits. |
+| `seed` | Creates the first administrator (`admin@example.com`), then exits. |
+| `seed-outsider` | Creates `sam@example.com` with no project membership for browser tests, then exits. |
+| `api` | Runs the server on `127.0.0.1:8080` against SeaweedFS so this path exercises the S3 backend. |
 
-Pick this path when you want the closest thing to a deployed instance, when
-you are touching S3-specific behavior, or when you don't want Go and bun
-installed. The image builds both the frontend assets and the binary inside
-Docker (multi-stage), so the host only needs Docker.
+Pick this path when testing S3-specific behavior or running without Go and bun
+installed.
 
 !!! note
-    The first `docker compose up -d` builds the image, which takes a while.
-    Subsequent runs reuse it. Use `docker compose build` to rebuild after
-    changing code, or `just reseed` to rebuild from scratch.
+    The first `docker compose up -d` builds the image. Later runs reuse it. Run
+    `docker compose build` after changing code, or `just reseed` to rebuild
+    from scratch.
 
 ---
 
 ## The first administrator
 
-There is no registration endpoint, and every user-creation API requires an
-admin to call it, so a fresh instance has no way to sign in until one exists.
+FileMonk has no open registration endpoint, and user-creation APIs require an
+instance administrator. Create the first administrator before signing in.
 
-**Path A** (and any deployment) uses the `create-admin` target:
+**Path A** uses the `create-admin` target:
 
 ```bash
 FILEMONK_ADMIN_PASSWORD=... just create-admin you@example.com "Your Name"
 ```
 
-The password comes from the `FILEMONK_ADMIN_PASSWORD` environment variable.
-The target refuses to run without it. The name is optional (it defaults to the
-email). The command creates *or updates* the account, so it also works as a
-password reset. For a non-admin account, `create-admin` has no flag to pass.
-Run the underlying command with Go's `-admin` flag instead, the way the
-justfile's own `seed` target does:
+The password comes from `FILEMONK_ADMIN_PASSWORD`. The name defaults to the
+email when omitted. Running `-create-admin` again updates the existing account's
+password, so it also acts as a recovery command. Pass `-admin=false` to create a
+regular account:
 
 ```bash
 FILEMONK_ADMIN_PASSWORD=... go run ./cmd/server -config config.huml \
   -create-admin teammate@example.com -admin-name "Teammate" -admin=false
 ```
 
-**Path B** needs nothing extra. The compose `seed` service runs the same
-command against the container, creating `admin@example.com` with the
-password `devpass123`. That credential is public, since it ships in the
-compose file, so it is fine on localhost and wrong anywhere else.
+To run database migrations alone before creating an account or starting the
+server, run:
 
-Then sign in at http://localhost:8080.
+```bash
+go run ./cmd/server -config config.huml -migrate
+```
+
+**Path B** creates `admin@example.com` with password `devpass123` through the
+`seed` service. That credential is public because it is in `docker-compose.yml`,
+so use it only on localhost.
+
+Sign in at `http://localhost:8080`. You can change your local password later on
+the **Account** page (`/account`).
 
 ---
 
 ## Seed data
 
-An empty instance proves the server starts and nothing else. Two targets fill
-it.
-
 ### `just seed`, the browser-test accounts
 
 Creates `alex@example.com` (admin) and `sam@example.com` (regular user), both
-with password `devpass123`. These are the accounts the Playwright suite signs
-in as. It is safe to re-run. It resets their passwords rather than failing,
-which is also why `just dev-docker` and `just test-e2e-frontend` both run it.
+with password `devpass123`. The Playwright suite signs in as these accounts.
+Re-running `just seed` resets their passwords safely.
 
-### `just seed-dev`, a stack that looks used
+### `just seed-dev`, a populated stack
 
-`./scripts/seed-dev.sh` against `http://localhost:8080` (pass another base URL
-as an argument). It creates:
+Runs `./scripts/seed-dev.sh` against `http://localhost:8080` (pass another base
+URL as an argument). It creates:
 
-- ~20 people and three teams: Engineering, Design, and Operations, each with a
-  quota, a file-size ceiling, and a retention default.
-- Five projects (Platform, Brand, Finance, Company Handbook, Archive 2025)
-  with members, nested folders and real files of several types.
-- Share links, including a password-protected one, and grants to named users.
+- Around 20 people and three teams (Engineering, Design, and Operations), each
+  with a quota, a file-size ceiling, and a retention default.
+- Five projects (Platform, Brand, Finance, Company Handbook, Archive 2025) with
+  members, nested folders, and sample files of several types.
+- Share links, including a password-protected link, and share grants.
 - A populated trash and audit log.
 
-Everything goes through the HTTP API, uploads included via TUS, so the
-objects, checksums, and audit history are real rather than invented. The
-script doubles as a broad smoke test. It tops up rather than duplicates on
-re-run, but it never undoes. Anything you deleted comes back on the next run.
-For the intended shape, start from nothing.
+Everything goes through the HTTP API, including TUS uploads, so objects,
+checksums, and audit entries are real. Re-running tops up missing items without
+duplicating existing ones.
 
 ### `just reseed`, throw it away and start again
 
@@ -183,12 +209,12 @@ For the intended shape, start from nothing.
 just reseed
 ```
 
-`docker compose down -v`, rebuild, wait for health, then the full seed-dev.
+Runs `docker compose down -v`, rebuilds the stack, waits for `/health`, and
+runs `./scripts/seed-dev.sh`.
 
-!!! warning "`reseed` destroys the database and the object store"
-    `down -v` deletes the Postgres and SeaweedFS volumes. This is a development
-    stack, so that is usually the point, but read the command before running
-    it on anything you cared about.
+!!! warning "`reseed` destroys the database and object store"
+    `docker compose down -v` deletes the PostgreSQL and SeaweedFS volumes. Run
+    it only on a development stack.
 
 ---
 
@@ -196,70 +222,62 @@ just reseed
 
 | Target | What it runs | Needs |
 |---|---|---|
-| `just test-frontend-unit` | `bun test src/js`: pure sorting and filtering logic. | Nothing running. No browser. |
-| `just test-backend` | `go test -v ./...`: every Go unit and handler test. | The `db` container. It creates the `filemonk_test` database itself if it does not exist. |
-| `just test-e2e-backend` | `go test -v ./internal/e2e/...`: backend end-to-end tests. Creates `filemonk_test` first if needed. | The `db` container. |
-| `just test-e2e-frontend` | `bun run test:e2e`: the Playwright suite, signed in as `alex@example.com` and `sam@example.com`. Runs `just seed` first. | A server already running, from `just dev` or `just dev-docker`. |
-| `just test` | `test-frontend-unit`, then `test-backend`, then `test-e2e-backend`, in that order. | The `db` container. Does not run `test-e2e-frontend`. |
+| `just test-frontend-unit` | `bun test src/js`: pure sorting, filtering, and client helpers. | Nothing running. |
+| `just test-backend` | `go test -v ./...`: Go unit and handler tests. | The `db` container (`filemonk_test` database). |
+| `just test-e2e-backend` | `go test -v ./internal/e2e/...`: backend end-to-end tests. Creates `filemonk_test` if needed. | The `db` container. |
+| `just test-e2e-frontend` | `bun run test:e2e`: Playwright suite signed in as `alex@example.com` and `sam@example.com`. Runs `just seed` first. | A running server from `just dev` or `just dev-docker`. |
+| `just test` | `test-frontend-unit`, `test-backend`, and `test-e2e-backend` in order. | The `db` container. Does not run Playwright. |
 
-`test-backend` and `test-e2e-backend` both use `localhost:5432` by default.
-Set `TEST_DATABASE_URL` to point them elsewhere. Neither needs SeaweedFS. They
-run their storage tests against a local temp directory, not S3.
+`test-backend` and `test-e2e-backend` connect to `localhost:5432` by default.
+Set `TEST_DATABASE_URL` to point them at another database. Neither needs
+SeaweedFS because storage tests run against a local temporary directory.
 
 ---
 
 ## First-run failure modes
 
-Things that go wrong in ways that look like the app is broken:
+**403 `cross-origin request rejected` on login or upload.**
+CSRF protection compares unsafe browser requests against `server.base_url`. On
+localhost the sample value matches. Behind a reverse proxy, set
+`server.base_url` to the exact URL browsers reach, not an internal container
+address. See [Deployment](deployment.md).
 
-**403 `cross-origin request rejected` on every login and upload.**
-CSRF protection compares every browser POST's `Origin` against
-`server.base_url`. On localhost the sample value is already right. Behind a
-proxy it must be the URL browsers actually reach, not the container's internal
-address. This looks like a broken app, not a configuration error. See
-[Deployment](deployment.md).
-
-**An environment variable that silently does nothing.**
-Nested keys use a double underscore per level:
+**Startup fails with `unknown FileMonk environment variable(s)`.**
+Nested keys require a double underscore between each level:
 `FILEMONK_DATABASE__URL`, `FILEMONK_AUTH__JWT_SECRET`,
-`FILEMONK_STORAGE__S3__BUCKET`. A single underscore names nothing and is
-ignored without a message. If a setting appears not to apply, count the
-underscores. `/admin/settings` shows where each value came from.
+`FILEMONK_STORAGE__S3__BUCKET`. A single underscore like
+`FILEMONK_AUTH_JWT_SECRET` or a typo in a key name causes startup to exit with
+an error. The only exception is `FILEMONK_ADMIN_PASSWORD`, which is read by
+`-create-admin`. Check **Administration > Settings > System** to confirm where
+each secret came from.
 
-**The server starts, then stops, complaining about the S3 bucket.**
-The S3 backend checks that its bucket exists on startup and refuses to run
-without it. That is correct behavior, but a poor first run. The compose stack
-wires `s3-init`, which creates the bucket, to complete before `api`
-starts. That ordering is why the services exist. If you bring services up
-selectively on a fresh stack, for example `docker compose up -d api` alone,
-the bucket may not be there yet. Bring the stack up as a whole with
-`just dev-docker`.
+**The server stops, complaining about the S3 bucket.**
+The S3 backend verifies that its bucket exists on startup and exits if it does
+not. In Compose, `s3-init` creates the bucket before `api` starts. If you run
+`docker compose up -d api` alone on a fresh volume, the bucket may not exist
+yet. Start the full stack with `just dev-docker`.
 
-This can also happen on Path A. `just dev` reads `config.huml`, which
-defaults to local storage, but Path A and Path B share the same Compose
-database. Once anything has seeded an S3 storage location there, for example
-an earlier `just dev-docker` run, every later server start checks that
-location and connects to it, no matter which backend is configured as
-default. `just dev` starts SeaweedFS for exactly this reason. Bring it up
-yourself first if you ever run the server without `just dev`, or it can exit
-at startup.
+This can also happen on Path A if an earlier `just dev-docker` run seeded an S3
+location in the shared Compose database. Once an active S3 location exists in
+`storage_locations`, every server start connects to it even when `config.huml`
+sets `storage.default_backend: "local"`. `just dev` starts SeaweedFS for this
+reason.
 
 **Port collisions on 5432 and 9000.**
-Compose publishes the database and SeaweedFS to the host. A local PostgreSQL
-or S3 service already holding either port will collide. Stop it, or change
-the port mappings.
+The development Compose file binds PostgreSQL to `127.0.0.1:5432` and SeaweedFS
+to `127.0.0.1:9000`. Stop conflicting local services or change the port
+mappings.
 
 **The JWT secret error.**
-Covered above. The sample value is refused at startup. Generate one.
+The server refuses the sample value from `config.sample.huml`. Generate a
+random secret of at least 32 characters.
 
 ---
 
 ## Where to go next
 
-- [Configuration](configuration.md): every key in `config.huml`, what lives
-  in the admin UI instead, and the environment variable mapping.
-- [Architecture](architecture.md): the server, the database schema, storage
-  backends, and background jobs.
-- [Deployment](deployment.md): required before pointing an instance at real
-  data. Covers storage first-boot semantics, the encryption key, backups, and
-  the rollbacks that lose data.
+- [Configuration](configuration.md): every key, environment variable mapping,
+  and runtime settings.
+- [Architecture](architecture.md): request path, session renewal, database
+  schema, storage backends, and background jobs.
+- [Deployment](deployment.md): required reading before storing real data.

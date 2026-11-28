@@ -97,9 +97,9 @@ and in their own counters below.
 | `filemonk_storage_operation_errors_total` | `backend`, `operation` |
 | `filemonk_storage_bytes_transferred_total` | `backend`, `direction` (`upload`/`download`) |
 
-The S3 backend records these. The local backend does not instrument them.
-An instance entirely on local storage exports nothing here. That is a gap,
-not a sign of health.
+Both the S3 (`backend="s3"`) and local (`backend="local"`) storage backends
+record these metrics across `put`, `get`, `get_range`, `delete`, `exists`, and
+`copy` operations.
 
 ### Uploads and shares
 
@@ -287,17 +287,18 @@ state change (uploads, downloads, renames, deletes, restores, purges, share
 creation and access, membership and settings changes) is recorded
 asynchronously with actor, action, project, resource and client IP.
 
-Two places to read it:
+Three places to read it:
 
-- Admin UI, `/admin/audit`. Instance-wide, with filters for action
-  family (`file`, `folder`, `project`, `share`, `member`, `settings`,
-  `auth`), actor, project, resource, free-text search, and a date range.
-  `Export CSV` on the same page downloads the current filter as a
-  spreadsheet. For an incident timeline or an access review, this beats
-  writing SQL.
-- API, `GET /api/v1/projects/{slug}/audit`. One project's entries, with
-  `action`, `user_id`, `from`, `to`, `limit`, `offset` filters. Project
-  `admin` role.
+- Admin UI, `/admin/audit`. Instance-wide, with filters for action family
+  (`file`, `folder`, `project`, `share`, `member`, `settings`, `auth`), actor,
+  project, resource, free-text search, and a date range. **Export CSV**
+  downloads the filtered view as a spreadsheet.
+- Project UI, `/p/{slug}/audit`. Paginated audit log for one project, linked
+  from the project toolbar for members with `audit.read` (`admin` role by
+  default).
+- API, `GET /api/v1/projects/{slug}/audit`. One project's entries with
+  `action`, `user_id`, `from`, `to`, `limit`, and `offset` filters, gated on
+  `audit.read`.
 
 Entries are written through a 10,000-slot buffer by a background writer. The
 buffer makes writes non-blocking. The cost is that a database that stops
@@ -329,11 +330,13 @@ and key. Never log or persist the signed URL itself, it is a bearer credential
 for that object. Downloads streamed through FileMonk (local backend, and share
 links that proxy) are observed end to end and do not have this caveat.
 
-Failed sign-ins, password reset requests, and anonymous file-drop uploads count
-against separate allowances per client address. Set `server.trusted_proxies`
-to the proxies in front of FileMonk so each request uses the correct client
-address. If a load balancer is missing from the list, all of its clients share
-the same allowance.
+Failed sign-ins, password reset requests, share-password failures, and
+anonymous file-drop uploads count against separate allowances per client
+address in each replica's process memory. Set `server.trusted_proxies` to the
+proxies in front of FileMonk so each request uses the correct client address.
+If a load balancer is missing from the list, all of its clients share one
+allowance. Across multiple replicas, a client can spend one allowance on each
+replica unless a shared reverse-proxy rate limiter sits in front.
 
 `rate_limit.password_reset_requests` and `rate_limit.password_reset_request_window`
 control the per-client allowance. Each account also has a separate cooldown to

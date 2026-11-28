@@ -99,13 +99,21 @@ openssl rand -base64 32
 
 ---
 
-## 3. Do not deploy `docker-compose.yml` as it stands
+## 3. Release artifacts and Compose files
 
-It is the development stack. It ships known passwords for Postgres and
-SeaweedFS, a development JWT secret, a development encryption key, and
-Postgres and SeaweedFS published to the host. It is fine on a laptop and
-wrong on a server. Use it as a reference for the services and wiring, not as
-a deployment artifact.
+FileMonk publishes multi-arch container images (`linux/amd64` and
+`linux/arm64`) to `ghcr.io/mr-karan/filemonk` (tagged with the release tag and
+`latest` for stable releases) and GoReleaser archives (`filemonk-server`) with
+`checksums.txt` for Linux and macOS on GitHub Releases.
+
+For a quick standalone Compose deployment without cloning the repository, use
+`deploy/docker-compose.yml`. It pulls `ghcr.io/mr-karan/filemonk:latest`, runs
+the `migrate` service (`filemonk-server -migrate`) before startup, binds ports
+to `127.0.0.1`, and requires generated secrets in `.env`.
+
+Do not deploy the root `docker-compose.yml` on a server. It is the development
+stack and ships public passwords for PostgreSQL and SeaweedFS, a development
+JWT secret, a development encryption key, and seeded dev accounts.
 
 ---
 
@@ -232,6 +240,7 @@ Migrating down past these destroys things. Migrating up is safe.
 | `000033` | Version history. The down migration refuses to run while any retained version or replacement upload exists, so it is not a quick exit. |
 | `000034` | `folder.rename` and `folder.delete` on **every** share-scoped role, custom ones included, not just the built-in editor. The down migration has to remove them from all of them, because leaving a role holding a permission its scope no longer allows is a state the scope trigger rejects on the next write. Re-granting a custom role's folder permissions after rolling back up is manual. |
 | `000038` | Custom role assignments. The down migration restores the legacy `role` enum column and sets it to `viewer` for every project member, team access row, and share grant holding a custom role, which is all a 0.1.x binary can read. Take a dump before deploying. |
+| `000039` | All active personal access tokens and password-version invalidation. The down migration revokes every unrevoked PAT because earlier binaries cannot enforce read-only, project, or admin token scopes. |
 
 Index builds in `000013` and `000017` are not `CONCURRENTLY` (golang-migrate
 runs each migration in a transaction, which forbids it). They take an exclusive
