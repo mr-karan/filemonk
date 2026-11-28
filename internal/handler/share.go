@@ -42,6 +42,7 @@ type ShareHandler struct {
 	passwordLimiter *ratelimit.Limiter
 	dropLimiter     *ratelimit.Limiter
 	renderContents  PublicContentsRenderer
+	unlock          ShareUnlock
 }
 
 func NewShareHandler(
@@ -54,6 +55,7 @@ func NewShareHandler(
 	settings *service.SettingsService,
 	dropLimiter, passwordLimiter *ratelimit.Limiter,
 	renderContents PublicContentsRenderer,
+	unlock ShareUnlock,
 	logger *slog.Logger,
 ) *ShareHandler {
 	return &ShareHandler{
@@ -68,6 +70,7 @@ func NewShareHandler(
 		passwordLimiter: passwordLimiter,
 		dropLimiter:     dropLimiter,
 		renderContents:  renderContents,
+		unlock:          unlock,
 	}
 }
 
@@ -358,6 +361,7 @@ func (h *ShareHandler) verifyPassword(w http.ResponseWriter, r *http.Request, sh
 		return
 	}
 
+	h.unlock.setCookie(w, share)
 	Success(w, map[string]bool{"valid": true})
 }
 
@@ -596,7 +600,7 @@ func (h *ShareHandler) resolveSharedFolder(w http.ResponseWriter, r *http.Reques
 }
 
 func (h *ShareHandler) validateSharePassword(w http.ResponseWriter, r *http.Request, share *model.ShareLink) bool {
-	if !share.HasPassword {
+	if !share.HasPassword || h.unlock.validCookie(r, share) {
 		return true
 	}
 

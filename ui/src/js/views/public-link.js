@@ -12,21 +12,16 @@ function shareContents({ basePath, locked, isFolder, canUpload, name }) {
     password: '',
     checking: false,
     error: '',
-    downloading: false,
     crumbs: [{ id: null, name }],
     navigated: false,
     navigationID: 0,
     listingError: '',
     listingLoading: false,
 
-    get shareHeaders() {
-      return this.password ? { 'X-Share-Password': this.password } : {};
-    },
-
     async fetchContents(id) {
       const query = id ? `?folder_id=${encodeURIComponent(id)}` : '';
       const response = await api('shareContents', `${basePath}/contents${query}`, 'GET', null, {
-        raw: true, silent: true, headers: { Accept: 'text/html', ...this.shareHeaders },
+        raw: true, silent: true, headers: { Accept: 'text/html' },
       });
       if (!response.headers.get('Content-Type')?.startsWith('text/html')) {
         throw new Error('Could not load this resource.');
@@ -78,6 +73,7 @@ function shareContents({ basePath, locked, isFolder, canUpload, name }) {
           this.crumbs = [{ id: null, name: this.name }];
           this.navigated = true;
         }
+        this.password = '';
         this.locked = false;
       } catch (err) {
         this.error = u.describeError(err).message;
@@ -86,26 +82,10 @@ function shareContents({ basePath, locked, isFolder, canUpload, name }) {
       }
     },
 
-    async download() {
-      this.downloading = true;
-      try {
-        const { id, name } = this.crumbs.at(-1);
-        const query = this.isFolder && id ? `?folder_id=${encodeURIComponent(id)}` : '';
-        const filename = this.isFolder ? `${name}.zip` : this.name;
-        await u.fetchAndSave(`${API_PREFIX}${basePath}/download${query}`, filename, this.shareHeaders);
-      } catch (err) {
-        u.toastError(err);
-      } finally {
-        this.downloading = false;
-      }
-    },
-
-    async downloadEntry(url, name) {
-      try {
-        await u.fetchAndSave(url, name, this.shareHeaders);
-      } catch (err) {
-        u.toastError(err);
-      }
+    get downloadURL() {
+      const id = this.crumbs.at(-1).id;
+      const query = this.isFolder && id ? `?folder_id=${encodeURIComponent(id)}` : '';
+      return `${API_PREFIX}${basePath}/download${query}`;
     },
   };
 }
@@ -129,7 +109,7 @@ function publicShareView(options) {
     }),
     {
       sendUpload(up) {
-        return multipartUpload(`${options.basePath}/upload`, up, this.shareHeaders, 'Sent', 'Could not send this file');
+        return multipartUpload(`${options.basePath}/upload`, up, {}, 'Sent', 'Could not send this file');
       },
     },
   );

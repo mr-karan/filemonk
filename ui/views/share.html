@@ -103,10 +103,9 @@
 				</div>
 
 				<div class="page-actions">
-					<button type="button" class="ghost" @click="download" data-spinner="small"
-						:aria-busy="downloading" :disabled="downloading" data-cy="btn-download-zip">
+					<a class="button ghost" :href="downloadURL" data-cy="btn-download-zip">
 						{{ Icon "download" }} Download as zip
-					</button>
+					</a>
 				</div>
 			</header>
 
@@ -151,10 +150,9 @@
 				<h2 style="overflow-wrap: anywhere;">{{ .Public.Name }}</h2>
 				<p>{{ FormatBytes .Public.File.SizeBytes }}</p>
 				<div class="page-actions">
-					<button type="button" @click="download" data-spinner="small"
-						:aria-busy="downloading" :disabled="downloading" data-cy="btn-download">
+					<a class="button" :href="downloadURL" data-cy="btn-download">
 						{{ Icon "download" }} Download
-					</button>
+					</a>
 				</div>
 			</div>
 			{{ template "share-footer" .Public }}
