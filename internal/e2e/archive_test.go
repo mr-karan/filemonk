@@ -4,7 +4,6 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/json"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -15,7 +14,6 @@ import (
 	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/testutil"
-	"github.com/mr-karan/filemonk/internal/web"
 )
 
 func TestArchiveAuthorization(t *testing.T) {
@@ -48,24 +46,11 @@ func TestArchiveAuthorization(t *testing.T) {
 	projectURL := "/api/v1/projects/" + project.Slug + "/files/" + file.ID.String() + "/download"
 	sharedURL := "/api/v1/shared/files/" + file.ID.String() + "/download"
 
-	server, err := web.NewServer(web.Deps{
-		Logger:        slog.New(slog.DiscardHandler),
-		BaseURL:       "http://localhost:8080",
-		Settings:      env.Settings,
-		ProjectRepo:   env.ProjectRepo,
-		Tree:          env.Tree,
-		Authorizer:    env.Authorizer,
-		Authenticator: middleware.NewAuthenticator(env.JWTManager, env.UserRepo, env.PATRepo),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	router := server.Routes()
 	folderPage := func(token string) *httptest.ResponseRecorder {
 		request := httptest.NewRequest(http.MethodGet, "/shared/folders/"+sharedFolder.ID.String(), nil)
 		request.AddCookie(&http.Cookie{Name: middleware.SessionCookie, Value: token})
 		response := httptest.NewRecorder()
-		router.ServeHTTP(response, request)
+		env.Router.ServeHTTP(response, request)
 		return response
 	}
 

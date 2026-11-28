@@ -39,10 +39,22 @@ func TestMigrationsReportWhatTheyDid(t *testing.T) {
 	if first["from"] != "empty" {
 		t.Errorf(`first run reported from=%v, want "empty"`, first["from"])
 	}
-	if first["to"] == nil {
-		t.Error("first run did not report the version it reached")
+	conn, err := pgx.Connect(t.Context(), connStr)
+	if err != nil {
+		t.Fatal(err)
 	}
-	reached := first["to"]
+	defer func() { _ = conn.Close(context.Background()) }()
+	var version int
+	var dirty bool
+	if err := conn.QueryRow(t.Context(), "SELECT version, dirty FROM schema_migrations").Scan(&version, &dirty); err != nil {
+		t.Fatal(err)
+	}
+	if version <= 0 || dirty {
+		t.Fatalf("migrated schema version = %d, dirty = %v", version, dirty)
+	}
+	if first["to"] != float64(version) {
+		t.Errorf("first run reported to=%v, want applied version %d", first["to"], version)
+	}
 
 	// Second run: nothing to do, and it must say so rather than say nothing.
 	logs.Reset()
@@ -51,8 +63,8 @@ func TestMigrationsReportWhatTheyDid(t *testing.T) {
 	}
 
 	second := findLog(t, logs.String(), "database schema already current")
-	if second["version"] != reached {
-		t.Errorf("second run reported version=%v, want %v", second["version"], reached)
+	if second["version"] != float64(version) {
+		t.Errorf("second run reported version=%v, want applied version %d", second["version"], version)
 	}
 
 	if strings.Contains(logs.String(), "applied database migrations") {
@@ -103,7 +115,7 @@ func freshDatabase(t *testing.T) string {
 	ctx := context.Background()
 	conn, err := pgx.Connect(ctx, admin.String())
 	if err != nil {
-		t.Skipf("no database available for the migration reporting test: %v", err)
+		t.Fatalf("no database available for the migration reporting test: %v", err)
 	}
 	defer func() { _ = conn.Close(ctx) }()
 

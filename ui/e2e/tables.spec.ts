@@ -1,16 +1,5 @@
-import { test, expect, type Page } from '@playwright/test'
-import { login, createProject, deleteProject, uploadFile } from './helpers'
-
-// Sorting and filtering are client-side: the component reorders and hides rows
-// that are already in the DOM. These tests assert the parts that unit tests on
-// the comparator cannot reach, namely that the wiring reaches the right rows
-// and that a filter and a selection cannot disagree.
-
-const visibleNames = (page: Page, rowSelector: string) =>
-  page.$$eval(
-    `${rowSelector}:not([hidden])`,
-    (rows) => rows.map((r) => (r as HTMLElement).dataset.name ?? ''),
-  )
+import { test, expect } from '@playwright/test'
+import { login, createProject, deleteProject, uploadFile, OUTSIDER, TEST_USER } from './helpers'
 
 test.describe('Table sorting', () => {
   test('sorts access tokens by name in both directions', async ({ page }) => {
@@ -44,18 +33,17 @@ test.describe('Table sorting', () => {
     await login(page)
     await page.goto('/admin/users')
 
-    const header = page.locator('th button[data-sort="name"]')
-    await expect(header).toBeVisible()
+    const header = page.getByRole('columnheader').filter({ has: page.getByRole('button', { name: 'User', exact: true }) })
+    const names = page.getByRole('row')
+      .filter({ has: page.getByText(TEST_USER.email, { exact: true }).or(page.getByText(OUTSIDER.email, { exact: true })) })
+      .locator('.entry-name')
 
-    // The page loads sorted by name ascending.
-    const asc = await visibleNames(page, 'tr[data-cy="user-row"]')
-    expect(asc.length).toBeGreaterThan(1)
-    expect(asc).toEqual([...asc].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' })))
-    await expect(page.locator('th:has(button[data-sort="name"])')).toHaveAttribute('aria-sort', 'ascending')
+    await expect(names).toHaveText(['Alex Morgan', OUTSIDER.name])
+    await expect(header).toHaveAttribute('aria-sort', 'ascending')
 
-    await header.click()
-    await expect(page.locator('th:has(button[data-sort="name"])')).toHaveAttribute('aria-sort', 'descending')
-    expect(await visibleNames(page, 'tr[data-cy="user-row"]')).toEqual([...asc].reverse())
+    await header.getByRole('button').click()
+    await expect(header).toHaveAttribute('aria-sort', 'descending')
+    await expect(names).toHaveText([OUTSIDER.name, 'Alex Morgan'])
   })
 
   test('keeps accounts that never signed in at the bottom either way', async ({ page }) => {
@@ -67,27 +55,23 @@ test.describe('Table sorting', () => {
     expect(created.ok(), await created.text()).toBeTruthy()
     const userID = (await created.json()).data.user.id
 
-    await page.goto('/admin/users')
+    try {
+      await page.goto('/admin/users')
 
-    const signed = page.locator('th button[data-sort="signed"]')
-    const keys = async () =>
-      page.$$eval('tr[data-cy="user-row"]:not([hidden])', (rows) =>
-        rows.map((r) => (r as HTMLElement).dataset.signed ?? ''),
-      )
+      const signed = page.getByRole('button', { name: 'Last signed in' })
+      const rows = page.getByRole('row').filter({
+        has: page.getByText(TEST_USER.email, { exact: true }).or(page.getByText(email, { exact: true })),
+      })
+      await expect(rows.filter({ hasText: email }).getByRole('cell', { name: 'Never', exact: true })).toBeVisible()
 
-    // Ascending, then descending. A blank is absent rather than small, so it
-    // belongs last in both. Negating the comparator used to float every
-    // never-signed-in account to the top.
-    await signed.click()
-    const asc = await keys()
-    expect(asc.filter(Boolean).length).toBeGreaterThan(0)
-    expect(asc.indexOf('')).toBe(asc.filter(Boolean).length)
-
-    await signed.click()
-    const desc = await keys()
-    expect(desc.indexOf('')).toBe(desc.filter(Boolean).length)
-
-    await page.request.delete(`/api/v1/users/${userID}`)
+      for (const direction of ['ascending', 'descending']) {
+        await signed.click()
+        await expect(page.getByRole('columnheader').filter({ has: signed })).toHaveAttribute('aria-sort', direction)
+        await expect(rows.locator('.entry-meta')).toHaveText([TEST_USER.email, email])
+      }
+    } finally {
+      await page.request.delete(`/api/v1/users/${userID}`)
+    }
   })
 
   test('keeps folders above files however the browser is sorted', async ({ page }) => {
@@ -104,17 +88,13 @@ test.describe('Table sorting', () => {
 
     await uploadFile(page, 'aaa-file.txt', 'x')
 
-    const groups = async () =>
-      page.$$eval('tr[data-cy="entry-row"]:not([hidden])', (rows) =>
-        rows.map((r) => (r as HTMLElement).dataset.group ?? ''),
-      )
-
-    for (const key of ['name', 'size', 'modified']) {
-      const header = page.locator(`th button[data-sort="${key}"]`)
+    const entries = page.getByRole('row').locator('[data-cy="folder-link"], [data-cy="file-link"]')
+    for (const name of ['Name', 'Size', 'Modified']) {
+      const header = page.getByRole('button', { name, exact: true })
       await header.click()
-      expect(await groups()).toEqual(['0', '1'])
+      await expect(entries).toHaveText(['zzz-folder', 'aaa-file.txt'])
       await header.click()
-      expect(await groups()).toEqual(['0', '1'])
+      await expect(entries).toHaveText(['zzz-folder', 'aaa-file.txt'])
     }
 
     await deleteProject(page, slug)
@@ -126,7 +106,7 @@ test.describe('Table filtering', () => {
     await login(page)
     await page.goto('/admin/users')
 
-    const rows = page.locator('tr[data-cy="user-row"]:not([hidden])')
+    const rows = page.locator('tr[data-cy="user-row"]:visible')
     const before = await rows.count()
     expect(before).toBeGreaterThan(1)
 
@@ -154,37 +134,34 @@ test.describe('Table filtering', () => {
     await login(page)
     await page.goto('/admin/users')
 
-    const rows = page.locator('tr[data-cy="user-row"]:not([hidden])')
-    const search = page.locator('[data-cy="search"]')
+    const emails = page.locator('tr[data-cy="user-row"]:visible .entry-meta')
+    const search = page.getByRole('searchbox', { name: 'Search users' })
+    const [first, last] = OUTSIDER.name.split(' ')
 
-    await search.fill('sam@example.com')
-    await expect(rows).toHaveCount(1)
-
-    await search.fill('carter sam')
-    await expect(rows).toHaveCount(1)
-
-    await search.fill('sam carter')
-    await expect(rows).toHaveCount(1)
+    for (const query of [OUTSIDER.email.slice(1), `${last.toUpperCase()} ${first}`, `${first} ${last}`]) {
+      await search.fill(query)
+      await expect(emails).toHaveText([OUTSIDER.email])
+    }
+    await search.fill(`${first} no-match`)
+    await expect(emails).toHaveCount(0)
   })
 
   test('narrows the user list by type', async ({ page }) => {
     await login(page)
     await page.goto('/admin/users')
 
-    const rows = page.locator('tr[data-cy="user-row"]:not([hidden])')
+    const rows = page.locator('tr[data-cy="user-row"]:visible')
     const all = await rows.count()
 
-    await page.locator('[data-cy="facet-type"]').selectOption('admin')
-    const admins = await rows.count()
-    expect(admins).toBeGreaterThan(0)
-    expect(admins).toBeLessThan(all)
-    for (const t of await page.$$eval('tr[data-cy="user-row"]:not([hidden])', (r) =>
-      r.map((x) => (x as HTMLElement).dataset.type),
-    )) {
-      expect(t).toBe('admin')
-    }
+    const facet = page.getByRole('combobox', { name: 'Filter by type' })
+    await expect(rows.getByText(OUTSIDER.email, { exact: true })).toBeVisible()
+    await facet.selectOption({ label: 'Admins' })
+    await expect(rows.getByText(TEST_USER.email, { exact: true })).toBeVisible()
+    await expect(rows.getByText(OUTSIDER.email, { exact: true })).toBeHidden()
+    await expect(rows.getByRole('cell', { name: 'Member', exact: true })).toHaveCount(0)
+    await expect(rows.getByRole('cell', { name: 'Service', exact: true })).toHaveCount(0)
 
-    await page.locator('[data-cy="facet-type"]').selectOption('')
+    await facet.selectOption({ label: 'All types' })
     await expect(rows).toHaveCount(all)
   })
 
@@ -208,22 +185,28 @@ test.describe('Table filtering', () => {
     }
 
     await page.goto(`/p/${slug}/trash`)
-    const rows = page.locator('tr[data-cy="trash-row"]:not([hidden])')
+    const rows = page.locator('tr[data-cy="trash-row"]:visible')
     await expect(rows).toHaveCount(2)
 
-    await page.locator('thead input[type="checkbox"]').check()
+    const selectAll = page.getByRole('checkbox', { name: 'Select all trash items' })
+    await selectAll.check()
     await expect(page.locator('[role="status"]')).toContainText('2 selected')
 
     // Filtering to one row must drop the other from the selection.
     await page.locator('[data-cy="trash-filter"]').fill('keep-me')
     await expect(rows).toHaveCount(1)
     await expect(page.locator('[role="status"]')).toContainText('1 selected')
-    expect(await page.locator('tbody input[name="id"]:checked').count()).toBe(1)
+    await expect(page.getByRole('checkbox', { name: 'Select keep-me.txt' })).toBeChecked()
 
     // And "select all" under a filter means these, not all of them.
-    await page.locator('thead input[type="checkbox"]').uncheck()
-    await page.locator('thead input[type="checkbox"]').check()
-    expect(await page.locator('tbody input[name="id"]:checked').count()).toBe(1)
+    await selectAll.uncheck()
+    await selectAll.check()
+    await expect(page.getByRole('status')).toContainText('1 selected')
+    await page.getByRole('button', { name: 'Restore selected' }).click()
+    await expect(page.getByRole('checkbox', { name: 'Select keep-me.txt' })).toHaveCount(0)
+    await page.getByRole('link', { name: 'Back to files' }).click()
+    await expect(page.getByRole('link', { name: 'keep-me.txt' })).toBeVisible()
+    await expect(page.getByRole('link', { name: 'hide-me.txt' })).toHaveCount(0)
 
     await deleteProject(page, slug)
   })

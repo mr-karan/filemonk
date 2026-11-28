@@ -1,9 +1,6 @@
 import { test, expect } from '@playwright/test'
 import { login, createProject, deleteProject } from './helpers'
 
-// A server failure must reach the person as readable words, not silence and
-// not a raw JSON envelope. These tests force the failure at the network layer
-// so the assertion is about the UI's reaction, not about breaking the server.
 test.describe('Server error feedback', () => {
   let slug: string
 
@@ -18,7 +15,7 @@ test.describe('Server error feedback', () => {
   })
 
   test('a 500 during upload shows the server reason as a toast', async ({ page }) => {
-    await page.route('**/api/v1/projects/*/upload', (route) => route.fulfill({
+    await page.route(`**/api/v1/projects/${slug}/upload/`, (route) => route.fulfill({
       status: 500,
       contentType: 'application/json',
       body: JSON.stringify({ error: 'failed to upload chunk' }),
@@ -34,23 +31,13 @@ test.describe('Server error feedback', () => {
     await expect(toast).toContainText('Server error')
     await expect(toast).toContainText('failed to upload chunk')
 
-    // The queue row keeps the reason, and never the raw JSON envelope.
-    const status = page.locator('.upload-item[data-state="error"] .status')
+    const status = page.locator('[data-cy="upload-item"][data-name="doomed.txt"]').getByRole('status')
     await expect(status).toHaveText('failed to upload chunk')
   })
 
   test('an edge HTML rejection becomes a compact upload message', async ({ page }) => {
-    await page.route('**/api/v1/projects/*/upload**', (route) => {
-      if (route.request().method() === 'POST') {
-        return route.fulfill({
-          status: 201,
-          headers: {
-            Location: `/api/v1/projects/${slug}/upload/blocked-upload`,
-            'Tus-Resumable': '1.0.0',
-          },
-        })
-      }
-
+    await page.route(`**/api/v1/projects/${slug}/upload/**`, (route) => {
+      if (route.request().method() !== 'PATCH') return route.continue()
       return route.fulfill({
         status: 403,
         contentType: 'text/html',
@@ -65,21 +52,21 @@ test.describe('Server error feedback', () => {
 
     const message = 'This file was blocked by the upload security policy. Its type or contents may not be allowed.'
     const toast = page.locator('.toast-container output')
-    const status = page.locator('.upload-item[data-state="error"] .status')
+    const item = page.locator('[data-cy="upload-item"][data-name="blocked.sh"]')
+    const status = item.getByRole('status')
 
     await expect(toast).toContainText('Not allowed')
     await expect(toast).toContainText(message)
     await expect(status).toHaveText(message)
-    await expect(status).toHaveCSS('white-space', 'normal')
-    await expect(page.locator('.upload-item[data-state="error"]')).not.toContainText('Ray ID')
+    await expect(item).not.toContainText('Ray ID')
+    await expect.poll(() => status.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
 
-    const overflow = await page.locator('.upload-item[data-state="error"]')
-      .evaluate((row) => row.scrollWidth - row.clientWidth)
-    expect(overflow).toBeLessThanOrEqual(1)
+    await expect.poll(() => item.evaluate((row) => row.scrollWidth - row.clientWidth))
+      .toBeLessThanOrEqual(1)
   })
 
   test('a quota failure reads as storage, not as a generic error', async ({ page }) => {
-    await page.route('**/api/v1/projects/*/upload', (route) => route.fulfill({
+    await page.route(`**/api/v1/projects/${slug}/upload/`, (route) => route.fulfill({
       status: 507,
       contentType: 'application/json',
       body: JSON.stringify({ error: 'project storage quota exceeded' }),
@@ -109,7 +96,8 @@ test.describe('Server error feedback', () => {
     await expect(toast).toContainText('Not allowed')
     await expect(toast).toContainText('you do not have permission to create folders here')
 
-    // The dialog stays open so nothing typed is lost.
-    await expect(page.locator('dialog[open] [data-cy="folder-name"]')).toBeVisible()
+    const name = page.getByRole('dialog').locator('[data-cy="folder-name"]')
+    await expect(name).toBeVisible()
+    await expect(name).toHaveValue('Reports')
   })
 })

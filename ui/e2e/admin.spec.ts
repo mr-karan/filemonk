@@ -207,17 +207,11 @@ test.describe('User invitations', () => {
 test.describe('Audit log', () => {
   test('filters survive the URL and feed the export link', async ({ page }) => {
     await login(page)
-    const slug = await createProject(page, 'E2E Audit')
+    const project = `E2E Audit ${Date.now()}`
+    const slug = await createProject(page, project)
     await page.goto(`/p/${slug}`)
     await uploadFile(page, 'audit-source.txt', 'audited')
     await deleteProject(page, slug)
-
-    // Persistence is asynchronous. Poll the rendered endpoint rather than
-    // relying on whichever unrelated test happened to run before this one.
-    await expect.poll(async () => {
-      const response = await page.request.get('/admin/audit?action=file')
-      return (await response.text()).includes('data-cy="audit-row"')
-    }).toBe(true)
 
     await page.goto('/admin/audit')
 
@@ -225,6 +219,12 @@ test.describe('Audit log', () => {
     await page.click('[data-cy="audit-filters"] button[type="submit"]')
 
     await expect(page).toHaveURL(/action=file/)
+    const upload = page.getByRole('row').filter({ hasText: project }).filter({ hasText: 'file.upload' })
+    // Audit persistence is asynchronous, so wait for this test's upload to arrive.
+    await expect(async () => {
+      await page.reload()
+      expect(await upload.count()).toBe(1)
+    }).toPass({ timeout: 5_000 })
     // Every visible action badge belongs to the filtered family.
     const badges = page.locator('[data-cy="audit-row"] .badge.mono')
     const count = await badges.count()
@@ -240,7 +240,7 @@ test.describe('Audit log', () => {
     await page.fill('#audit-q', TEST_USER.email)
     await page.click('[data-cy="audit-filters"] button[type="submit"]')
     await expect(page).toHaveURL(new RegExp(`q=${encodeURIComponent(TEST_USER.email)}`))
-    await expect(page.locator('[data-cy="audit-row"]').first()).toContainText(TEST_USER.email)
+    await expect(upload).toContainText(TEST_USER.email)
 
     // A search with no hits renders the empty state, not an error.
     await page.fill('#audit-q', `nothing-matches-${Date.now()}`)

@@ -21,16 +21,16 @@ func TestAuditRepositoryFillsDurableLabels(t *testing.T) {
 	actor := env.CreateUser("audit-shared@example.com", "Shared Actor", false)
 	project := env.CreateProject(actor, "Audit Shared Project", "audit-shared-project")
 
-	projectID := project.ID
-	actorID := actor.ID
-	entry := &model.AuditLog{
-		ProjectID:    &projectID,
-		UserID:       &actorID,
-		Action:       "file.upload",
-		ResourceType: "file",
-	}
-	if err := env.AuditRepo.Create(ctx, entry); err != nil {
-		t.Fatalf("failed to create audit row: %v", err)
+	otherActor := env.CreateUser("other-auditor@example.com", "Other Actor", false)
+	otherProject := env.CreateProject(otherActor, "Other Audit Project", "audit-other-project")
+	for _, entry := range []model.AuditLog{
+		{ProjectID: &project.ID, UserID: &actor.ID, Action: "file.upload", ResourceType: "file"},
+		{ProjectID: &project.ID, UserID: &otherActor.ID, Action: "file.upload", ResourceType: "file"},
+		{ProjectID: &otherProject.ID, UserID: &actor.ID, Action: "file.upload", ResourceType: "file"},
+	} {
+		if err := env.AuditRepo.Create(ctx, &entry); err != nil {
+			t.Fatalf("failed to create audit row: %v", err)
+		}
 	}
 
 	if err := env.ProjectRepo.DeleteWithCleanup(ctx, project.ID); err != nil {

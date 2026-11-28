@@ -18,21 +18,29 @@ func TestPATUsageTrackerCoalescesTouches(t *testing.T) {
 	if tracker.shouldTouch(id, now.Add(time.Minute)) {
 		t.Fatal("a repeated use inside the interval should be coalesced")
 	}
-	if !tracker.shouldTouch(id, now.Add(patLastUsedInterval)) {
+	if !tracker.shouldTouch(id, now.Add(5*time.Minute)) {
 		t.Fatal("a use at the next interval should be recorded")
 	}
 }
 
-func TestPATUsageTrackerIsBounded(t *testing.T) {
+func TestPATUsageTrackerEvictsAnOldTokenAtCapacity(t *testing.T) {
+	const capacity = 4096
 	tracker := newPATUsageTracker()
 	now := time.Now()
-	for range patUsageMaxEntries + 10 {
+	old := uuid.New()
+	tracker.shouldTouch(old, now)
+	for range capacity - 1 {
 		tracker.shouldTouch(uuid.New(), now)
 	}
+	if tracker.shouldTouch(old, now) {
+		t.Fatal("old token was evicted before reaching capacity")
+	}
 
-	tracker.mu.Lock()
-	defer tracker.mu.Unlock()
-	if got := len(tracker.seen); got != patUsageMaxEntries {
-		t.Fatalf("tracked PATs = %d, want cap %d", got, patUsageMaxEntries)
+	newToken := uuid.New()
+	if !tracker.shouldTouch(newToken, now) || tracker.shouldTouch(newToken, now) {
+		t.Fatal("a newly seen token should be recorded exactly once")
+	}
+	if !tracker.shouldTouch(old, now) {
+		t.Fatal("the oldest token should be eligible for a new last-used update")
 	}
 }

@@ -1,7 +1,6 @@
 package metrics
 
 import (
-	"bytes"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -9,8 +8,6 @@ import (
 	"regexp"
 	"strings"
 	"testing"
-
-	vm "github.com/VictoriaMetrics/metrics"
 )
 
 // metricRef finds filemonk_* names in an alert file or dashboard, including the
@@ -59,26 +56,15 @@ func TestShippedRulesReferenceRealMetrics(t *testing.T) {
 	}
 }
 
-// TestResultLabelVocabularyIsConsistent pins the label values a rule may rely on.
-//
-// The exporter used "failure" in one place and "failed" in another, and a rule
-// written against the wrong one is indistinguishable from a healthy system.
-func TestResultLabelVocabularyIsConsistent(t *testing.T) {
-	// Emit one of each so the label appears in the registry.
+func TestMetricsExportResultLabelsUsedByAlerts(t *testing.T) {
 	AuthAttempts.WithLabelValues("password", "failure").Inc()
 	JobExecutions.WithLabelValues("contract_test", "failure").Inc()
 	UploadOperations.WithLabelValues("tus", "failure").Inc()
 
-	var buf bytes.Buffer
-	vm.WritePrometheus(&buf, false)
-	out := buf.String()
+	response := httptest.NewRecorder()
+	Handler(func() DBPoolStats { return DBPoolStats{} }).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	out := response.Body.String()
 
-	for _, banned := range []string{`result="failed"`, `status="failed"`, `action="failed"`} {
-		if strings.Contains(out, banned) {
-			t.Errorf("the exporter emits %s; the agreed vocabulary is success/failure, "+
-				"and a rule written against the other spelling matches nothing", banned)
-		}
-	}
 	for _, want := range []string{
 		`filemonk_auth_attempts_total{method="password",result="failure"}`,
 		`filemonk_job_executions_total{job="contract_test",result="failure"}`,

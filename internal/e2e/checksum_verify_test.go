@@ -3,14 +3,12 @@ package e2e
 import (
 	"bytes"
 	"context"
-	"github.com/mr-karan/filemonk/internal/repository"
 	"io"
 	"log/slog"
-	"strings"
-	"sync"
 	"testing"
 
 	"github.com/mr-karan/filemonk/internal/jobs"
+	"github.com/mr-karan/filemonk/internal/repository"
 	"github.com/mr-karan/filemonk/internal/testutil"
 )
 
@@ -37,7 +35,7 @@ func TestReconcilerFindsCorruptedBytes(t *testing.T) {
 	root := env.GetRootFolder(project)
 
 	intact := env.CreateFile(root, owner, "intact.txt", []byte("these bytes are fine"))
-	corrupt := env.CreateFile(root, owner, "corrupt.txt", []byte("these bytes will be replaced"))
+	corrupt := env.CreateFile(root, owner, "corrupt.txt", []byte("intended bytes"))
 
 	// The reconciler skips anything written in the last fifteen minutes, since
 	// a fresh upload may still be settling on an eventually-consistent store.
@@ -51,67 +49,40 @@ func TestReconcilerFindsCorruptedBytes(t *testing.T) {
 
 	// Storage corruption, reproduced directly: the object's bytes change while
 	// the row — including its checksum — stays exactly as it was.
-	replacement := []byte("something else entirely!!!!!!")
+	replacement := []byte("modified bytes")
 	if err := backend.Put(ctx, corrupt.StorageKey,
 		bytes.NewReader(replacement), int64(len(replacement)), "text/plain"); err != nil {
 		t.Fatalf("failed to plant the corruption: %v", err)
 	}
 
-	logs := &lockedBuffer{}
-	logger := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelError}))
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelError}))
 	reconciler := jobs.NewReconcilerJob(repository.NewJobRepository(env.DB.Pool), env.StorageManager, logger)
+	if got, err := reconciler.Run(ctx); err != nil || got != 1 {
+		t.Fatalf("reconciler reported %d findings, want one checksum mismatch (err=%v)", got, err)
+	}
+	finding := findLog(t, logs.String(), "stored bytes do not match the checksum recorded at upload")
+	if finding["file_id"] != corrupt.ID.String() {
+		t.Errorf("reported file ID = %v, want %s", finding["file_id"], corrupt.ID)
+	}
 
-	// The sample is small and random, so one pass may not reach the corrupt
-	// file. Run until it has had a fair chance rather than asserting on a
-	// single draw — with two candidate files and a batch of ten, this is
-	// certain well inside the loop.
-	found := false
-	for i := 0; i < 20 && !found; i++ {
-		if _, err := reconciler.Run(ctx); err != nil {
-			t.Fatalf("the reconciler failed: %v", err)
+	for _, check := range []struct {
+		key, want string
+	}{
+		{intact.StorageKey, "these bytes are fine"},
+		{corrupt.StorageKey, "modified bytes"},
+	} {
+		stored, err := backend.Get(ctx, check.key)
+		if err != nil {
+			t.Fatalf("failed to read object %s: %v", check.key, err)
 		}
-		found = strings.Contains(logs.String(), corrupt.ID.String())
+		got, err := io.ReadAll(stored)
+		_ = stored.Close()
+		if err != nil {
+			t.Fatalf("failed to read object %s: %v", check.key, err)
+		}
+		if string(got) != check.want {
+			t.Errorf("object %s contains %q, want %q", check.key, got, check.want)
+		}
 	}
-
-	if !found {
-		t.Fatal("the reconciler never noticed that a file's bytes stopped matching its checksum")
-	}
-
-	// The healthy file must not be reported. A verifier that flags everything
-	// is as useless as one that flags nothing.
-	if strings.Contains(logs.String(), intact.ID.String()) {
-		t.Errorf("an intact file was reported as corrupt:\n%s", logs.String())
-	}
-
-	stored, err := backend.Get(ctx, intact.StorageKey)
-	if err != nil {
-		t.Fatalf("failed to read the intact file: %v", err)
-	}
-	defer func() { _ = stored.Close() }()
-
-	got, err := io.ReadAll(stored)
-	if err != nil {
-		t.Fatalf("failed to read the intact file's bytes: %v", err)
-	}
-	if string(got) != "these bytes are fine" {
-		t.Errorf("the intact file's bytes changed: %q", got)
-	}
-}
-
-// lockedBuffer collects log output the reconciler writes while it runs.
-type lockedBuffer struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
-}
-
-func (b *lockedBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.Write(p)
-}
-
-func (b *lockedBuffer) String() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.String()
 }

@@ -36,7 +36,7 @@ func init() {
 }
 
 type davResourceType struct {
-	Collection *struct{} `xml:"collection,omitempty"`
+	Collection *struct{} `xml:"D:collection,omitempty"`
 }
 
 type davPropStat struct {

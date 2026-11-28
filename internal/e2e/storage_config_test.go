@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -71,7 +72,7 @@ func newStorageFixture(t *testing.T, cfg *config.Config) *storageFixture {
 	s3Path := t.TempDir()
 	open := func(_ context.Context, loc repository.StorageLocation, _ service.StorageCredentials) (storage.Backend, error) {
 		if loc.Type == model.StorageBackendS3 {
-			return storage.NewLocalBackend(s3Path)
+			return storage.NewLocalBackend(filepath.Join(s3Path, loc.Bucket))
 		}
 		return storage.NewLocalBackend(loc.Root)
 	}
@@ -130,38 +131,48 @@ func (f *storageFixture) actor() model.RequestFacts {
 
 func TestStorageChangesPublishActiveBackend(t *testing.T) {
 	f := newStorageFixture(t, &config.Config{})
+	ctx := t.Context()
 	backends := f.svc.Backends()
 
 	view := f.createS3Location(t, "New S3", "new-bucket")
-	created := backends.GetBackend(model.StorageBackendS3)
-	if created == nil || !backends.IsConfigured(model.StorageBackendS3) {
-		t.Fatal("creating a location did not register its backend")
+	active := backends.GetBackend(model.StorageBackendS3)
+	if active == nil {
+		t.Fatal("new storage location could not be used")
 	}
-	if view.Bucket != "new-bucket" {
-		t.Errorf("created location bucket = %q, want new-bucket", view.Bucket)
+	const key = "report.txt"
+	if err := active.Put(ctx, key, strings.NewReader("report"), 6, "text/plain"); err != nil {
+		t.Fatalf("write object to the new storage location: %v", err)
 	}
-	creds, err := f.svc.Credentials(t.Context(), view.StorageLocation)
+	creds, err := f.svc.Credentials(ctx, view.StorageLocation)
 	if err != nil || creds.AccessKeyID != probeAccessKey || creds.SecretAccessKey != probeSecretKey {
 		t.Fatalf("created location could not resolve its stored credentials: %v", err)
 	}
-
-	updated := inputFrom(view, view.Bucket)
-	updated.Name = "Renamed S3"
-	if _, err := f.svc.Update(t.Context(), view.ID, updated); err != nil {
+	oldBucket, err := f.open(ctx, view.StorageLocation, creds)
+	if err != nil {
 		t.Fatal(err)
 	}
-	reloaded := backends.GetBackend(model.StorageBackendS3)
-	if reloaded == nil || reloaded == created {
-		t.Fatal("updating a location did not replace its backend")
-	}
 
-	if _, err := f.svc.SetCredentials(t.Context(), view.ID, service.StorageLocationInput{
+	// An empty location can switch buckets after dropping the credentials
+	// bound to its old identity. The test object has no FileMonk file row.
+	view, err = f.svc.SetCredentials(ctx, view.ID, service.StorageLocationInput{
 		CredentialMode: repository.CredentialModeExternal,
-	}, f.actor()); err != nil {
+	}, f.actor())
+	if err != nil {
 		t.Fatal(err)
 	}
-	if rotated := backends.GetBackend(model.StorageBackendS3); rotated == nil || rotated == reloaded {
-		t.Fatal("changing credentials did not replace the backend")
+	if _, err := f.svc.Update(ctx, view.ID, inputFrom(view, "other-bucket")); err != nil {
+		t.Fatal(err)
+	}
+
+	active = backends.GetBackend(model.StorageBackendS3)
+	if active == nil {
+		t.Fatal("updated storage location could not be used")
+	}
+	if exists, err := active.Exists(ctx, key); err != nil || exists {
+		t.Errorf("updated storage location still sees the old bucket's object: exists=%v err=%v", exists, err)
+	}
+	if exists, err := oldBucket.Exists(ctx, key); err != nil || !exists {
+		t.Errorf("switching buckets lost the old object: exists=%v err=%v", exists, err)
 	}
 }
 

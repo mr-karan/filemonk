@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mr-karan/filemonk/internal/database/sqlc"
 	"github.com/mr-karan/filemonk/internal/repository"
 	"github.com/mr-karan/filemonk/internal/service"
 	"github.com/mr-karan/filemonk/internal/testutil"
@@ -24,13 +25,13 @@ import (
 // newMailFixture builds a MailService pointed at a port nothing is listening
 // on, so the worker fails fast and predictably. These tests are about the
 // queue's lifetime, not about delivery.
-func newMailFixture(t *testing.T, env *testutil.TestEnv, tlsMode string) (*service.MailService, *repository.SMTPRepository) {
+func newMailFixture(t *testing.T, env *testutil.TestEnv) *service.MailService {
 	t.Helper()
 
 	repo := repository.NewSMTPRepository(env.DB)
 	if err := repo.Save(context.Background(), &repository.SMTPConfig{
 		Host: "127.0.0.1", Port: 1, FromAddress: "filemonk@example.test",
-		FromName: "FileMonk", TLSMode: tlsMode,
+		FromName: "FileMonk", TLSMode: repository.TLSNone,
 	}); err != nil {
 		t.Fatalf("could not save a relay: %v", err)
 	}
@@ -41,7 +42,7 @@ func newMailFixture(t *testing.T, env *testutil.TestEnv, tlsMode string) (*servi
 	}
 
 	return service.NewMailService(repo, keys, "https://files.example.test",
-		slog.New(slog.NewTextHandler(io.Discard, nil))), repo
+		slog.New(slog.NewTextHandler(io.Discard, nil)))
 }
 
 // TestMailQueueSurvivesShutdownUnderLoad covers Close racing enqueue.
@@ -57,17 +58,13 @@ func TestMailQueueSurvivesShutdownUnderLoad(t *testing.T) {
 	env := testutil.NewTestEnv(t)
 	defer env.Close()
 
-	mail, _ := newMailFixture(t, env, repository.TLSNone)
+	mail := newMailFixture(t, env)
 
 	var wg sync.WaitGroup
-	for i := range 50 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			mail.SendInvite(context.Background(), "invited@example.test",
-				"token", 7*24*time.Hour)
-			_ = i
-		}()
+	for range 50 {
+		wg.Go(func() {
+			mail.SendInvite(context.Background(), "invited@example.test", "token", 7*24*time.Hour)
+		})
 	}
 
 	// Shutdown arrives in the middle of that.
@@ -93,26 +90,58 @@ func TestUnknownTLSModeRefusesToSend(t *testing.T) {
 	env := testutil.NewTestEnv(t)
 	defer env.Close()
 
-	mail, _ := newMailFixture(t, env, repository.TLSNone)
+	addr, received := smtpSink(t)
+	host, portText, err := net.SplitHostPort(addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	tx, err := env.DB.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+
+	// Bypass the constraint inside the transaction to model an invalid relay
+	// setting without leaving the test database's schema changed.
+	if _, err := tx.Exec(ctx, "ALTER TABLE smtp_config DROP CONSTRAINT IF EXISTS smtp_config_tls_mode_check"); err != nil {
+		t.Fatal(err)
+	}
+	repo := repository.NewSMTPRepository(&repository.DB{Queries: sqlc.New(tx)})
+	mail := service.NewMailService(repo, nil, "https://files.example.test", slog.New(slog.DiscardHandler))
 	defer mail.Close()
 
-	// Past the CHECK constraint, the way a hand-edited row or a restored dump
-	// from a future version would be.
-	if _, err := env.DB.Pool.Exec(context.Background(),
-		`ALTER TABLE smtp_config DROP CONSTRAINT IF EXISTS smtp_config_tls_mode_check`); err != nil {
-		t.Fatalf("could not drop the constraint: %v", err)
+	relay := &repository.SMTPConfig{
+		Host: host, Port: port, FromAddress: "filemonk@example.test", TLSMode: "unknown-mode",
 	}
-	if _, err := env.DB.Pool.Exec(context.Background(),
-		`UPDATE smtp_config SET tls_mode = 'plaintext-please'`); err != nil {
-		t.Fatalf("could not write the bad mode: %v", err)
+	if err := mail.SaveRelay(ctx, relay); err != nil {
+		t.Fatal(err)
+	}
+	const recipient = "admin@example.test"
+	if err := mail.SendTest(ctx, recipient); err == nil {
+		t.Fatal("mail was sent using an unknown TLS mode")
 	}
 
-	err := mail.SendTest(context.Background(), "admin@example.test")
-	if err == nil {
-		t.Fatal("an unrecognised TLS mode was accepted — the message would go out in the clear")
+	// The same relay must accept the message once its mode is supported.
+	relay.TLSMode = repository.TLSNone
+	if err := mail.SaveRelay(ctx, relay); err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(err.Error(), "unrecognised TLS mode") {
-		t.Fatalf("failed for the wrong reason, so this proves nothing: %v", err)
+	if err := mail.SendTest(ctx, recipient); err != nil {
+		t.Fatalf("valid relay could not send after the invalid mode was refused: %v", err)
+	}
+	select {
+	case msg := <-received:
+		if !strings.Contains(msg, recipient) {
+			t.Errorf("the relay received a message without recipient %s", recipient)
+		}
+	case <-ctx.Done():
+		t.Fatal("the relay did not receive the test message")
 	}
 }
 

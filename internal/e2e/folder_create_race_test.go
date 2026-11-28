@@ -28,7 +28,8 @@ func TestCreateDoesNotBuildOnAPathThatIsMoving(t *testing.T) {
 	env := testutil.NewTestEnv(t)
 	defer env.Close()
 
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
 
 	owner := env.CreateUser("createrace@test.com", "Owner", true)
 	project := env.CreateProject(owner, "Create Race", "create-race")
@@ -41,7 +42,7 @@ func TestCreateDoesNotBuildOnAPathThatIsMoving(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to begin: %v", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer func() { _ = tx.Rollback(context.Background()) }()
 
 	if _, err := tx.Exec(ctx,
 		`UPDATE folders SET name = 'b', path = '/b' WHERE id = $1`, parent.ID,
@@ -60,9 +61,24 @@ func TestCreateDoesNotBuildOnAPathThatIsMoving(t *testing.T) {
 	created := make(chan error, 1)
 	go func() { created <- env.Tree.CreateFolder(ctx, child, nil) }()
 
-	// Long enough for the create to have read the parent — the whole point is
-	// that what it read must not be allowed to go stale.
-	time.Sleep(300 * time.Millisecond)
+	pid := backendPID(t, tx)
+	for {
+		select {
+		case err := <-created:
+			t.Fatalf("create finished before its parent rename committed: %v", err)
+		default:
+		}
+		var waiting bool
+		if err := env.DB.Pool.QueryRow(ctx,
+			"SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))",
+			pid).Scan(&waiting); err != nil {
+			t.Fatalf("wait for create to reach the parent lock: %v", err)
+		}
+		if waiting {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("failed to commit the rename: %v", err)
@@ -73,24 +89,16 @@ func TestCreateDoesNotBuildOnAPathThatIsMoving(t *testing.T) {
 		if err != nil {
 			t.Fatalf("create failed: %v", err)
 		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("create never returned")
+	case <-ctx.Done():
+		t.Fatal("create did not finish after the rename committed")
 	}
 
-	var childPath, parentPath string
-	if err := env.DB.Pool.QueryRow(ctx, `
-		SELECT c.path, p.path
-		FROM folders c JOIN folders p ON p.id = c.parent_id
-		WHERE c.id = $1`, child.ID,
-	).Scan(&childPath, &parentPath); err != nil {
+	got, err := env.Tree.GetFolder(ctx, child.ID)
+	if err != nil || got == nil {
 		t.Fatalf("failed to read the new folder: %v", err)
 	}
-
-	want := parentPath + "/" + child.Name
-	if childPath != want {
-		t.Errorf("the new folder sits at %q but its parent is at %q (want %q) — "+
-			"it is inside a share of the parent's old subtree and outside a share "+
-			"of the one it actually belongs to", childPath, parentPath, want)
+	if got.Path != "/b/child" || got.ParentID == nil || *got.ParentID != parent.ID {
+		t.Errorf("created folder path = %q, parent = %v, want /b/child under %s", got.Path, got.ParentID, parent.ID)
 	}
 }
 

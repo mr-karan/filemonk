@@ -1,6 +1,7 @@
 package service
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/google/uuid"
@@ -69,52 +70,29 @@ func TestCredentialAADEscapes(t *testing.T) {
 	}
 }
 
-// TestIdentityTableDrivesEveryUse is the point of having one table: a field
-// that binds a credential must also be a field the UI is told is frozen and a
-// field Update refuses to change. Each of these was written out separately
-// before, and a field present in one but not another is the failure mode.
-func TestIdentityTableDrivesEveryUse(t *testing.T) {
+func TestStorageIdentityFieldsMatchCredentialBinding(t *testing.T) {
 	base := testLocation()
+	want := []string{"addressing", "bucket", "endpoint", "root", "type"}
+	got := identityFields()
+	slices.Sort(got)
+	if !slices.Equal(got, want) {
+		t.Errorf("immutable fields = %v, want %v", got, want)
+	}
 
-	for _, f := range identity {
-		// Named to the UI as immutable.
-		var named bool
-		for _, n := range identityFields() {
-			if n == f.Name {
-				named = true
-				break
-			}
-		}
-		if !named {
-			t.Errorf("%q binds the credential but is not reported as immutable", f.Name)
-		}
-
-		// Refused by Update once the location holds data. Mutating through the
-		// table's own accessor is not possible, so each field is perturbed by
-		// name against a copy.
+	for name, mutate := range map[string]func(*repository.StorageLocation){
+		"type":       func(l *repository.StorageLocation) { l.Type = model.StorageBackendLocal },
+		"endpoint":   func(l *repository.StorageLocation) { l.Endpoint = "https://other.example.com" },
+		"bucket":     func(l *repository.StorageLocation) { l.Bucket = "somewhere-else" },
+		"root":       func(l *repository.StorageLocation) { l.Root = "staging/" },
+		"addressing": func(l *repository.StorageLocation) { l.Addressing = "virtual" },
+	} {
 		changed := base
-		switch f.Name {
-		case "type":
-			changed.Type = model.StorageBackendLocal
-		case "endpoint":
-			changed.Endpoint = "https://other.example.com"
-		case "bucket":
-			changed.Bucket = "somewhere-else"
-		case "root":
-			changed.Root = "staging/"
-		case "addressing":
-			changed.Addressing = "virtual"
-		default:
-			t.Fatalf("identity gained the field %q with no case here — add one, "+
-				"and confirm Update refuses it", f.Name)
-		}
-
+		mutate(&changed)
 		if !identityChanged(base, changed) {
-			t.Errorf("changing %q is not treated as changing the location's identity", f.Name)
+			t.Errorf("changing %q is not treated as changing the location's identity", name)
 		}
-
 		if string(credentialAAD(base)) == string(credentialAAD(changed)) {
-			t.Errorf("changing %q does not change the credential binding", f.Name)
+			t.Errorf("changing %q does not change the credential binding", name)
 		}
 	}
 

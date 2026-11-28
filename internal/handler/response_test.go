@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -11,28 +12,28 @@ import (
 
 func TestJSON(t *testing.T) {
 	tests := []struct {
-		name       string
-		status     int
-		data       interface{}
-		wantStatus int
+		name     string
+		status   int
+		data     interface{}
+		wantBody string
 	}{
 		{
-			name:       "success response",
-			status:     http.StatusOK,
-			data:       map[string]string{"key": "value"},
-			wantStatus: http.StatusOK,
+			name:     "success response",
+			status:   http.StatusOK,
+			data:     map[string]string{"key": "value"},
+			wantBody: `{"key":"value"}`,
 		},
 		{
-			name:       "created response",
-			status:     http.StatusCreated,
-			data:       map[string]int{"id": 123},
-			wantStatus: http.StatusCreated,
+			name:     "created response",
+			status:   http.StatusCreated,
+			data:     map[string]int{"id": 123},
+			wantBody: `{"id":123}`,
 		},
 		{
-			name:       "error response",
-			status:     http.StatusBadRequest,
-			data:       Response{Error: "bad request"},
-			wantStatus: http.StatusBadRequest,
+			name:     "error response",
+			status:   http.StatusBadRequest,
+			data:     Response{Error: "bad request"},
+			wantBody: `{"error":"bad request"}`,
 		},
 	}
 
@@ -41,13 +42,16 @@ func TestJSON(t *testing.T) {
 			w := httptest.NewRecorder()
 			JSON(w, tt.status, tt.data)
 
-			if w.Code != tt.wantStatus {
-				t.Errorf("JSON() status = %v, want %v", w.Code, tt.wantStatus)
+			if w.Code != tt.status {
+				t.Errorf("JSON() status = %v, want %v", w.Code, tt.status)
 			}
 
 			contentType := w.Header().Get("Content-Type")
 			if contentType != "application/json" {
 				t.Errorf("JSON() Content-Type = %v, want application/json", contentType)
+			}
+			if got := string(bytes.TrimSpace(w.Body.Bytes())); got != tt.wantBody {
+				t.Errorf("JSON() body = %q, want %q", got, tt.wantBody)
 			}
 		})
 	}

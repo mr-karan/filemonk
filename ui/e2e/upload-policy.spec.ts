@@ -1,7 +1,7 @@
-import { test, expect } from '@playwright/test'
-import { createProject, deleteProject, login } from './helpers'
+import { test, expect, type Page } from '@playwright/test'
+import { createProject, deleteProject, login, uploadFile } from './helpers'
 
-async function setUploadPolicy(page, allowedExtensions: string[], allowExtensionlessFiles = false) {
+async function setUploadPolicy(page: Page, allowedExtensions: string[], allowExtensionlessFiles = false) {
   const response = await page.request.put('/api/v1/admin/settings', {
     data: {
       allowed_file_extensions: allowedExtensions,
@@ -9,7 +9,6 @@ async function setUploadPolicy(page, allowedExtensions: string[], allowExtension
     },
   })
   expect(response.ok(), await response.text()).toBeTruthy()
-  return response.json()
 }
 
 test.describe('Upload extension policy', () => {
@@ -32,6 +31,7 @@ test.describe('Upload extension policy', () => {
       page.locator('[data-cy="btn-save-settings"]').click(),
     ])
 
+    await page.reload()
     await expect(page.locator('[data-cy="allowed-file-extensions"]')).toHaveValue('.jpg, .pdf, .tar.gz')
     await expect(page.locator('[data-cy="allow-extensionless-files"]')).toBeChecked()
   })
@@ -42,26 +42,33 @@ test.describe('Upload extension policy', () => {
     const slug = await createProject(page, 'E2E Upload Policy')
     let uploadRequests = 0
 
-    await page.route(`**/api/v1/projects/${slug}/upload`, async (route) => {
-      uploadRequests += 1
-      await route.abort()
+    page.on('request', request => {
+      if (request.method() === 'POST' && new URL(request.url()).pathname.startsWith(`/api/v1/projects/${slug}/upload`)) {
+        uploadRequests += 1
+      }
     })
     await page.goto(`/p/${slug}`)
-    await expect(page.locator('input[type="file"]')).toHaveAttribute('accept', '.pdf')
+    await expect(page.locator('[data-cy="upload-input"]')).toHaveAttribute('accept', '.pdf')
 
     await page.setInputFiles('input[type="file"]', {
       name: 'script.sh', mimeType: 'text/plain', buffer: Buffer.from('echo nope'),
     })
-    await expect(page.locator('.upload-item[data-state="error"]')).toContainText('Not uploaded')
-    await expect(page.locator('.upload-item[data-state="error"]')).toContainText('Allowed file types: PDF')
+    const picked = page.locator('[data-cy="upload-item"][data-name="script.sh"]').getByRole('status')
+    await expect(picked).toContainText('Not uploaded')
+    await expect(picked).toContainText('Allowed file types: PDF')
 
     await page.evaluate(() => {
       const transfer = new DataTransfer()
       transfer.items.add(new File(['nope'], 'also.exe', { type: 'application/octet-stream' }))
       document.body.dispatchEvent(new DragEvent('drop', { bubbles: true, dataTransfer: transfer }))
     })
-    await expect(page.locator('.upload-item[data-state="error"]')).toHaveCount(2)
+    const dropped = page.locator('[data-cy="upload-item"][data-name="also.exe"]').getByRole('status')
+    await expect(dropped).toContainText('Not uploaded')
+    await expect(dropped).toContainText('Allowed file types: PDF')
     expect(uploadRequests).toBe(0)
+
+    await uploadFile(page, 'report.pdf', '%PDF-1.4', 'application/pdf')
+    expect(uploadRequests).toBe(1)
 
     await deleteProject(page, slug)
   })
@@ -72,7 +79,7 @@ test.describe('Upload extension policy', () => {
     const slug = await createProject(page, 'E2E Upload Policy Error')
     const extensions = ['.a', '.b', '.c', '.d', '.e', '.f', '.g', '.h', '.i', '.j']
 
-    await page.route(`**/api/v1/projects/${slug}/upload`, async (route) => {
+    await page.route(`**/api/v1/projects/${slug}/upload/`, async (route) => {
       await route.fulfill({
         status: 415,
         contentType: 'application/json',
@@ -90,7 +97,7 @@ test.describe('Upload extension policy', () => {
       name: 'report.pdf', mimeType: 'application/pdf', buffer: Buffer.from('pdf'),
     })
 
-    const error = page.locator('.upload-item[data-state="error"]')
+    const error = page.locator('[data-cy="upload-item"][data-name="report.pdf"]').getByRole('status')
     await expect(error).toContainText('Not uploaded')
     await expect(error).toContainText('Allowed file types: A, B, C, D, E, F, G, H and 2 more')
     await expect(error).not.toContainText('filename')

@@ -20,10 +20,7 @@ describe('compareValues', () => {
   test('sorts numbers numerically, not lexically', () => {
     // The bug this exists to prevent: "10" < "9" as strings.
     expect(sorted(['9', '10', '100', '2'])).toEqual(['2', '9', '10', '100']);
-  });
-
-  test('sorts byte counts numerically', () => {
-    expect(sorted(['1024', '512', '1048576'])).toEqual(['512', '1024', '1048576']);
+    expect(sorted(['9', '-10', '2.5'])).toEqual(['-10', '2.5', '9']);
   });
 
   test('sorts ISO timestamps chronologically', () => {
@@ -42,9 +39,9 @@ describe('compareValues', () => {
     expect(compareValues(null, undefined)).toBe(0);
   });
 
-  test('is symmetric and returns 0 for equal values', () => {
-    expect(compareValues('a', 'a')).toBe(0);
-    expect(Math.sign(compareValues('a', 'b'))).toBe(-Math.sign(compareValues('b', 'a')));
+  test('preserves input order when sort keys differ only in case', () => {
+    expect(sorted(['BRAVO', 'alpha', 'Alpha'])).toEqual(['alpha', 'Alpha', 'BRAVO']);
+    expect(sorted(['BRAVO', 'Alpha', 'alpha'])).toEqual(['Alpha', 'alpha', 'BRAVO']);
   });
 
   test('orders mixed numeric strings naturally', () => {
@@ -59,10 +56,6 @@ describe('compareValues', () => {
 describe('directionalCompare', () => {
   const order = (values, dir) => values.slice().sort((a, b) => directionalCompare(a, b, dir));
 
-  test('ascending matches compareValues', () => {
-    expect(order(['delta', 'Alpha', 'charlie'], 'asc')).toEqual(['Alpha', 'charlie', 'delta']);
-  });
-
   test('descending reverses non-blank values', () => {
     expect(order(['a', 'c', 'b'], 'desc')).toEqual(['c', 'b', 'a']);
   });
@@ -75,13 +68,12 @@ describe('directionalCompare', () => {
   });
 
   test('keeps several blanks last, descending', () => {
-    const out = order(['2026-01-01', '', '2026-06-01', undefined, '2026-03-01'], 'desc');
-    expect(out.slice(0, 3)).toEqual(['2026-06-01', '2026-03-01', '2026-01-01']);
-    expect(out.slice(3).every(isBlankish)).toBe(true);
+    expect(order(['2026-01-01', '', '2026-06-01', null, '2026-03-01'], 'desc'))
+      .toEqual(['2026-06-01', '2026-03-01', '2026-01-01', '', null]);
   });
 
   test('defaults to ascending', () => {
-    expect(directionalCompare('a', 'b')).toBe(directionalCompare('a', 'b', 'asc'));
+    expect(order(['delta', 'Alpha', 'charlie'])).toEqual(['Alpha', 'charlie', 'delta']);
   });
 
   test('treats an unknown direction as ascending', () => {
@@ -92,8 +84,6 @@ describe('directionalCompare', () => {
     expect(order(['9', '10', '2'], 'desc')).toEqual(['10', '9', '2']);
   });
 });
-
-const isBlankish = (v) => v === undefined || v === null || v === '';
 
 describe('rowMatches', () => {
   test('matches everything when there is no query and no facet', () => {

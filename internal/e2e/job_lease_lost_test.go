@@ -105,11 +105,11 @@ func TestARunThatLosesItsLeaseStopsAndCannotOverwriteTheWinner(t *testing.T) {
 	// not.
 	deadline = time.Now().Add(15 * time.Second)
 	for {
-		var status string
-		if err := env.DB.Pool.QueryRow(ctx,
-			`SELECT status FROM job_runs WHERE job_id = $1 ORDER BY started_at DESC LIMIT 1`,
-			job.id,
-		).Scan(&status); err == nil && status != "running" {
+		runs, total, err := runner.GetJobRuns(ctx, job.id, 1, 0)
+		if err != nil {
+			t.Fatalf("failed to read the run history: %v", err)
+		}
+		if total == 1 && len(runs) == 1 && runs[0].FinishedAt != nil {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -118,28 +118,17 @@ func TestARunThatLosesItsLeaseStopsAndCannotOverwriteTheWinner(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 
-	var jobStatus string
-	var runCount int
-	var owner uuid.UUID
-	var lastRunAt *time.Time
-	if err := env.DB.Pool.QueryRow(ctx,
-		`SELECT status, run_count, lease_owner, last_run_at FROM background_jobs WHERE id = $1`,
-		job.id,
-	).Scan(&jobStatus, &runCount, &owner, &lastRunAt); err != nil {
+	status, err := runner.GetJob(ctx, job.id)
+	if err != nil || status == nil {
 		t.Fatalf("failed to read the job: %v", err)
 	}
+	if status.Status != "running" || status.RunCount != 0 || status.LastRunAt != nil {
+		t.Errorf("superseded run changed the job status: %+v", status)
+	}
 
-	if owner != thief {
-		t.Errorf("lease owner = %s, want the instance that took the job over (%s)", owner, thief)
-	}
-	if jobStatus != "running" {
-		t.Errorf("job status = %q, want running: the run that lost its lease reset the "+
-			"status under an instance that is still working", jobStatus)
-	}
-	if runCount != 0 {
-		t.Errorf("run_count = %d, want 0: the discarded run counted itself", runCount)
-	}
-	if lastRunAt != nil {
-		t.Errorf("last_run_at = %v, want unset: the discarded run reported as if it had won", lastRunAt)
+	runner.Stop()
+	store := repository.NewJobRepository(env.DB.Pool)
+	if stillHeld, err := store.RenewLease(ctx, job.id, thief, time.Minute); err != nil || !stillHeld {
+		t.Errorf("the winning instance can no longer renew its lease: renewed=%v, err=%v", stillHeld, err)
 	}
 }

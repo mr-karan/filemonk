@@ -24,7 +24,7 @@ test('an interrupted upload resumes after reload and rejects different bytes', a
     })
     await page.locator('[data-cy="upload-input"]').setInputFiles(payload)
     const item = page.locator('[data-cy="upload-item"][data-name="resume.bin"]')
-    await expect(item).toHaveAttribute('data-state', 'paused', { timeout: 30000 })
+    await expect(item.getByLabel('Reselect file')).toBeVisible({ timeout: 30000 })
     expect(savedOffset).toBeGreaterThan(0)
     expect(savedOffset).toBeLessThan(bytes.length)
     await page.reload()
@@ -48,8 +48,9 @@ test('an interrupted upload resumes after reload and rejects different bytes', a
     const response = await page.request.get(`/api/v1/projects/${slug}/files/${id}/download?preview=1`)
     expect(response.status()).toBe(200)
     expect(await response.body()).toEqual(bytes)
-    const records = await page.evaluate(() => Object.keys(localStorage).filter(key => key.startsWith('fm.upload.')))
-    expect(records).toHaveLength(0)
+    await page.reload()
+    await expect(row).toBeVisible()
+    await expect(item).toHaveCount(0)
   } finally {
     await deleteProject(page, slug)
   }
@@ -61,7 +62,9 @@ test('a lost final response is confirmed by HEAD without another upload', async 
   try {
     await page.goto(`/p/${slug}`)
     let patches = 0
+    let confirmedAfterPatch = false
     await page.route('**/upload/**', async route => {
+      if (route.request().method() === 'HEAD' && patches > 0) confirmedAfterPatch = true
       if (route.request().method() !== 'PATCH') return route.continue()
       patches++
       const response = await route.fetch()
@@ -71,6 +74,7 @@ test('a lost final response is confirmed by HEAD without another upload', async 
     await page.locator('[data-cy="upload-input"]').setInputFiles({ name: 'final.txt', mimeType: 'text/plain', buffer: Buffer.from('final response lost') })
     await expect(page.locator('tr[data-name="final.txt"]')).toBeVisible({ timeout: 30000 })
     expect(patches).toBe(1)
+    expect(confirmedAfterPatch).toBe(true)
   } finally {
     await deleteProject(page, slug)
   }
@@ -101,10 +105,10 @@ test('another tab cannot resume an active transfer and cancellation removes reco
     await otherItem.locator('[data-cy="upload-resume"]').setInputFiles(payload)
     await expect(otherItem).toContainText('active in another tab')
     await page.locator('[data-cy="upload-pause"]').click()
-    await expect(page.locator('[data-cy="upload-item"]')).toHaveAttribute('data-state', 'paused')
+    await expect(page.locator('[data-cy="upload-item"]').getByRole('status')).toContainText('Paused')
     releaseResponse()
     await otherItem.getByRole('button', { name: 'Cancel upload of tabs.bin' }).click()
-    await expect(otherItem).toHaveAttribute('data-state', 'cancelled')
+    await expect(otherItem.getByRole('status')).toHaveText('Cancelled')
     await other.reload()
     await expect(other.locator('[data-cy="upload-item"]')).toHaveCount(0)
   } finally {

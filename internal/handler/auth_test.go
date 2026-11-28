@@ -1,50 +1,65 @@
-package handler
+package handler_test
 
 import (
+	"encoding/base64"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/mr-karan/filemonk/internal/auth"
+	"github.com/mr-karan/filemonk/internal/config"
+	"github.com/mr-karan/filemonk/internal/handler"
+	"github.com/mr-karan/filemonk/internal/service"
 )
 
-func TestGenerateRandomState(t *testing.T) {
-	state1, err := generateRandomStateE()
+func TestOAuthLoginRedirectUsesFreshURLSafeState(t *testing.T) {
+	const baseURL = "https://files.example.com"
+	providers, err := auth.NewOIDCManager(t.Context(), map[string]config.OIDCProviderConfig{
+		"github": {ClientID: "test-client", ClientSecret: "test-secret"},
+	}, baseURL+"/api/v1/auth")
 	if err != nil {
-		t.Fatalf("generateRandomStateE() error = %v", err)
+		t.Fatal(err)
 	}
-	state2, err := generateRandomStateE()
-	if err != nil {
-		t.Fatalf("generateRandomStateE() error = %v", err)
-	}
+	h := handler.NewAuthHandler(providers, false, nil, nil, nil, nil, baseURL,
+		service.PasswordLogin{}, nil, nil, nil, slog.New(slog.DiscardHandler))
+	t.Cleanup(h.Close)
+	router := chi.NewRouter()
+	h.RegisterRoutes(router)
 
-	if state1 == "" {
-		t.Error("generateRandomStateE() should not return empty string")
-	}
-
-	if len(state1) < 32 {
-		t.Errorf("generateRandomStateE() should return at least 32 chars, got %d", len(state1))
-	}
-
-	if state1 == state2 {
-		t.Error("generateRandomStateE() should produce different values each call")
-	}
-}
-
-func TestGenerateRandomState_URLSafe(t *testing.T) {
-	for i := 0; i < 100; i++ {
-		state, err := generateRandomStateE()
-		if err != nil {
-			t.Fatalf("generateRandomStateE() error = %v", err)
+	states := make(map[string]bool)
+	for range 8 {
+		res := httptest.NewRecorder()
+		router.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/login/github", nil))
+		if res.Code != http.StatusTemporaryRedirect {
+			t.Fatalf("login returned %d: %s", res.Code, res.Body.String())
 		}
-		for _, c := range state {
-			if !isURLSafeBase64Char(c) {
-				t.Errorf("generateRandomStateE() contains non-URL-safe char: %c in %s", c, state)
-				return
+		location, err := res.Result().Location()
+		if err != nil {
+			t.Fatal(err)
+		}
+		state := location.Query().Get("state")
+		decoded, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(state, "="))
+		if err != nil || len(decoded) < 24 {
+			t.Fatalf("redirect does not contain at least 24 URL-safe state bytes")
+		}
+		if states[state] {
+			t.Fatal("login reused an OAuth state")
+		}
+		states[state] = true
+
+		var cookie *http.Cookie
+		for _, candidate := range res.Result().Cookies() {
+			if candidate.Name == "oauth_state" {
+				cookie = candidate
+				break
 			}
 		}
+		if cookie == nil || cookie.Value != state || !cookie.Secure || !cookie.HttpOnly {
+			t.Fatal("login did not attach the current state in a secure HTTP-only cookie")
+		}
 	}
-}
-
-func isURLSafeBase64Char(c rune) bool {
-	return (c >= 'A' && c <= 'Z') ||
-		(c >= 'a' && c <= 'z') ||
-		(c >= '0' && c <= '9') ||
-		c == '-' || c == '_' || c == '='
 }

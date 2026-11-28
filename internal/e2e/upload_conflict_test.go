@@ -108,8 +108,9 @@ func TestUploadConflictPolicies(t *testing.T) {
 			t.Fatalf("wrong folder collision name: %s", name)
 		}
 	})
-	t.Run("replace and unknown policies are rejected", func(t *testing.T) {
+	t.Run("replace requires a target and unknown policies are rejected", func(t *testing.T) {
 		env.AssertStatus(create("report.tar.gz", "replace"), http.StatusBadRequest)
+		env.AssertStatus(create("report.tar.gz", "unrecognized"), http.StatusBadRequest)
 	})
 	t.Run("folder creation and upload publication cannot claim the same name", func(t *testing.T) {
 		created := create("racing.txt", "keep_both")

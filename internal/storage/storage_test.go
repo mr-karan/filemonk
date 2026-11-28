@@ -7,20 +7,6 @@ import (
 	"github.com/mr-karan/filemonk/internal/model"
 )
 
-func TestNewManager(t *testing.T) {
-	m := NewManager(model.StorageBackendLocal)
-
-	if m == nil {
-		t.Fatal("NewManager() returned nil")
-	}
-	if m.backends == nil {
-		t.Error("NewManager() backends map is nil")
-	}
-	if m.defaultBackend != model.StorageBackendLocal {
-		t.Errorf("NewManager() defaultBackend = %v, want %v", m.defaultBackend, model.StorageBackendLocal)
-	}
-}
-
 func TestManagerConcurrentRegistryAccess(t *testing.T) {
 	m := NewManager(model.StorageBackendLocal)
 	backend, err := NewLocalBackend(t.TempDir())
@@ -52,7 +38,10 @@ func TestManagerConcurrentRegistryAccess(t *testing.T) {
 }
 
 func TestManager_RegisterAndGetBackend(t *testing.T) {
-	m := NewManager(model.StorageBackendLocal)
+	m := NewManager(model.StorageBackendS3)
+	if m.IsConfigured(model.StorageBackendS3) || m.GetDefaultBackend() != nil {
+		t.Fatal("a new manager reported a configured backend")
+	}
 
 	cfg := t.TempDir()
 	backend, err := NewLocalBackend(cfg)
@@ -60,9 +49,9 @@ func TestManager_RegisterAndGetBackend(t *testing.T) {
 		t.Fatalf("Failed to create local backend: %v", err)
 	}
 
-	m.RegisterBackend(model.StorageBackendLocal, backend)
+	m.RegisterBackend(model.StorageBackendS3, backend)
 
-	got := m.GetBackend(model.StorageBackendLocal)
+	got := m.GetBackend(model.StorageBackendS3)
 	if got != backend {
 		t.Error("GetBackend() did not return the registered backend")
 	}
@@ -77,7 +66,10 @@ func TestManager_GetBackendForProject(t *testing.T) {
 	m := NewManager(model.StorageBackendLocal)
 
 	localCfg := t.TempDir()
-	localBackend, _ := NewLocalBackend(localCfg)
+	localBackend, err := NewLocalBackend(localCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
 	m.RegisterBackend(model.StorageBackendLocal, localBackend)
 
 	tests := []struct {

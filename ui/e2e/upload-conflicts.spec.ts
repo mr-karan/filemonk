@@ -10,12 +10,10 @@ test('skip preserves the original and keep-both shows the resulting filename', a
     await page.locator('[data-cy="upload-conflict-policy"]').selectOption('skip')
     const input = page.locator('[data-cy="upload-input"]')
     await input.setInputFiles({ name: 'report.txt', mimeType: 'text/plain', buffer: Buffer.from('replacement') })
-    await expect(page.locator('[data-cy="upload-item"]')).toHaveAttribute('data-state', 'skipped')
-    await expect(page.locator('[data-cy="upload-item"]')).toContainText('Skipped')
+    await expect(page.locator('[data-cy="upload-item"]').getByRole('status')).toContainText('Skipped')
     await page.locator('[data-cy="upload-conflict-policy"]').selectOption('keep_both')
     await input.setInputFiles({ name: 'report.txt', mimeType: 'text/plain', buffer: Buffer.from('replacement') })
-    await expect(page.locator('[data-cy="upload-item"]').last()).toHaveAttribute('data-state', 'done')
-    await expect(page.locator('[data-cy="upload-item"]').last()).toContainText('Uploaded as report (1).txt')
+    await expect(page.locator('[data-cy="upload-item"]').last().getByRole('status')).toHaveText('Uploaded as report (1).txt')
     await page.locator('[data-cy="upload-refresh"]').click()
     const original = page.locator('tr[data-name="report.txt"] [data-cy="file-link"]')
     const renamed = page.locator('tr[data-name="report (1).txt"] [data-cy="file-link"]')
@@ -43,7 +41,13 @@ test('a batch choice skips every conflicting file and retains each outcome', asy
       { name: 'one.txt', mimeType: 'text/plain', buffer: Buffer.from('new one') },
       { name: 'two.txt', mimeType: 'text/plain', buffer: Buffer.from('new two') },
     ])
-    await expect(page.locator('[data-cy="upload-item"][data-state="skipped"]')).toHaveCount(2)
+    for (const [name, original] of [['one.txt', 'one'], ['two.txt', 'two']]) {
+      const item = page.locator(`[data-cy="upload-item"][data-name="${name}"]`)
+      await expect(item.getByRole('status')).toContainText('Skipped')
+      const link = page.getByRole('link', { name, exact: true })
+      const href = await link.getAttribute('href')
+      expect(await (await page.request.get(href || '')).text()).toBe(original)
+    }
   } finally {
     await deleteProject(page, slug)
   }

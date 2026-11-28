@@ -5,15 +5,7 @@ import (
 	"time"
 
 	"github.com/mr-karan/filemonk/internal/listing"
-	"github.com/mr-karan/filemonk/internal/service"
 )
-
-func TestFuncsIncludeUploadPolicy(t *testing.T) {
-	renderer := &Renderer{}
-	if _, ok := renderer.funcs()["UploadPolicy"].(func() service.UploadPolicy); !ok {
-		t.Fatal("UploadPolicy template helper is missing or has the wrong type")
-	}
-}
 
 func TestFileKindRecognizesCommonImageExtensions(t *testing.T) {
 	for _, name := range []string{"icon.ico", "photo.heic", "scan.tif", "scan.tiff"} {

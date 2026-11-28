@@ -2,9 +2,8 @@ package storage
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"net/http/httptest"
 	neturl "net/url"
@@ -12,42 +11,14 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
-
-func TestPartSizeFor(t *testing.T) {
-	const gib = int64(1) << 30
-
-	tests := []struct {
-		name string
-		size int64
-		want int64
-	}{
-		{"unknown length falls back to the default", -1, defaultPartSize},
-		{"zero length falls back to the default", 0, defaultPartSize},
-		{"small object uses the default", 100 << 20, defaultPartSize},
-		{"the 10 GiB server limit still fits in default parts", 10 * gib, defaultPartSize},
-		// 10,000 x 16 MiB is 156.25 GiB, so just past it the size has to grow.
-		{"beyond the part ceiling the size doubles", 200 * gib, 2 * defaultPartSize},
-		{"and keeps doubling", 1000 * gib, 8 * defaultPartSize},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := partSizeFor(tc.size); got != tc.want {
-				t.Fatalf("partSizeFor(%d) = %d, want %d", tc.size, got, tc.want)
-			}
-		})
-	}
-}
 
 // A part size that leaves an object needing more than 10,000 parts is rejected
 // by S3 at completion time, which is the worst possible moment to find out.
 func TestPartSizeForStaysUnderTheCeiling(t *testing.T) {
 	sizes := []int64{
 		1,
-		defaultPartSize + 1,
+		16<<20 + 1,
 		10 << 30,
 		5 << 40, // 5 TiB, the largest object S3 will store
 	}
@@ -57,8 +28,8 @@ func TestPartSizeForStaysUnderTheCeiling(t *testing.T) {
 		if partSize < 5<<20 {
 			t.Fatalf("partSizeFor(%d) = %d, below the 5 MiB minimum S3 accepts", size, partSize)
 		}
-		if parts := (size + partSize - 1) / partSize; parts > maxParts {
-			t.Fatalf("partSizeFor(%d) = %d needs %d parts, over the %d limit", size, partSize, parts, maxParts)
+		if parts := (size + partSize - 1) / partSize; parts > 10000 {
+			t.Fatalf("partSizeFor(%d) = %d needs %d parts, over the 10000 limit", size, partSize, parts)
 		}
 	}
 }
@@ -88,84 +59,71 @@ func TestNormalizeEndpoint(t *testing.T) {
 	}
 }
 
-func TestCopySourceFor(t *testing.T) {
-	tests := []struct {
-		name string
-		key  string
-		want string
-	}{
-		{
-			name: "ordinary key is unchanged apart from the prefix",
-			key:  "proj/folder/id/report.pdf",
-			want: "/bucket/proj/folder/id/report.pdf",
-		},
-		{
-			// Storage keys end in the user's filename, and spaces are ordinary.
-			name: "spaces are escaped",
-			key:  "proj/id/quarterly report.pdf",
-			want: "/bucket/proj/id/quarterly%20report.pdf",
-		},
-		{
-			// Unescaped, "?" and "#" truncate the source key.
-			name: "query and fragment markers are escaped",
-			key:  "proj/id/what#now?.txt",
-			want: "/bucket/proj/id/what%23now%3F.txt",
-		},
-		{
-			// url.PathEscape leaves "+" alone; S3 reads it as a space.
-			name: "plus is escaped by hand",
-			key:  "proj/id/a+b.txt",
-			want: "/bucket/proj/id/a%2Bb.txt",
-		},
-		{
-			name: "separators survive",
-			key:  "a/b/c",
-			want: "/bucket/a/b/c",
-		},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := copySourceFor("bucket", tc.key); got != tc.want {
-				t.Fatalf("copySourceFor(bucket, %q) = %q, want %q", tc.key, got, tc.want)
+func TestS3CopyEscapesTheSourceKey(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodHead:
+			w.Header().Set("Content-Length", "5")
+		case r.Method == http.MethodPut && r.URL.Path == "/bucket/destination":
+			want := "/bucket/dir/quarterly%20report%2B%23%3F.pdf"
+			if got := r.Header.Get("X-Amz-Copy-Source"); got != want {
+				t.Errorf("X-Amz-Copy-Source = %q, want %q", got, want)
+				w.WriteHeader(http.StatusBadRequest)
+				return
 			}
-		})
+			w.Header().Set("Content-Type", "application/xml")
+			_, _ = io.WriteString(w, `<CopyObjectResult><ETag>"copy"</ETag></CopyObjectResult>`)
+		default:
+			t.Errorf("unexpected S3 request %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	defer server.Close()
+
+	backend, err := NewS3Backend(t.Context(), S3Config{
+		Endpoint: server.URL, Region: "us-east-1", Bucket: "bucket",
+		AccessKeyID: "test", SecretAccessKey: "test", ForcePathStyle: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := backend.Copy(t.Context(), "dir/quarterly report+#?.pdf", "destination"); err != nil {
+		t.Fatal(err)
 	}
 }
 
-func TestIsS3NotFound(t *testing.T) {
-	tests := []struct {
-		name string
-		err  error
-		want bool
-	}{
-		{"nil is not a miss", nil, false},
-		{"NoSuchKey", &types.NoSuchKey{}, true},
-		{"NotFound", &types.NotFound{}, true},
-		{"NoSuchUpload", &types.NoSuchUpload{}, true},
-		{"wrapped NoSuchKey", fmt.Errorf("get object: %w", &types.NoSuchKey{}), true},
-		{"an unrelated failure is not a miss", errors.New("connection reset by peer"), false},
-		{
-			// The old substring match said "does not exist" for anything whose
-			// text happened to contain 404, which reads to the caller as a file
-			// that was never there.
-			name: "a throttle mentioning 404 bytes is not a miss",
-			err:  errors.New("SlowDown: request 404 rate exceeded"),
-			want: false,
-		},
-		{
-			name: "a key containing NotFound is not a miss",
-			err:  errors.New(`failed to head S3 object "proj/id/NotFound.txt": timeout`),
-			want: false,
-		},
-	}
+func TestS3ExistsDistinguishesMissingObjectsFromAccessFailures(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/bucket/missing":
+			w.WriteHeader(http.StatusNotFound)
+		case "/bucket/NotFound-404.txt":
+			w.WriteHeader(http.StatusForbidden)
+		default:
+			w.WriteHeader(http.StatusOK)
+		}
+	}))
+	defer server.Close()
 
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := isS3NotFound(tc.err); got != tc.want {
-				t.Fatalf("isS3NotFound(%v) = %v, want %v", tc.err, got, tc.want)
-			}
-		})
+	backend, err := NewS3Backend(t.Context(), S3Config{
+		Endpoint: server.URL, Region: "us-east-1", Bucket: "bucket",
+		AccessKeyID: "test", SecretAccessKey: "test", ForcePathStyle: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		key             string
+		exists, wantErr bool
+	}{
+		{"present", true, false},
+		{"missing", false, false},
+		{"NotFound-404.txt", false, true},
+	} {
+		exists, err := backend.Exists(t.Context(), tc.key)
+		if exists != tc.exists || (err != nil) != tc.wantErr {
+			t.Errorf("Exists(%q) = %v, %v, want exists=%v and error=%v", tc.key, exists, err, tc.exists, tc.wantErr)
+		}
 	}
 }
 
@@ -242,20 +200,6 @@ func TestS3BucketCheckRejectsForbidden(t *testing.T) {
 	}
 }
 
-func TestClampExpiry(t *testing.T) {
-	if got := clampExpiry(maxPresignExpiry * 2); got != maxPresignExpiry {
-		t.Fatalf("clampExpiry(14d) = %v, want the SigV4 ceiling %v", got, maxPresignExpiry)
-	}
-	if got := clampExpiry(maxPresignExpiry); got != maxPresignExpiry {
-		t.Fatalf("clampExpiry(7d) = %v, want %v", got, maxPresignExpiry)
-	}
-}
-
-var (
-	_ Backend = (*S3Backend)(nil)
-	_ Backend = (*S3Backend)(nil)
-)
-
 // TestPresignedURLsUseThePublicEndpoint covers a URL that was correct for the
 // server and useless for the browser it was handed to.
 //
@@ -290,12 +234,9 @@ func TestPresignedURLsUseThePublicEndpoint(t *testing.T) {
 		t.Fatalf("presign failed: %v", err)
 	}
 
-	if !strings.Contains(url, "localhost:9000") {
+	if parsed, err := neturl.Parse(url); err != nil || parsed.Host != "localhost:9000" {
 		t.Errorf("presigned URL = %q\nwant it to address localhost:9000 — a URL "+
 			"pointing at the internal hostname cannot be opened by a browser", url)
-	}
-	if strings.Contains(url, "minio:9000") {
-		t.Errorf("presigned URL still names the internal host: %q", url)
 	}
 
 	// And with no public endpoint the internal one is used, which is correct
@@ -317,7 +258,7 @@ func TestPresignedURLsUseThePublicEndpoint(t *testing.T) {
 	if err != nil {
 		t.Fatalf("presign failed: %v", err)
 	}
-	if !strings.Contains(url, "storage.example.com") {
+	if parsed, err := neturl.Parse(url); err != nil || parsed.Host != "storage.example.com" {
 		t.Errorf("presigned URL = %q, want the configured endpoint", url)
 	}
 }
@@ -349,25 +290,32 @@ func TestPresignedURLCarriesTheFilename(t *testing.T) {
 		t.Fatalf("failed to build the backend: %v", err)
 	}
 
-	url, err := backend.GetPresignedURL(ctx, "some/object.bin", `quarterly "report".pdf`, time.Hour)
-	if err != nil {
-		t.Fatalf("presign failed: %v", err)
-	}
-
-	if !strings.Contains(url, "response-content-disposition") {
-		t.Fatalf("the presigned URL says nothing about how to save the file:\n%s", url)
-	}
-
-	// The name survives, and a quote in it does not end the parameter early.
-	decoded, err := neturl.QueryUnescape(url)
-	if err != nil {
-		t.Fatalf("could not decode the URL: %v", err)
-	}
-	if !strings.Contains(decoded, "attachment") {
-		t.Errorf("not marked as an attachment:\n%s", decoded)
-	}
-	if !strings.Contains(decoded, "report") {
-		t.Errorf("the filename did not survive:\n%s", decoded)
+	const filename = `quarterly "report".pdf`
+	for _, tc := range []struct {
+		expiry  time.Duration
+		seconds string
+	}{
+		{time.Hour, "3600"},
+		{7 * 24 * time.Hour, "604800"},
+		{14 * 24 * time.Hour, "604800"},
+	} {
+		rawURL, err := backend.GetPresignedURL(ctx, "some/object.bin", filename, tc.expiry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		u, err := neturl.Parse(rawURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		query := u.Query()
+		if got := query.Get("X-Amz-Expires"); got != tc.seconds {
+			t.Errorf("expiry %v signed for %q seconds, want %s", tc.expiry, got, tc.seconds)
+		}
+		header := query.Get("response-content-disposition")
+		disposition, params, err := mime.ParseMediaType(header)
+		if err != nil || disposition != "attachment" || params["filename"] != filename {
+			t.Errorf("signed disposition = %q, want attachment with filename %q", header, filename)
+		}
 	}
 }
 

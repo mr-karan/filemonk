@@ -9,48 +9,32 @@ import (
 	"testing"
 )
 
-func TestNewLocalBackend(t *testing.T) {
-	tmpDir := t.TempDir()
-
-	tests := []struct {
-		name    string
-		root    string
-		wantErr bool
-	}{
-		{
-			name:    "valid config",
-			root:    tmpDir,
-			wantErr: false,
-		},
-		{
-			name:    "creates nested directory",
-			root:    filepath.Join(tmpDir, "nested", "path"),
-			wantErr: false,
-		},
+func TestNewLocalBackendCreatesStorageRoot(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "nested", "storage")
+	backend, err := NewLocalBackend(root)
+	if err != nil {
+		t.Fatal(err)
 	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			backend, err := NewLocalBackend(tt.root)
-			if (err != nil) != tt.wantErr {
-				t.Errorf("NewLocalBackend() error = %v, wantErr %v", err, tt.wantErr)
-				return
-			}
-			if !tt.wantErr && backend == nil {
-				t.Error("NewLocalBackend() returned nil backend")
-			}
-		})
+	if err := backend.Put(t.Context(), "file.txt", bytes.NewBufferString("abc"), 3, "text/plain"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(root, "file.txt"))
+	if err != nil || string(got) != "abc" {
+		t.Errorf("file at configured storage root = %q, %v, want abc", got, err)
 	}
 }
 
 func TestLocalBackend_PutAndGet(t *testing.T) {
-	backend, _ := NewLocalBackend(t.TempDir())
+	backend, err := NewLocalBackend(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	ctx := context.Background()
 
 	content := []byte("hello world")
 	key := "test/file.txt"
 
-	err := backend.Put(ctx, key, bytes.NewReader(content), int64(len(content)), "text/plain")
+	err = backend.Put(ctx, key, bytes.NewReader(content), int64(len(content)), "text/plain")
 	if err != nil {
 		t.Fatalf("Put() error = %v", err)
 	}
@@ -72,18 +56,24 @@ func TestLocalBackend_PutAndGet(t *testing.T) {
 }
 
 func TestLocalBackend_Put_SizeMismatch(t *testing.T) {
-	backend, _ := NewLocalBackend(t.TempDir())
+	backend, err := NewLocalBackend(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	ctx := context.Background()
 
 	content := []byte("hello")
 	key := "test/file.txt"
 
-	err := backend.Put(ctx, key, bytes.NewReader(content), 100, "text/plain")
+	err = backend.Put(ctx, key, bytes.NewReader(content), 100, "text/plain")
 	if err == nil {
 		t.Error("Put() should fail with size mismatch")
 	}
 
-	exists, _ := backend.Exists(ctx, key)
+	exists, err := backend.Exists(ctx, key)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if exists {
 		t.Error("File should not exist after failed Put")
 	}
@@ -108,47 +98,64 @@ func TestLocalBackend_Put_ZeroSizeMismatch(t *testing.T) {
 }
 
 func TestLocalBackend_Get_NotFound(t *testing.T) {
-	backend, _ := NewLocalBackend(t.TempDir())
+	backend, err := NewLocalBackend(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	ctx := context.Background()
 
-	_, err := backend.Get(ctx, "nonexistent.txt")
+	_, err = backend.Get(ctx, "nonexistent.txt")
 	if err == nil {
 		t.Error("Get() should fail for nonexistent file")
 	}
 }
 
 func TestLocalBackend_Delete(t *testing.T) {
-	backend, _ := NewLocalBackend(t.TempDir())
+	backend, err := NewLocalBackend(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	ctx := context.Background()
 
 	content := []byte("test")
 	key := "delete/me.txt"
 
-	_ = backend.Put(ctx, key, bytes.NewReader(content), int64(len(content)), "text/plain")
+	if err := backend.Put(ctx, key, bytes.NewReader(content), int64(len(content)), "text/plain"); err != nil {
+		t.Fatal(err)
+	}
 
-	err := backend.Delete(ctx, key)
+	err = backend.Delete(ctx, key)
 	if err != nil {
 		t.Fatalf("Delete() error = %v", err)
 	}
 
-	exists, _ := backend.Exists(ctx, key)
+	exists, err := backend.Exists(ctx, key)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if exists {
 		t.Error("File should not exist after Delete")
 	}
 }
 
 func TestLocalBackend_Delete_NotFound(t *testing.T) {
-	backend, _ := NewLocalBackend(t.TempDir())
+	backend, err := NewLocalBackend(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	ctx := context.Background()
 
-	err := backend.Delete(ctx, "nonexistent.txt")
+	err = backend.Delete(ctx, "nonexistent.txt")
 	if err != nil {
 		t.Errorf("Delete() should return nil for nonexistent file, got %v", err)
 	}
 }
 
 func TestLocalBackend_Exists(t *testing.T) {
-	backend, _ := NewLocalBackend(t.TempDir())
+	backend, err := NewLocalBackend(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	ctx := context.Background()
 
 	key := "exists/test.txt"
@@ -162,7 +169,9 @@ func TestLocalBackend_Exists(t *testing.T) {
 	}
 
 	content := []byte("test")
-	_ = backend.Put(ctx, key, bytes.NewReader(content), int64(len(content)), "text/plain")
+	if err := backend.Put(ctx, key, bytes.NewReader(content), int64(len(content)), "text/plain"); err != nil {
+		t.Fatal(err)
+	}
 
 	exists, err = backend.Exists(ctx, key)
 	if err != nil {
@@ -174,16 +183,21 @@ func TestLocalBackend_Exists(t *testing.T) {
 }
 
 func TestLocalBackend_Copy(t *testing.T) {
-	backend, _ := NewLocalBackend(t.TempDir())
+	backend, err := NewLocalBackend(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	ctx := context.Background()
 
 	content := []byte("copy me")
 	srcKey := "src/file.txt"
 	dstKey := "dst/file.txt"
 
-	_ = backend.Put(ctx, srcKey, bytes.NewReader(content), int64(len(content)), "text/plain")
+	if err := backend.Put(ctx, srcKey, bytes.NewReader(content), int64(len(content)), "text/plain"); err != nil {
+		t.Fatal(err)
+	}
 
-	err := backend.Copy(ctx, srcKey, dstKey)
+	err = backend.Copy(ctx, srcKey, dstKey)
 	if err != nil {
 		t.Fatalf("Copy() error = %v", err)
 	}
@@ -194,22 +208,31 @@ func TestLocalBackend_Copy(t *testing.T) {
 	}
 	defer func() { _ = reader.Close() }()
 
-	got, _ := io.ReadAll(reader)
+	got, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if !bytes.Equal(got, content) {
 		t.Errorf("Copy() content = %q, want %q", got, content)
 	}
 
-	exists, _ := backend.Exists(ctx, srcKey)
+	exists, err := backend.Exists(ctx, srcKey)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if !exists {
 		t.Error("Source file should still exist after Copy")
 	}
 }
 
 func TestLocalBackend_GetPresignedURL(t *testing.T) {
-	backend, _ := NewLocalBackend(t.TempDir())
+	backend, err := NewLocalBackend(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	ctx := context.Background()
 
-	_, err := backend.GetPresignedURL(ctx, "any-key", "any-name.txt", 0)
+	_, err = backend.GetPresignedURL(ctx, "any-key", "any-name.txt", 0)
 	if err == nil {
 		t.Error("GetPresignedURL() should return error for local storage")
 	}
@@ -217,20 +240,27 @@ func TestLocalBackend_GetPresignedURL(t *testing.T) {
 
 func TestLocalBackend_DeleteCleansEmptyDirs(t *testing.T) {
 	tmpDir := t.TempDir()
-	backend, _ := NewLocalBackend(tmpDir)
+	backend, err := NewLocalBackend(tmpDir)
+	if err != nil {
+		t.Fatal(err)
+	}
 	ctx := context.Background()
 
 	content := []byte("test")
 	key := "deep/nested/path/file.txt"
 
-	_ = backend.Put(ctx, key, bytes.NewReader(content), int64(len(content)), "text/plain")
-
-	nestedPath := filepath.Join(tmpDir, "deep", "nested", "path")
-	if _, err := os.Stat(nestedPath); os.IsNotExist(err) {
-		t.Fatal("Nested path should exist after Put")
+	if err := backend.Put(ctx, key, bytes.NewReader(content), int64(len(content)), "text/plain"); err != nil {
+		t.Fatal(err)
 	}
 
-	_ = backend.Delete(ctx, key)
+	nestedPath := filepath.Join(tmpDir, "deep", "nested", "path")
+	if _, err := os.Stat(nestedPath); err != nil {
+		t.Fatalf("stat nested path after Put: %v", err)
+	}
+
+	if err := backend.Delete(ctx, key); err != nil {
+		t.Fatal(err)
+	}
 
 	deepPath := filepath.Join(tmpDir, "deep")
 	if _, err := os.Stat(deepPath); !os.IsNotExist(err) {

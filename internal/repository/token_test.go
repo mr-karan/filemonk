@@ -1,57 +1,26 @@
-package repository
+package repository_test
 
 import (
 	"testing"
+
+	"github.com/mr-karan/filemonk/internal/repository"
 )
 
-func TestHashToken(t *testing.T) {
-	tests := []struct {
-		name  string
+func TestHashTokenMatchesStoredSHA256(t *testing.T) {
+	for _, tc := range []struct {
 		token string
-		want  int
+		want  string
 	}{
-		{
-			name:  "standard token",
-			token: "abc123",
-			want:  64,
-		},
-		{
-			name:  "empty token",
-			token: "",
-			want:  64,
-		},
-		{
-			name:  "long token",
-			token: "this-is-a-very-long-token-that-should-still-hash-to-64-characters",
-			want:  64,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := HashToken(tt.token)
-			if len(got) != tt.want {
-				t.Errorf("HashToken() length = %d, want %d", len(got), tt.want)
+		{"abc123", "6ca13d52ca70c883e0f0bb101e425a89e8624de51db2d2392593af6a84118090"},
+		{"", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},
+		{"this-is-a-very-long-token-that-should-still-hash-to-64-characters", "7deb95b73f5b0de14212075d45758fd436d5b6e674667a2db4b2c003f29d75f3"},
+	} {
+		t.Run(tc.token, func(t *testing.T) {
+			for range 2 {
+				if got := repository.HashToken(tc.token); got != tc.want {
+					t.Errorf("HashToken(%q) = %q, want %q", tc.token, got, tc.want)
+				}
 			}
 		})
-	}
-}
-
-func TestHashToken_Deterministic(t *testing.T) {
-	token := "test-token-123"
-	hash1 := HashToken(token)
-	hash2 := HashToken(token)
-
-	if hash1 != hash2 {
-		t.Errorf("HashToken() should be deterministic: got %q and %q", hash1, hash2)
-	}
-}
-
-func TestHashToken_DifferentInputs(t *testing.T) {
-	hash1 := HashToken("token1")
-	hash2 := HashToken("token2")
-
-	if hash1 == hash2 {
-		t.Errorf("HashToken() should produce different hashes for different inputs")
 	}
 }

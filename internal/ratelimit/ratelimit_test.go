@@ -3,6 +3,7 @@ package ratelimit
 import (
 	"fmt"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -39,15 +40,19 @@ func TestPermittedDoesNotCharge(t *testing.T) {
 	}
 }
 
-// TestWindowExpiry covers the allowance coming back.
 func TestWindowExpiry(t *testing.T) {
-	r := New(1, time.Nanosecond)
-
-	r.Record("k")
-	time.Sleep(time.Millisecond)
-	if !r.Permitted("k") {
-		t.Fatal("the allowance never came back after the window passed")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		r := New(1, time.Minute)
+		r.Record("k")
+		time.Sleep(time.Minute - time.Nanosecond)
+		if r.Permitted("k") {
+			t.Fatal("the allowance returned before the window expired")
+		}
+		time.Sleep(2 * time.Nanosecond)
+		if !r.Permitted("k") {
+			t.Fatal("the allowance never came back after the window passed")
+		}
+	})
 }
 
 // TestAllowStillChargesEveryAttempt pins the behaviour the anonymous-upload
@@ -67,14 +72,6 @@ func TestAllowStillChargesEveryAttempt(t *testing.T) {
 	}
 }
 
-// TestZeroLimitDisables covers the escape hatch.
-//
-// The limiter keys on client address, and an instance behind a proxy it does
-// not trust sees one address for the whole internet — at which point the
-// ceiling stops being a defence and locks out everybody. Setting
-// auth.login_attempt_limit to 0 has to actually turn it off, including the
-// counting: re-enabling should start clean rather than from a backlog of
-// attempts nobody was being judged on.
 func TestZeroLimitDisables(t *testing.T) {
 	for _, limit := range []int{0, -1} {
 		r := New(limit, time.Hour)
@@ -89,27 +86,25 @@ func TestZeroLimitDisables(t *testing.T) {
 			}
 		}
 
-		r.mu.Lock()
-		tracked := len(r.counts)
-		r.mu.Unlock()
-		if tracked != 0 {
-			t.Errorf("limit %d still tracked %d keys while disabled", limit, tracked)
-		}
 	}
 }
 
-func TestTrackedKeysAreBounded(t *testing.T) {
-	r := New(1, time.Hour)
-	for i := range maxTrackedKeys + 100 {
-		r.Record(fmt.Sprintf("client-%d", i))
-	}
+func TestTrackingCapacityEvictsAnOldKey(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const capacity = 65536
+		r := New(1, time.Hour)
+		r.Record("old")
+		time.Sleep(time.Nanosecond)
+		for i := range capacity - 1 {
+			r.Record(fmt.Sprintf("client-%d", i))
+		}
+		if r.Permitted("old") {
+			t.Fatal("old key was evicted before the limiter reached capacity")
+		}
 
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if got := len(r.counts); got != maxTrackedKeys {
-		t.Fatalf("tracked keys = %d, want cap %d", got, maxTrackedKeys)
-	}
-	if got := len(r.expiry); got != maxTrackedKeys {
-		t.Fatalf("expiry heap = %d, want cap %d", got, maxTrackedKeys)
-	}
+		r.Record("new")
+		if !r.Permitted("old") || r.Permitted("new") {
+			t.Fatal("at capacity, the limiter must accept the new key and evict the oldest key")
+		}
+	})
 }

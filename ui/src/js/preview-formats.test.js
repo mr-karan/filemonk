@@ -26,8 +26,10 @@ describe('tabular previews', () => {
     expect(result.notice).toContain('Sorting applies only to this sample');
   });
 
-  test('reports invalid quoting without hiding source data', () => {
-    expect(parseTable('one,"unterminated', ',').notice).toContain('invalid quoting');
+  test('returns the sample rows with a notice about invalid quoting', () => {
+    const result = parseTable('one,"unterminated', ',');
+    expect(result.rows).toEqual([['one', 'unterminated']]);
+    expect(result.notice).toContain('invalid quoting');
   });
 });
 

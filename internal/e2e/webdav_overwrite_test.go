@@ -129,8 +129,6 @@ func TestWebDAVOverwriteKeepsThePreviousVersion(t *testing.T) {
 	}
 }
 
-// TestWebDAVOverwriteNeedsDeletePermission pins the tier that exists precisely
-// so a folder can be written to without its contents being destroyable.
 func TestWebDAVOverwriteNeedsDeletePermission(t *testing.T) {
 	env := testutil.NewTestEnv(t)
 	defer env.Close()
@@ -139,34 +137,46 @@ func TestWebDAVOverwriteNeedsDeletePermission(t *testing.T) {
 
 	owner := env.CreateUser("dav-owner@test.com", "Owner", true)
 	project := env.CreateProject(owner, "Perms", "dav-perms")
+	root := env.GetRootFolder(project)
+	inbox := env.CreateFolder(project, owner, "inbox", &root.ID)
+	path := "inbox/shared.txt"
 
 	_, ownerPAT, err := env.PATRepo.Create(ctx, owner.ID, "webdav", nil)
 	if err != nil {
 		t.Fatalf("failed to create the owner token: %v", err)
 	}
-	if w := davPut(t, env, project.Slug, "shared.txt", owner.Email, ownerPAT, []byte("original")); w.Code != http.StatusCreated {
+	if w := davPut(t, env, project.Slug, path, owner.Email, ownerPAT, []byte("original")); w.Code != http.StatusCreated {
 		t.Fatalf("setup PUT returned %d: %s", w.Code, w.Body.String())
 	}
 
-	// An editor may replace it — they could delete it outright anyway.
 	editor := env.CreateUser("dav-editor@test.com", "Editor", false)
 	env.AddMember(project.ID, editor.ID, model.RoleEditor)
-	_, editorPAT, err := env.PATRepo.Create(ctx, editor.ID, "webdav", nil)
-	if err != nil {
-		t.Fatalf("failed to create the editor token: %v", err)
-	}
-	if w := davPut(t, env, project.Slug, "shared.txt", editor.Email, editorPAT, []byte("edited")); w.Code != http.StatusNoContent {
-		t.Errorf("an editor could not overwrite: %d %s", w.Code, w.Body.String())
+	editorPAT := davMovePAT(t, env, editor)
+	if w := davPut(t, env, project.Slug, path, editor.Email, editorPAT, []byte("edited")); w.Code != http.StatusNoContent {
+		t.Fatalf("an editor could not overwrite: %d %s", w.Code, w.Body.String())
 	}
 
-	// A viewer may not write at all.
-	viewer := env.CreateUser("dav-viewer@test.com", "Viewer", false)
-	env.AddMember(project.ID, viewer.ID, model.RoleViewer)
-	_, viewerPAT, err := env.PATRepo.Create(ctx, viewer.ID, "webdav", nil)
-	if err != nil {
-		t.Fatalf("failed to create the viewer token: %v", err)
+	uploader := env.CreateUser("dav-uploader@test.com", "Uploader", false)
+	env.AddMember(project.ID, uploader.ID, model.RoleViewer)
+	if err := env.CreateShareGrant(ctx, &model.ShareGrant{
+		ProjectID: project.ID, ResourceType: model.ResourceTypeFolder, ResourceID: inbox.ID,
+		SubjectType: model.ShareSubjectUser, SubjectID: uploader.ID, Role: model.RoleUploader, CreatedBy: owner.ID,
+	}); err != nil {
+		t.Fatalf("failed to create uploader grant: %v", err)
 	}
-	if w := davPut(t, env, project.Slug, "shared.txt", viewer.Email, viewerPAT, []byte("nope")); w.Code != http.StatusForbidden {
-		t.Errorf("a viewer overwrote a file: %d %s", w.Code, w.Body.String())
+	uploaderPAT := davMovePAT(t, env, uploader)
+	if w := davPut(t, env, project.Slug, "inbox/new.txt", uploader.Email, uploaderPAT, []byte("new file")); w.Code != http.StatusCreated {
+		t.Fatalf("uploader could not create a file: %d %s", w.Code, w.Body.String())
+	}
+	if w := davPut(t, env, project.Slug, path, uploader.Email, uploaderPAT, []byte("nope")); w.Code != http.StatusForbidden {
+		t.Errorf("uploader overwrite returned %d, want 403: %s", w.Code, w.Body.String())
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/dav/"+project.Slug+"/"+path, nil)
+	req.SetBasicAuth(owner.Email, ownerPAT)
+	w := httptest.NewRecorder()
+	env.Router.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || w.Body.String() != "edited" {
+		t.Errorf("file after refused overwrite returned %d with %q, want 200 with edited", w.Code, w.Body.String())
 	}
 }

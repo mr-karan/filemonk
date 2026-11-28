@@ -98,6 +98,9 @@ func TestAnonymousDropIsBounded(t *testing.T) {
 				limited = true
 				break
 			}
+			if got.Code != http.StatusCreated {
+				t.Fatalf("drop before throttling failed: %d %s", got.Code, got.Body.String())
+			}
 		}
 
 		if !limited {

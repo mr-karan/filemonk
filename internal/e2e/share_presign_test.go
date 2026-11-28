@@ -102,8 +102,8 @@ func TestShareDownloadLimitSurvivesPresigning(t *testing.T) {
 		env.AssertStatus(first, http.StatusOK)
 
 		second := env.Request(http.MethodGet, "/api/v1/s/"+link+"/download", nil, "")
-		if second.Code == http.StatusOK || second.Code == http.StatusTemporaryRedirect {
-			t.Fatalf("second download of a max_downloads=1 link succeeded: %d", second.Code)
+		if second.Code != http.StatusNotFound {
+			t.Fatalf("second download returned %d, want 404: %s", second.Code, second.Body.String())
 		}
 	})
 

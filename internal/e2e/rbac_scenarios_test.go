@@ -268,6 +268,12 @@ func TestRBACMatrix(t *testing.T) {
 			{"non-member cannot list shares", "non-member", "GET", sharesPath, nil, 403},
 
 			// Create share
+			{"viewer cannot share a folder", "viewer", "POST", sharesPostPath, map[string]interface{}{
+				"resource_type": "folder",
+				"resource_id":   testFolder.ID.String(),
+				"role":          "viewer",
+				"subjects":      []map[string]interface{}{{"type": "user", "id": nonMember.ID.String()}},
+			}, 403},
 			{"viewer cannot create share", "viewer", "POST", sharesPostPath, map[string]interface{}{
 				"resource_type": "file",
 				"resource_id":   testFile.ID.String(),

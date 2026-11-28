@@ -1,11 +1,17 @@
-package handler
+package handler_test
 
 import (
+	"encoding/base64"
+	"net/http"
 	"strings"
 	"testing"
 )
 
-func TestSanitizeFilename(t *testing.T) {
+func TestUploadCreationSanitizesFilename(t *testing.T) {
+	env := handlerTestEnv(t)
+	owner := env.CreateUser("filename-owner@example.com", "Owner", false)
+	project := env.CreateProject(owner, "Filenames", "filename-test")
+	request := tusRequests(env, project.Slug, env.GetToken(owner))
 	tests := []struct {
 		name    string
 		input   string
@@ -79,7 +85,7 @@ func TestSanitizeFilename(t *testing.T) {
 			wantErr: false,
 		},
 		{
-			name:    "filename starting with double dot but valid",
+			name:    "filename starting with double dot",
 			input:   "..myfile.txt",
 			want:    "",
 			wantErr: true,
@@ -94,32 +100,45 @@ func TestSanitizeFilename(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := sanitizeFilename(tt.input)
-			if (err != nil) != tt.wantErr {
-				t.Errorf("sanitizeFilename() error = %v, wantErr %v", err, tt.wantErr)
+			metadata := "filename " + base64.StdEncoding.EncodeToString([]byte(tt.input))
+			res := request(http.MethodPost, "", metadata, "1", "")
+			if tt.wantErr {
+				if res.Code != http.StatusBadRequest {
+					t.Errorf("upload creation = %d, want 400: %s", res.Code, res.Body.String())
+				}
 				return
 			}
-			if !tt.wantErr && got != tt.want {
-				t.Errorf("sanitizeFilename() = %q, want %q", got, tt.want)
+			if res.Code != http.StatusCreated {
+				t.Fatalf("upload creation = %d, want 201: %s", res.Code, res.Body.String())
+			}
+			name, err := base64.StdEncoding.DecodeString(res.Header().Get("Upload-Filename"))
+			if err != nil || string(name) != tt.want {
+				t.Errorf("Upload-Filename decoded to %q, %v, want %q", name, err, tt.want)
 			}
 		})
 	}
 }
 
-func TestUploadMetadataValidation(t *testing.T) {
-	metadata, err := parseUploadMetadata("filename YS50eHQ=,optional")
-	if err != nil || metadata["filename"] != "a.txt" || metadata["optional"] != "" {
-		t.Fatalf("valid metadata rejected: %v, %v", metadata, err)
+func TestUploadCreationValidatesMetadata(t *testing.T) {
+	env := handlerTestEnv(t)
+	owner := env.CreateUser("metadata-owner@example.com", "Owner", false)
+	project := env.CreateProject(owner, "Metadata", "metadata-test")
+	request := tusRequests(env, project.Slug, env.GetToken(owner))
+
+	res := request(http.MethodPost, "", "filename YS50eHQ=,optional", "1", "")
+	if res.Code != http.StatusCreated || res.Header().Get("Upload-Filename") != "YS50eHQ=" {
+		t.Fatalf("valid metadata rejected: %d %s", res.Code, res.Body.String())
 	}
 	for _, input := range []string{
 		"filename YQ==,filename Yg==",
 		"filename not-base64",
-		"bad\tkey YQ==",
+		"filename YQ==,bad\tkey YQ==",
 		"filename YQ==,",
-		strings.Repeat("x", 8193),
+		"filename YQ==," + strings.Repeat("x", 8193),
 	} {
-		if _, err := parseUploadMetadata(input); err == nil {
-			t.Errorf("invalid metadata accepted: %.80q", input)
+		res := request(http.MethodPost, "", input, "1", "")
+		if res.Code != http.StatusBadRequest {
+			t.Errorf("invalid metadata %.80q returned %d, want 400", input, res.Code)
 		}
 	}
 }

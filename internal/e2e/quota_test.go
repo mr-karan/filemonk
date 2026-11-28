@@ -10,6 +10,8 @@ import (
 	"sync"
 	"testing"
 
+	"golang.org/x/crypto/bcrypt"
+
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
 	"github.com/mr-karan/filemonk/internal/testutil"
@@ -259,42 +261,23 @@ func TestAdminPasswordResetActuallyResets(t *testing.T) {
 	env := testutil.NewTestEnv(t)
 	defer env.Close()
 
-	ctx := context.Background()
-
 	user := env.CreateUser("reset@test.com", "Reset Me", false)
+	const newPassword = "replacement-password"
 
-	before, err := env.UserRepo.GetByID(ctx, user.ID)
-	if err != nil || before == nil {
-		t.Fatalf("failed to read user: %v", err)
+	hash, err := bcrypt.GenerateFromPassword([]byte(newPassword), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
 	}
-
-	if err := env.UserRepo.SetPassword(ctx, user.ID, "$2a$10$areplacementhashvaluethatisdifferent"); err != nil {
+	if err := env.UserRepo.SetPassword(t.Context(), user.ID, string(hash)); err != nil {
 		t.Fatalf("SetPassword failed: %v", err)
 	}
+	env.AssertStatus(login(env, user.Email, "password123"), http.StatusUnauthorized)
+	env.AssertStatus(login(env, user.Email, newPassword), http.StatusOK)
 
-	after, err := env.UserRepo.GetByID(ctx, user.ID)
-	if err != nil || after == nil {
-		t.Fatalf("failed to re-read user: %v", err)
-	}
-
-	if after.PasswordHash == before.PasswordHash {
-		t.Error("the password hash is unchanged — the reset did nothing while " +
-			"reporting success")
-	}
-
-	// And the profile path must still leave the password alone, which is why
-	// it was separated in the first place.
-	after.Name = "Renamed"
-	if err := env.UserRepo.Update(ctx, after); err != nil {
+	user.Name = "Renamed"
+	user.PasswordHash = ""
+	if err := env.UserRepo.Update(t.Context(), user); err != nil {
 		t.Fatalf("Update failed: %v", err)
 	}
-
-	final, err := env.UserRepo.GetByID(ctx, user.ID)
-	if err != nil || final == nil {
-		t.Fatalf("failed to re-read user: %v", err)
-	}
-	if final.PasswordHash == "" {
-		t.Error("a profile update cleared the password hash, which would lock " +
-			"the user out")
-	}
+	env.AssertStatus(login(env, user.Email, newPassword), http.StatusOK)
 }

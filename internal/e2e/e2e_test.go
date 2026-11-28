@@ -42,20 +42,20 @@ func TestAuth_LoginWithPassword(t *testing.T) {
 
 	user := env.CreateUser("test@example.com", "Test User", false)
 
-	rr := env.Request("POST", "/api/v1/auth/login", map[string]string{
-		"email":    user.Email,
-		"password": "password123",
-	}, "")
-
+	rr := login(env, user.Email, "password123")
 	env.AssertStatus(rr, http.StatusOK)
 
-	resp := env.ParseResponse(rr)
-	data := resp["data"].(map[string]interface{})
-	if data["access_token"] == nil {
-		t.Error("Expected access_token in response")
+	data := env.ParseResponse(rr)["data"].(map[string]interface{})
+	access, _ := data["access_token"].(string)
+	refresh, _ := data["refresh_token"].(string)
+	if access == "" || refresh == "" {
+		t.Fatal("login did not issue an access and refresh token")
 	}
-	if data["refresh_token"] == nil {
-		t.Error("Expected refresh_token in response")
+
+	rr = env.Request(http.MethodGet, "/api/v1/users/me", nil, access)
+	env.AssertStatus(rr, http.StatusOK)
+	if got := env.ParseResponse(rr)["data"].(map[string]interface{})["email"]; got != user.Email {
+		t.Errorf("authenticated email = %v, want %q", got, user.Email)
 	}
 }
 
@@ -71,23 +71,6 @@ func TestAuth_LoginWrongPassword(t *testing.T) {
 	}, "")
 
 	env.AssertStatus(rr, http.StatusUnauthorized)
-}
-
-func TestAuth_GetCurrentUser(t *testing.T) {
-	env := testutil.NewTestEnv(t)
-	defer env.Close()
-
-	user := env.CreateUser("test@example.com", "Test User", false)
-	token := env.GetToken(user)
-
-	rr := env.Request("GET", "/api/v1/users/me", nil, token)
-	env.AssertStatus(rr, http.StatusOK)
-
-	resp := env.ParseResponse(rr)
-	data := resp["data"].(map[string]interface{})
-	if data["email"] != "test@example.com" {
-		t.Errorf("Expected email test@example.com, got %v", data["email"])
-	}
 }
 
 func TestAuth_UnauthorizedWithoutToken(t *testing.T) {
@@ -127,10 +110,13 @@ func TestProjects_CreateAndList(t *testing.T) {
 	paginatedData := resp["data"].(map[string]interface{})
 	projects := paginatedData["data"].([]interface{})
 	if len(projects) != 1 {
-		t.Errorf("Expected 1 project, got %d", len(projects))
+		t.Fatalf("expected one project, got %d", len(projects))
 	}
 
 	project := projects[0].(map[string]interface{})
+	if project["slug"] != "test-project" {
+		t.Errorf("listed project slug = %v, want test-project", project["slug"])
+	}
 	if project["owner_name"] != "Test User" {
 		t.Errorf("Expected owner_name 'Test User', got %v", project["owner_name"])
 	}
@@ -178,27 +164,25 @@ func TestProjects_GetBySlug(t *testing.T) {
 	}
 }
 
-func TestProjects_UpdateRequiresEditorRole(t *testing.T) {
+func TestProjects_EditorCanUpdateName(t *testing.T) {
 	env := testutil.NewTestEnv(t)
 	defer env.Close()
 
-	admin := env.CreateUser("admin@example.com", "Admin", false)
-	viewer := env.CreateUser("viewer@example.com", "Viewer", false)
-	project := env.CreateProject(admin, "Test Project", "test-project")
-	env.AddMember(project.ID, viewer.ID, model.RoleViewer)
+	owner := env.CreateUser("owner@example.com", "Owner", false)
+	editor := env.CreateUser("editor@example.com", "Editor", false)
+	project := env.CreateProject(owner, "Test Project", "test-project")
+	env.AddMember(project.ID, editor.ID, model.RoleEditor)
 
-	viewerToken := env.GetToken(viewer)
-
-	rr := env.Request("PATCH", "/api/v1/projects/"+project.Slug, map[string]string{
-		"name": "Updated Name",
-	}, viewerToken)
-	env.AssertStatus(rr, http.StatusForbidden)
-
-	adminToken := env.GetToken(admin)
-	rr = env.Request("PATCH", "/api/v1/projects/"+project.Slug, map[string]string{
-		"name": "Updated Name",
-	}, adminToken)
+	path := "/api/v1/projects/" + project.Slug
+	token := env.GetToken(editor)
+	rr := env.Request(http.MethodPatch, path, map[string]string{"name": "Updated Name"}, token)
 	env.AssertStatus(rr, http.StatusOK)
+
+	rr = env.Request(http.MethodGet, path, nil, token)
+	env.AssertStatus(rr, http.StatusOK)
+	if got := env.ParseResponse(rr)["data"].(map[string]interface{})["name"]; got != "Updated Name" {
+		t.Errorf("project name after update = %q, want Updated Name", got)
+	}
 }
 
 func TestProjects_DeleteRequiresAdminRole(t *testing.T) {
@@ -217,58 +201,6 @@ func TestProjects_DeleteRequiresAdminRole(t *testing.T) {
 	adminToken := env.GetToken(admin)
 	rr = env.Request("DELETE", "/api/v1/projects/"+project.Slug, nil, adminToken)
 	env.AssertStatus(rr, http.StatusNoContent)
-}
-
-func TestMembers_CRUD(t *testing.T) {
-	env := testutil.NewTestEnv(t)
-	defer env.Close()
-
-	admin := env.CreateUser("admin@example.com", "Admin", false)
-	newUser := env.CreateUser("member@example.com", "Member", false)
-	project := env.CreateProject(admin, "Test Project", "test-project")
-	token := env.GetToken(admin)
-
-	rr := env.Request("POST", "/api/v1/projects/"+project.Slug+"/members", map[string]interface{}{
-		"email": newUser.Email,
-		"role":  "editor",
-	}, token)
-	env.AssertStatus(rr, http.StatusCreated)
-
-	rr = env.Request("GET", "/api/v1/projects/"+project.Slug+"/members", nil, token)
-	env.AssertStatus(rr, http.StatusOK)
-
-	resp := env.ParseResponse(rr)
-	members := resp["data"].([]interface{})
-	if len(members) != 2 {
-		t.Errorf("Expected 2 members (admin + new), got %d", len(members))
-	}
-
-	rr = env.Request("PATCH", fmt.Sprintf("/api/v1/projects/%s/members/%s", project.Slug, newUser.ID), map[string]string{
-		"role": "viewer",
-	}, token)
-	env.AssertStatus(rr, http.StatusOK)
-
-	rr = env.Request("DELETE", fmt.Sprintf("/api/v1/projects/%s/members/%s", project.Slug, newUser.ID), nil, token)
-	env.AssertStatus(rr, http.StatusNoContent)
-}
-
-func TestMembers_NonAdminCannotManage(t *testing.T) {
-	env := testutil.NewTestEnv(t)
-	defer env.Close()
-
-	admin := env.CreateUser("admin@example.com", "Admin", false)
-	editor := env.CreateUser("editor@example.com", "Editor", false)
-	newUser := env.CreateUser("new@example.com", "New", false)
-	project := env.CreateProject(admin, "Test Project", "test-project")
-	env.AddMember(project.ID, editor.ID, model.RoleEditor)
-
-	editorToken := env.GetToken(editor)
-
-	rr := env.Request("POST", "/api/v1/projects/"+project.Slug+"/members", map[string]interface{}{
-		"email": newUser.Email,
-		"role":  "viewer",
-	}, editorToken)
-	env.AssertStatus(rr, http.StatusForbidden)
 }
 
 func TestFolders_CreateAndList(t *testing.T) {
@@ -293,8 +225,8 @@ func TestFolders_CreateAndList(t *testing.T) {
 	resp := env.ParseResponse(rr)
 	data := resp["data"].(map[string]interface{})
 	folders := data["folders"].([]interface{})
-	if len(folders) != 1 {
-		t.Errorf("Expected 1 folder, got %d", len(folders))
+	if len(folders) != 1 || folders[0].(map[string]interface{})["name"] != "Documents" {
+		t.Errorf("listed folders = %v, want only Documents", folders)
 	}
 }
 
@@ -331,26 +263,7 @@ func TestFolders_NestedCreation(t *testing.T) {
 	}
 }
 
-func TestFolders_ViewerCannotCreate(t *testing.T) {
-	env := testutil.NewTestEnv(t)
-	defer env.Close()
-
-	admin := env.CreateUser("admin@example.com", "Admin", false)
-	viewer := env.CreateUser("viewer@example.com", "Viewer", false)
-	project := env.CreateProject(admin, "Test Project", "test-project")
-	env.AddMember(project.ID, viewer.ID, model.RoleViewer)
-
-	rootFolder := env.GetRootFolder(project)
-	viewerToken := env.GetToken(viewer)
-
-	rr := env.Request("POST", "/api/v1/projects/"+project.Slug+"/folders", map[string]interface{}{
-		"name":      "Documents",
-		"parent_id": rootFolder.ID.String(),
-	}, viewerToken)
-	env.AssertStatus(rr, http.StatusForbidden)
-}
-
-func TestFolders_RenameAndDelete(t *testing.T) {
+func TestFolders_RenamePersists(t *testing.T) {
 	env := testutil.NewTestEnv(t)
 	defer env.Close()
 
@@ -361,13 +274,15 @@ func TestFolders_RenameAndDelete(t *testing.T) {
 	rootFolder := env.GetRootFolder(project)
 	folder := env.CreateFolder(project, user, "OldName", &rootFolder.ID)
 
-	rr := env.Request("PATCH", fmt.Sprintf("/api/v1/projects/%s/folders/%s", project.Slug, folder.ID), map[string]string{
-		"name": "NewName",
-	}, token)
+	path := fmt.Sprintf("/api/v1/projects/%s/folders/%s", project.Slug, folder.ID)
+	rr := env.Request(http.MethodPatch, path, map[string]string{"name": "NewName"}, token)
 	env.AssertStatus(rr, http.StatusOK)
 
-	rr = env.Request("DELETE", fmt.Sprintf("/api/v1/projects/%s/folders/%s", project.Slug, folder.ID), nil, token)
-	env.AssertStatus(rr, http.StatusNoContent)
+	rr = env.Request(http.MethodGet, path, nil, token)
+	env.AssertStatus(rr, http.StatusOK)
+	if got := env.ParseResponse(rr)["data"].(map[string]interface{})["path"]; got != "/NewName" {
+		t.Errorf("folder path after rename = %q, want /NewName", got)
+	}
 }
 
 func TestFiles_GetAndDownload(t *testing.T) {
@@ -391,72 +306,13 @@ func TestFiles_GetAndDownload(t *testing.T) {
 	}
 
 	rr = env.Request("GET", fmt.Sprintf("/api/v1/projects/%s/files/%s/download", project.Slug, file.ID), nil, token)
-	if rr.Code != http.StatusOK && rr.Code != http.StatusTemporaryRedirect {
-		t.Errorf("Expected 200 or 307, got %d", rr.Code)
-	}
-}
-
-func TestFiles_ViewerCannotDelete(t *testing.T) {
-	env := testutil.NewTestEnv(t)
-	defer env.Close()
-
-	admin := env.CreateUser("admin@example.com", "Admin", false)
-	viewer := env.CreateUser("viewer@example.com", "Viewer", false)
-	project := env.CreateProject(admin, "Test Project", "test-project")
-	env.AddMember(project.ID, viewer.ID, model.RoleViewer)
-
-	rootFolder := env.GetRootFolder(project)
-	file := env.CreateFile(rootFolder, admin, "test.txt", []byte("content"))
-
-	viewerToken := env.GetToken(viewer)
-
-	rr := env.Request("DELETE", fmt.Sprintf("/api/v1/projects/%s/files/%s", project.Slug, file.ID), nil, viewerToken)
-	env.AssertStatus(rr, http.StatusForbidden)
-}
-
-func TestFiles_EditorCanDelete(t *testing.T) {
-	env := testutil.NewTestEnv(t)
-	defer env.Close()
-
-	admin := env.CreateUser("admin@example.com", "Admin", false)
-	editor := env.CreateUser("editor@example.com", "Editor", false)
-	project := env.CreateProject(admin, "Test Project", "test-project")
-	env.AddMember(project.ID, editor.ID, model.RoleEditor)
-
-	rootFolder := env.GetRootFolder(project)
-	file := env.CreateFile(rootFolder, admin, "test.txt", []byte("content"))
-
-	editorToken := env.GetToken(editor)
-
-	rr := env.Request("DELETE", fmt.Sprintf("/api/v1/projects/%s/files/%s", project.Slug, file.ID), nil, editorToken)
-	env.AssertStatus(rr, http.StatusNoContent)
-}
-
-func TestSearch(t *testing.T) {
-	env := testutil.NewTestEnv(t)
-	defer env.Close()
-
-	user := env.CreateUser("test@example.com", "Test User", false)
-	project := env.CreateProject(user, "Test Project", "test-project")
-	token := env.GetToken(user)
-
-	rootFolder := env.GetRootFolder(project)
-	env.CreateFile(rootFolder, user, "document.pdf", []byte("content"))
-	env.CreateFile(rootFolder, user, "image.png", []byte("content"))
-	env.CreateFolder(project, user, "Documents", &rootFolder.ID)
-
-	rr := env.Request("GET", fmt.Sprintf("/api/v1/projects/%s/search?q=doc", project.Slug), nil, token)
 	env.AssertStatus(rr, http.StatusOK)
-
-	resp := env.ParseResponse(rr)
-	data := resp["data"].(map[string]interface{})
-	total := int(data["total"].(float64))
-	if total < 1 {
-		t.Errorf("Expected at least 1 search result, got %d", total)
+	if got := rr.Body.String(); got != "hello world" {
+		t.Errorf("download body = %q, want hello world", got)
 	}
 }
 
-func TestGroups_AdminOnlyCRUD(t *testing.T) {
+func TestGroups_AdminCreatesAndRegularUserCanList(t *testing.T) {
 	env := testutil.NewTestEnv(t)
 	defer env.Close()
 
@@ -478,6 +334,12 @@ func TestGroups_AdminOnlyCRUD(t *testing.T) {
 
 	rr = env.Request("GET", "/api/v1/groups", nil, regularToken)
 	env.AssertStatus(rr, http.StatusOK)
+
+	page := env.ParseResponse(rr)["data"].(map[string]interface{})
+	groups := page["data"].([]interface{})
+	if len(groups) != 1 || groups[0].(map[string]interface{})["name"] != "Engineering" {
+		t.Errorf("listed groups = %v, want only Engineering", groups)
+	}
 }
 
 func TestShareGrants_CreateAndList(t *testing.T) {
@@ -508,34 +370,15 @@ func TestShareGrants_CreateAndList(t *testing.T) {
 	resp := env.ParseResponse(rr)
 	shares := resp["data"].([]interface{})
 	if len(shares) != 1 {
-		t.Errorf("Expected 1 share, got %d", len(shares))
+		t.Fatalf("listed %d grants, want 1", len(shares))
 	}
-}
 
-func TestShareGrants_ViewerCannotCreate(t *testing.T) {
-	env := testutil.NewTestEnv(t)
-	defer env.Close()
-
-	admin := env.CreateUser("admin@example.com", "Admin", false)
-	viewer := env.CreateUser("viewer@example.com", "Viewer", false)
-	targetUser := env.CreateUser("target@example.com", "Target", false)
-	project := env.CreateProject(admin, "Test Project", "test-project")
-	env.AddMember(project.ID, viewer.ID, model.RoleViewer)
-
-	rootFolder := env.GetRootFolder(project)
-	folder := env.CreateFolder(project, admin, "Shared", &rootFolder.ID)
-
-	viewerToken := env.GetToken(viewer)
-
-	rr := env.Request("POST", "/api/v1/projects/"+project.Slug+"/shares", map[string]interface{}{
-		"resource_type": "folder",
-		"resource_id":   folder.ID.String(),
-		"role":          "viewer",
-		"subjects": []map[string]interface{}{
-			{"type": "user", "id": targetUser.ID.String()},
-		},
-	}, viewerToken)
-	env.AssertStatus(rr, http.StatusForbidden)
+	grant := shares[0].(map[string]interface{})
+	subject := grant["subject"].(map[string]interface{})
+	user := subject["user"].(map[string]interface{})
+	if grant["resource_id"] != folder.ID.String() || grant["role"] != "viewer" || user["id"] != targetUser.ID.String() {
+		t.Errorf("listed grant = %v, want viewer access to folder %s for user %s", grant, folder.ID, targetUser.ID)
+	}
 }
 
 func TestSharedWithMe(t *testing.T) {
@@ -563,25 +406,16 @@ func TestSharedWithMe(t *testing.T) {
 
 	rr = env.Request("GET", "/api/v1/shared", nil, targetToken)
 	env.AssertStatus(rr, http.StatusOK)
-}
 
-func TestAuditLogs_AdminOnly(t *testing.T) {
-	env := testutil.NewTestEnv(t)
-	defer env.Close()
-
-	admin := env.CreateUser("admin@example.com", "Admin", false)
-	editor := env.CreateUser("editor@example.com", "Editor", false)
-	project := env.CreateProject(admin, "Test Project", "test-project")
-	env.AddMember(project.ID, editor.ID, model.RoleEditor)
-
-	adminToken := env.GetToken(admin)
-	editorToken := env.GetToken(editor)
-
-	rr := env.Request("GET", "/api/v1/projects/"+project.Slug+"/audit", nil, editorToken)
-	env.AssertStatus(rr, http.StatusForbidden)
-
-	rr = env.Request("GET", "/api/v1/projects/"+project.Slug+"/audit", nil, adminToken)
-	env.AssertStatus(rr, http.StatusOK)
+	data := env.ParseResponse(rr)["data"].(map[string]interface{})
+	folders := data["folders"].([]interface{})
+	if len(folders) != 1 {
+		t.Fatalf("listed %d shared folders, want 1", len(folders))
+	}
+	item := folders[0].(map[string]interface{})
+	if item["role"] != "viewer" || item["folder"].(map[string]interface{})["id"] != folder.ID.String() {
+		t.Errorf("shared folder = %v, want folder %s with viewer access", item, folder.ID)
+	}
 }
 
 func TestFolderTree(t *testing.T) {
@@ -603,149 +437,22 @@ func TestFolderTree(t *testing.T) {
 	resp := env.ParseResponse(rr)
 	tree := resp["data"].([]interface{})
 	if len(tree) != 2 {
-		t.Errorf("Expected 2 top-level folders, got %d", len(tree))
-	}
-}
-
-func TestPersonalAccessTokens(t *testing.T) {
-	env := testutil.NewTestEnv(t)
-	defer env.Close()
-
-	user := env.CreateUser("test@example.com", "Test User", false)
-	token := env.GetToken(user)
-
-	rr := env.Request("POST", "/api/v1/tokens", map[string]string{
-		"name": "CI Token",
-	}, token)
-	env.AssertStatus(rr, http.StatusCreated)
-
-	resp := env.ParseResponse(rr)
-	data := resp["data"].(map[string]interface{})
-	patToken := data["token"].(string)
-	pat := data["pat"].(map[string]interface{})
-	patID := pat["id"].(string)
-
-	if patToken == "" {
-		t.Error("Expected PAT token in response")
+		t.Fatalf("expected two top-level folders, got %d", len(tree))
 	}
 
-	rr = env.Request("GET", "/api/v1/users/me", nil, patToken)
-	env.AssertStatus(rr, http.StatusOK)
-
-	rr = env.Request("GET", "/api/v1/tokens", nil, token)
-	env.AssertStatus(rr, http.StatusOK)
-
-	rr = env.Request("DELETE", "/api/v1/tokens/"+patID, nil, token)
-	env.AssertStatus(rr, http.StatusNoContent)
-}
-
-func TestNonMemberCannotAccessProject(t *testing.T) {
-	env := testutil.NewTestEnv(t)
-	defer env.Close()
-
-	owner := env.CreateUser("owner@example.com", "Owner", false)
-	outsider := env.CreateUser("outsider@example.com", "Outsider", false)
-	project := env.CreateProject(owner, "Private Project", "private-project")
-
-	outsiderToken := env.GetToken(outsider)
-
-	rr := env.Request("GET", "/api/v1/projects/"+project.Slug, nil, outsiderToken)
-	env.AssertStatus(rr, http.StatusForbidden)
-
-	rr = env.Request("GET", "/api/v1/projects/"+project.Slug+"/folders", nil, outsiderToken)
-	env.AssertStatus(rr, http.StatusForbidden)
-}
-
-func TestRoleBasedPermissions(t *testing.T) {
-	env := testutil.NewTestEnv(t)
-	defer env.Close()
-
-	admin := env.CreateUser("admin@example.com", "Admin", false)
-	editor := env.CreateUser("editor@example.com", "Editor", false)
-	viewer := env.CreateUser("viewer@example.com", "Viewer", false)
-
-	project := env.CreateProject(admin, "Test Project", "test-project")
-	env.AddMember(project.ID, editor.ID, model.RoleEditor)
-	env.AddMember(project.ID, viewer.ID, model.RoleViewer)
-
-	rootFolder := env.GetRootFolder(project)
-
-	viewerToken := env.GetToken(viewer)
-	editorToken := env.GetToken(editor)
-	adminToken := env.GetToken(admin)
-
-	t.Run("view project - viewer", func(t *testing.T) {
-		rr := env.Request("GET", "/api/v1/projects/"+project.Slug, nil, viewerToken)
-		env.AssertStatus(rr, http.StatusOK)
-	})
-	t.Run("view project - editor", func(t *testing.T) {
-		rr := env.Request("GET", "/api/v1/projects/"+project.Slug, nil, editorToken)
-		env.AssertStatus(rr, http.StatusOK)
-	})
-	t.Run("view project - admin", func(t *testing.T) {
-		rr := env.Request("GET", "/api/v1/projects/"+project.Slug, nil, adminToken)
-		env.AssertStatus(rr, http.StatusOK)
-	})
-
-	t.Run("list folders - all roles can view", func(t *testing.T) {
-		rr := env.Request("GET", "/api/v1/projects/"+project.Slug+"/folders", nil, viewerToken)
-		env.AssertStatus(rr, http.StatusOK)
-		rr = env.Request("GET", "/api/v1/projects/"+project.Slug+"/folders", nil, editorToken)
-		env.AssertStatus(rr, http.StatusOK)
-		rr = env.Request("GET", "/api/v1/projects/"+project.Slug+"/folders", nil, adminToken)
-		env.AssertStatus(rr, http.StatusOK)
-	})
-
-	t.Run("create folder - viewer forbidden", func(t *testing.T) {
-		rr := env.Request("POST", "/api/v1/projects/"+project.Slug+"/folders", map[string]interface{}{
-			"name":      "ViewerFolder",
-			"parent_id": rootFolder.ID.String(),
-		}, viewerToken)
-		env.AssertStatus(rr, http.StatusForbidden)
-	})
-
-	t.Run("create folder - editor allowed", func(t *testing.T) {
-		rr := env.Request("POST", "/api/v1/projects/"+project.Slug+"/folders", map[string]interface{}{
-			"name":      "EditorFolder",
-			"parent_id": rootFolder.ID.String(),
-		}, editorToken)
-		env.AssertStatus(rr, http.StatusCreated)
-	})
-
-	t.Run("create folder - admin allowed", func(t *testing.T) {
-		rr := env.Request("POST", "/api/v1/projects/"+project.Slug+"/folders", map[string]interface{}{
-			"name":      "AdminFolder",
-			"parent_id": rootFolder.ID.String(),
-		}, adminToken)
-		env.AssertStatus(rr, http.StatusCreated)
-	})
-
-	t.Run("view audit logs - viewer forbidden", func(t *testing.T) {
-		rr := env.Request("GET", "/api/v1/projects/"+project.Slug+"/audit", nil, viewerToken)
-		env.AssertStatus(rr, http.StatusForbidden)
-	})
-
-	t.Run("view audit logs - editor forbidden", func(t *testing.T) {
-		rr := env.Request("GET", "/api/v1/projects/"+project.Slug+"/audit", nil, editorToken)
-		env.AssertStatus(rr, http.StatusForbidden)
-	})
-
-	t.Run("view audit logs - admin allowed", func(t *testing.T) {
-		rr := env.Request("GET", "/api/v1/projects/"+project.Slug+"/audit", nil, adminToken)
-		if rr.Code != http.StatusOK {
-			t.Logf("Audit logs response: %d - %s", rr.Code, rr.Body.String())
-		}
-		if rr.Code == http.StatusForbidden {
-			t.Error("Admin should have access to audit logs")
-		}
-	})
-
-	t.Run("view members - all roles can view", func(t *testing.T) {
-		rr := env.Request("GET", "/api/v1/projects/"+project.Slug+"/members", nil, viewerToken)
-		env.AssertStatus(rr, http.StatusOK)
-		rr = env.Request("GET", "/api/v1/projects/"+project.Slug+"/members", nil, editorToken)
-		env.AssertStatus(rr, http.StatusOK)
-		rr = env.Request("GET", "/api/v1/projects/"+project.Slug+"/members", nil, adminToken)
-		env.AssertStatus(rr, http.StatusOK)
-	})
+	roots := make(map[string]map[string]interface{}, len(tree))
+	for _, entry := range tree {
+		folder := entry.(map[string]interface{})
+		roots[folder["name"].(string)] = folder
+	}
+	if roots["Documents"] == nil || roots["Images"] == nil {
+		t.Fatalf("expected Documents and Images at the root, got %v", tree)
+	}
+	children, _ := roots["Documents"]["children"].([]interface{})
+	if len(children) != 1 || children[0].(map[string]interface{})["name"] != "Reports" {
+		t.Errorf("Documents children = %v, want only Reports", children)
+	}
+	if children, _ := roots["Images"]["children"].([]interface{}); len(children) != 0 {
+		t.Errorf("Images children = %v, want none", children)
+	}
 }

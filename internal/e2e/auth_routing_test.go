@@ -4,15 +4,17 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
-	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mr-karan/filemonk/internal/auth"
 	"github.com/mr-karan/filemonk/internal/database/sqlc"
 	"github.com/mr-karan/filemonk/internal/middleware"
+	"github.com/mr-karan/filemonk/internal/repository"
 	"github.com/mr-karan/filemonk/internal/testutil"
 )
 
@@ -36,14 +38,22 @@ func TestBearerAuthRoutesTokensByPrefix(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var patLookups int
-	env.DB.Queries = sqlc.New(queryRowHook{DBTX: env.DB.Pool, queryRow: func(ctx context.Context, sql string, args ...any) pgx.Row {
-		if strings.HasPrefix(sql, "-- name: GetPATByHash ") {
-			patLookups++
-		}
-		return env.DB.Pool.QueryRow(ctx, sql, args...)
-	}})
-	mux := middleware.NewAuthenticator(jwt, env.UserRepo, env.PATRepo).Authenticate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	tracer := &queryCounter{}
+	poolConfig := env.DB.Pool.Config()
+	poolConfig.ConnConfig.Tracer = tracer
+	pool, err := pgxpool.NewWithConfig(t.Context(), poolConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	if err := pool.Ping(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	db := &repository.DB{Pool: pool, Queries: sqlc.New(pool)}
+	users := repository.NewUserRepository(db, nil)
+	pats := repository.NewPersonalAccessTokenRepository(db)
+	mux := middleware.NewAuthenticator(jwt, users, pats).Authenticate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if got := middleware.GetUserFromContext(r.Context()); got == nil || got.ID != user.ID {
 			t.Error("authenticated request did not load the token owner")
 		}
@@ -51,25 +61,40 @@ func TestBearerAuthRoutesTokensByPrefix(t *testing.T) {
 	}))
 
 	for _, tc := range []struct {
-		name, token        string
-		status, patLookups int
+		name, token string
+		status      int
+		checkNoDB   bool
 	}{
-		{"expired JWT", expired, http.StatusUnauthorized, 0},
-		{"valid JWT", valid, http.StatusNoContent, 0},
-		{"valid PAT", pat, http.StatusNoContent, 1},
+		{"expired JWT", expired, http.StatusUnauthorized, true},
+		{"valid JWT", valid, http.StatusNoContent, false},
+		{"valid PAT", pat, http.StatusNoContent, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			patLookups = 0
+			before := tracer.queries.Load()
 			req := httptest.NewRequest(http.MethodGet, "/", nil)
 			req.Header.Set("Authorization", "Bearer "+tc.token)
 			rr := httptest.NewRecorder()
 			mux.ServeHTTP(rr, req)
-			if rr.Code != tc.status || patLookups != tc.patLookups {
-				t.Fatalf("status %d, PAT lookups %d, want status %d and %d PAT lookups", rr.Code, patLookups, tc.status, tc.patLookups)
+			if rr.Code != tc.status {
+				t.Errorf("status = %d, want %d", rr.Code, tc.status)
+			}
+			if queries := tracer.queries.Load() - before; tc.checkNoDB && queries != 0 {
+				t.Errorf("authentication sent %d database queries, want zero", queries)
 			}
 		})
 	}
 }
+
+type queryCounter struct {
+	queries atomic.Int32
+}
+
+func (c *queryCounter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	c.queries.Add(1)
+	return ctx
+}
+
+func (*queryCounter) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 type queryRowHook struct {
 	sqlc.DBTX

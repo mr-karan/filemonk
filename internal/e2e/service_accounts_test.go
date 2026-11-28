@@ -1,10 +1,12 @@
 package e2e
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"testing"
 
+	"github.com/mr-karan/filemonk/internal/handler"
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/testutil"
 )
@@ -216,22 +218,31 @@ func TestServiceAccounts_List(t *testing.T) {
 	admin := env.CreateUser("admin@test.com", "Admin", true)
 	adminToken := env.GetToken(admin)
 
-	for i := 0; i < 3; i++ {
-		env.Request("POST", "/api/v1/service-accounts", map[string]string{
-			"name": fmt.Sprintf("Bot %d", i),
-		}, adminToken)
+	want := map[string]string{}
+	for _, name := range []string{"Deploy Bot", "Backup Bot"} {
+		rr := env.Request(http.MethodPost, "/api/v1/service-accounts", map[string]string{"name": name}, adminToken)
+		env.AssertStatus(rr, http.StatusCreated)
+		account := env.ParseResponse(rr)["data"].(map[string]any)
+		want[account["id"].(string)] = name
 	}
 
-	rr := env.Request("GET", "/api/v1/service-accounts", nil, adminToken)
-	if rr.Code != http.StatusOK {
-		t.Errorf("List should succeed: %d", rr.Code)
-	}
+	rr := env.Request(http.MethodGet, "/api/v1/service-accounts", nil, adminToken)
+	env.AssertStatus(rr, http.StatusOK)
 
 	resp := env.ParseResponse(rr)
 	paginatedData := resp["data"].(map[string]interface{})
 	accounts := paginatedData["data"].([]interface{})
-	if len(accounts) < 3 {
-		t.Errorf("Expected at least 3 service accounts, got %d", len(accounts))
+	for _, value := range accounts {
+		account := value.(map[string]any)
+		id, _ := account["id"].(string)
+		name, ok := want[id]
+		if !ok || account["name"] != name || account["is_service_account"] != true {
+			t.Fatalf("unexpected service account in list: %v", account)
+		}
+		delete(want, id)
+	}
+	if len(want) != 0 {
+		t.Errorf("service account list omitted %v", want)
 	}
 }
 
@@ -308,10 +319,20 @@ func TestPAT_ListAndRevoke(t *testing.T) {
 	patToken := data["token"].(string)
 
 	rr = env.Request("GET", "/api/v1/tokens", nil, token)
-	if rr.Code != http.StatusOK {
-		t.Errorf("List should succeed: %d", rr.Code)
+	env.AssertStatus(rr, http.StatusOK)
+	var listed struct {
+		Data struct {
+			Data []model.PersonalAccessToken
+		}
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &listed); err != nil {
+		t.Fatalf("decode token list: %v", err)
+	}
+	if len(listed.Data.Data) != 1 || listed.Data.Data[0].ID.String() != patID || listed.Data.Data[0].Name != "Token 1" {
+		t.Fatalf("token list did not contain the created token %s: %s", patID, rr.Body.String())
 	}
 
+	env.AssertStatus(env.Request(http.MethodGet, "/api/v1/users/me", nil, patToken), http.StatusOK)
 	rr = env.Request("DELETE", fmt.Sprintf("/api/v1/tokens/%s", patID), nil, token)
 	if rr.Code != http.StatusNoContent {
 		t.Errorf("Revoke should succeed: %d", rr.Code)
@@ -389,17 +410,18 @@ func TestSharing_GroupShare(t *testing.T) {
 	groupData := resp["data"].(map[string]interface{})
 	groupID := groupData["id"].(string)
 
-	env.Request("POST", fmt.Sprintf("/api/v1/groups/%s/members", groupID), map[string]string{
+	rr = env.Request("POST", fmt.Sprintf("/api/v1/groups/%s/members", groupID), map[string]string{
 		"user_id": member1.ID.String(),
 	}, adminToken)
-	env.Request("POST", fmt.Sprintf("/api/v1/groups/%s/members", groupID), map[string]string{
+	env.AssertStatus(rr, http.StatusNoContent)
+	rr = env.Request("POST", fmt.Sprintf("/api/v1/groups/%s/members", groupID), map[string]string{
 		"user_id": member2.ID.String(),
 	}, adminToken)
+	env.AssertStatus(rr, http.StatusNoContent)
 
 	project := env.CreateProject(admin, "Shared Project", "shared-project")
 	rootFolder := env.GetRootFolder(project)
 	sharedFolder := env.CreateFolder(project, admin, "Team Docs", &rootFolder.ID)
-	env.CreateFile(sharedFolder, admin, "readme.txt", []byte("Team readme"))
 
 	rr = env.Request("POST", fmt.Sprintf("/api/v1/projects/%s/shares", project.Slug), map[string]interface{}{
 		"resource_type": "folder",
@@ -413,14 +435,11 @@ func TestSharing_GroupShare(t *testing.T) {
 		t.Fatalf("Failed to create share: %d - %s", rr.Code, rr.Body.String())
 	}
 
-	rr = env.Request("GET", "/api/v1/shared", nil, member1Token)
-	if rr.Code != http.StatusOK {
-		t.Errorf("Member 1 should see shared folder: %d", rr.Code)
-	}
-
-	rr = env.Request("GET", "/api/v1/shared", nil, member2Token)
-	if rr.Code != http.StatusOK {
-		t.Errorf("Member 2 should see shared folder: %d", rr.Code)
+	for _, token := range []string{member1Token, member2Token} {
+		list := listShares(t, env, token)
+		if len(list.Folders) != 1 || list.Folders[0].Folder.ID != sharedFolder.ID || list.Folders[0].Role != model.RoleViewer {
+			t.Errorf("group member did not see folder %s with viewer access", sharedFolder.ID)
+		}
 	}
 }
 
@@ -455,9 +474,9 @@ func TestSharing_FileShareToUser(t *testing.T) {
 		t.Fatalf("Share creation failed: %d", rr.Code)
 	}
 
-	rr = env.Request("GET", "/api/v1/shared", nil, recipientToken)
-	if rr.Code != http.StatusOK {
-		t.Errorf("Recipient should see shared file: %d", rr.Code)
+	list := listShares(t, env, recipientToken)
+	if len(list.Files) != 1 || list.Files[0].File.ID != file.ID || list.Files[0].Role != model.RoleViewer {
+		t.Errorf("recipient did not see file %s with viewer access", file.ID)
 	}
 }
 
@@ -487,9 +506,12 @@ func TestSharing_ShareWithEditorRole(t *testing.T) {
 		t.Fatalf("Share creation failed: %d", rr.Code)
 	}
 
-	rr = env.Request("GET", fmt.Sprintf("/api/v1/shared/folders/%s", sharedFolder.ID), nil, collaboratorToken)
-	if rr.Code != http.StatusOK {
-		t.Errorf("Collaborator should access shared folder: %d - %s", rr.Code, rr.Body.String())
+	path := fmt.Sprintf("/api/v1/shared/folders/%s/folders", sharedFolder.ID)
+	rr = env.Request(http.MethodPost, path, map[string]string{"name": "Drafts"}, collaboratorToken)
+	env.AssertStatus(rr, http.StatusCreated)
+	folder := env.ParseResponse(rr)["data"].(map[string]any)
+	if folder["parent_id"] != sharedFolder.ID.String() || folder["name"] != "Drafts" {
+		t.Errorf("editor did not create Drafts under the shared folder: %s", rr.Body.String())
 	}
 }
 
@@ -520,20 +542,31 @@ func TestSharing_DeleteShare(t *testing.T) {
 	shareData := sharesData[0].(map[string]interface{})
 	shareID := shareData["id"].(string)
 
-	rr = env.Request("GET", "/api/v1/shared", nil, recipientToken)
-	if rr.Code != http.StatusOK {
-		t.Error("Recipient should see share before delete")
-	}
+	folderPath := "/api/v1/shared/folders/" + folder.ID.String()
+	env.AssertStatus(env.Request(http.MethodGet, folderPath, nil, recipientToken), http.StatusOK)
 
 	rr = env.Request("DELETE", fmt.Sprintf("/api/v1/projects/%s/shares/%s", project.Slug, shareID), nil, ownerToken)
 	if rr.Code != http.StatusNoContent {
 		t.Errorf("Delete share should succeed: %d", rr.Code)
 	}
 
-	rr = env.Request("GET", "/api/v1/shared", nil, recipientToken)
-	if rr.Code != http.StatusOK {
-		t.Fatalf("Shared endpoint failed: %d", rr.Code)
+	env.AssertStatus(env.Request(http.MethodGet, folderPath, nil, recipientToken), http.StatusNotFound)
+	if shares := listShares(t, env, recipientToken); len(shares.Folders) != 0 || shares.FolderTotal != 0 {
+		t.Fatalf("revoked folder remains in the recipient's share list: %+v", shares)
 	}
+}
+
+func listShares(t *testing.T, env *testutil.TestEnv, token string) handler.SharedListResponse {
+	t.Helper()
+	rr := env.Request(http.MethodGet, "/api/v1/shared", nil, token)
+	env.AssertStatus(rr, http.StatusOK)
+	var response struct {
+		Data handler.SharedListResponse
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode shared list: %v", err)
+	}
+	return response.Data
 }
 
 func TestAdminUser_CanManageAllUsers(t *testing.T) {
@@ -584,9 +617,7 @@ func TestEdgeCases_EmptyProjectName(t *testing.T) {
 		"storage_backend": "local",
 	}, token)
 
-	if rr.Code == http.StatusCreated {
-		t.Error("Should not create project with empty name")
-	}
+	env.AssertStatus(rr, http.StatusBadRequest)
 }
 
 func TestEdgeCases_DuplicateSlug(t *testing.T) {

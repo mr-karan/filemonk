@@ -3,6 +3,7 @@ package e2e
 import (
 	"context"
 	"log/slog"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -137,8 +138,13 @@ func TestObjectReaperFinishesCurrentDeletionAtRunBudget(t *testing.T) {
 	defer env.Close()
 
 	ctx := t.Context()
-	for _, key := range []string{"first", "second"} {
-		if err := env.ObjectDeletionRepo.EnqueueAt(ctx, model.StorageBackendLocal, []string{key}, time.Date(1999, 1, 1, 0, 0, 0, 0, time.UTC)); err != nil {
+	backend := env.StorageManager.GetDefaultBackend()
+	for i, key := range []string{"first", "second"} {
+		if err := backend.Put(ctx, key, strings.NewReader(key), int64(len(key)), "text/plain"); err != nil {
+			t.Fatal(err)
+		}
+		due := time.Date(1999, 1, i+1, 0, 0, 0, 0, time.UTC)
+		if err := env.ObjectDeletionRepo.EnqueueAt(ctx, model.StorageBackendLocal, []string{key}, due); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -149,7 +155,7 @@ func TestObjectReaperFinishesCurrentDeletionAtRunBudget(t *testing.T) {
 	}
 	defer conn.Release()
 	deletions := repository.NewObjectDeletionRepository(&repository.DB{Queries: sqlc.New(conn.Conn())})
-	env.StorageManager.RegisterBackend(model.StorageBackendLocal, slowObjectDelete{env.StorageManager.GetDefaultBackend()})
+	env.StorageManager.RegisterBackend(model.StorageBackendLocal, slowObjectDelete{backend})
 	reaper := jobs.NewObjectReaperJob(deletions, env.StorageManager, slog.New(slog.DiscardHandler))
 
 	metrics.PendingObjectDeletions.Set(2)
@@ -158,6 +164,14 @@ func TestObjectReaperFinishesCurrentDeletionAtRunBudget(t *testing.T) {
 			t.Fatalf("run at budget: deleted %d, err %v, want 1 deletion and success", got, err)
 		}
 	})
+	firstExists, err := backend.Exists(ctx, "first")
+	if err != nil || firstExists {
+		t.Errorf("in-flight object still exists after the pass: exists=%v, err=%v", firstExists, err)
+	}
+	secondExists, err := backend.Exists(ctx, "second")
+	if err != nil || !secondExists {
+		t.Errorf("next object should survive until another pass: exists=%v, err=%v", secondExists, err)
+	}
 	pending, err := env.ObjectDeletionRepo.Pending(ctx)
 	if err != nil || pending != 1 {
 		t.Fatalf("pending deletions = %d, err %v, want 1", pending, err)

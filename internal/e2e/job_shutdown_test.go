@@ -2,17 +2,18 @@ package e2e
 
 import (
 	"context"
-	"github.com/mr-karan/filemonk/internal/repository"
 	"log/slog"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/mr-karan/filemonk/internal/database/sqlc"
 	"github.com/mr-karan/filemonk/internal/jobs"
+	"github.com/mr-karan/filemonk/internal/repository"
 	"github.com/mr-karan/filemonk/internal/testutil"
 )
 
@@ -79,14 +80,10 @@ func TestJobRunnerStopWaitsForManualRun(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("Stop did not return after the manual run finished")
 	}
-	var released bool
-	if err := env.DB.Pool.QueryRow(ctx,
-		"SELECT lease_owner IS NULL FROM background_jobs WHERE id = $1", job.definition().ID,
-	).Scan(&released); err != nil {
-		t.Fatal(err)
-	}
-	if !released {
-		t.Error("manual run still held its lease after Stop returned")
+	store := repository.NewJobRepository(env.DB.Pool)
+	acquired, tookOver, err := store.AcquireLease(ctx, job.definition().ID, uuid.New(), time.Minute)
+	if err != nil || !acquired || tookOver {
+		t.Errorf("next runner could not acquire the released lease: acquired=%v, tookOver=%v, err=%v", acquired, tookOver, err)
 	}
 }
 

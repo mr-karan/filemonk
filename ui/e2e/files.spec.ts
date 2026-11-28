@@ -1,9 +1,6 @@
 import { test, expect } from '@playwright/test'
 import { login, createProject, deleteProject, uploadFile } from './helpers'
 
-// These tests assert on bytes, not on dialogs opening. A previous suite
-// passed while uploading nothing, so every case here either moves real
-// content or fails.
 test.describe('File operations', () => {
   let slug: string
 
@@ -22,15 +19,16 @@ test.describe('File operations', () => {
   })
 
   test('a search with no results offers clear search instead of upload', async ({ page }) => {
-    await page.goto(`/p/${slug}?q=nothing-matches-${Date.now()}`)
+    await uploadFile(page, 'existing.txt', 'a file to find again')
+    await page.goto(`/p/${slug}?q=nothing-matches`)
 
     await expect(page.getByRole('heading', { name: 'No matches' })).toBeVisible()
-    await expect(page.getByText(/no files or folders match/i)).toBeVisible()
-    await expect(page.getByRole('link', { name: /clear search/i })).toBeVisible()
-    await expect(page.getByRole('heading', { name: /this folder is empty/i })).toHaveCount(0)
-    await expect(page.getByRole('button', { name: /upload files/i })).toHaveCount(0)
-    await expect(page.getByRole('button', { name: /^upload$/i })).toHaveCount(0)
-    await expect(page.getByText(/drop files to upload here/i)).toHaveCount(0)
+    await expect(page.getByRole('link', { name: 'existing.txt' })).toBeHidden()
+    await expect(page.getByRole('heading', { name: /this folder is empty/i })).toBeHidden()
+    await expect(page.getByRole('button', { name: /^upload( files)?$/i })).toBeHidden()
+
+    await page.getByRole('link', { name: /clear search/i }).click()
+    await expect(page.getByRole('link', { name: 'existing.txt' })).toBeVisible()
   })
 
   test('uploads a file and serves back the same bytes', async ({ page }) => {
@@ -79,7 +77,10 @@ test.describe('File operations', () => {
 
     const overlay = page.locator('.dropzone-overlay')
     await expect(overlay).toBeVisible()
-    await expect(overlay).toHaveCSS('position', 'fixed')
+    await expect.poll(() => overlay.evaluate((el) => {
+      const bounds = el.getBoundingClientRect()
+      return [bounds.left, bounds.top, bounds.right - innerWidth, bounds.bottom - innerHeight]
+    })).toEqual([0, 0, 0, 0])
 
     await page.evaluate(() => {
       const transfer = new DataTransfer()
@@ -203,12 +204,14 @@ test.describe('File operations', () => {
     await expect(page.locator('tr[data-name="restore-a.txt"]')).toHaveCount(0, { timeout: 15_000 })
   })
 
-  test('classifies files by type', async ({ page }) => {
+  test('shows distinct icons for images and code files', async ({ page }) => {
     await uploadFile(page, 'photo.png', Buffer.alloc(64), 'image/png')
     await uploadFile(page, 'script.js', 'console.log(1)', 'text/javascript')
 
-    await expect(page.locator('tr[data-name="photo.png"] .entry-icon')).toHaveAttribute('data-type', 'image')
-    await expect(page.locator('tr[data-name="script.js"] .entry-icon')).toHaveAttribute('data-type', 'code')
+    await expect(page.getByRole('row', { name: /photo\.png/ }).locator('.entry-icon use'))
+      .toHaveAttribute('href', /#icon-image$/)
+    await expect(page.getByRole('row', { name: /script\.js/ }).locator('.entry-icon use'))
+      .toHaveAttribute('href', /#icon-file-code$/)
   })
 })
 
