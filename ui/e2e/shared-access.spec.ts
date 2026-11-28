@@ -81,7 +81,7 @@ test.describe('Shared-with-me access', () => {
     await page.click('[data-cy="btn-add-grant"]')
     await expect(page.locator('.share-list li .badge')).toContainText(/uploader/i)
 
-    const ctx = await browser.newContext()
+    const ctx = await browser.newContext({ extraHTTPHeaders: { Origin: new URL(page.url()).origin } })
     const uploader = await ctx.newPage()
     await signIn(uploader, OUTSIDER.email, OUTSIDER.password)
     await uploader.goto('/shared')
@@ -151,7 +151,7 @@ test.describe('Shared-with-me access', () => {
     await page.click('[data-cy="btn-add-grant"]')
     await expect(page.locator('.share-list li .badge')).toContainText(/editor/i)
 
-    const ctx = await browser.newContext()
+    const ctx = await browser.newContext({ extraHTTPHeaders: { Origin: new URL(page.url()).origin } })
     const editor = await ctx.newPage()
     await signIn(editor, OUTSIDER.email, OUTSIDER.password)
     await editor.goto('/shared')
