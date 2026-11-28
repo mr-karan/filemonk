@@ -31,12 +31,12 @@ func createAdmin(logger *slog.Logger, email, name string, isAdmin bool) error {
 		return errors.New("-create-admin requires an email address")
 	}
 
-	password := os.Getenv(adminPasswordEnv)
+	password := os.Getenv(config.AdminPasswordEnv)
 	if password == "" {
-		return fmt.Errorf("set %s to the password for %s", adminPasswordEnv, email)
+		return fmt.Errorf("set %s to the password for %s", config.AdminPasswordEnv, email)
 	}
 	if len(password) < auth.MinPasswordLength {
-		return fmt.Errorf("%s must be at least %d characters", adminPasswordEnv, auth.MinPasswordLength)
+		return fmt.Errorf("%s must be at least %d characters", config.AdminPasswordEnv, auth.MinPasswordLength)
 	}
 
 	cfg, err := config.Load(*configPath)
@@ -117,5 +117,3 @@ func createAdmin(logger *slog.Logger, email, name string, isAdmin bool) error {
 	logger.Info("created user", "email", email, "id", user.ID, "admin", isAdmin)
 	return nil
 }
-
-const adminPasswordEnv = "FILEMONK_ADMIN_PASSWORD"

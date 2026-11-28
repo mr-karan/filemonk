@@ -1,39 +1,29 @@
+x-server-image: &server-image ${COMPOSE_PROJECT_NAME:-filemonk}-server:dev
+x-database-url: &database-url postgres://filemonk:devpassword@db:5432/filemonk?sslmode=disable
+x-bootstrap-environment: &bootstrap-environment
+  FILEMONK_DATABASE__URL: *database-url
+  FILEMONK_SERVER__BASE_URL: http://localhost:8080
+  FILEMONK_AUTH__JWT_SECRET: ${FILEMONK_DEV_JWT_SECRET:-dev-only-jwt-secret-do-not-use-outside-localhost}
+
 services:
   api:
-    build: .
+    image: *server-image
+    pull_policy: never
     ports:
       - "127.0.0.1:8080:8080"
     environment:
-      # Names must match the config keys, with "__" marking nesting. The set
-      # these replaced (FILEMONK_DB_HOST and friends) resolved to keys that do
-      # not exist, so every one of them was silently ignored and the container
-      # ran on defaults.
-      - FILEMONK_SERVER__BASE_URL=http://localhost:8080
-      - FILEMONK_DATABASE__URL=postgres://filemonk:devpassword@db:5432/filemonk?sslmode=disable
-      - FILEMONK_DATABASE__AUTO_MIGRATE=true
-      # Override these in your shell for a stable secret outside this disposable
-      # local stack: FILEMONK_DEV_JWT_SECRET=... docker compose up.
-      - FILEMONK_AUTH__JWT_SECRET=${FILEMONK_DEV_JWT_SECRET:-dev-only-jwt-secret-do-not-use-outside-localhost}
-      # Encrypts credentials entered through the settings UI. A fixed value
-      # here because this is a development stack; generate a real one with
-      # `openssl rand -base64 32` and keep its backups away from the database's.
-      - FILEMONK_SETTINGS__ENCRYPTION_KEY=${FILEMONK_DEV_ENCRYPTION_KEY:-ZGV2LW9ubHkta2V5LW5vdC1mb3ItcHJvZHVjdGlvbiE=}
-      # S3 by default here, deliberately: the local backend is what runs on a
-      # developer's machine, so nothing exercised the S3 path until something
-      # in this file did.
-      - FILEMONK_STORAGE__DEFAULT_BACKEND=s3
-      - FILEMONK_STORAGE__S3__ENDPOINT=http://seaweedfs:9000
+      <<: *bootstrap-environment
+      FILEMONK_SETTINGS__ENCRYPTION_KEY: ${FILEMONK_DEV_ENCRYPTION_KEY:-ZGV2LW9ubHkta2V5LW5vdC1mb3ItcHJvZHVjdGlvbiE=}
+      FILEMONK_STORAGE__DEFAULT_BACKEND: s3
+      FILEMONK_STORAGE__S3__ENDPOINT: http://seaweedfs:9000
       # Presign against the host endpoint the browser can reach.
-      - FILEMONK_STORAGE__S3__PUBLIC_ENDPOINT=http://localhost:9000
-      - FILEMONK_STORAGE__S3__BUCKET=filemonk
-      - FILEMONK_STORAGE__S3__ACCESS_KEY_ID=filemonk
-      - FILEMONK_STORAGE__S3__SECRET_ACCESS_KEY=devpassword
-      - FILEMONK_STORAGE__S3__REGION=us-east-1
-      - FILEMONK_STORAGE__S3__FORCE_PATH_STYLE=true
-      # The local backend is registered even when S3 is the default, so it
-      # needs a writable directory regardless. The image runs as a non-root
-      # user and the working directory is not writable.
-      - FILEMONK_STORAGE__LOCAL__ROOT_DIR=/var/lib/filemonk/files
+      FILEMONK_STORAGE__S3__PUBLIC_ENDPOINT: http://localhost:9000
+      FILEMONK_STORAGE__S3__BUCKET: filemonk
+      FILEMONK_STORAGE__S3__ACCESS_KEY_ID: filemonk
+      FILEMONK_STORAGE__S3__SECRET_ACCESS_KEY: devpassword
+      FILEMONK_STORAGE__S3__REGION: us-east-1
+      FILEMONK_STORAGE__S3__FORCE_PATH_STYLE: 'true'
+      FILEMONK_STORAGE__LOCAL__ROOT_DIR: /var/lib/filemonk/files
     volumes:
       - filemonk_data:/var/lib/filemonk/files
     depends_on:
@@ -117,60 +107,47 @@ services:
     networks:
       - filemonk
 
-  # Runs migrations and creates the first administrator, then exits. A fresh
-  # instance has no users and no registration endpoint, so without this the
-  # stack comes up with no way to sign in.
-  seed:
+  migrate:
+    image: *server-image
     build: .
+    pull_policy: never
     environment:
-      - FILEMONK_DATABASE__URL=postgres://filemonk:devpassword@db:5432/filemonk?sslmode=disable
-      - FILEMONK_DATABASE__AUTO_MIGRATE=true
-      - FILEMONK_SERVER__BASE_URL=http://localhost:8080
-      - FILEMONK_AUTH__JWT_SECRET=${FILEMONK_DEV_JWT_SECRET:-dev-only-jwt-secret-do-not-use-outside-localhost}
-      # Encrypts credentials entered through the settings UI. A fixed value
-      # here because this is a development stack; generate a real one with
-      # `openssl rand -base64 32` and keep its backups away from the database's.
-      - FILEMONK_SETTINGS__ENCRYPTION_KEY=${FILEMONK_DEV_ENCRYPTION_KEY:-ZGV2LW9ubHkta2V5LW5vdC1mb3ItcHJvZHVjdGlvbiE=}
-      - FILEMONK_STORAGE__DEFAULT_BACKEND=s3
-      - FILEMONK_STORAGE__S3__ENDPOINT=http://seaweedfs:9000
-      - FILEMONK_STORAGE__S3__BUCKET=filemonk
-      - FILEMONK_STORAGE__S3__ACCESS_KEY_ID=filemonk
-      - FILEMONK_STORAGE__S3__SECRET_ACCESS_KEY=devpassword
-      - FILEMONK_STORAGE__S3__FORCE_PATH_STYLE=true
-      - FILEMONK_STORAGE__LOCAL__ROOT_DIR=/var/lib/filemonk/files
-      - FILEMONK_ADMIN_PASSWORD=devpass123
-    command: ["-create-admin", "admin@example.com", "-admin-name", "Admin"]
-    volumes:
-      - filemonk_data:/var/lib/filemonk/files
+      FILEMONK_DATABASE__URL: *database-url
+    command: ["-migrate"]
+    healthcheck:
+      disable: true
     depends_on:
       db:
         condition: service_healthy
-      s3-init:
+    networks:
+      - filemonk
+
+  # Create the first administrator after the schema is ready.
+  seed:
+    image: *server-image
+    pull_policy: never
+    environment:
+      <<: *bootstrap-environment
+      FILEMONK_ADMIN_PASSWORD: devpass123
+    command: ["-create-admin", "admin@example.com", "-admin-name", "Admin"]
+    healthcheck:
+      disable: true
+    depends_on:
+      migrate:
         condition: service_completed_successfully
     networks:
       - filemonk
 
-  # Browser tests exercise resource grants with an account that is not a
-  # project member. Keep it non-admin so those authorization checks are real.
+  # Browser tests use this account to exercise grants outside project membership.
   seed-outsider:
-    build: .
+    image: *server-image
+    pull_policy: never
     environment:
-      - FILEMONK_DATABASE__URL=postgres://filemonk:devpassword@db:5432/filemonk?sslmode=disable
-      - FILEMONK_DATABASE__AUTO_MIGRATE=true
-      - FILEMONK_SERVER__BASE_URL=http://localhost:8080
-      - FILEMONK_AUTH__JWT_SECRET=${FILEMONK_DEV_JWT_SECRET:-dev-only-jwt-secret-do-not-use-outside-localhost}
-      - FILEMONK_SETTINGS__ENCRYPTION_KEY=${FILEMONK_DEV_ENCRYPTION_KEY:-ZGV2LW9ubHkta2V5LW5vdC1mb3ItcHJvZHVjdGlvbiE=}
-      - FILEMONK_STORAGE__DEFAULT_BACKEND=s3
-      - FILEMONK_STORAGE__S3__ENDPOINT=http://seaweedfs:9000
-      - FILEMONK_STORAGE__S3__BUCKET=filemonk
-      - FILEMONK_STORAGE__S3__ACCESS_KEY_ID=filemonk
-      - FILEMONK_STORAGE__S3__SECRET_ACCESS_KEY=devpassword
-      - FILEMONK_STORAGE__S3__FORCE_PATH_STYLE=true
-      - FILEMONK_STORAGE__LOCAL__ROOT_DIR=/var/lib/filemonk/files
-      - FILEMONK_ADMIN_PASSWORD=devpass123
+      <<: *bootstrap-environment
+      FILEMONK_ADMIN_PASSWORD: devpass123
     command: ["-create-admin", "sam@example.com", "-admin-name", "Sam Carter", "-admin=false"]
-    volumes:
-      - filemonk_data:/var/lib/filemonk/files
+    healthcheck:
+      disable: true
     depends_on:
       seed:
         condition: service_completed_successfully

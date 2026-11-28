@@ -20,12 +20,14 @@ import (
 
 	"github.com/mr-karan/filemonk/internal/app"
 	"github.com/mr-karan/filemonk/internal/config"
+	"github.com/mr-karan/filemonk/internal/database"
 )
 
 var (
 	configPath = flag.String("config", "", "path to HUML config file")
+	migrate    = flag.Bool("migrate", false, "run database migrations, then exit")
 
-	createAdminEmail = flag.String("create-admin", "", "create or update an administrator with this email, then exit (password from "+adminPasswordEnv+")")
+	createAdminEmail = flag.String("create-admin", "", "create or update an administrator with this email, then exit (password from "+config.AdminPasswordEnv+")")
 	createAdminName  = flag.String("admin-name", "", "display name for -create-admin (defaults to the email)")
 	createAdminIsAdm = flag.Bool("admin", true, "whether -create-admin grants administrator rights")
 	showVersion      = flag.Bool("version", false, "print the FileMonk server version and exit")
@@ -48,6 +50,18 @@ func main() {
 	logger := slog.New(bootstrapHandler())
 	slog.SetDefault(logger)
 
+	if *migrate {
+		if *createAdminEmail != "" {
+			logger.Error("-migrate and -create-admin are separate commands")
+			os.Exit(1)
+		}
+		if err := runMigrations(logger); err != nil {
+			logger.Error("migration command failed", "error", err)
+			os.Exit(1)
+		}
+		return
+	}
+
 	if *createAdminEmail != "" {
 		if err := createAdmin(logger, *createAdminEmail, *createAdminName, *createAdminIsAdm); err != nil {
 			logger.Error("failed to create administrator", "error", err)
@@ -64,6 +78,14 @@ func main() {
 		slog.Default().Error("server exited with error", "error", err)
 		os.Exit(1)
 	}
+}
+
+func runMigrations(logger *slog.Logger) error {
+	cfg, err := config.LoadDatabase(*configPath)
+	if err != nil {
+		return fmt.Errorf("failed to load migration config: %w", err)
+	}
+	return database.RunMigrations(logger, cfg.URL)
 }
 
 func run() error {
