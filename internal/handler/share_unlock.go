@@ -9,13 +9,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/model"
 )
 
-const (
-	shareUnlockCookie = "fm_share_unlock"
-	shareUnlockTTL    = 15 * time.Minute
-)
+const shareUnlockTTL = 15 * time.Minute
 
 type ShareUnlock struct {
 	Key    string
@@ -32,14 +30,14 @@ func (u ShareUnlock) setCookie(w http.ResponseWriter, share *model.ShareLink) {
 	expires := time.Now().Add(shareUnlockTTL)
 	expiry := strconv.FormatInt(expires.Unix(), 10)
 	http.SetCookie(w, &http.Cookie{
-		Name: shareUnlockCookie, Value: expiry + "." + u.signature(share, expiry),
+		Name: middleware.ShareUnlockCookie, Value: expiry + "." + u.signature(share, expiry),
 		Path: "/api/v1/s/" + share.Token, Expires: expires, MaxAge: int(shareUnlockTTL.Seconds()),
 		HttpOnly: true, Secure: u.Secure, SameSite: http.SameSiteLaxMode,
 	})
 }
 
 func (u ShareUnlock) validCookie(r *http.Request, share *model.ShareLink) bool {
-	cookie, err := r.Cookie(shareUnlockCookie)
+	cookie, err := r.Cookie(middleware.ShareUnlockCookie)
 	if err != nil || share.PasswordHash == nil {
 		return false
 	}

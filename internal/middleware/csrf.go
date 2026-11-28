@@ -8,6 +8,8 @@ import (
 	"github.com/mr-karan/filemonk/internal/httpx"
 )
 
+const ShareUnlockCookie = "fm_share_unlock"
+
 // CSRF rejects unsafe browser requests from other origins. Cookies require
 // same-origin evidence even when both Origin and Referer are missing.
 func CSRF(baseURL string) func(http.Handler) http.Handler {
@@ -42,9 +44,12 @@ func sameOriginOrCookieless(r *http.Request, expected string) bool {
 		return true
 	}
 
-	_, session := r.Cookie(SessionCookie)
-	_, refresh := r.Cookie(RefreshCookie)
-	return session == http.ErrNoCookie && refresh == http.ErrNoCookie && r.URL.Path != "/login"
+	for _, name := range [...]string{SessionCookie, RefreshCookie, ShareUnlockCookie} {
+		if _, err := r.Cookie(name); err != http.ErrNoCookie {
+			return false
+		}
+	}
+	return r.URL.Path != "/login"
 }
 
 func isSafeMethod(method string) bool {
