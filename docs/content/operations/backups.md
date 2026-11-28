@@ -58,11 +58,10 @@ runs cannot collide. Then it runs these steps:
 5. **Creates an immutable snapshot** in the staging directory using `rsync -a`
    inside the `api` container for both `objects/` (from `s3-mirror/`) and
    `local/` (from `/var/lib/filemonk/files`). When `<destination>/latest`
-   exists, `rsync` passes `--link-dest=/backup/latest/<name>` so unchanged
-   files are hard-linked to the previous snapshot while changed files get their
-   own copy. Linking against the previous snapshot instead of the writable
-   `s3-mirror/` keeps earlier snapshots immutable when later syncs remove or
-   overwrite objects.
+   points to a snapshot, the script passes the resolved snapshot directory
+   to `rsync --link-dest`. Unchanged files are hard-linked to the previous
+   snapshot and changed files get their own copy. Earlier snapshots stay
+   immutable when later syncs remove or overwrite objects in `s3-mirror/`.
 6. **Writes `manifest.txt`** containing `started_at`, `database_dumped_at`,
    `finished_at`, `bucket`, `objects`, `local_objects`, and `dump_bytes`.
 7. **Publishes the snapshot atomically** by moving the staging directory to
