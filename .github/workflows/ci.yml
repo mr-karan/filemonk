@@ -9,6 +9,9 @@ on:
 env:
   GO_VERSION: "1.26.11"
 
+permissions:
+  contents: read
+
 jobs:
   backend:
     runs-on: ubuntu-latest
