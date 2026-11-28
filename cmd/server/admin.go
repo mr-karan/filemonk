@@ -10,11 +10,9 @@ import (
 
 	"golang.org/x/crypto/bcrypt"
 
-	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
-
+	"github.com/mr-karan/filemonk/internal/app"
+	"github.com/mr-karan/filemonk/internal/auth"
 	"github.com/mr-karan/filemonk/internal/config"
-	"github.com/mr-karan/filemonk/internal/database"
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
 )
@@ -39,8 +37,8 @@ func createAdmin(logger *slog.Logger, email, name string, isAdmin bool) error {
 	if password == "" {
 		return fmt.Errorf("set %s to the password for %s", adminPasswordEnv, email)
 	}
-	if len(password) < 8 {
-		return fmt.Errorf("%s must be at least 8 characters", adminPasswordEnv)
+	if len(password) < auth.MinPasswordLength {
+		return fmt.Errorf("%s must be at least %d characters", adminPasswordEnv, auth.MinPasswordLength)
 	}
 
 	cfg, err := config.Load(*configPath)
@@ -50,20 +48,9 @@ func createAdmin(logger *slog.Logger, email, name string, isAdmin bool) error {
 
 	ctx := context.Background()
 
-	// This path bypasses normal startup, so it has to migrate for itself. It
-	// did not, which made it useless for the one job it exists for: on a fresh
-	// install there is no users table yet, so creating the first administrator
-	// failed with "relation \"users\" does not exist" — and in the compose
-	// stack the server waits on this step, so nothing came up at all.
-	if cfg.Database.AutoMigrate {
-		if err := database.RunMigrations(logger, cfg.Database.URL); err != nil {
-			return fmt.Errorf("failed to run migrations: %w", err)
-		}
-	}
-
-	db, err := repository.NewDB(ctx, cfg.Database.URL, cfg.Database.MaxConns)
+	db, err := app.OpenDatabase(ctx, cfg.Database, logger)
 	if err != nil {
-		return fmt.Errorf("failed to connect to database: %w", err)
+		return err
 	}
 	defer db.Close()
 
@@ -72,7 +59,7 @@ func createAdmin(logger *slog.Logger, email, name string, isAdmin bool) error {
 		return fmt.Errorf("failed to hash password: %w", err)
 	}
 
-	users := repository.NewUserRepository(db)
+	users := repository.NewUserRepository(db, nil)
 
 	if name == "" {
 		name = email
@@ -125,8 +112,11 @@ func createAdmin(logger *slog.Logger, email, name string, isAdmin bool) error {
 	// NULL and there is nobody to attribute it to — so the very first account
 	// has to create it, or an instance starts with no team at all and the
 	// ownership model has nowhere to begin.
-	if err := ensureEveryoneGroup(ctx, db, user.ID, logger); err != nil {
+	created, err := repository.NewGroupRepository(db).EnsureEveryoneGroup(ctx, user.ID)
+	if err != nil {
 		logger.Warn("could not ensure the Everyone group", "error", err)
+	} else if created {
+		logger.Info("created the Everyone group")
 	}
 
 	logger.Info("created user", "email", email, "id", user.ID, "admin", isAdmin)
@@ -135,26 +125,3 @@ func createAdmin(logger *slog.Logger, email, name string, isAdmin bool) error {
 
 // adminPasswordEnv is where -create-admin reads the password from.
 const adminPasswordEnv = "FILEMONK_ADMIN_PASSWORD"
-
-// ensureEveryoneGroup creates the default team if it is missing and puts every
-// account in it. Idempotent: re-running -create-admin must not duplicate it.
-func ensureEveryoneGroup(ctx context.Context, db *repository.DB, createdBy uuid.UUID, logger *slog.Logger) error {
-	id, err := db.Queries.GetGroupIDByName(ctx, "Everyone")
-
-	if errors.Is(err, pgx.ErrNoRows) {
-		if id, err = db.Queries.CreateEveryoneGroup(ctx, createdBy); err != nil {
-			return fmt.Errorf("failed to create the Everyone group: %w", err)
-		}
-		logger.Info("created the Everyone group")
-	} else if err != nil {
-		return fmt.Errorf("failed to look up the Everyone group: %w", err)
-	}
-
-	// Membership is topped up rather than replaced, so an administrator who has
-	// deliberately removed someone does not get them back on the next run.
-	if err := db.Queries.AddAllHumanUsersToGroup(ctx, id); err != nil {
-		return fmt.Errorf("failed to add users to the Everyone group: %w", err)
-	}
-
-	return nil
-}

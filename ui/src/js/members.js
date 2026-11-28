@@ -3,23 +3,20 @@
 // operations don't share one screenful of code.
 
 import { api } from './main.js';
-import { rolePayload, roleValue } from './lib.js';
+import { rolePayload } from './lib.js';
 import * as u from './utils.js';
 
-export function membersMixin({ slug, ownerID, roles = [] }) {
-  const defaultRole = roleValue(roles[0] || { slug: 'viewer' });
+export function membersMixin({ slug, ownerID, defaultRole }) {
 
   return {
     ownerID,
-    projectRoles: roles,
     members: [],
     membersLoading: false,
     memberForm: { email: '', roleValue: defaultRole },
 
-    roleValue,
 
     memberRoleValue(member) {
-      return member.role_id || member.role;
+      return member.role_id || `role:${member.role}`;
     },
 
     async openMembers() {
@@ -35,7 +32,7 @@ export function membersMixin({ slug, ownerID, roles = [] }) {
     async addMember() {
       const payload = {
         email: this.memberForm.email,
-        ...rolePayload(this.projectRoles, this.memberForm.roleValue),
+        ...rolePayload(this.memberForm.roleValue),
       };
       const added = await api('members', `/projects/${slug}/members`, 'POST', payload);
       this.members.push(added);
@@ -45,7 +42,7 @@ export function membersMixin({ slug, ownerID, roles = [] }) {
 
     async changeRole(member, value) {
       try {
-        const payload = rolePayload(this.projectRoles, value);
+        const payload = rolePayload(value);
         const updated = await api('members', `/projects/${slug}/members/${member.user_id}`, 'PATCH', payload);
         member.role = updated.role;
         member.role_id = updated.role_id;

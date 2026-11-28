@@ -7,55 +7,39 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgtype"
-	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/mr-karan/filemonk/internal/database/sqlc"
-	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
-	"github.com/mr-karan/filemonk/internal/service"
-	"github.com/mr-karan/filemonk/internal/storage"
 )
 
 const (
-	TTLReaperJobID           = "ttl_reaper"
-	TTLReaperBatchSize       = 100
-	TTLReaperDefaultSchedule = "0 */15 * * * *"
+	TTLReaperBatchSize = 100
 )
 
-type TTLReaperJob struct {
-	trashRepo *repository.TrashRepository
-	deletions *repository.ObjectDeletionRepository
-	settings  *service.SettingsService
-	logger    *slog.Logger
+type ttlReaper struct {
+	tree          *repository.TreeStore
+	retentionDays func() int
+	logger        *slog.Logger
 }
 
 func NewTTLReaperJob(
-	trashRepo *repository.TrashRepository,
-	deletions *repository.ObjectDeletionRepository,
-	settings *service.SettingsService,
+	tree *repository.TreeStore,
+	retentionDays func() int,
 	logger *slog.Logger,
-) *TTLReaperJob {
-	return &TTLReaperJob{
-		trashRepo: trashRepo,
-		deletions: deletions,
-		settings:  settings,
-		logger:    logger.With("job", TTLReaperJobID),
+) Job {
+	const id = "ttl_reaper"
+	worker := ttlReaper{
+		tree:          tree,
+		retentionDays: retentionDays,
+		logger:        logger.With("job", id),
+	}
+	return Job{
+		ID:          id,
+		Description: "Moves expired files to the trash and empties trash past its retention window",
+		Schedule:    "0 */15 * * * *",
+		Run:         worker.run,
 	}
 }
 
-func (j *TTLReaperJob) ID() string {
-	return TTLReaperJobID
-}
-
-func (j *TTLReaperJob) Description() string {
-	return "Moves expired files to the trash and empties trash past its retention window"
-}
-
-func (j *TTLReaperJob) Schedule() string {
-	return TTLReaperDefaultSchedule
-}
-
-func (j *TTLReaperJob) Run(ctx context.Context) (int, error) {
+func (j *ttlReaper) run(ctx context.Context) (int, error) {
 	totalDeleted := 0
 
 	for {
@@ -87,21 +71,21 @@ func (j *TTLReaperJob) Run(ctx context.Context) (int, error) {
 }
 
 // purgeExpiredTrash purges entries past retention and queues their objects for deletion.
-func (j *TTLReaperJob) purgeExpiredTrash(ctx context.Context) (int, error) {
-	cfg := j.settings.Get()
-	if cfg.TrashRetentionDays <= 0 {
+func (j *ttlReaper) purgeExpiredTrash(ctx context.Context) (int, error) {
+	days := j.retentionDays()
+	if days <= 0 {
 		// Retention off: the trash is kept indefinitely, deliberately.
 		return 0, nil
 	}
 
 	now := time.Now()
-	cutoff := now.AddDate(0, 0, -cfg.TrashRetentionDays)
+	cutoff := now.AddDate(0, 0, -days)
 	deadline := now.Add(reaperRunBudget)
 
 	purged := 0
 	var after *repository.ExpiredTrashEntry
 	for time.Now().Before(deadline) && ctx.Err() == nil {
-		entries, err := j.trashRepo.ListExpired(ctx, cutoff, after, TTLReaperBatchSize)
+		entries, err := j.tree.ListExpired(ctx, cutoff, after, TTLReaperBatchSize)
 		if err != nil {
 			return purged, err
 		}
@@ -111,8 +95,8 @@ func (j *TTLReaperJob) purgeExpiredTrash(ctx context.Context) (int, error) {
 				return purged, ctx.Err()
 			}
 
-			keys, err := j.trashRepo.PurgeWithCleanup(
-				ctx, entry.ProjectID, entry.ID, entry.Kind, model.StorageBackend(entry.Backend), j.deletions,
+			keys, err := j.tree.Purge(
+				ctx, entry.ProjectID, entry.ID, entry.Kind,
 			)
 			if err != nil {
 				// Another purge may have taken it first — the API offers the same
@@ -150,8 +134,8 @@ func (j *TTLReaperJob) purgeExpiredTrash(ctx context.Context) (int, error) {
 }
 
 // processBatch moves files past their TTL into the trash, where they stay recoverable.
-func (j *TTLReaperJob) processBatch(ctx context.Context) (int, error) {
-	trashed, err := j.trashRepo.TrashExpired(ctx, TTLReaperBatchSize)
+func (j *ttlReaper) processBatch(ctx context.Context) (int, error) {
+	trashed, err := j.tree.TrashExpired(ctx, TTLReaperBatchSize)
 	if err != nil {
 		return 0, err
 	}
@@ -166,91 +150,39 @@ func (j *TTLReaperJob) processBatch(ctx context.Context) (int, error) {
 	return trashed, nil
 }
 
-type TokenCleanupJob struct {
-	queries *sqlc.Queries
-	logger  *slog.Logger
-}
-
-func NewTokenCleanupJob(queries *sqlc.Queries, logger *slog.Logger) *TokenCleanupJob {
-	return &TokenCleanupJob{
-		queries: queries,
-		logger:  logger.With("job", "token_cleanup"),
+func NewTokenCleanupJob(tokens *repository.TokenRepository, logger *slog.Logger) Job {
+	const id = "token_cleanup"
+	logger = logger.With("job", id)
+	return Job{
+		ID:          id,
+		Description: "Cleans up expired refresh tokens",
+		Schedule:    "0 0 * * * *",
+		Run: func(ctx context.Context) (int, error) {
+			if err := tokens.CleanupExpired(ctx); err != nil {
+				return 0, fmt.Errorf("failed to cleanup refresh tokens: %w", err)
+			}
+			logger.Info("cleaned up expired tokens")
+			return 0, nil
+		},
 	}
-}
-
-func (j *TokenCleanupJob) ID() string {
-	return "token_cleanup"
-}
-
-func (j *TokenCleanupJob) Description() string {
-	return "Cleans up expired refresh tokens"
-}
-
-func (j *TokenCleanupJob) Schedule() string {
-	return "0 0 * * * *"
-}
-
-func (j *TokenCleanupJob) Run(ctx context.Context) (int, error) {
-	if err := j.queries.CleanupExpiredRefreshTokens(ctx); err != nil {
-		return 0, fmt.Errorf("failed to cleanup refresh tokens: %w", err)
-	}
-
-	j.logger.Info("cleaned up expired tokens")
-	return 0, nil
 }
 
 const jobRunRetentionDays = 30
 
-type JobRunCleanupJob struct {
-	queries *sqlc.Queries
-	logger  *slog.Logger
-}
-
-func NewJobRunCleanupJob(queries *sqlc.Queries, logger *slog.Logger) *JobRunCleanupJob {
-	return &JobRunCleanupJob{
-		queries: queries,
-		logger:  logger.With("job", "job_run_cleanup"),
-	}
-}
-
-func (j *JobRunCleanupJob) ID() string {
-	return "job_run_cleanup"
-}
-
-func (j *JobRunCleanupJob) Description() string {
-	return "Cleans up old job run history"
-}
-
-func (j *JobRunCleanupJob) Schedule() string {
-	return "0 0 3 * * *"
-}
-
-func (j *JobRunCleanupJob) Run(ctx context.Context) (int, error) {
-	cutoff := time.Now().AddDate(0, 0, -jobRunRetentionDays)
-	cutoffPg := pgtype.Timestamptz{Time: cutoff, Valid: true}
-
-	if err := j.queries.CleanupOldJobRuns(ctx, cutoffPg); err != nil {
-		return 0, fmt.Errorf("failed to cleanup old job runs: %w", err)
-	}
-
-	j.logger.Info("cleaned up old job runs", "retention_days", jobRunRetentionDays, "cutoff", cutoff)
-	return 0, nil
-}
-
-func CreateDefaultJobs(
-	pool *pgxpool.Pool,
-	queries *sqlc.Queries,
-	trashRepo *repository.TrashRepository,
-	deletions *repository.ObjectDeletionRepository,
-	settings *service.SettingsService,
-	storageManager *storage.Manager,
-	logger *slog.Logger,
-) []Job {
-	return []Job{
-		NewTTLReaperJob(trashRepo, deletions, settings, logger),
-		NewObjectReaperJob(deletions, storageManager, logger),
-		NewTokenCleanupJob(queries, logger),
-		NewJobRunCleanupJob(queries, logger),
-		NewReconcilerJob(pool, storageManager, logger),
+func NewJobRunCleanupJob(store *repository.JobRepository, logger *slog.Logger) Job {
+	const id = "job_run_cleanup"
+	logger = logger.With("job", id)
+	return Job{
+		ID:          id,
+		Description: "Cleans up old job run history",
+		Schedule:    "0 0 3 * * *",
+		Run: func(ctx context.Context) (int, error) {
+			cutoff := time.Now().AddDate(0, 0, -jobRunRetentionDays)
+			if err := store.CleanOldRuns(ctx, cutoff); err != nil {
+				return 0, fmt.Errorf("failed to cleanup old job runs: %w", err)
+			}
+			logger.Info("cleaned up old job runs", "retention_days", jobRunRetentionDays, "cutoff", cutoff)
+			return 0, nil
+		},
 	}
 }

@@ -2,53 +2,36 @@ package handler
 
 import (
 	"encoding/json"
-	"errors"
 	"net/http"
-	"strconv"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+
+	"github.com/mr-karan/filemonk/internal/files"
 	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
 	"github.com/mr-karan/filemonk/internal/search"
-	"github.com/mr-karan/filemonk/internal/service"
-	"github.com/mr-karan/filemonk/internal/storage"
 )
 
 // FileHandler handles file endpoints
 type FileHandler struct {
-	fileRepo       *repository.FileRepository
-	projectRepo    *repository.ProjectRepository
-	auditRepo      *repository.AuditRepository
-	trashRepo      *repository.TrashRepository
-	storageManager *storage.Manager
-	auditService   *service.AuditService
-	settings       *service.SettingsService
-	deletions      *repository.ObjectDeletionRepository
+	tree       *repository.TreeStore
+	auditRepo  *repository.AuditRepository
+	operations *files.Operations
 }
 
 // NewFileHandler creates a new FileHandler
 func NewFileHandler(
-	fileRepo *repository.FileRepository,
-	projectRepo *repository.ProjectRepository,
+	operations *files.Operations,
+	tree *repository.TreeStore,
 	auditRepo *repository.AuditRepository,
-	trashRepo *repository.TrashRepository,
-	storageManager *storage.Manager,
-	auditService *service.AuditService,
-	settings *service.SettingsService,
-	deletions *repository.ObjectDeletionRepository,
 ) *FileHandler {
 	return &FileHandler{
-		fileRepo:       fileRepo,
-		projectRepo:    projectRepo,
-		auditRepo:      auditRepo,
-		trashRepo:      trashRepo,
-		storageManager: storageManager,
-		auditService:   auditService,
-		settings:       settings,
-		deletions:      deletions,
+		tree:       tree,
+		auditRepo:  auditRepo,
+		operations: operations,
 	}
 }
 
@@ -67,7 +50,7 @@ func (h *FileHandler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	file, err := h.fileRepo.GetByIDForProject(r.Context(), id, project.ID)
+	file, err := h.tree.GetProjectFile(r.Context(), id, project.ID)
 	if err != nil {
 		InternalError(w, "failed to get file")
 		return
@@ -95,7 +78,7 @@ func (h *FileHandler) Activity(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	file, err := h.fileRepo.GetByIDForProject(r.Context(), id, project.ID)
+	file, err := h.tree.GetProjectFile(r.Context(), id, project.ID)
 	if err != nil {
 		InternalError(w, "failed to get file")
 		return
@@ -105,20 +88,16 @@ func (h *FileHandler) Activity(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
-	if limit <= 0 || limit > 200 {
-		limit = 20
-	}
+	limit, offset := pageParams(r, 20, 200)
 
-	filter := repository.AuditFilter{
+	filter := repository.AuditQuery{ProjectID: &project.ID,
 		ResourceType: func() *string { s := "file"; return &s }(),
 		ResourceID:   &file.ID,
 		Limit:        limit,
 		Offset:       offset,
 	}
 
-	logs, total, err := h.auditRepo.List(r.Context(), project.ID, filter)
+	logs, total, err := h.auditRepo.List(r.Context(), filter)
 	if err != nil {
 		InternalError(w, "failed to list activity")
 		return
@@ -170,8 +149,6 @@ func (h *FileHandler) update(w http.ResponseWriter, r *http.Request, mode fileUp
 		return
 	}
 
-	user := middleware.GetUserFromContext(r.Context())
-
 	idStr := chi.URLParam(r, "id")
 	id, err := uuid.Parse(idStr)
 	if err != nil {
@@ -179,7 +156,7 @@ func (h *FileHandler) update(w http.ResponseWriter, r *http.Request, mode fileUp
 		return
 	}
 
-	file, err := h.fileRepo.GetByIDForProject(r.Context(), id, project.ID)
+	file, err := h.tree.GetProjectFile(r.Context(), id, project.ID)
 	if err != nil {
 		InternalError(w, "failed to get file")
 		return
@@ -199,53 +176,14 @@ func (h *FileHandler) update(w http.ResponseWriter, r *http.Request, mode fileUp
 		return
 	}
 
-	oldName := file.Name
-
-	if req.Name != nil && !isValidFileName(*req.Name) {
-		BadRequest(w, "invalid file name")
-		return
-	}
-
-	policy := h.settings.UploadPolicy()
-	file, err = h.fileRepo.UpdateWithin(r.Context(), project.ID, id, repository.FileChanges{
+	file, err = h.operations.ChangeFile(r.Context(), requestActor(r, files.ProjectAccess), project.ID, file, repository.FileChanges{
 		Name: req.Name, FolderID: req.FolderID, Metadata: req.Metadata,
-		ExpiresAt: req.ExpiresAt, ClearTTL: req.ClearTTL, NameAllowed: policy.Allows,
-	}, nil)
-	switch {
-	case errors.Is(err, repository.ErrEntryNotFound):
-		NotFound(w, "file not found")
-		return
-	case errors.Is(err, repository.ErrInvalidEntryParent):
-		BadRequest(w, "invalid destination folder")
-		return
-	case errors.Is(err, repository.ErrFileNameNotAllowed):
-		FileTypeNotAllowed(w, *req.Name, policy)
-		return
-	case isDuplicateError(err):
-		Conflict(w, "file with this name already exists in the destination folder")
-		return
-	case err != nil:
-		InternalError(w, "failed to update file")
-		return
-	}
-
-	// Log audit event
-	action := "file.metadata"
-	if req.Name != nil {
-		action = "file.rename"
-	}
-	if req.FolderID != nil {
-		action = "file.move"
-	}
-	h.auditService.Log(r.Context(), &service.AuditEntry{
-		UserID:       &user.ID,
-		Action:       action,
-		ResourceType: "file",
-		ResourceID:   file.ID,
-		ProjectID:    project.ID,
-		Metadata:     model.JSONB{"old_name": oldName, "new_name": file.Name},
+		ExpiresAt: req.ExpiresAt, ClearTTL: req.ClearTTL,
 	})
-
+	if err != nil {
+		writeJSONFileError(w, err, fileUpdateErrors)
+		return
+	}
 	Success(w, file)
 }
 
@@ -278,8 +216,6 @@ func (h *FileHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	user := middleware.GetUserFromContext(r.Context())
-
 	idStr := chi.URLParam(r, "id")
 	id, err := uuid.Parse(idStr)
 	if err != nil {
@@ -287,7 +223,7 @@ func (h *FileHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	file, err := h.fileRepo.GetByIDForProject(r.Context(), id, project.ID)
+	file, err := h.tree.GetProjectFile(r.Context(), id, project.ID)
 	if err != nil {
 		InternalError(w, "failed to get file")
 		return
@@ -297,24 +233,10 @@ func (h *FileHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.trashRepo.TrashFile(r.Context(), project.ID, id, user.ID); err != nil {
-		if errors.Is(err, repository.ErrTrashEntryNotFound) {
-			NotFound(w, "file not found")
-			return
-		}
-		InternalError(w, "failed to delete file")
+	if err := h.operations.TrashFile(r.Context(), requestActor(r, files.ProjectAccess), project.ID, file); err != nil {
+		writeJSONFileError(w, err, fileDeleteErrors)
 		return
 	}
-
-	h.auditService.Log(r.Context(), &service.AuditEntry{
-		UserID:       &user.ID,
-		Action:       "file.delete",
-		ResourceType: "file",
-		ResourceID:   file.ID,
-		ProjectID:    project.ID,
-		Metadata:     model.JSONB{"name": file.Name, "size_bytes": file.SizeBytes},
-	})
-
 	NoContent(w)
 }
 
@@ -326,8 +248,6 @@ func (h *FileHandler) Download(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	user := middleware.GetUserFromContext(r.Context())
-
 	idStr := chi.URLParam(r, "id")
 	id, err := uuid.Parse(idStr)
 	if err != nil {
@@ -335,7 +255,7 @@ func (h *FileHandler) Download(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	file, err := h.fileRepo.GetByIDForProject(r.Context(), id, project.ID)
+	file, err := h.tree.GetProjectFile(r.Context(), id, project.ID)
 	if err != nil {
 		InternalError(w, "failed to get file")
 		return
@@ -345,29 +265,23 @@ func (h *FileHandler) Download(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	backend := h.storageManager.GetBackendForProject(project)
-	logDownload := func(metadata model.JSONB) {
-		h.auditService.Log(r.Context(), &service.AuditEntry{UserID: &user.ID, Action: "file.download", ResourceType: "file", ResourceID: file.ID, ProjectID: project.ID, Metadata: metadata})
-	}
-	if serveArchive(w, r, file, backend, func(entry string) bool {
-		logDownload(model.JSONB{"name": file.Name, "entry_path": entry})
-		return true
-	}) {
+	download, err := h.operations.Download(r.Context(), requestActor(r, files.ProjectAccess), project, file.ID, file.Content(), uuid.Nil)
+	if err != nil {
+		writeJSONFileError(w, err, downloadErrors)
 		return
 	}
-	logDownload(model.JSONB{"name": file.Name})
-	redirectOrStream(w, r, backend, file)
+	serveDownload(w, r, file, download)
 }
 
 // SearchHandler handles search endpoints
 type SearchHandler struct {
-	fileRepo *repository.FileRepository
+	tree *repository.TreeStore
 }
 
 // NewSearchHandler creates a new SearchHandler
-func NewSearchHandler(fileRepo *repository.FileRepository) *SearchHandler {
+func NewSearchHandler(tree *repository.TreeStore) *SearchHandler {
 	return &SearchHandler{
-		fileRepo: fileRepo,
+		tree: tree,
 	}
 }
 
@@ -380,7 +294,7 @@ func (h *SearchHandler) Uploaders(w http.ResponseWriter, r *http.Request) {
 		NotFound(w, "project not found")
 		return
 	}
-	uploaders, err := h.fileRepo.SearchUploaders(r.Context(), project.ID)
+	uploaders, err := h.tree.SearchUploaders(r.Context(), project.ID)
 	if err != nil {
 		InternalError(w, "failed to list uploaders")
 		return
@@ -405,28 +319,10 @@ func (h *SearchHandler) Search(w http.ResponseWriter, r *http.Request) {
 		BadRequest(w, "provide a name query or search filter")
 		return
 	}
-	result, err := h.fileRepo.SearchProject(r.Context(), project.ID, filters)
+	result, err := h.tree.SearchProject(r.Context(), project.ID, filters.PageQuery())
 	if err != nil {
 		InternalError(w, "failed to search project")
 		return
 	}
 	Success(w, result)
-}
-
-// isValidFileName checks the name rules shared by files and folders.
-func isValidFileName(name string) bool {
-	if len(name) == 0 || len(name) > 255 {
-		return false
-	}
-	// Disallow path separators and special characters
-	for _, c := range name {
-		if c == '/' || c == '\\' || c == '\x00' {
-			return false
-		}
-	}
-	// Disallow names that are only dots
-	if name == "." || name == ".." {
-		return false
-	}
-	return true
 }

@@ -1,12 +1,7 @@
 {{ define "page-admin-roles" }}
 {{ template "header" . }}
 
-<section x-data="rolesView({
-		projectRoles: {{ ToJSON .ProjectRoles }},
-		shareRoles: {{ ToJSON .ShareRoles }},
-		projectPermissions: {{ ToJSON .ProjectPermissions }},
-		sharePermissions: {{ ToJSON .SharePermissions }}
-	})">
+<section x-data="rolesView">
 	<header class="page-header">
 		<div>
 			<h1 class="page-title">Roles</h1>
@@ -30,48 +25,7 @@
 				<h2 class="card-title">{{ Icon "folder" }} Project roles</h2>
 				<p class="section-hint">Applied to project members and teams. The project owner always has full access.</p>
 			</header>
-			<div class="has-table">
-				<table class="role-table" data-cy="project-roles-table">
-					<thead><tr><th>Role</th><th>Permissions</th><th class="actions"><span class="sr-only">Actions</span></th></tr></thead>
-					<tbody>
-						<template x-for="role in projectRoles" :key="role.id || role.slug">
-							<tr data-cy="project-role-row">
-								<td>
-									<div class="entry-name" x-text="role.display_name"></div>
-									<div class="entry-meta" x-text="role.description || role.slug"></div>
-								</td>
-								<td>
-									<details class="role-permissions" data-cy="role-permissions">
-										<summary>
-											<span class="badge outline" x-text="permissionSummary(role)"></span>
-										</summary>
-										<ul class="role-permission-list">
-											<template x-for="permission in permissionDetails(role)" :key="permission.slug">
-												<li :data-permission="permission.slug">
-													<div>
-														<div class="entry-name" x-text="permission.display_name"></div>
-														<div class="entry-meta" x-text="permission.description"></div>
-													</div>
-													<code x-text="permission.slug"></code>
-												</li>
-											</template>
-										</ul>
-									</details>
-								</td>
-								<td class="actions">
-									<template x-if="role.built_in"><span class="entry-meta">Built in</span></template>
-									<template x-if="!role.built_in">
-										<div class="row-actions">
-											<button type="button" class="ghost small" @click="openEdit(role)">{{ Icon "pencil" }} Edit</button>
-											<button type="button" class="ghost small" data-variant="danger" @click="remove(role)">{{ Icon "trash-2" }} Delete</button>
-										</div>
-									</template>
-								</td>
-							</tr>
-						</template>
-					</tbody>
-				</table>
-			</div>
+			{{ template "roles-table" dict "Rows" .ProjectRoles "Scope" "project" }}
 		</article>
 
 		<article class="card settings-section">
@@ -79,55 +33,14 @@
 				<h2 class="card-title">{{ Icon "share-2" }} Share roles</h2>
 				<p class="section-hint">Applied only to a named person or group on one file or folder.</p>
 			</header>
-			<div class="has-table">
-				<table class="role-table" data-cy="share-roles-table">
-					<thead><tr><th>Role</th><th>Permissions</th><th class="actions"><span class="sr-only">Actions</span></th></tr></thead>
-					<tbody>
-						<template x-for="role in shareRoles" :key="role.id || role.slug">
-							<tr data-cy="share-role-row">
-								<td>
-									<div class="entry-name" x-text="role.display_name"></div>
-									<div class="entry-meta" x-text="role.description || role.slug"></div>
-								</td>
-								<td>
-									<details class="role-permissions" data-cy="role-permissions">
-										<summary>
-											<span class="badge outline" x-text="permissionSummary(role)"></span>
-										</summary>
-										<ul class="role-permission-list">
-											<template x-for="permission in permissionDetails(role)" :key="permission.slug">
-												<li :data-permission="permission.slug">
-													<div>
-														<div class="entry-name" x-text="permission.display_name"></div>
-														<div class="entry-meta" x-text="permission.description"></div>
-													</div>
-													<code x-text="permission.slug"></code>
-												</li>
-											</template>
-										</ul>
-									</details>
-								</td>
-								<td class="actions">
-									<template x-if="role.built_in"><span class="entry-meta">Built in</span></template>
-									<template x-if="!role.built_in">
-										<div class="row-actions">
-											<button type="button" class="ghost small" @click="openEdit(role)">{{ Icon "pencil" }} Edit</button>
-											<button type="button" class="ghost small" data-variant="danger" @click="remove(role)">{{ Icon "trash-2" }} Delete</button>
-										</div>
-									</template>
-								</td>
-							</tr>
-						</template>
-					</tbody>
-				</table>
-			</div>
+			{{ template "roles-table" dict "Rows" .ShareRoles "Scope" "share" }}
 		</article>
 	</div>
 
 	<dialog x-ref="roleDialog" closedby="any">
 		<form @submit.prevent="save">
 			<header>
-				<h3 x-text="form.id ? `Edit ${scopeLabel(form.scope)} role` : `New ${scopeLabel(form.scope)} role`"></h3>
+				<h3 x-text="form.id ? `Edit ${form.scope} role` : `New ${form.scope} role`"></h3>
 			</header>
 			<div>
 				<label data-field>
@@ -148,13 +61,8 @@
 					<legend>Permissions</legend>
 					<p class="section-hint">Select each operation this role may perform.</p>
 					<div class="stack gap-2">
-						<template x-for="permission in permissionsForScope" :key="permission.slug">
-							<label class="hstack gap-2">
-								<input type="checkbox" :value="permission.slug" x-model="form.permissions"
-									:disabled="form.scope === 'project' && permission.slug === 'project.read'" />
-								<span><span x-text="permission.display_name"></span><small class="entry-meta" x-text="permission.description"></small></span>
-							</label>
-						</template>
+						{{ template "role-permission-options" dict "Scope" "project" "Options" .ProjectPermissions }}
+						{{ template "role-permission-options" dict "Scope" "share" "Options" .SharePermissions }}
 					</div>
 				</fieldset>
 			</div>
@@ -169,4 +77,60 @@
 <script type="module" src="/static/js/views/roles.js?v={{ AssetVersion }}" defer></script>
 
 {{ template "footer" . }}
+{{ end }}
+
+{{ define "roles-table" }}
+<div class="has-table">
+	<table class="role-table" data-cy="{{ .Scope }}-roles-table">
+		<thead><tr><th>Role</th><th>Permissions</th><th class="actions"><span class="sr-only">Actions</span></th></tr></thead>
+		<tbody>
+			{{ range .Rows }}
+			<tr data-cy="{{ $.Scope }}-role-row">
+				<td>
+					<div class="entry-name">{{ .DisplayName }}</div>
+					<div class="entry-meta">{{ Default .Slug .Description }}</div>
+				</td>
+				<td>
+					<details class="role-permissions" data-cy="role-permissions">
+						<summary><span class="badge outline">{{ Pluralize (len .Permissions) "permission" "permissions" }}</span></summary>
+						<ul class="role-permission-list">
+							{{ range .Details }}
+							<li data-permission="{{ .Slug }}">
+								<div>
+									<div class="entry-name">{{ .DisplayName }}</div>
+									<div class="entry-meta">{{ .Description }}</div>
+								</div>
+								<code>{{ .Slug }}</code>
+							</li>
+							{{ end }}
+						</ul>
+					</details>
+				</td>
+				<td class="actions">
+					{{ if .BuiltIn }}
+						<span class="entry-meta">Built in</span>
+					{{ else }}
+						<div class="row-actions">
+							<button type="button" class="ghost small" @click="openEdit({{ ToJSON .RoleDefinition }})">{{ Icon "pencil" }} Edit</button>
+							<button type="button" class="ghost small" data-variant="danger" @click="remove({{ ToJSON .RoleDefinition }})">{{ Icon "trash-2" }} Delete</button>
+						</div>
+					{{ end }}
+				</td>
+			</tr>
+			{{ end }}
+		</tbody>
+	</table>
+</div>
+{{ end }}
+
+{{ define "role-permission-options" }}
+	<div class="stack gap-2" x-show="form.scope === {{ ToJSON .Scope }}">
+		{{ range .Options }}
+		<label class="hstack gap-2">
+			<input type="checkbox" value="{{ .Slug }}" x-model="form.permissions"
+				{{ if eq .Slug "project.read" }}disabled{{ end }} />
+			<span><span>{{ .DisplayName }}</span><small class="entry-meta">{{ .Description }}</small></span>
+		</label>
+		{{ end }}
+	</div>
 {{ end }}

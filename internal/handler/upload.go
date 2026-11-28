@@ -10,7 +10,6 @@ import (
 	"hash"
 	"log/slog"
 	"net/http"
-	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -20,7 +19,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
-	"github.com/mr-karan/filemonk/internal/authorization"
+
+	"github.com/mr-karan/filemonk/internal/files"
 	"github.com/mr-karan/filemonk/internal/metrics"
 	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/model"
@@ -39,12 +39,7 @@ func sanitizeFilename(filename string) (string, error) {
 	filename = filepath.Base(filename)
 
 	// Reject if it's a traversal attempt or empty
-	if filename == "." || filename == ".." || filename == "" {
-		return "", ErrInvalidFilename
-	}
-
-	// Additional check: ensure no path separators remain
-	if strings.ContainsAny(filename, `/\`) {
+	if !files.ValidName(filename) {
 		return "", ErrInvalidFilename
 	}
 
@@ -56,23 +51,15 @@ func sanitizeFilename(filename string) (string, error) {
 	return filename, nil
 }
 
-func buildStorageKey(projectID uuid.UUID, folderPath, fileID, filename string) string {
-	relativePath := strings.TrimPrefix(folderPath, "/")
-	return path.Join(projectID.String(), relativePath, fileID, filename)
-}
-
 // UploadHandler handles TUS upload endpoints
 type UploadHandler struct {
-	fileRepo       *repository.FileRepository
-	folderRepo     *repository.FolderRepository
-	projectRepo    *repository.ProjectRepository
+	tree           *repository.TreeStore
+	operations     *files.Operations
 	uploadRepo     *repository.IncompleteUploadRepository
 	storageManager *storage.Manager
-	auditService   *service.AuditService
 	// settings supplies the upload limits, read per request so an admin's
 	// change takes effect without a restart.
-	settings   *service.SettingsService
-	authorizer *authorization.Evaluator
+	settings *service.SettingsService
 	// limits resolves the ceiling for a specific project, which may be lower
 	// than the instance setting because its team says so.
 	limits    *service.LimitsService
@@ -131,27 +118,21 @@ func (m *uploadMetrics) forget(id uuid.UUID) {
 
 // NewUploadHandler creates a new UploadHandler
 func NewUploadHandler(
-	fileRepo *repository.FileRepository,
-	folderRepo *repository.FolderRepository,
-	projectRepo *repository.ProjectRepository,
+	operations *files.Operations,
+	tree *repository.TreeStore,
 	uploadRepo *repository.IncompleteUploadRepository,
 	storageManager *storage.Manager,
-	auditService *service.AuditService,
 	settings *service.SettingsService,
-	authorizer *authorization.Evaluator,
 	limits *service.LimitsService,
 	uploadTTL time.Duration,
 	logger *slog.Logger,
 ) *UploadHandler {
 	return &UploadHandler{
-		fileRepo:       fileRepo,
-		folderRepo:     folderRepo,
-		projectRepo:    projectRepo,
+		tree:           tree,
+		operations:     operations,
 		uploadRepo:     uploadRepo,
 		storageManager: storageManager,
-		auditService:   auditService,
 		settings:       settings,
-		authorizer:     authorizer,
 		limits:         limits,
 		uploadTTL:      uploadTTL,
 		logger:         logger.With("component", "upload_handler"),
@@ -343,7 +324,7 @@ func (h *UploadHandler) Create(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		// Use root folder
-		root, err := h.folderRepo.GetRootFolder(r.Context(), project.ID, user.ID)
+		root, err := h.tree.GetRootFolder(r.Context(), project.ID, user.ID)
 		if err != nil {
 			http.Error(w, "failed to get root folder", http.StatusInternalServerError)
 			return
@@ -352,15 +333,15 @@ func (h *UploadHandler) Create(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Verify folder belongs to project
-	folder, err := h.folderRepo.GetByID(r.Context(), folderID)
+	folder, err := h.tree.GetFolder(r.Context(), folderID)
 	if err != nil || folder == nil || folder.ProjectID != project.ID {
 		http.Error(w, "invalid folder", http.StatusBadRequest)
 		return
 	}
 
 	// Generate storage key
-	uploadID := uuid.New()
-	storageKey := buildStorageKey(project.ID, folder.Path, uploadID.String(), filename)
+	uploadID := repository.NewUUID()
+	storageKey := storage.NewObjectKey(project.ID)
 	// `filetype` is the conventional TUS key used by most clients; accept it
 	// as a fallback so uploads don't all land as application/octet-stream.
 	mimeType := metadata["content_type"]
@@ -389,8 +370,6 @@ func (h *UploadHandler) Create(w http.ResponseWriter, r *http.Request) {
 		ttlDays = &ttl
 	}
 
-	backend := h.storageManager.GetBackendForProject(project)
-
 	upload := &model.IncompleteUpload{
 		ConflictPolicy: policyChoice,
 		ID:             uploadID,
@@ -411,7 +390,7 @@ func (h *UploadHandler) Create(w http.ResponseWriter, r *http.Request) {
 			BadRequest(w, "replace requires replace_file_id and expected_revision_id UUIDs")
 			return
 		}
-		file, err := h.fileRepo.GetByIDForProject(r.Context(), target, project.ID)
+		file, err := h.tree.GetProjectFile(r.Context(), target, project.ID)
 		if err != nil {
 			InternalError(w, "failed to get replacement target")
 			return
@@ -421,23 +400,25 @@ func (h *UploadHandler) Create(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		upload.ReplaceFileID, upload.ExpectedRevisionID = &target, &expected
-		if err := h.authorizeReplacement(r.Context(), project, upload); err != nil {
+		if err := h.operations.AuthorizeReplacement(r.Context(), requestActor(r, files.ProjectAccess), project.ID, upload); err != nil {
 			Forbidden(w, "replacement requires upload and delete permissions")
 			return
 		}
 	}
 	plannedName := filename
 	if policyChoice != model.UploadConflictError && policyChoice != model.UploadConflictReplace {
-		plannedName, err = h.projectRepo.PlanUploadName(r.Context(), folderID, filename, policyChoice)
+		plannedName, err = h.tree.PlanUploadName(r.Context(), folderID, filename, policyChoice)
 		if err != nil {
 			h.respondUploadPublicationError(w, err)
 			return
 		}
 	}
 	w.Header().Set("Upload-Filename", base64.StdEncoding.EncodeToString([]byte(plannedName)))
-	if err := h.checkUploadQuota(r.Context(), project, upload); err != nil {
-		h.respondUploadPublicationError(w, err)
-		return
+	if upload.ReplaceFileID == nil {
+		if err := h.operations.CheckUploadQuota(r.Context(), project, upload.SizeBytes); err != nil {
+			h.respondUploadPublicationError(w, err)
+			return
+		}
 	}
 
 	if err := h.uploadRepo.Create(r.Context(), upload); err != nil {
@@ -453,7 +434,7 @@ func (h *UploadHandler) Create(w http.ResponseWriter, r *http.Request) {
 			InternalError(w, "failed to lock empty upload")
 			return
 		}
-		file, err := h.awaitPublication(r, project, upload, lease, backend)
+		file, err := h.awaitPublication(r, project, upload, lease)
 		if err != nil {
 			h.respondUploadPublicationError(w, err)
 			return
@@ -465,85 +446,25 @@ func (h *UploadHandler) Create(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusCreated)
 }
 
-// checkUploadQuota is the advisory pre-check for new files. Publication
-// checks the effective quota under lock, after pruning any replaced versions.
-func (h *UploadHandler) checkUploadQuota(ctx context.Context, project *model.Project, upload *model.IncompleteUpload) error {
-	if upload.ReplaceFileID != nil || project.StorageQuotaBytes == nil {
-		return nil
-	}
-	used, err := h.projectRepo.GetStorageUsed(ctx, project.ID)
-	if err != nil {
-		return fmt.Errorf("checking storage quota: %w", err)
-	}
-	if used+upload.SizeBytes > *project.StorageQuotaBytes {
-		return repository.ErrQuotaExceeded
-	}
-	return nil
-}
-
-// GetOffset returns the current offset. A complete upload that has not yet
-// published is published here, so a client that lost the final PATCH
-// response only ever has to ask again.
+// GetOffset returns the current offset and starts or joins publication if
+// all bytes are staged but the final PATCH did not publish them.
 func (h *UploadHandler) GetOffset(w http.ResponseWriter, r *http.Request) {
-	user := middleware.GetUserFromContext(r.Context())
-	if user == nil {
-		Unauthorized(w, "not authenticated")
+	claim := h.claimSession(w, r)
+	if claim == nil {
 		return
 	}
-	project := middleware.GetProjectFromContext(r.Context())
-	if project == nil {
-		http.Error(w, "project not found", http.StatusNotFound)
-		return
-	}
-
-	uploadID, err := uuid.Parse(chi.URLParam(r, "id"))
-	if err != nil {
-		http.Error(w, "invalid upload ID", http.StatusBadRequest)
-		return
-	}
-
-	upload, err := h.uploadRepo.GetByID(r.Context(), uploadID)
-	if err != nil {
-		http.Error(w, "failed to get upload", http.StatusInternalServerError)
-		return
-	}
-	// Scope to the project in the URL. Unlike PATCH and DELETE this was
-	// unchecked, so knowing a UUID revealed another project's upload offset
-	// and size — and an expired one was deleted using the wrong project's
-	// storage backend.
-	if upload == nil && h.serveUploadReceipt(w, r, uploadID, project.ID, user.ID) {
-		return
-	}
-	if upload == nil || upload.ProjectID != project.ID || upload.UploadedBy != user.ID {
-		http.Error(w, "upload not found", http.StatusNotFound)
-		return
-	}
-	if h.uploadTTL > 0 && time.Since(upload.UpdatedAt) > h.uploadTTL {
-		lease, leaseErr := h.uploadRepo.AcquireLease(r.Context(), uploadID, uploadLeaseTTL)
-		if leaseErr != nil {
-			if errors.Is(leaseErr, repository.ErrUploadBusy) {
-				http.Error(w, "another request is writing to this upload", http.StatusConflict)
-				return
-			}
-			http.Error(w, "upload not found", http.StatusNotFound)
-			return
-		}
-		defer func() { _ = h.uploadRepo.ReleaseLease(context.Background(), uploadID, lease) }()
-
-		upload, err = h.uploadRepo.GetByID(r.Context(), uploadID)
-		if err != nil || upload == nil {
-			http.Error(w, "upload not found", http.StatusNotFound)
-			return
-		}
-		if time.Since(upload.UpdatedAt) > h.uploadTTL {
-			h.discardUpload(r.Context(), upload)
-			http.Error(w, "upload expired", http.StatusNotFound)
-			return
-		}
-	}
-
+	defer h.releaseClaim(claim)
+	upload := claim.upload
 	if upload.OffsetBytes == upload.SizeBytes {
-		file, err := h.joinPublication(r, project, upload)
+		var file *model.File
+		var err error
+		if claim.lease != uuid.Nil {
+			lease := claim.lease
+			claim.lease = uuid.Nil
+			file, err = h.awaitPublication(r, claim.project, upload, lease)
+		} else {
+			file, err = h.joinPublication(r, claim.project, upload)
+		}
 		if err != nil {
 			h.respondUploadPublicationError(w, err)
 			return
@@ -556,163 +477,128 @@ func (h *UploadHandler) GetOffset(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
-// Upload handles chunk uploads
 func (h *UploadHandler) Upload(w http.ResponseWriter, r *http.Request) {
-	project := middleware.GetProjectFromContext(r.Context())
-	if project == nil {
-		http.Error(w, "project not found", http.StatusNotFound)
+	claim := h.claimSession(w, r)
+	if claim == nil {
 		return
 	}
+	defer h.releaseClaim(claim)
+	upload := claim.upload
 
-	user := middleware.GetUserFromContext(r.Context())
-	if user == nil {
-		Unauthorized(w, "not authenticated")
-		return
-	}
-
-	uploadID, err := uuid.Parse(chi.URLParam(r, "id"))
-	if err != nil {
-		http.Error(w, "invalid upload ID", http.StatusBadRequest)
-		return
-	}
-
-	upload, err := h.uploadRepo.GetByID(r.Context(), uploadID)
-	if err != nil {
-		http.Error(w, "failed to get upload", http.StatusInternalServerError)
-		return
-	}
-	if upload == nil && h.serveUploadReceipt(w, r, uploadID, project.ID, user.ID) {
-		return
-	}
-	if upload == nil {
-		http.Error(w, "upload not found", http.StatusNotFound)
-		return
-	}
-	if upload.ProjectID != project.ID || upload.UploadedBy != user.ID {
-		http.Error(w, "upload not found", http.StatusNotFound)
-		return
-	}
-	// Claim the session for the duration of this chunk. Everything below —
-	// the storage write included — mutates shared state that the offset swap
-	// alone cannot protect, because the bytes reach the store before the swap
-	// is attempted.
-	lease, err := h.uploadRepo.AcquireLease(r.Context(), uploadID, uploadLeaseTTL)
-	if err != nil {
-		switch {
-		case errors.Is(err, repository.ErrUploadBusy):
-			http.Error(w, "another request is writing to this upload", http.StatusConflict)
-		case errors.Is(err, repository.ErrOffsetConflict):
-			http.Error(w, "upload not found", http.StatusNotFound)
-		default:
-			http.Error(w, "failed to lock upload", http.StatusInternalServerError)
-		}
-		return
-	}
-	// Released on every path except a hand-off to publication, which owns the
-	// lease from then on. A crash instead leaves it to expire, which is why
-	// the lease has a TTL at all.
-	handedOff := false
-	defer func() {
-		if !handedOff {
-			_ = h.uploadRepo.ReleaseLease(context.Background(), uploadID, lease)
-		}
-	}()
-
-	// Re-read under the lease: the offset checked below must be the one no
-	// other request can move while this chunk is in flight.
-	upload, err = h.uploadRepo.GetByID(r.Context(), uploadID)
-	if err != nil || upload == nil {
-		http.Error(w, "upload not found", http.StatusNotFound)
-		return
-	}
-	if h.uploadTTL > 0 && time.Since(upload.UpdatedAt) > h.uploadTTL {
-		h.discardUpload(r.Context(), upload)
-		http.Error(w, "upload expired", http.StatusNotFound)
-		return
-	}
-
-	// Settings apply immediately. A session created before an administrator
-	// tightens the policy must not be a way to publish its now-disallowed name.
-	// This runs before any body read or offset write, so a rejected PATCH is
-	// safely resumable if the policy is later relaxed again.
-	policy := h.settings.UploadPolicy()
+	// Reject a name that became disallowed before reading the body or changing
+	// the offset, so a later policy change can make the upload resumable again.
+	policy := h.operations.UploadPolicy()
 	if !policy.Allows(upload.Filename) {
 		FileTypeNotAllowed(w, upload.Filename, policy)
 		return
 	}
-
-	// Validate offset
 	offset, err := strconv.ParseInt(r.Header.Get("Upload-Offset"), 10, 64)
 	if err != nil || offset != upload.OffsetBytes {
 		http.Error(w, "offset mismatch", http.StatusConflict)
 		return
 	}
-
-	// Validate content type
 	if r.Header.Get("Content-Type") != "application/offset+octet-stream" {
 		http.Error(w, "invalid content type", http.StatusUnsupportedMediaType)
 		return
 	}
-	handedOff = h.uploadStaged(w, r, project, upload, lease)
+	if h.uploadStaged(w, r, claim.project, upload, claim.lease) {
+		claim.lease = uuid.Nil
+	}
 }
 
-// Cancel cancels an upload
 func (h *UploadHandler) Cancel(w http.ResponseWriter, r *http.Request) {
-	user := middleware.GetUserFromContext(r.Context())
+	claim := h.claimSession(w, r)
+	if claim == nil {
+		return
+	}
+	defer h.releaseClaim(claim)
+	h.discardUpload(r.Context(), claim.upload)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+type uploadClaim struct {
+	project *model.Project
+	upload  *model.IncompleteUpload
+	lease   uuid.UUID
+}
+
+// claimSession scopes the row before claiming it, then re-reads under the lease.
+// HEAD on an active session can report progress without blocking its writer.
+func (h *UploadHandler) claimSession(w http.ResponseWriter, r *http.Request) *uploadClaim {
+	ctx := r.Context()
+	project := middleware.GetProjectFromContext(ctx)
+	user := middleware.GetUserFromContext(ctx)
 	if user == nil {
 		Unauthorized(w, "not authenticated")
-		return
+		return nil
 	}
-	project := middleware.GetProjectFromContext(r.Context())
 	if project == nil {
 		http.Error(w, "project not found", http.StatusNotFound)
-		return
+		return nil
 	}
-
-	uploadID, err := uuid.Parse(chi.URLParam(r, "id"))
+	id, err := uuid.Parse(chi.URLParam(r, "id"))
 	if err != nil {
 		http.Error(w, "invalid upload ID", http.StatusBadRequest)
-		return
+		return nil
 	}
-
-	upload, err := h.uploadRepo.GetByID(r.Context(), uploadID)
+	upload, err := h.uploadRepo.GetByID(ctx, id)
 	if err != nil {
 		http.Error(w, "failed to get upload", http.StatusInternalServerError)
-		return
+		return nil
 	}
-	if upload == nil {
-		http.Error(w, "upload not found", http.StatusNotFound)
-		return
+	if upload == nil && r.Method != http.MethodDelete && h.serveUploadReceipt(w, r, id, project.ID, user.ID) {
+		return nil
 	}
-	if upload.ProjectID != project.ID || upload.UploadedBy != user.ID {
+	if upload == nil || upload.ProjectID != project.ID || upload.UploadedBy != user.ID {
 		http.Error(w, "upload not found", http.StatusNotFound)
-		return
+		return nil
+	}
+	claim := &uploadClaim{project: project, upload: upload}
+	if r.Method == http.MethodHead && !h.expired(upload) {
+		return claim
 	}
 
-	lease, err := h.uploadRepo.AcquireLease(r.Context(), uploadID, uploadLeaseTTL)
+	claim.lease, err = h.uploadRepo.AcquireLease(ctx, id, uploadLeaseTTL)
 	if err != nil {
 		switch {
 		case errors.Is(err, repository.ErrUploadBusy):
 			http.Error(w, "another request is writing to this upload", http.StatusConflict)
-		case errors.Is(err, repository.ErrOffsetConflict):
+		case errors.Is(err, repository.ErrOffsetConflict), r.Method == http.MethodHead:
 			http.Error(w, "upload not found", http.StatusNotFound)
 		default:
 			http.Error(w, "failed to lock upload", http.StatusInternalServerError)
 		}
-		return
+		return nil
 	}
-	defer func() { _ = h.uploadRepo.ReleaseLease(context.Background(), uploadID, lease) }()
-
-	// Re-read under the lease so a cancellation cannot delete a session that a
-	// PATCH acquired between the initial lookup and this claim.
-	upload, err = h.uploadRepo.GetByID(r.Context(), uploadID)
-	if err != nil || upload == nil {
+	claimed := false
+	defer func() {
+		if !claimed {
+			h.releaseClaim(claim)
+		}
+	}()
+	upload, err = h.uploadRepo.GetByID(ctx, id)
+	if err != nil || upload == nil || upload.ProjectID != project.ID || upload.UploadedBy != user.ID {
 		http.Error(w, "upload not found", http.StatusNotFound)
-		return
+		return nil
 	}
-	h.discardUpload(r.Context(), upload)
+	if r.Method != http.MethodDelete && h.expired(upload) {
+		h.discardUpload(ctx, upload)
+		http.Error(w, "upload expired", http.StatusNotFound)
+		return nil
+	}
+	claim.upload = upload
+	claimed = true
+	return claim
+}
 
-	w.WriteHeader(http.StatusNoContent)
+func (h *UploadHandler) expired(upload *model.IncompleteUpload) bool {
+	return h.uploadTTL > 0 && time.Since(upload.UpdatedAt) > h.uploadTTL
+}
+
+func (h *UploadHandler) releaseClaim(claim *uploadClaim) {
+	if claim.lease != uuid.Nil {
+		_ = h.uploadRepo.ReleaseLease(context.Background(), claim.upload.ID, claim.lease)
+	}
 }
 
 // setTusHeaders sets TUS protocol headers

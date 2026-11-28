@@ -4,12 +4,13 @@ import (
 	"context"
 	"testing"
 
+	"github.com/mr-karan/filemonk/internal/authorization"
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/testutil"
 )
 
 // TestShareGrantsAreProjectScoped covers the authorization defect where
-// GetMaxRoleForFolderPath matched grants without constraining them to the
+// grant resolution matched folders without constraining them to the
 // project being asked about.
 //
 // Three distinct ways it leaked, all exercised here:
@@ -29,6 +30,7 @@ func TestShareGrantsAreProjectScoped(t *testing.T) {
 
 	owner := env.CreateUser("scope-owner@test.com", "Owner", true)
 	outsider := env.CreateUser("scope-outsider@test.com", "Outsider", false)
+	principal := authorization.PrincipalFromUser(outsider)
 
 	// Two projects with an identically-named folder in each.
 	projectA := env.CreateProject(owner, "Project A", "scope-a")
@@ -54,22 +56,18 @@ func TestShareGrantsAreProjectScoped(t *testing.T) {
 			Role:         model.RoleViewer,
 			CreatedBy:    owner.ID,
 		}
-		if err := env.ShareGrantRepo.Create(ctx, grant); err != nil {
+		if err := env.CreateShareGrant(ctx, grant); err != nil {
 			t.Fatalf("failed to create grant: %v", err)
 		}
 		t.Cleanup(func() { _ = env.ShareGrantRepo.Delete(ctx, grant.ID) })
 
 		// The project it was granted in: allowed.
-		if _, ok, err := env.ShareGrantRepo.GetMaxRoleForFolderPath(ctx, outsider.ID, projectA.ID, reportsA.Path); err != nil {
-			t.Fatalf("lookup failed: %v", err)
-		} else if !ok {
+		if _, err := env.Authorizer.ReadSharedFolder(ctx, principal, authorization.FolderResource(projectA.ID, reportsA.ID)); err != nil {
 			t.Error("grant should authorise its own project's folder")
 		}
 
 		// The other project, same path: denied.
-		if _, ok, err := env.ShareGrantRepo.GetMaxRoleForFolderPath(ctx, outsider.ID, projectB.ID, reportsB.Path); err != nil {
-			t.Fatalf("lookup failed: %v", err)
-		} else if ok {
+		if _, err := env.Authorizer.ReadSharedFolder(ctx, principal, authorization.FolderResource(projectB.ID, reportsB.ID)); !authorization.IsDenied(err) {
 			t.Error("a grant in project A must not authorise the same path in project B")
 		}
 	})
@@ -84,22 +82,18 @@ func TestShareGrantsAreProjectScoped(t *testing.T) {
 			Role:         model.RoleViewer,
 			CreatedBy:    owner.ID,
 		}
-		if err := env.ShareGrantRepo.Create(ctx, grant); err != nil {
+		if err := env.CreateShareGrant(ctx, grant); err != nil {
 			t.Fatalf("failed to create grant: %v", err)
 		}
 		t.Cleanup(func() { _ = env.ShareGrantRepo.Delete(ctx, grant.ID) })
 
 		// A root grant covers everything within its own project.
-		if _, ok, err := env.ShareGrantRepo.GetMaxRoleForFolderPath(ctx, outsider.ID, projectA.ID, reportsA.Path); err != nil {
-			t.Fatalf("lookup failed: %v", err)
-		} else if !ok {
+		if _, err := env.Authorizer.ReadSharedFolder(ctx, principal, authorization.FolderResource(projectA.ID, reportsA.ID)); err != nil {
 			t.Error("a root grant should cover paths inside its own project")
 		}
 
 		// It must not spill into any other project.
-		if _, ok, err := env.ShareGrantRepo.GetMaxRoleForFolderPath(ctx, outsider.ID, projectB.ID, reportsB.Path); err != nil {
-			t.Fatalf("lookup failed: %v", err)
-		} else if ok {
+		if _, err := env.Authorizer.ReadSharedFolder(ctx, principal, authorization.FolderResource(projectB.ID, reportsB.ID)); !authorization.IsDenied(err) {
 			t.Error("a root grant in project A must not authorise project B")
 		}
 	})
@@ -120,14 +114,12 @@ func TestShareGrantsAreProjectScoped(t *testing.T) {
 			Role:         model.RoleViewer,
 			CreatedBy:    owner.ID,
 		}
-		if err := env.ShareGrantRepo.Create(ctx, grant); err != nil {
+		if err := env.CreateShareGrant(ctx, grant); err != nil {
 			t.Fatalf("failed to create grant: %v", err)
 		}
 		t.Cleanup(func() { _ = env.ShareGrantRepo.Delete(ctx, grant.ID) })
 
-		if _, ok, err := env.ShareGrantRepo.GetMaxRoleForFolderPath(ctx, outsider.ID, projectA.ID, child.Path); err != nil {
-			t.Fatalf("lookup failed: %v", err)
-		} else if ok {
+		if _, err := env.Authorizer.ReadSharedFolder(ctx, principal, authorization.FolderResource(projectA.ID, child.ID)); !authorization.IsDenied(err) {
 			t.Errorf("a grant on %q must not authorise %q", wild.Path, child.Path)
 		}
 	})
@@ -144,21 +136,17 @@ func TestShareGrantsAreProjectScoped(t *testing.T) {
 			Role:         model.RoleViewer,
 			CreatedBy:    owner.ID,
 		}
-		if err := env.ShareGrantRepo.Create(ctx, grant); err != nil {
+		if err := env.CreateShareGrant(ctx, grant); err != nil {
 			t.Fatalf("failed to create grant: %v", err)
 		}
 		t.Cleanup(func() { _ = env.ShareGrantRepo.Delete(ctx, grant.ID) })
 
-		if _, ok, err := env.ShareGrantRepo.GetMaxRoleForFile(ctx, outsider.ID, projectA.ID, fileA.ID); err != nil {
-			t.Fatalf("lookup failed: %v", err)
-		} else if !ok {
+		if _, err := env.Authorizer.RequireShared(ctx, principal, authorization.FileResource(projectA.ID, fileA.ID), authorization.ActionFileRead); err != nil {
 			t.Error("grant should authorise the file in its own project")
 		}
 
 		// Same file id, asked for under the wrong project.
-		if _, ok, err := env.ShareGrantRepo.GetMaxRoleForFile(ctx, outsider.ID, projectB.ID, fileA.ID); err != nil {
-			t.Fatalf("lookup failed: %v", err)
-		} else if ok {
+		if _, err := env.Authorizer.RequireShared(ctx, principal, authorization.FileResource(projectB.ID, fileA.ID), authorization.ActionFileRead); !authorization.IsDenied(err) {
 			t.Error("a file grant must not resolve under a different project")
 		}
 	})

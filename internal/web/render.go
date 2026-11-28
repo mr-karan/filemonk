@@ -12,6 +12,9 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"sort"
+	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/mr-karan/filemonk/internal/service"
@@ -48,6 +51,56 @@ type SharePolicy struct {
 	MaxExpiryDays     int  `json:"maxExpiryDays"`
 	DefaultExpiryDays int  `json:"defaultExpiryDays"`
 	AllowUploadLinks  bool `json:"allowUploadLinks"`
+}
+
+type expiryOption struct {
+	Value string
+	Label string
+}
+
+func (p SharePolicy) DefaultExpiry() string {
+	days := p.DefaultExpiryDays
+	if days == 0 || (p.MaxExpiryDays > 0 && days > p.MaxExpiryDays) {
+		days = p.MaxExpiryDays
+	}
+	if days == 0 {
+		return ""
+	}
+	return strconv.Itoa(days)
+}
+
+func (p SharePolicy) ExpiryOptions() []expiryOption {
+	days := map[int]struct{}{}
+	for _, day := range []int{1, 7, 30, 90, p.DefaultExpiryDays, p.MaxExpiryDays} {
+		if day > 0 && (p.MaxExpiryDays == 0 || day <= p.MaxExpiryDays) {
+			days[day] = struct{}{}
+		}
+	}
+	sorted := make([]int, 0, len(days))
+	for day := range days {
+		sorted = append(sorted, day)
+	}
+	sort.Ints(sorted)
+
+	options := make([]expiryOption, 0, len(sorted)+1)
+	if p.MaxExpiryDays == 0 {
+		options = append(options, expiryOption{Label: "Never"})
+	}
+	for _, day := range sorted {
+		label := "In " + Pluralize(day, "day", "days")
+		var tags []string
+		if day == p.DefaultExpiryDays {
+			tags = append(tags, "default")
+		}
+		if day == p.MaxExpiryDays {
+			tags = append(tags, "maximum")
+		}
+		if len(tags) > 0 {
+			label += " (" + strings.Join(tags, ", ") + ")"
+		}
+		options = append(options, expiryOption{Value: strconv.Itoa(day), Label: label})
+	}
+	return options
 }
 
 // NewRenderer parses the template set. In development builds templates are

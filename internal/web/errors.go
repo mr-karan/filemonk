@@ -31,14 +31,14 @@ type errorView struct {
 // errorPage renders a full-page error.
 func (s *Server) errorPage(w http.ResponseWriter, r *http.Request, status int, heading, detail string) {
 	data := errorView{
-		View:    View{Title: heading},
+		View:    s.page(r, heading, ""),
 		Status:  status,
 		Heading: heading,
 		Detail:  detail,
 	}
 
 	if err := s.renderer.HTML(w, status, "page-error", data); err != nil {
-		s.logger.Error("failed to render error page", "error", err)
+		s.deps.Logger.Error("failed to render error page", "error", err)
 		http.Error(w, heading, status)
 	}
 }
@@ -56,7 +56,7 @@ func (s *Server) handleError(w http.ResponseWriter, r *http.Request, err error) 
 		s.errorPage(w, r, http.StatusForbidden, "Not allowed",
 			"You don't have permission to view this.")
 	default:
-		s.logger.Error("page failed", "path", r.URL.Path, "error", err)
+		s.deps.Logger.Error("page failed", "path", r.URL.Path, "error", err)
 		s.errorPage(w, r, http.StatusInternalServerError, "Something went wrong",
 			"The page couldn't be loaded. Try again, and check the server logs if it persists.")
 	}

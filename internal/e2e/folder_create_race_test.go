@@ -58,7 +58,7 @@ func TestCreateDoesNotBuildOnAPathThatIsMoving(t *testing.T) {
 	}
 
 	created := make(chan error, 1)
-	go func() { created <- env.FolderRepo.Create(ctx, child) }()
+	go func() { created <- env.Tree.CreateFolder(ctx, child, nil) }()
 
 	// Long enough for the create to have read the parent — the whole point is
 	// that what it read must not be allowed to go stale.
@@ -120,7 +120,7 @@ func TestGetRootFolderConcurrentCreation(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			folder, err := env.FolderRepo.GetRootFolder(ctx, project.ID, owner.ID)
+			folder, err := env.Tree.GetRootFolder(ctx, project.ID, owner.ID)
 			results <- result{folder: folder, err: err}
 		}()
 	}

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/mr-karan/filemonk/internal/jobs"
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/testutil"
@@ -574,7 +575,7 @@ func TestRetentionPurgesPastTheWindow(t *testing.T) {
 	}
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	reaper := jobs.NewTTLReaperJob(env.TrashRepo, env.ObjectDeletionRepo, env.Settings, logger)
+	reaper := jobs.NewTTLReaperJob(env.Tree, env.Settings.TrashRetentionDays, logger)
 
 	if _, err := reaper.Run(ctx); err != nil {
 		t.Fatalf("the reaper failed: %v", err)
@@ -708,7 +709,7 @@ func TestEveryDeleteSurfaceUsesTheTrash(t *testing.T) {
 
 		// Put one of them in the trash first — this is the file whose object
 		// used to be left behind with nothing referencing it.
-		if err := env.TrashRepo.TrashFile(ctx, project.ID, trashed.ID, owner.ID); err != nil {
+		if err := env.Tree.TrashFile(ctx, project.ID, trashed.ID, owner.ID, nil); err != nil {
 			t.Fatalf("failed to trash: %v", err)
 		}
 
@@ -788,7 +789,7 @@ func TestExpiredFileGoesToTrashNotOblivion(t *testing.T) {
 	}
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	reaper := jobs.NewTTLReaperJob(env.TrashRepo, env.ObjectDeletionRepo, env.Settings, logger)
+	reaper := jobs.NewTTLReaperJob(env.Tree, env.Settings.TrashRetentionDays, logger)
 
 	if _, err := reaper.Run(ctx); err != nil {
 		t.Fatalf("the reaper failed: %v", err)
@@ -840,4 +841,52 @@ func TestExpiredFileGoesToTrashNotOblivion(t *testing.T) {
 	rr = env.Request(http.MethodGet,
 		fmt.Sprintf("/api/v1/projects/%s/files/%s", project.Slug, living.ID), nil, token)
 	env.AssertStatus(rr, http.StatusOK)
+}
+
+func TestFileTrashTimestampFollowsProjectLock(t *testing.T) {
+	env := testutil.NewTestEnv(t)
+	defer env.Close()
+
+	ctx := context.Background()
+	owner := env.CreateUser("trash-clock@test.com", "Owner", false)
+	project := env.CreateProject(owner, "Trash clock", "trash-clock")
+	root := env.GetRootFolder(project)
+	deleted := env.CreateFile(root, owner, "clock.txt", []byte("content"))
+	moved := env.CreateFile(root, owner, "move.txt", []byte("new content"))
+	token := env.GetToken(owner)
+
+	pat := davMovePAT(t, env, owner)
+	env.CreateFile(root, owner, "destination.txt", []byte("old content"))
+
+	for _, tc := range []struct {
+		name    string
+		fileID  uuid.UUID
+		request func() *httptest.ResponseRecorder
+	}{
+		{"REST delete", deleted.ID, func() *httptest.ResponseRecorder {
+			return env.Request(http.MethodDelete, "/api/v1/projects/"+project.Slug+"/files/"+deleted.ID.String(), nil, token)
+		}},
+		{"WebDAV move over a file", moved.ID, func() *httptest.ResponseRecorder {
+			return davMove(env, project, owner, pat, "/move.txt", "/destination.txt", "T")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var beforeRelease time.Time
+			rr := requestDuringEntryMutation(t, env, project.ID, tc.request, func(tx pgx.Tx) {
+				if err := tx.QueryRow(ctx, "SELECT statement_timestamp()").Scan(&beforeRelease); err != nil {
+					t.Fatal(err)
+				}
+			})
+			env.AssertStatus(rr, http.StatusNoContent)
+			for _, entry := range listTrash(t, env, project.Slug, token) {
+				if entry.ID == tc.fileID {
+					if entry.DeletedAt.Before(beforeRelease) {
+						t.Errorf("deleted_at = %s, before project lock release at %s", entry.DeletedAt, beforeRelease)
+					}
+					return
+				}
+			}
+			t.Errorf("file %s missing from trash", tc.fileID)
+		})
+	}
 }

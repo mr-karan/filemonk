@@ -170,40 +170,6 @@ func (q *Queries) GetRBACRoleByScopeAndSlug(ctx context.Context, arg GetRBACRole
 	return i, err
 }
 
-const listRBACPermissionsForScope = `-- name: ListRBACPermissionsForScope :many
-SELECT rp.id, rp.slug, rp.display_name, rp.description, rp.created_at
-FROM rbac_permissions rp
-JOIN rbac_permission_scopes rps ON rps.permission_id = rp.id
-WHERE rps.scope = $1
-ORDER BY rp.slug
-`
-
-func (q *Queries) ListRBACPermissionsForScope(ctx context.Context, scope RbacScope) ([]RbacPermission, error) {
-	rows, err := q.db.Query(ctx, listRBACPermissionsForScope, scope)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []RbacPermission{}
-	for rows.Next() {
-		var i RbacPermission
-		if err := rows.Scan(
-			&i.ID,
-			&i.Slug,
-			&i.DisplayName,
-			&i.Description,
-			&i.CreatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listRBACRolePermissionSlugs = `-- name: ListRBACRolePermissionSlugs :many
 SELECT rp.slug
 FROM rbac_permissions rp
@@ -288,46 +254,20 @@ func (q *Queries) ListRBACRoles(ctx context.Context) ([]ListRBACRolesRow, error)
 
 const resolveEffectiveAccess = `-- name: ResolveEffectiveAccess :one
 WITH candidate_roles AS (
-    -- Project owners are implicit admins, matching existing authorization.
-    SELECT rr.id AS role_id
-    FROM projects p
-    JOIN rbac_roles rr ON rr.scope = 'project' AND rr.slug = 'admin'
-    WHERE p.id = $1
-      AND p.owner_id = $2
-
-    UNION
-
-    SELECT pm.role_id
-    FROM project_members pm
-    WHERE pm.project_id = $1
-      AND pm.user_id = $2
-
-    UNION
-
-    SELECT tpa.role_id
-    FROM team_project_access tpa
-    JOIN group_members gm ON gm.group_id = tpa.group_id
-    WHERE tpa.project_id = $1
-      AND gm.user_id = $2
+    SELECT b.role_id, NULL::text AS share_kind, NULL::text AS share_path
+    FROM user_project_bindings b
+    WHERE b.project_id = $1 AND b.user_id = $2
 
     UNION
 
     -- Exact grants apply to the requested resource.
-    SELECT sg.role_id
-    FROM share_grants sg
+    SELECT sg.role_id, sg.resource_type::text, NULL
+    FROM user_grant_bindings sg
     WHERE $3::uuid IS NOT NULL
       AND sg.project_id = $1
       AND sg.resource_type::text = $4::text
       AND sg.resource_id = $3::uuid
-      AND (
-          (sg.subject_type = 'user' AND sg.subject_id = $2)
-          OR EXISTS (
-              SELECT 1 FROM group_members gm
-              WHERE sg.subject_type = 'group'
-                AND gm.group_id = sg.subject_id
-                AND gm.user_id = $2
-          )
-      )
+      AND sg.user_id = $2
 
     UNION
 
@@ -338,8 +278,8 @@ WITH candidate_roles AS (
     -- path can be taken by a new one. Without this filter a grant on a trashed
     -- folder kept matching whatever later occupied its path, handing the grantee
     -- authority over a subtree nobody had shared with them.
-    SELECT sg.role_id
-    FROM share_grants sg
+    SELECT sg.role_id, 'folder', granted.path
+    FROM user_grant_bindings sg
     JOIN folders granted ON granted.id = sg.resource_id
                         AND granted.project_id = sg.project_id
                         AND granted.deleted_at IS NULL
@@ -362,22 +302,25 @@ WITH candidate_roles AS (
     WHERE $3::uuid IS NOT NULL
       AND sg.project_id = $1
       AND sg.resource_type = 'folder'
-      AND (
-          granted.path = '/'
-          OR requested.path = granted.path
-          OR requested.path LIKE replace(replace(replace(granted.path, '\', '\\'), '%', '\%'), '_', '\_') || '/%' ESCAPE '\'
-      )
-      AND (
-          (sg.subject_type = 'user' AND sg.subject_id = $2)
-          OR EXISTS (
-              SELECT 1 FROM group_members gm
-              WHERE sg.subject_type = 'group'
-                AND gm.group_id = sg.subject_id
-                AND gm.user_id = $2
-          )
-      )
+      AND path_within(requested.path, granted.path)
+      AND sg.user_id = $2
 )
 SELECT COUNT(DISTINCT cr.role_id) > 0 AS has_binding,
+       COALESCE((
+           SELECT rr.slug
+           FROM candidate_roles shared
+           JOIN rbac_roles rr ON rr.id = shared.role_id
+           WHERE shared.share_kind IS NOT NULL
+           ORDER BY (shared.share_kind = 'folder') DESC, rr.rank DESC, rr.display_name, rr.id
+           LIMIT 1
+       ), '')::text AS share_role,
+       COALESCE((
+           SELECT shared.share_path
+           FROM candidate_roles shared
+           WHERE shared.share_path IS NOT NULL
+           ORDER BY length(shared.share_path)
+           LIMIT 1
+       ), '')::text AS shared_root_path,
        COALESCE(
            ARRAY_AGG(DISTINCT rp.slug ORDER BY rp.slug)
                FILTER (WHERE rp.slug IS NOT NULL),
@@ -397,9 +340,12 @@ type ResolveEffectiveAccessParams struct {
 
 type ResolveEffectiveAccessRow struct {
 	HasBinding      bool     `db:"has_binding" json:"has_binding"`
+	ShareRole       string   `db:"share_role" json:"share_role"`
+	SharedRootPath  string   `db:"shared_root_path" json:"shared_root_path"`
 	PermissionCodes []string `db:"permission_codes" json:"permission_codes"`
 }
 
+// trash-exempt: The requested folder is resolved by the caller; this query checks whether a binding applies.
 // Returns the union of permissions from every applicable binding. For built-in
 // roles this is equivalent to the strongest role, while preserving support for
 // custom roles with deliberately non-hierarchical permissions.
@@ -411,7 +357,12 @@ func (q *Queries) ResolveEffectiveAccess(ctx context.Context, arg ResolveEffecti
 		arg.ResourceType,
 	)
 	var i ResolveEffectiveAccessRow
-	err := row.Scan(&i.HasBinding, &i.PermissionCodes)
+	err := row.Scan(
+		&i.HasBinding,
+		&i.ShareRole,
+		&i.SharedRootPath,
+		&i.PermissionCodes,
+	)
 	return i, err
 }
 
@@ -419,26 +370,10 @@ const resolveEffectiveProjectAccessFor = `-- name: ResolveEffectiveProjectAccess
 WITH requested_projects AS (
     SELECT UNNEST($1::uuid[]) AS project_id
 ), candidate_roles AS (
-    SELECT requested.project_id, rr.id AS role_id
+    SELECT b.project_id, b.role_id
     FROM requested_projects requested
-    JOIN projects p ON p.id = requested.project_id
-    JOIN rbac_roles rr ON rr.scope = 'project' AND rr.slug = 'admin'
-    WHERE p.owner_id = $2
-
-    UNION
-
-    SELECT requested.project_id, pm.role_id
-    FROM requested_projects requested
-    JOIN project_members pm ON pm.project_id = requested.project_id
-    WHERE pm.user_id = $2
-
-    UNION
-
-    SELECT requested.project_id, tpa.role_id
-    FROM requested_projects requested
-    JOIN team_project_access tpa ON tpa.project_id = requested.project_id
-    JOIN group_members gm ON gm.group_id = tpa.group_id
-    WHERE gm.user_id = $2
+    JOIN user_project_bindings b ON b.project_id = requested.project_id
+    WHERE b.user_id = $2
 )
 SELECT project.id AS project_id,
        COUNT(DISTINCT candidate.role_id) > 0 AS has_binding,

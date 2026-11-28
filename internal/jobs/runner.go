@@ -3,30 +3,43 @@ package jobs
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
-	"github.com/mr-karan/filemonk/internal/database"
-	"github.com/mr-karan/filemonk/internal/database/sqlc"
 	"github.com/mr-karan/filemonk/internal/metrics"
+	"github.com/mr-karan/filemonk/internal/model"
+	"github.com/mr-karan/filemonk/internal/repository"
 	"github.com/robfig/cron/v3"
 )
 
-type Job interface {
-	ID() string
-	Description() string
-	Schedule() string
-	Run(ctx context.Context) (itemsProcessed int, err error)
+var ErrJobNotFound = errors.New("job not found")
+
+type Job struct {
+	ID          string
+	Description string
+	Schedule    string
+	Run         func(context.Context) (itemsProcessed int, err error)
 }
 
+type registeredJob struct {
+	Job
+	schedule cron.Schedule
+}
+
+type RunnerOptions struct {
+	LeaseTTL           time.Duration
+	LeaseRenewInterval time.Duration
+}
+
+var scheduleParser = cron.NewParser(cron.Second | cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow | cron.Descriptor)
+
 type Runner struct {
-	queries    *sqlc.Queries
-	jobs       map[string]Job
+	store      *repository.JobRepository
+	jobs       map[string]registeredJob
 	cron       *cron.Cron
 	logger     *slog.Logger
 	mu         sync.RWMutex
@@ -38,72 +51,51 @@ type Runner struct {
 	leaseRenewInterval time.Duration
 }
 
-func NewRunner(queries *sqlc.Queries, logger *slog.Logger) *Runner {
+func NewRunner(store *repository.JobRepository, logger *slog.Logger, opts RunnerOptions) *Runner {
+	if opts.LeaseTTL == 0 {
+		opts.LeaseTTL = jobLeaseTTL
+	}
+	if opts.LeaseRenewInterval == 0 {
+		opts.LeaseRenewInterval = jobLeaseRenewInterval
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Runner{
-		queries:            queries,
-		jobs:               make(map[string]Job),
-		cron:               cron.New(cron.WithSeconds()),
+		store:              store,
+		jobs:               make(map[string]registeredJob),
+		cron:               cron.New(),
 		logger:             logger,
 		ctx:                ctx,
 		cancel:             cancel,
-		leaseTTL:           jobLeaseTTL,
-		leaseRenewInterval: jobLeaseRenewInterval,
+		leaseTTL:           opts.LeaseTTL,
+		leaseRenewInterval: opts.LeaseRenewInterval,
 	}
-}
-
-// SetLeaseTimingForTest shrinks the lease clock so a test can watch a renewal
-// happen, take a lease away from a live run, and see what the run does about
-// it. Call it before any job starts.
-//
-// It exists because the alternative is a test that sleeps past a two-minute
-// TTL, and the test that did not want to sleep instead waited 200ms — less
-// than the renewal interval — so it passed whether renewal worked or not.
-// Production never calls this.
-func (r *Runner) SetLeaseTimingForTest(ttl, renewInterval time.Duration) {
-	r.leaseTTL = ttl
-	r.leaseRenewInterval = renewInterval
 }
 
 func (r *Runner) Register(job Job) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	if _, exists := r.jobs[job.ID()]; exists {
-		return errors.New("job already registered: " + job.ID())
+	if _, exists := r.jobs[job.ID]; exists {
+		return errors.New("job already registered: " + job.ID)
 	}
 
-	_, err := r.queries.UpsertJob(r.ctx, sqlc.UpsertJobParams{
-		ID:          job.ID(),
-		Description: job.Description(),
-		Schedule:    job.Schedule(),
-		Enabled:     true,
-	})
+	schedule, err := scheduleParser.Parse(job.Schedule)
 	if err != nil {
+		return fmt.Errorf("invalid schedule for %s: %w", job.ID, err)
+	}
+	if err := r.store.Register(r.ctx, job.ID, job.Description, job.Schedule); err != nil {
 		return err
 	}
 
-	r.jobs[job.ID()] = job
+	registered := registeredJob{Job: job, schedule: schedule}
+	r.jobs[job.ID] = registered
+	r.cron.Schedule(schedule, cron.FuncJob(func() { r.runJob(registered) }))
+	r.logger.Info("registered job", "job", job.ID, "schedule", job.Schedule)
 	return nil
 }
 
-func (r *Runner) Start() error {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-
-	for _, job := range r.jobs {
-		j := job
-		_, err := r.cron.AddFunc(j.Schedule(), func() {
-			r.runJob(j)
-		})
-		if err != nil {
-			return err
-		}
-		r.logger.Info("scheduled job", "job", j.ID(), "schedule", j.Schedule())
-	}
-
+func (r *Runner) Start() {
 	r.cron.Start()
-	return nil
 }
 
 func (r *Runner) Stop() {
@@ -116,13 +108,18 @@ func (r *Runner) Stop() {
 	r.manualRuns.Wait()
 }
 
+// RunNow admits a manual run. Once admitted it belongs to the runner so a
+// disconnect does not cancel the job, while shutdown still drains it.
 func (r *Runner) RunNow(ctx context.Context, jobID string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	r.mu.RLock()
 	job, exists := r.jobs[jobID]
 	defer r.mu.RUnlock()
 
 	if !exists {
-		return errors.New("job not found: " + jobID)
+		return fmt.Errorf("%w: %s", ErrJobNotFound, jobID)
 	}
 
 	if err := r.ctx.Err(); err != nil {
@@ -137,7 +134,7 @@ func (r *Runner) RunNow(ctx context.Context, jobID string) error {
 	return nil
 }
 
-func (r *Runner) runJob(job Job) {
+func (r *Runner) runJob(job registeredJob) {
 	// The job's own context, so losing the lease can stop the work rather than
 	// merely being logged about. Two instances running the same job is the
 	// state the lease exists to prevent; noticing it and carrying on regardless
@@ -145,10 +142,10 @@ func (r *Runner) runJob(job Job) {
 	ctx, cancel := context.WithCancel(r.ctx)
 	defer cancel()
 
-	logger := r.logger.With("job", job.ID())
+	logger := r.logger.With("job", job.ID)
 
 	owner := uuid.New()
-	acquired, tookOver, err := r.acquireLease(ctx, job.ID(), owner)
+	acquired, tookOver, err := r.acquireLease(ctx, job.ID, owner)
 	if err != nil {
 		logger.Error("failed to lock job", "error", err)
 		return
@@ -162,7 +159,7 @@ func (r *Runner) runJob(job Job) {
 		// running job is for the instance that held it to have died mid-run.
 		logger.Warn("took over a job whose holder stopped reporting",
 			"detail", "the previous run did not finish; its work may be partially done")
-		metrics.JobLeaseTakeovers.WithLabelValues(job.ID()).Inc()
+		metrics.JobLeaseTakeovers.WithLabelValues(job.ID).Inc()
 	}
 
 	// Keep the lease alive while the job runs, so a job that legitimately takes
@@ -170,22 +167,16 @@ func (r *Runner) runJob(job Job) {
 	// Release on every exit. The status is also set to idle by the success and
 	// failure updates below, but those leave lease_expires_at in the future —
 	// which would block the next scheduled run for the rest of the lease.
-	stopRenewals := r.renewLeaseUntilDone(ctx, job.ID(), owner, logger, cancel)
+	stopRenewals := r.renewLeaseUntilDone(ctx, job.ID, owner, logger, cancel)
 	defer func() {
 		stopRenewals()
-		r.releaseLease(ctx, job.ID(), owner, logger)
+		r.releaseLease(ctx, job.ID, owner, logger)
 	}()
 
 	runID := uuid.New()
 	startTime := time.Now()
 
-	_, err = r.queries.CreateJobRun(ctx, sqlc.CreateJobRunParams{
-		ID:        runID,
-		JobID:     job.ID(),
-		Status:    "running",
-		StartedAt: database.TimeToTimestamptz(startTime),
-	})
-	if err != nil {
+	if err := r.store.StartRun(ctx, runID, job.ID, startTime); err != nil {
 		logger.Error("failed to create job run", "error", err)
 	}
 
@@ -201,41 +192,24 @@ func (r *Runner) runJob(job Job) {
 	defer cancelReport()
 
 	duration := time.Since(startTime)
-	durationMs := duration.Milliseconds()
-	itemsInt32 := int32(itemsProcessed)
+	nextRun := job.schedule.Next(time.Now())
 
-	nextRun := r.calculateNextRun(job.Schedule())
+	metrics.JobDuration.WithLabelValues(job.ID).Update(duration.Seconds())
 
-	metrics.JobDuration.WithLabelValues(job.ID()).Update(duration.Seconds())
-
+	var outcome *string
 	if runErr != nil {
 		errStr := runErr.Error()
+		outcome = &errStr
 		logger.Error("job failed", "error", runErr, "duration", duration, "items", itemsProcessed)
-		metrics.JobExecutions.WithLabelValues(job.ID(), "failure").Inc()
-
-		r.recordOutcome(reportCtx, job.ID(), owner, &errStr, nextRun, logger)
-
-		_ = r.queries.UpdateJobRun(reportCtx, sqlc.UpdateJobRunParams{
-			ID:             runID,
-			Status:         "failed",
-			FinishedAt:     database.TimeToTimestamptz(time.Now()),
-			DurationMs:     &durationMs,
-			ItemsProcessed: &itemsInt32,
-			Error:          &errStr,
-		})
+		metrics.JobExecutions.WithLabelValues(job.ID, "failure").Inc()
 	} else {
 		logger.Info("job completed", "duration", duration, "items", itemsProcessed)
-		metrics.JobExecutions.WithLabelValues(job.ID(), "success").Inc()
+		metrics.JobExecutions.WithLabelValues(job.ID, "success").Inc()
+	}
 
-		r.recordOutcome(reportCtx, job.ID(), owner, nil, nextRun, logger)
-
-		_ = r.queries.UpdateJobRun(reportCtx, sqlc.UpdateJobRunParams{
-			ID:             runID,
-			Status:         "success",
-			FinishedAt:     database.TimeToTimestamptz(time.Now()),
-			DurationMs:     &durationMs,
-			ItemsProcessed: &itemsInt32,
-		})
+	r.recordOutcome(reportCtx, job.ID, owner, outcome, &nextRun, logger)
+	if err := r.store.FinishRun(reportCtx, runID, duration, itemsProcessed, outcome); err != nil {
+		logger.Error("failed to finish job run", "error", err)
 	}
 }
 
@@ -257,30 +231,13 @@ const (
 // and clearing or setting an error belonging to neither. The owner predicate
 // makes the last writer the owner rather than whoever finished last.
 func (r *Runner) recordOutcome(ctx context.Context, jobID string, owner uuid.UUID, runErr *string, nextRun *time.Time, logger *slog.Logger) {
-	ownerValue := database.UUIDToNullable(&owner)
-	nextRunValue := database.TimePtrToTimestamptz(nextRun)
-	var rows int64
-	var err error
-	if runErr == nil {
-		rows, err = r.queries.RecordJobSuccess(ctx, sqlc.RecordJobSuccessParams{
-			NextRunAt:  nextRunValue,
-			JobID:      jobID,
-			LeaseOwner: ownerValue,
-		})
-	} else {
-		rows, err = r.queries.RecordJobFailure(ctx, sqlc.RecordJobFailureParams{
-			LastError:  runErr,
-			NextRunAt:  nextRunValue,
-			JobID:      jobID,
-			LeaseOwner: ownerValue,
-		})
-	}
+	recorded, err := r.store.RecordOutcome(ctx, jobID, owner, nextRun, runErr)
 
 	if err != nil {
 		logger.Error("failed to record job outcome", "error", err)
 		return
 	}
-	if rows == 0 {
+	if !recorded {
 		logger.Warn("discarded the result of a run that no longer held its lease",
 			"detail", "another instance owns this job; its result stands")
 	}
@@ -301,19 +258,7 @@ func (r *Runner) acquireLease(ctx context.Context, jobID string, owner uuid.UUID
 	// always 'running' and the lease always fresh — so the interesting value
 	// has to be captured before the write. The subquery does that, and locks
 	// the row so two schedulers cannot both read it as available.
-	wasStuck, err := r.queries.AcquireJobLease(ctx, sqlc.AcquireJobLeaseParams{
-		LeaseOwner: database.UUIDToNullable(&owner),
-		LeaseTtl:   pgtype.Interval{Microseconds: r.leaseTTL.Microseconds(), Valid: true},
-		JobID:      jobID,
-	})
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return false, false, nil
-		}
-		return false, false, err
-	}
-
-	return true, wasStuck, nil
+	return r.store.AcquireLease(ctx, jobID, owner, r.leaseTTL)
 }
 
 // releaseLease hands the job back. Scoped to this owner so a run that was
@@ -325,10 +270,7 @@ func (r *Runner) releaseLease(ctx context.Context, jobID string, owner uuid.UUID
 	releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 
-	if err := r.queries.ReleaseJobLease(releaseCtx, sqlc.ReleaseJobLeaseParams{
-		ID:         jobID,
-		LeaseOwner: database.UUIDToNullable(&owner),
-	}); err != nil {
+	if err := r.store.ReleaseLease(releaseCtx, jobID, owner); err != nil {
 		// Not fatal: the lease expires on its own. It just means the next run
 		// waits for that instead of starting on schedule.
 		logger.Warn("failed to release job lease", "error", err)
@@ -353,11 +295,7 @@ func (r *Runner) renewLeaseUntilDone(ctx context.Context, jobID string, owner uu
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				rows, err := r.queries.RenewJobLease(ctx, sqlc.RenewJobLeaseParams{
-					LeaseTtl:   pgtype.Interval{Microseconds: r.leaseTTL.Microseconds(), Valid: true},
-					JobID:      jobID,
-					LeaseOwner: database.UUIDToNullable(&owner),
-				})
+				renewed, err := r.store.RenewLease(ctx, jobID, owner, r.leaseTTL)
 				if ctx.Err() != nil {
 					return
 				}
@@ -367,7 +305,7 @@ func (r *Runner) renewLeaseUntilDone(ctx context.Context, jobID string, owner uu
 					logger.Warn("failed to renew job lease", "error", err)
 					continue
 				}
-				if rows == 0 {
+				if !renewed {
 					// Conclusive: the row exists and this owner is not on it,
 					// so another instance acquired the lapsed lease and is
 					// running this job now. Carrying on regardless was two live
@@ -390,141 +328,20 @@ func (r *Runner) renewLeaseUntilDone(ctx context.Context, jobID string, owner uu
 	}
 }
 
-func (r *Runner) calculateNextRun(schedule string) *time.Time {
-	parser := cron.NewParser(cron.Second | cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow)
-	sched, err := parser.Parse(schedule)
-	if err != nil {
-		return nil
-	}
-	next := sched.Next(time.Now())
-	return &next
+func (r *Runner) ListJobs(ctx context.Context) ([]model.JobStatus, error) {
+	return r.store.ListJobs(ctx)
 }
 
-// jobStatusToString safely extracts job status from interface{}.
-// pgx can return enum values as string or []byte depending on driver version.
-func jobStatusToString(v interface{}) string {
-	switch s := v.(type) {
-	case string:
-		return s
-	case []byte:
-		return string(s)
-	default:
-		return "unknown"
-	}
-}
-
-func (r *Runner) ListJobs(ctx context.Context) ([]JobStatus, error) {
-	jobs, err := r.queries.ListJobs(ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	result := make([]JobStatus, len(jobs))
-	for i, j := range jobs {
-		result[i] = JobStatus{
-			ID:            j.ID,
-			Description:   j.Description,
-			Schedule:      j.Schedule,
-			Enabled:       j.Enabled,
-			Status:        jobStatusToString(j.Status),
-			LastRunAt:     database.TimestamptzToTimePtr(j.LastRunAt),
-			LastSuccessAt: database.TimestamptzToTimePtr(j.LastSuccessAt),
-			LastError:     j.LastError,
-			NextRunAt:     database.TimestamptzToTimePtr(j.NextRunAt),
-			RunCount:      int64(j.RunCount),
-			FailCount:     int64(j.FailCount),
-		}
-	}
-	return result, nil
-}
-
-func (r *Runner) GetJob(ctx context.Context, jobID string) (*JobStatus, error) {
-	j, err := r.queries.GetJob(ctx, jobID)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	return &JobStatus{
-		ID:            j.ID,
-		Description:   j.Description,
-		Schedule:      j.Schedule,
-		Enabled:       j.Enabled,
-		Status:        jobStatusToString(j.Status),
-		LastRunAt:     database.TimestamptzToTimePtr(j.LastRunAt),
-		LastSuccessAt: database.TimestamptzToTimePtr(j.LastSuccessAt),
-		LastError:     j.LastError,
-		NextRunAt:     database.TimestamptzToTimePtr(j.NextRunAt),
-		RunCount:      int64(j.RunCount),
-		FailCount:     int64(j.FailCount),
-	}, nil
+func (r *Runner) GetJob(ctx context.Context, jobID string) (*model.JobStatus, error) {
+	return r.store.GetJob(ctx, jobID)
 }
 
 func (r *Runner) SetJobEnabled(ctx context.Context, jobID string, enabled bool) error {
-	return r.queries.SetJobEnabled(ctx, sqlc.SetJobEnabledParams{
-		ID:      jobID,
-		Enabled: enabled,
-	})
+	return r.store.SetJobEnabled(ctx, jobID, enabled)
 }
 
-func (r *Runner) GetJobRuns(ctx context.Context, jobID string, limit, offset int) ([]JobRun, int, error) {
-	total, err := r.queries.CountJobRuns(ctx, jobID)
-	if err != nil {
-		return nil, 0, err
-	}
-
-	runs, err := r.queries.ListJobRuns(ctx, sqlc.ListJobRunsParams{
-		JobID:  jobID,
-		Limit:  int32(limit),
-		Offset: int32(offset),
-	})
-	if err != nil {
-		return nil, 0, err
-	}
-
-	result := make([]JobRun, len(runs))
-	for i, r := range runs {
-		result[i] = JobRun{
-			ID:             r.ID,
-			JobID:          r.JobID,
-			Status:         r.Status,
-			StartedAt:      database.TimestamptzToTimePtr(r.StartedAt),
-			FinishedAt:     database.TimestamptzToTimePtr(r.FinishedAt),
-			DurationMs:     r.DurationMs,
-			ItemsProcessed: r.ItemsProcessed,
-			Error:          r.Error,
-			Log:            r.Log,
-		}
-	}
-	return result, int(total), nil
-}
-
-type JobStatus struct {
-	ID            string     `json:"id"`
-	Description   string     `json:"description"`
-	Schedule      string     `json:"schedule"`
-	ScheduleHuman string     `json:"schedule_human"`
-	Enabled       bool       `json:"enabled"`
-	Status        string     `json:"status"`
-	LastRunAt     *time.Time `json:"last_run_at,omitempty"`
-	LastSuccessAt *time.Time `json:"last_success_at,omitempty"`
-	LastError     *string    `json:"last_error,omitempty"`
-	NextRunAt     *time.Time `json:"next_run_at,omitempty"`
-	RunCount      int64      `json:"run_count"`
-	FailCount     int64      `json:"fail_count"`
-}
-
-type JobRun struct {
-	ID             uuid.UUID  `json:"id"`
-	JobID          string     `json:"job_id"`
-	Status         string     `json:"status"`
-	StartedAt      *time.Time `json:"started_at,omitempty"`
-	FinishedAt     *time.Time `json:"finished_at,omitempty"`
-	DurationMs     *int64     `json:"duration_ms,omitempty"`
-	ItemsProcessed *int32     `json:"items_processed,omitempty"`
-	Error          *string    `json:"error,omitempty"`
-	Log            *string    `json:"log,omitempty"`
+func (r *Runner) GetJobRuns(ctx context.Context, jobID string, limit, offset int) ([]model.JobRun, int, error) {
+	return r.store.GetJobRuns(ctx, jobID, limit, offset)
 }
 
 func DescribeCronSchedule(schedule string) string {

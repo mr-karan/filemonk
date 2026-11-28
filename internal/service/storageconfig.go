@@ -3,12 +3,6 @@ package service
 import (
 	"bytes"
 	"context"
-	"crypto/aes"
-	"crypto/cipher"
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,7 +16,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/mr-karan/filemonk/internal/config"
-	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
 	"github.com/mr-karan/filemonk/internal/storage"
@@ -68,157 +61,6 @@ func (c StorageCredentials) GoString() string {
 
 func (c StorageCredentials) LogValue() slog.Value {
 	return slog.StringValue("redacted")
-}
-
-func (c StorageCredentials) isZero() bool {
-	return c.AccessKeyID == "" && c.SecretAccessKey == ""
-}
-
-// ─── Encryption ──────────────────────────────────────────────────────────────
-
-// credentialFormatVersion is the envelope layout: AES-256-GCM, 12-byte nonce,
-// location identity as additional authenticated data. Stored on every row so a
-// future scheme can be told apart from this one instead of being guessed at.
-const credentialFormatVersion = 1
-
-// encryptionKeyBytes is the AES-256 key length. Nothing shorter is accepted:
-// silently padding or hashing a short key would make a weak deployment look
-// identical to a correct one.
-const encryptionKeyBytes = 32
-
-// encryptionKey is one usable key plus the id that identifies it in a row.
-type encryptionKey struct {
-	id   string
-	aead cipher.AEAD
-}
-
-// EncryptionKeyring holds the key credentials are encrypted under, and
-// optionally the key they used to be encrypted under.
-//
-// Both are accepted for decryption and only the current one is ever used to
-// encrypt. That is what makes rotation possible without a flag day, and what
-// lets a database backup be restored next to the key that was current when it
-// was taken.
-type EncryptionKeyring struct {
-	current  *encryptionKey
-	previous *encryptionKey
-}
-
-// NewEncryptionKeyring parses base64 keys from the bootstrap config. Both are
-// optional: an instance whose storage credentials all come from the environment
-// never needs one, and asking every deployment to invent a key for a feature it
-// does not use is how a key ends up committed to a repository.
-func NewEncryptionKeyring(current, previous string) (*EncryptionKeyring, error) {
-	kr := &EncryptionKeyring{}
-
-	var err error
-	if kr.current, err = parseEncryptionKey(current); err != nil {
-		return nil, fmt.Errorf("settings.encryption_key: %w", err)
-	}
-	if kr.previous, err = parseEncryptionKey(previous); err != nil {
-		return nil, fmt.Errorf("settings.previous_encryption_key: %w", err)
-	}
-
-	return kr, nil
-}
-
-// CanEncrypt reports whether a credential can be stored at all.
-func (kr *EncryptionKeyring) CanEncrypt() bool { return kr != nil && kr.current != nil }
-
-func parseEncryptionKey(encoded string) (*encryptionKey, error) {
-	encoded = strings.TrimSpace(encoded)
-	if encoded == "" {
-		return nil, nil
-	}
-
-	raw, err := base64.StdEncoding.DecodeString(encoded)
-	if err != nil {
-		// Padding is the usual thing people lose when a key travels through a
-		// shell or a secrets manager.
-		raw, err = base64.RawStdEncoding.DecodeString(encoded)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("must be base64: %w", err)
-	}
-	if len(raw) != encryptionKeyBytes {
-		return nil, fmt.Errorf("must decode to %d bytes, got %d", encryptionKeyBytes, len(raw))
-	}
-
-	block, err := aes.NewCipher(raw)
-	if err != nil {
-		return nil, fmt.Errorf("unusable key: %w", err)
-	}
-	aead, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, fmt.Errorf("unusable key: %w", err)
-	}
-
-	return &encryptionKey{id: encryptionKeyID(raw), aead: aead}, nil
-}
-
-// encryptionKeyID names a key without revealing it: the first four bytes of its
-// SHA-256. Long enough that two keys in one deployment will not collide, short
-// enough to read in a row, and one-way so the id in the database says nothing
-// about the key outside it.
-func encryptionKeyID(raw []byte) string {
-	sum := sha256.Sum256(raw)
-	return hex.EncodeToString(sum[:4])
-}
-
-// seal encrypts plaintext under the current key, binding aad.
-func (kr *EncryptionKeyring) seal(plaintext, aad []byte) (*repository.SealedSecret, error) {
-	if !kr.CanEncrypt() {
-		return nil, errors.New("settings.encryption_key is not configured, so credentials cannot be stored; set one or use external credentials")
-	}
-
-	nonce := make([]byte, kr.current.aead.NonceSize())
-	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
-		return nil, fmt.Errorf("failed to generate a nonce: %w", err)
-	}
-
-	return &repository.SealedSecret{
-		FormatVersion: credentialFormatVersion,
-		KeyID:         kr.current.id,
-		Nonce:         nonce,
-		Ciphertext:    kr.current.aead.Seal(nil, nonce, plaintext, aad),
-	}, nil
-}
-
-// open decrypts an envelope, choosing the key by id.
-//
-// A mismatched aad fails here rather than returning something wrong, which is
-// the point of binding it: a ciphertext lifted onto another location does not
-// decrypt into that location's credentials, it does not decrypt at all.
-func (kr *EncryptionKeyring) open(env *repository.SealedSecret, aad []byte) ([]byte, error) {
-	if env.FormatVersion != credentialFormatVersion {
-		return nil, fmt.Errorf("stored credential uses format version %d, this build understands %d",
-			env.FormatVersion, credentialFormatVersion)
-	}
-
-	key := kr.keyByID(env.KeyID)
-	if key == nil {
-		return nil, fmt.Errorf("stored credential was encrypted under key %q, which is not configured as settings.encryption_key or settings.previous_encryption_key", env.KeyID)
-	}
-
-	plaintext, err := key.aead.Open(nil, env.Nonce, env.Ciphertext, aad)
-	if err != nil {
-		// Deliberately vague about the cause. Whether the key is wrong or the
-		// binding is is not something an error message should help an attacker
-		// distinguish, and neither is recoverable by the caller.
-		return nil, errors.New("stored credential could not be decrypted")
-	}
-	return plaintext, nil
-}
-
-func (kr *EncryptionKeyring) keyByID(id string) *encryptionKey {
-	switch {
-	case kr.current != nil && kr.current.id == id:
-		return kr.current
-	case kr.previous != nil && kr.previous.id == id:
-		return kr.previous
-	default:
-		return nil
-	}
 }
 
 // identity is what makes a storage location the thing it is: change any of
@@ -305,49 +147,24 @@ func credentialAAD(loc repository.StorageLocation) []byte {
 // used rather than hand-rolled quoting so a bucket name with a quote or a
 // non-ASCII character is encoded exactly as the struct version encoded it.
 func writeJSONString(b *bytes.Buffer, s string) {
-	encoded, err := json.Marshal(s)
-	if err != nil {
-		// Marshalling a string cannot fail. If it somehow does, write something
-		// that is still a valid binding — just one nothing will match.
-		b.WriteString(`"filemonk/unencodable"`)
-		return
-	}
+	encoded, _ := json.Marshal(s)
 	b.Write(encoded)
 }
 
 // ─── Probing ─────────────────────────────────────────────────────────────────
 
-// StorageProbe checks that a location works before it is saved.
-//
-// A storage configuration takes effect for everybody the moment it is written,
-// so "save and find out" means every upload fails until someone notices. The
-// probe is a dependency rather than a method so tests can drive the service
-// without a live object store.
-type StorageProbe func(ctx context.Context, loc repository.StorageLocation, creds StorageCredentials) error
+// OpenStorageBackend builds the client used by both startup and settings edits.
+type OpenStorageBackend func(context.Context, repository.StorageLocation, StorageCredentials) (storage.Backend, error)
 
-// probeTimeout bounds one validation. Long enough for a slow bucket on the far
-// side of the world, short enough that an admin saving a form gets an answer.
-const probeTimeout = 30 * time.Second
+const storageProbeTimeout = 30 * time.Second
 
-// LiveStorageProbe is the production probe: it talks to the store.
-//
-// HeadBucket alone is not enough — plenty of credentials can see a bucket and
-// not write to it — so it also puts, gets and deletes a small object. That is
-// exactly what the server does on every upload, which is the only test that
-// means anything here.
-func LiveStorageProbe(ctx context.Context, loc repository.StorageLocation, creds StorageCredentials) error {
-	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
-	defer cancel()
-
-	var (
-		backend storage.Backend
-		err     error
-	)
-
+func OpenLiveStorageBackend(ctx context.Context, loc repository.StorageLocation, creds StorageCredentials) (storage.Backend, error) {
 	switch loc.Type {
 	case model.StorageBackendS3:
-		// NewS3Backend performs the HeadBucket itself.
-		backend, err = storage.NewS3Backend(ctx, storage.S3Config{
+		if loc.Region == "" {
+			loc.Region = config.DefaultS3Region
+		}
+		return storage.NewS3Backend(ctx, storage.S3Config{
 			Endpoint:        loc.Endpoint,
 			PublicEndpoint:  loc.PublicEndpoint,
 			Region:          loc.Region,
@@ -357,15 +174,26 @@ func LiveStorageProbe(ctx context.Context, loc repository.StorageLocation, creds
 			ForcePathStyle:  loc.Addressing == repository.AddressingPath,
 		})
 	case model.StorageBackendLocal:
-		backend, err = storage.NewLocalBackend(loc.Root)
+		return storage.NewLocalBackend(loc.Root)
 	default:
-		return fmt.Errorf("unknown storage type %q", loc.Type)
+		return nil, fmt.Errorf("unknown storage type %q", loc.Type)
 	}
-	if err != nil {
-		return fmt.Errorf("storage is not reachable: %w", err)
-	}
+}
 
-	return probeRoundTrip(ctx, backend)
+func (s *StorageConfigService) openBackend(ctx context.Context, loc repository.StorageLocation, creds StorageCredentials, probe bool) (storage.Backend, error) {
+	ctx, cancel := context.WithTimeout(ctx, storageProbeTimeout)
+	defer cancel()
+
+	backend, err := s.open(ctx, loc, creds)
+	if err != nil {
+		return nil, fmt.Errorf("storage is not reachable: %w", err)
+	}
+	if probe {
+		if err := probeRoundTrip(ctx, backend); err != nil {
+			return nil, err
+		}
+	}
+	return backend, nil
 }
 
 // probeRoundTrip writes, reads back and removes one small object.
@@ -378,7 +206,11 @@ func probeRoundTrip(ctx context.Context, backend storage.Backend) error {
 	}
 	// Best effort, and always attempted: a probe object left behind is litter
 	// in someone's bucket.
-	defer func() { _ = backend.Delete(context.WithoutCancel(ctx), key) }()
+	defer func() {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), storageProbeTimeout)
+		defer cancel()
+		_ = backend.Delete(cleanup, key)
+	}()
 
 	body, err := backend.Get(ctx, key)
 	if err != nil {
@@ -386,7 +218,7 @@ func probeRoundTrip(ctx context.Context, backend storage.Backend) error {
 	}
 	defer func() { _ = body.Close() }()
 
-	got, err := io.ReadAll(body)
+	got, err := io.ReadAll(io.LimitReader(body, int64(len(payload))+1))
 	if err != nil {
 		return fmt.Errorf("reading the probe object back failed: %w", err)
 	}
@@ -431,72 +263,97 @@ type StorageLocationInput struct {
 	CredentialMode string `json:"credential_mode"`
 }
 
-// Actor identifies who made a change, for the audit record written alongside
-// it. The plain fields keep the repository free of a service dependency.
-type Actor struct {
-	UserID *uuid.UUID
-	Label  string
-}
-
-// StorageConfigService owns storage locations: it decides what may change, what
-// is frozen, and it is the only thing that ever sees a credential in plaintext.
+// StorageConfigService owns the one active location and registered client per backend type.
 type StorageConfigService struct {
-	repo   *repository.StorageLocationRepository
-	keys   *EncryptionKeyring
-	probe  StorageProbe
-	logger *slog.Logger
+	repo     *repository.StorageLocationRepository
+	keys     *EncryptionKeyring
+	open     OpenStorageBackend
+	logger   *slog.Logger
+	backends *storage.Manager
 
-	// external is the credential a location in external mode resolves to when
-	// the bootstrap config carries static keys.
-	//
-	// This is not the file-over-database precedence the design rejected. That
-	// was a *shadow*: a database credential overridden by a file one, waiting to
-	// wake up when the file's was removed. A mode has no shadow — switching to
-	// external deletes the stored row, so there is exactly one live source and
-	// the location says which it is. What "external" means is "not in this
-	// database": the AWS default chain, or the static keys the deployment
-	// already passes in, which are the same box on the same host.
+	// External mode uses the deployment's static keys or the AWS default chain.
 	external StorageCredentials
 
-	// onChange is called after a change that alters how storage is reached, so
-	// the process can rebuild its clients. Without it a credential rotation is
-	// written, reported as stored, and never used — the page says one thing and
-	// every upload keeps signing with the old key.
-	mu       sync.RWMutex
-	onChange []func()
+	// Serialize writes and publication so a slower edit cannot publish an older client.
+	mu sync.Mutex
 }
 
 func NewStorageConfigService(
+	ctx context.Context,
 	repo *repository.StorageLocationRepository,
 	keys *EncryptionKeyring,
-	probe StorageProbe,
+	cfg config.StorageConfig,
+	open OpenStorageBackend,
 	logger *slog.Logger,
-) *StorageConfigService {
-	return &StorageConfigService{
-		repo:   repo,
-		keys:   keys,
-		probe:  probe,
-		logger: logger.With("component", "storage_config"),
+) (*StorageConfigService, error) {
+	s := &StorageConfigService{
+		repo:     repo,
+		keys:     keys,
+		open:     open,
+		logger:   logger.With("component", "storage_config"),
+		backends: storage.NewManager(model.StorageBackend(cfg.DefaultBackend)),
+		external: StorageCredentials{AccessKeyID: cfg.S3.AccessKeyID, SecretAccessKey: cfg.S3.SecretAccessKey},
 	}
+	if err := s.seedFromConfig(ctx, cfg); err != nil {
+		return nil, fmt.Errorf("failed to seed storage locations: %w", err)
+	}
+
+	for _, kind := range []model.StorageBackend{model.StorageBackendLocal, model.StorageBackendS3} {
+		loc, err := repo.GetActiveByType(ctx, kind)
+		if errors.Is(err, repository.ErrStorageLocationNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("failed to resolve the %s storage location: %w", kind, err)
+		}
+		creds, err := s.readCredentials(ctx, *loc, true)
+		if err != nil {
+			return nil, err
+		}
+
+		if kind == model.StorageBackendLocal && loc.Root != cfg.Local.RootDir {
+			logger.Warn("the local storage root in the database differs from the config file; the database wins",
+				"configured", cfg.Local.RootDir, "in_use", loc.Root)
+		}
+		backend, err := s.openBackend(ctx, *loc, creds, false)
+		if err != nil {
+			if kind == model.StorageBackendLocal {
+				// A seeded local location may be unused on S3-only deployments.
+				// Startup separately checks that every project's backend is registered.
+				logger.Error("local storage is unavailable and will not be offered",
+					"root", loc.Root, "error", err)
+				continue
+			}
+			return nil, fmt.Errorf("failed to init %s storage: %w", kind, err)
+		}
+		s.backends.RegisterBackend(kind, backend)
+		logger.Info("storage backend registered", "type", kind, "location", loc.Name, "credentials", loc.CredentialMode)
+	}
+	return s, nil
 }
 
-// Keyring is the shared key material for anything this instance encrypts at
-// rest.
-//
-// The SMTP password uses it too. One keyring rather than two means one place
-// that knows about rotation, one previous-key window, and one set of nonce
-// mistakes not to make — the threat is identical in both cases: a third-party
-// credential in a database dump, protected by a key kept outside the database.
-// What differs per secret is only what the ciphertext is bound to.
-func (s *StorageConfigService) Keyring() *EncryptionKeyring { return s.keys }
+func (s *StorageConfigService) Backends() *storage.Manager { return s.backends }
 
-// WithBootstrapS3 supplies the static credentials for external-mode locations.
-func (s *StorageConfigService) WithBootstrapS3(cfg config.S3StorageConfig) *StorageConfigService {
-	s.external = StorageCredentials{
-		AccessKeyID:     cfg.AccessKeyID,
-		SecretAccessKey: cfg.SecretAccessKey,
+// apply probes the candidate, commits the change, then swaps the active client
+// while the caller still holds the edit lock.
+func (s *StorageConfigService) apply(ctx context.Context, previous model.StorageBackend, loc *repository.StorageLocation, creds StorageCredentials, save func() error) (*StorageLocationView, error) {
+	backend, err := s.openBackend(ctx, *loc, creds, true)
+	if err != nil {
+		return nil, fmt.Errorf("this storage configuration was not saved because it does not work: %w", err)
 	}
-	return s
+	if err := save(); err != nil {
+		return nil, err
+	}
+	if loc.State == repository.StorageStateActive {
+		s.backends.ReplaceActiveBackend(previous, loc.Type, backend)
+	}
+	s.logger.Info("storage location changed", "location", loc.Name, "type", loc.Type, "mode", loc.CredentialMode)
+
+	view, err := s.viewOf(ctx, *loc)
+	if err != nil {
+		return nil, err
+	}
+	return &view, nil
 }
 
 // List returns every location with the two facts the UI needs about it: whether
@@ -531,9 +388,12 @@ func (s *StorageConfigService) viewOf(ctx context.Context, loc repository.Storag
 }
 
 // Create validates a new location against the live store and saves it.
-func (s *StorageConfigService) Create(ctx context.Context, in StorageLocationInput, actor Actor) (*StorageLocationView, error) {
+func (s *StorageConfigService) Create(ctx context.Context, in StorageLocationInput, facts model.RequestFacts) (*StorageLocationView, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	loc := repository.StorageLocation{
-		ID:             uuid.New(),
+		ID:             repository.NewUUID(),
 		Name:           strings.TrimSpace(in.Name),
 		Type:           in.Type,
 		Endpoint:       strings.TrimSpace(in.Endpoint),
@@ -544,45 +404,30 @@ func (s *StorageConfigService) Create(ctx context.Context, in StorageLocationInp
 		Addressing:     in.Addressing,
 		CredentialMode: in.CredentialMode,
 		State:          repository.StorageStateActive,
-		CreatedBy:      actor.UserID,
+		CreatedBy:      facts.UserID,
 	}
 
-	creds := StorageCredentials{AccessKeyID: in.AccessKeyID, SecretAccessKey: in.SecretAccessKey}
 	if err := s.normalise(&loc); err != nil {
 		return nil, err
 	}
-	if loc.CredentialMode == repository.CredentialModeStored && creds.isZero() {
-		return nil, errors.New("stored credentials need an access key id and a secret access key")
-	}
 
-	if err := s.probe(ctx, loc, s.credentialsFor(ctx, loc, creds)); err != nil {
-		return nil, fmt.Errorf("this storage configuration was not saved because it does not work: %w", err)
-	}
-
-	// The row is created in external mode whatever was asked for; storing the
-	// credential is what moves it to "stored", and that happens in one
-	// transaction with its audit record below. A location can therefore never
-	// claim a stored credential it does not have.
-	mode := loc.CredentialMode
-	loc.CredentialMode = repository.CredentialModeExternal
-	if err := s.repo.Create(ctx, &loc); err != nil {
-		return nil, err
-	}
-
-	if mode == repository.CredentialModeStored {
-		if err := s.storeCredential(ctx, loc, creds, actor, "storage.credential.create"); err != nil {
+	creds := s.external
+	var envelope *repository.StorageCredentialEnvelope
+	if loc.CredentialMode == repository.CredentialModeStored {
+		creds = StorageCredentials{AccessKeyID: in.AccessKeyID, SecretAccessKey: in.SecretAccessKey}
+		var err error
+		envelope, err = s.sealCredential(loc, creds)
+		if err != nil {
 			return nil, err
 		}
-		loc.CredentialMode = repository.CredentialModeStored
 	}
 
-	view, err := s.viewOf(ctx, loc)
-	if err != nil {
-		return nil, err
-	}
-	s.logger.Info("storage location created", "location", loc.Name, "type", loc.Type, "mode", loc.CredentialMode)
-	s.notifyChanged()
-	return &view, nil
+	return s.apply(ctx, loc.Type, &loc, creds, func() error {
+		if envelope == nil {
+			return s.repo.Create(ctx, &loc)
+		}
+		return s.repo.CreateWithCredential(ctx, &loc, envelope, s.auditFor(facts, model.AuditStorageCredentialCreate, loc))
+	})
 }
 
 // Update changes a location, refusing the identity fields once it holds data.
@@ -594,7 +439,10 @@ func (s *StorageConfigService) Create(ctx context.Context, in StorageLocationInp
 // handed out an hour ago point where they point. None of that is fixable by
 // asking "are you sure". Moving data between locations is real machinery and it
 // does not exist yet; until it does the honest answer is no.
-func (s *StorageConfigService) Update(ctx context.Context, id uuid.UUID, in StorageLocationInput, actor Actor) (*StorageLocationView, error) {
+func (s *StorageConfigService) Update(ctx context.Context, id uuid.UUID, in StorageLocationInput) (*StorageLocationView, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	existing, err := s.repo.GetByID(ctx, id)
 	if err != nil {
 		return nil, err
@@ -625,6 +473,16 @@ func (s *StorageConfigService) Update(ctx context.Context, id uuid.UUID, in Stor
 				existing.Name, strings.Join(identityFields(), ", "))
 		}
 
+		if existing.State == repository.StorageStateActive && existing.Type != updated.Type {
+			used, err := s.repo.HasProjects(ctx, existing.Type)
+			if err != nil {
+				return nil, err
+			}
+			if used {
+				return nil, fmt.Errorf("%s is used by a project, so its backend type cannot change", existing.Name)
+			}
+		}
+
 		// A stored credential is sealed against the identity it was issued for,
 		// so changing the identity would leave a credential for a different
 		// store. Re-establishing it deliberately is the only honest option, and
@@ -639,104 +497,86 @@ func (s *StorageConfigService) Update(ctx context.Context, id uuid.UUID, in Stor
 		}
 	}
 
-	if err := s.probe(ctx, updated, s.credentialsFor(ctx, updated, StorageCredentials{})); err != nil {
-		return nil, fmt.Errorf("this storage configuration was not saved because it does not work: %w", err)
-	}
-
-	if err := s.repo.Update(ctx, &updated); err != nil {
-		return nil, err
-	}
-
-	view, err := s.viewOf(ctx, updated)
+	creds, err := s.Credentials(ctx, updated)
 	if err != nil {
 		return nil, err
 	}
-	s.logger.Info("storage location updated", "location", updated.Name, "type", updated.Type)
-	s.notifyChanged()
-	return &view, nil
+	return s.apply(ctx, existing.Type, &updated, creds, func() error {
+		return s.repo.Update(ctx, &updated)
+	})
 }
 
 // SetCredentials stores a new credential for a location, or switches it to
 // external. Either way the store is probed with the credential that will
 // actually be used before anything is written.
-func (s *StorageConfigService) SetCredentials(ctx context.Context, id uuid.UUID, in StorageLocationInput, actor Actor) (*StorageLocationView, error) {
+func (s *StorageConfigService) SetCredentials(ctx context.Context, id uuid.UUID, in StorageLocationInput, facts model.RequestFacts) (*StorageLocationView, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	loc, err := s.repo.GetByID(ctx, id)
 	if err != nil {
 		return nil, err
 	}
 
+	creds := s.external
+	var envelope *repository.StorageCredentialEnvelope
 	switch in.CredentialMode {
 	case repository.CredentialModeExternal:
-		if err := s.probe(ctx, *loc, s.external); err != nil {
-			return nil, fmt.Errorf("external credentials do not work for this location, so nothing was changed: %w", err)
-		}
-		if err := s.repo.DeleteCredential(ctx, loc.ID, s.auditFor(ctx, actor, "storage.credential.external", *loc)); err != nil {
-			return nil, err
-		}
-		loc.CredentialMode = repository.CredentialModeExternal
-
 	case repository.CredentialModeStored:
 		if loc.Type != model.StorageBackendS3 {
 			return nil, fmt.Errorf("a %s location has no credentials to store", loc.Type)
 		}
-		creds := StorageCredentials{AccessKeyID: in.AccessKeyID, SecretAccessKey: in.SecretAccessKey}
-		if creds.AccessKeyID == "" || creds.SecretAccessKey == "" {
-			return nil, errors.New("an access key id and a secret access key are both required")
-		}
-		if err := s.probe(ctx, *loc, creds); err != nil {
-			return nil, fmt.Errorf("these credentials do not work, so nothing was changed: %w", err)
-		}
-		if err := s.storeCredential(ctx, *loc, creds, actor, "storage.credential.update"); err != nil {
+		creds = StorageCredentials{AccessKeyID: in.AccessKeyID, SecretAccessKey: in.SecretAccessKey}
+		envelope, err = s.sealCredential(*loc, creds)
+		if err != nil {
 			return nil, err
 		}
-		loc.CredentialMode = repository.CredentialModeStored
-
 	default:
 		return nil, fmt.Errorf("credential mode must be %q or %q",
 			repository.CredentialModeExternal, repository.CredentialModeStored)
 	}
 
-	view, err := s.viewOf(ctx, *loc)
-	if err != nil {
-		return nil, err
-	}
-	// The mode, never the value.
-	s.logger.Info("storage credentials changed", "location", loc.Name, "mode", loc.CredentialMode)
-	s.notifyChanged()
-	return &view, nil
+	loc.CredentialMode = in.CredentialMode
+	return s.apply(ctx, loc.Type, loc, creds, func() error {
+		if envelope == nil {
+			return s.repo.DeleteCredential(ctx, loc.ID, s.auditFor(facts, model.AuditStorageCredentialExternal, *loc))
+		}
+		return s.repo.SaveCredential(ctx, envelope, s.auditFor(facts, model.AuditStorageCredentialUpdate, *loc))
+	})
 }
 
-// storeCredential seals a credential and writes it with its audit record.
-func (s *StorageConfigService) storeCredential(ctx context.Context, loc repository.StorageLocation, creds StorageCredentials, actor Actor, action string) error {
+func (s *StorageConfigService) sealCredential(loc repository.StorageLocation, creds StorageCredentials) (*repository.StorageCredentialEnvelope, error) {
+	if creds.AccessKeyID == "" || creds.SecretAccessKey == "" {
+		return nil, errors.New("an access key id and a secret access key are both required")
+	}
 	plaintext, err := json.Marshal(struct {
 		AccessKeyID     string `json:"access_key_id"`
 		SecretAccessKey string `json:"secret_access_key"`
 	}{creds.AccessKeyID, creds.SecretAccessKey})
 	if err != nil {
-		return fmt.Errorf("failed to encode credentials: %w", err)
+		return nil, fmt.Errorf("failed to encode credentials: %w", err)
 	}
 
 	sealed, err := s.keys.seal(plaintext, credentialAAD(loc))
 	if err != nil {
-		return err
+		return nil, err
 	}
-
-	return s.repo.SaveCredential(ctx, &repository.StorageCredentialEnvelope{
+	return &repository.StorageCredentialEnvelope{
 		LocationID:   loc.ID,
 		SealedSecret: *sealed,
-	}, s.auditFor(ctx, actor, action, loc))
+	}, nil
 }
 
 // auditFor builds the record written in the same transaction as a credential
 // change. The metadata names the location and the key the envelope is sealed
 // under — never anything derived from the secret.
-func (s *StorageConfigService) auditFor(ctx context.Context, actor Actor, action string, loc repository.StorageLocation) repository.CredentialAudit {
+func (s *StorageConfigService) auditFor(facts model.RequestFacts, action model.AuditAction, loc repository.StorageLocation) repository.CredentialAudit {
 	return repository.CredentialAudit{
-		UserID:     actor.UserID,
-		ActorLabel: actor.Label,
+		UserID:     facts.UserID,
+		ActorLabel: facts.ActorLabel,
 		Action:     action,
-		IPAddress:  middleware.ClientIPFromContext(ctx),
-		UserAgent:  middleware.UserAgentFromContext(ctx),
+		IPAddress:  facts.IPAddress,
+		UserAgent:  facts.UserAgent,
 		Metadata: model.JSONB{
 			"location_id":   loc.ID.String(),
 			"location_name": loc.Name,
@@ -747,10 +587,12 @@ func (s *StorageConfigService) auditFor(ctx context.Context, actor Actor, action
 
 // Credentials returns the credential a location resolves to right now.
 //
-// The only callers are the probe and the startup wiring that builds a backend.
-// Nothing on a request path calls it, and nothing returns its result to a
-// client.
+// Credentials never sends the secret to a client or writes the credential row.
 func (s *StorageConfigService) Credentials(ctx context.Context, loc repository.StorageLocation) (StorageCredentials, error) {
+	return s.readCredentials(ctx, loc, false)
+}
+
+func (s *StorageConfigService) readCredentials(ctx context.Context, loc repository.StorageLocation, rotateOnStartup bool) (StorageCredentials, error) {
 	if loc.CredentialMode != repository.CredentialModeStored {
 		return s.external, nil
 	}
@@ -768,18 +610,10 @@ func (s *StorageConfigService) Credentials(ctx context.Context, loc repository.S
 		return StorageCredentials{}, fmt.Errorf("storage location %q: %w", loc.Name, err)
 	}
 
-	// Re-seal anything still under the previous key.
-	//
-	// The documented rotation is to move the old key to
-	// settings.previous_encryption_key and let existing credentials be
-	// re-sealed — but nothing re-sealed them, so an operator who followed the
-	// instructions and later dropped the previous key found those locations
-	// permanently unopenable. Doing it here means rotation completes by itself
-	// the first time each credential is read, which is at startup.
-	//
-	// Best-effort: a failure to re-seal must not stop the credential being
-	// used, since the value in hand is correct either way.
-	if s.keys.current != nil && env.KeyID != s.keys.current.id {
+	// Startup completes the documented previous-key rotation. The current
+	// client can still use the credential if the envelope write fails.
+
+	if rotateOnStartup && s.keys.current != nil && env.KeyID != s.keys.current.id {
 		if resealed, sealErr := s.keys.seal(plaintext, credentialAAD(loc)); sealErr == nil {
 			if err := s.repo.ReplaceCredentialEnvelope(ctx, loc.ID, &repository.StorageCredentialEnvelope{
 				LocationID: loc.ID, SealedSecret: *resealed,
@@ -807,49 +641,12 @@ func (s *StorageConfigService) Credentials(ctx context.Context, loc repository.S
 	}, nil
 }
 
-// credentialsFor picks what a probe should use: what was supplied, or what the
-// location currently resolves to.
-func (s *StorageConfigService) credentialsFor(ctx context.Context, loc repository.StorageLocation, supplied StorageCredentials) StorageCredentials {
-	if !supplied.isZero() {
-		return supplied
-	}
-	if loc.CredentialMode == repository.CredentialModeStored && loc.ID != uuid.Nil {
-		if creds, err := s.Credentials(ctx, loc); err == nil {
-			return creds
-		}
-	}
-	return s.external
-}
-
-// ResolvedLocation is everything needed to build a backend, credentials
-// included. It exists for the startup wiring and stays inside the process.
-type ResolvedLocation struct {
-	Location    repository.StorageLocation
-	Credentials StorageCredentials
-}
-
-// Resolve returns the active location for a backend type, with its credentials
-// resolved. ErrStorageLocationNotFound means nothing is configured for it.
-func (s *StorageConfigService) Resolve(ctx context.Context, backend model.StorageBackend) (*ResolvedLocation, error) {
-	loc, err := s.repo.GetActiveByType(ctx, backend)
-	if err != nil {
-		return nil, err
-	}
-
-	creds, err := s.Credentials(ctx, *loc)
-	if err != nil {
-		return nil, err
-	}
-
-	return &ResolvedLocation{Location: *loc, Credentials: creds}, nil
-}
-
-// SeedFromConfig writes the file configuration into the table the first time,
+// seedFromConfig writes the file configuration into the table the first time,
 // so an upgrade changes nothing: the server keeps using the bucket and the
 // directory it used yesterday, now described somewhere an administrator can
 // see. It does nothing once any location exists — the database is the source
 // of truth from then on, which is the whole point.
-func (s *StorageConfigService) SeedFromConfig(ctx context.Context, cfg config.StorageConfig) error {
+func (s *StorageConfigService) seedFromConfig(ctx context.Context, cfg config.StorageConfig) error {
 	count, err := s.repo.Count(ctx)
 	if err != nil {
 		return err
@@ -881,8 +678,8 @@ func (s *StorageConfigService) SeedFromConfig(ctx context.Context, cfg config.St
 	s3 := repository.StorageLocation{
 		Name:           "Object storage",
 		Type:           model.StorageBackendS3,
-		Endpoint:       normaliseEndpoint(cfg.S3.Endpoint, cfg.S3.DisableSSL),
-		PublicEndpoint: normaliseEndpoint(cfg.S3.PublicEndpoint, cfg.S3.DisableSSL),
+		Endpoint:       storage.NormalizeEndpoint(cfg.S3.Endpoint, cfg.S3.DisableSSL),
+		PublicEndpoint: storage.NormalizeEndpoint(cfg.S3.PublicEndpoint, cfg.S3.DisableSSL),
 		Bucket:         cfg.S3.Bucket,
 		Region:         cfg.S3.Region,
 		Addressing:     addressingFor(cfg.S3.ForcePathStyle),
@@ -896,20 +693,6 @@ func (s *StorageConfigService) SeedFromConfig(ctx context.Context, cfg config.St
 	s.logger.Info("seeded storage locations from the config file",
 		"local_root", local.Root, "s3_bucket", s3.Bucket)
 	return nil
-}
-
-// normaliseEndpoint gives a bare host the scheme disable_ssl implies, so the
-// stored endpoint is unambiguous and the flag does not have to be carried into
-// the database with it.
-func normaliseEndpoint(endpoint string, disableSSL bool) string {
-	endpoint = strings.TrimSpace(endpoint)
-	if endpoint == "" || strings.Contains(endpoint, "://") {
-		return endpoint
-	}
-	if disableSSL {
-		return "http://" + endpoint
-	}
-	return "https://" + endpoint
 }
 
 func addressingFor(forcePathStyle bool) string {
@@ -949,7 +732,7 @@ func (s *StorageConfigService) normalise(loc *repository.StorageLocation) error 
 			return errors.New("a bucket is required")
 		}
 		if loc.Region == "" {
-			loc.Region = "us-east-1"
+			loc.Region = config.DefaultS3Region
 		}
 		loc.Root = ""
 	case model.StorageBackendLocal:
@@ -963,26 +746,4 @@ func (s *StorageConfigService) normalise(loc *repository.StorageLocation) error 
 	}
 
 	return nil
-}
-
-// identityChanged reports whether a proposed edit touches a field that is
-// frozen once the location holds data.
-// OnChange registers a callback for configuration that affects how storage is
-// reached. Callbacks run synchronously after the write has committed.
-func (s *StorageConfigService) OnChange(fn func()) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.onChange = append(s.onChange, fn)
-}
-
-// notifyChanged runs the registered callbacks.
-func (s *StorageConfigService) notifyChanged() {
-	s.mu.RLock()
-	fns := make([]func(), len(s.onChange))
-	copy(fns, s.onChange)
-	s.mu.RUnlock()
-
-	for _, fn := range fns {
-		fn()
-	}
 }

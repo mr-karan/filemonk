@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/knadh/koanf/maps"
 	huml "github.com/knadh/koanf/parsers/huml"
 	env "github.com/knadh/koanf/providers/env/v2"
 	file "github.com/knadh/koanf/providers/file"
@@ -90,6 +91,8 @@ type ServerConfig struct {
 }
 
 const defaultReadTimeout = 30 * time.Second
+
+const DefaultS3Region = "us-east-1"
 
 // ReadHeaderTimeout keeps request headers bounded when the body timeout is disabled.
 func (c ServerConfig) ReadHeaderTimeout() time.Duration {
@@ -174,7 +177,11 @@ type S3StorageConfig struct {
 	DisableSSL bool `koanf:"disable_ssl"`
 }
 
-// LogConfig controls structured logging.
+const (
+	SharePasswordFailures = 5
+	SharePasswordWindow   = time.Minute
+)
+
 // RateLimitConfig bounds how often one caller may attempt something.
 //
 // Per-client limits use the address reported by
@@ -223,6 +230,7 @@ type RateLimitConfig struct {
 	AnonymousUploadWindow time.Duration `koanf:"anonymous_upload_window"`
 }
 
+// LogConfig controls structured logging.
 type LogConfig struct {
 	// Level is one of "debug", "info", "warn", "error" (default "info")
 	Level string `koanf:"level"`
@@ -242,9 +250,13 @@ type FeaturesConfig struct {
 	MetricsPath string `koanf:"metrics_path"`
 }
 
-// defaults sets sensible default values before loading from files/env.
-func defaults(k *koanf.Koanf) {
-	_ = k.Load(defaultsProvider(), nil)
+// Defaults returns the built-in configuration without reading files or the environment.
+func Defaults() (*Config, error) {
+	k := koanf.New(".")
+	if err := k.Load(defaultsProvider(), nil); err != nil {
+		return nil, fmt.Errorf("failed to load defaults: %w", err)
+	}
+	return decode(k)
 }
 
 // Load reads configuration from an optional file and environment variables.
@@ -254,7 +266,9 @@ func Load(configPath string) (*Config, error) {
 	k := koanf.New(".")
 
 	// Apply built-in defaults first.
-	defaults(k)
+	if err := k.Load(defaultsProvider(), nil); err != nil {
+		return nil, fmt.Errorf("failed to load defaults: %w", err)
+	}
 
 	// Load config file if it exists.
 	loadedFile := ""
@@ -296,6 +310,29 @@ func Load(configPath string) (*Config, error) {
 		return nil, fmt.Errorf("failed to load environment variables: %w", err)
 	}
 
+	cfg, err := decode(k)
+	if err != nil {
+		return nil, err
+	}
+
+	cfg.origins = make(map[string]string, len(trackedKeys))
+	for _, key := range trackedKeys {
+		switch {
+		case os.Getenv(envNameFor(key)) != "":
+			cfg.origins[key] = "environment (" + envNameFor(key) + ")"
+		case fromFile[key]:
+			cfg.origins[key] = "config file (" + loadedFile + ")"
+		}
+	}
+
+	if err := validate(cfg); err != nil {
+		return nil, fmt.Errorf("invalid config: %w", err)
+	}
+
+	return cfg, nil
+}
+
+func decode(k *koanf.Koanf) (*Config, error) {
 	var cfg Config
 	if err := k.UnmarshalWithConf("", &cfg, koanf.UnmarshalConf{Tag: "koanf"}); err != nil {
 		return nil, fmt.Errorf("failed to unmarshal config: %w", err)
@@ -310,22 +347,11 @@ func Load(configPath string) (*Config, error) {
 	if cfg.Server.IdleTimeout == 0 {
 		cfg.Server.IdleTimeout = 120 * time.Second
 	}
+	if cfg.Storage.S3.Region == "" {
+		cfg.Storage.S3.Region = DefaultS3Region
+	}
 	if cfg.Features.MetricsPath == "" {
 		cfg.Features.MetricsPath = "/metrics"
-	}
-
-	cfg.origins = make(map[string]string, len(trackedKeys))
-	for _, key := range trackedKeys {
-		switch {
-		case os.Getenv(envNameFor(key)) != "":
-			cfg.origins[key] = "environment (" + envNameFor(key) + ")"
-		case fromFile[key]:
-			cfg.origins[key] = "config file (" + loadedFile + ")"
-		}
-	}
-
-	if err := validate(&cfg); err != nil {
-		return nil, fmt.Errorf("invalid config: %w", err)
 	}
 
 	return &cfg, nil
@@ -621,7 +647,6 @@ func defaultsProvider() koanf.Provider {
 		"rate_limit.anonymous_upload_window": "10m",
 		"storage.default_backend":            "local",
 		"storage.local.root_dir":             "data/storage",
-		"storage.s3.region":                  "us-east-1",
 		"log.level":                          "info",
 		"log.format":                         "json",
 		// Invite-only by default. This decides whether an identity the OIDC
@@ -645,29 +670,7 @@ func (m *mapProvider) ReadBytes() ([]byte, error) { return nil, nil }
 // Read returns a nested map built from the flat dot-delimited defaults map.
 // For example {"server.port": 8080} becomes {"server": {"port": 8080}}.
 func (m *mapProvider) Read() (map[string]interface{}, error) {
-	return nestedFromFlat(m.m), nil
-}
-
-// nestedFromFlat converts a flat map with dot-delimited keys into a nested map.
-func nestedFromFlat(flat map[string]interface{}) map[string]interface{} {
-	nested := make(map[string]interface{})
-	for k, v := range flat {
-		setNested(nested, strings.Split(k, "."), v)
-	}
-	return nested
-}
-
-func setNested(m map[string]interface{}, parts []string, v interface{}) {
-	if len(parts) == 1 {
-		m[parts[0]] = v
-		return
-	}
-	sub, ok := m[parts[0]].(map[string]interface{})
-	if !ok {
-		sub = make(map[string]interface{})
-		m[parts[0]] = sub
-	}
-	setNested(sub, parts[1:], v)
+	return maps.Unflatten(m.m, "."), nil
 }
 
 // rateLimitLabel renders one ceiling for the read-only system view.

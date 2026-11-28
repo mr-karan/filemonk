@@ -8,8 +8,6 @@ import (
 	"testing"
 
 	"github.com/mr-karan/filemonk/internal/authorization"
-	"github.com/mr-karan/filemonk/internal/handler"
-	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/testutil"
 )
@@ -35,7 +33,7 @@ func TestTrashedGrantConfersNothing(t *testing.T) {
 	target := env.CreateFolder(project, owner, "target", &shared.ID)
 	elsewhere := env.CreateFolder(project, owner, "elsewhere", &root.ID)
 
-	if err := env.ShareGrantRepo.Create(ctx, &model.ShareGrant{
+	if err := env.CreateShareGrant(ctx, &model.ShareGrant{
 		ProjectID:    project.ID,
 		ResourceType: model.ResourceTypeFolder,
 		ResourceID:   shared.ID,
@@ -49,30 +47,30 @@ func TestTrashedGrantConfersNothing(t *testing.T) {
 
 	// Move the target out, trash the granted folder, then let a new unshared
 	// folder take the vacated path and move the target back under it.
-	tgt, err := env.FolderRepo.GetByID(ctx, target.ID)
+	tgt, err := env.Tree.GetFolder(ctx, target.ID)
 	if err != nil || tgt == nil {
 		t.Fatalf("failed to reload target: %v", err)
 	}
 	tgt.ParentID = &elsewhere.ID
-	if err := env.FolderRepo.Relocate(ctx, project.ID, tgt); err != nil {
+	if err := env.Tree.RelocateFolder(ctx, project.ID, tgt); err != nil {
 		t.Fatalf("failed to move target out: %v", err)
 	}
 
-	if err := env.TrashRepo.TrashFolder(ctx, project.ID, shared.ID, owner.ID); err != nil {
+	if err := env.Tree.TrashFolder(ctx, project.ID, shared.ID, owner.ID, nil); err != nil {
 		t.Fatalf("failed to trash the granted folder: %v", err)
 	}
 
 	reused := env.CreateFolder(project, owner, "share", &root.ID)
-	tgt, err = env.FolderRepo.GetByID(ctx, target.ID)
+	tgt, err = env.Tree.GetFolder(ctx, target.ID)
 	if err != nil || tgt == nil {
 		t.Fatalf("failed to reload target: %v", err)
 	}
 	tgt.ParentID = &reused.ID
-	if err := env.FolderRepo.Relocate(ctx, project.ID, tgt); err != nil {
+	if err := env.Tree.RelocateFolder(ctx, project.ID, tgt); err != nil {
 		t.Fatalf("failed to move target back: %v", err)
 	}
 
-	back, err := env.FolderRepo.GetByID(ctx, target.ID)
+	back, err := env.Tree.GetFolder(ctx, target.ID)
 	if err != nil || back == nil {
 		t.Fatalf("failed to reload target: %v", err)
 	}
@@ -81,15 +79,15 @@ func TestTrashedGrantConfersNothing(t *testing.T) {
 	}
 
 	// The grant now points at a trashed folder, so it confers nothing.
-	check := env.Authorizer.FolderMutationCheck(middleware.PrincipalFromUser(user), authorization.ActionFolderRename)
-	_, _, err = env.FolderRepo.RenameWithin(ctx, project.ID, target.ID, "changed", check)
+	check := env.Authorizer.FolderMutationCheck(authorization.PrincipalFromUser(user), authorization.ActionFolderRename)
+	_, _, err = env.Tree.RenameFolder(ctx, project.ID, target.ID, "changed", check)
 
 	var denied *authorization.DeniedError
 	if !errors.As(err, &denied) {
 		t.Fatalf("rename under a trashed grant: got %v, want DeniedError", err)
 	}
 
-	after, err := env.FolderRepo.GetByID(ctx, target.ID)
+	after, err := env.Tree.GetFolder(ctx, target.ID)
 	if err != nil {
 		t.Fatalf("failed to reload target: %v", err)
 	}
@@ -128,7 +126,7 @@ func TestWebDAVHonoursTheGrantRootRule(t *testing.T) {
 	t.Run("a viewer with an editor grant cannot delete the grant root", func(t *testing.T) {
 		user := env.CreateUser("dav-grant-viewer@test.com", "Viewer", false)
 		env.AddMember(project.ID, user.ID, model.RoleViewer)
-		if err := env.ShareGrantRepo.Create(ctx, &model.ShareGrant{
+		if err := env.CreateShareGrant(ctx, &model.ShareGrant{
 			ProjectID:    project.ID,
 			ResourceType: model.ResourceTypeFolder,
 			ResourceID:   shared.ID,
@@ -149,7 +147,7 @@ func TestWebDAVHonoursTheGrantRootRule(t *testing.T) {
 			t.Errorf("DELETE of the grant root returned %d, want 403: %s", w.Code, w.Body.String())
 		}
 
-		still, err := env.FolderRepo.GetByID(ctx, shared.ID)
+		still, err := env.Tree.GetFolder(ctx, shared.ID)
 		if err != nil {
 			t.Fatalf("failed to reload folder: %v", err)
 		}
@@ -166,7 +164,7 @@ func TestWebDAVHonoursTheGrantRootRule(t *testing.T) {
 
 		user := env.CreateUser("dav-grant-editor@test.com", "Editor", false)
 		env.AddMember(project.ID, user.ID, model.RoleEditor)
-		if err := env.ShareGrantRepo.Create(ctx, &model.ShareGrant{
+		if err := env.CreateShareGrant(ctx, &model.ShareGrant{
 			ProjectID:    project.ID,
 			ResourceType: model.ResourceTypeFolder,
 			ResourceID:   disposable.ID,
@@ -187,7 +185,7 @@ func TestWebDAVHonoursTheGrantRootRule(t *testing.T) {
 			t.Errorf("DELETE by a project editor returned %d, want 204: %s", w.Code, w.Body.String())
 		}
 
-		gone, err := env.FolderRepo.GetByID(ctx, disposable.ID)
+		gone, err := env.Tree.GetFolder(ctx, disposable.ID)
 		if err != nil {
 			t.Fatalf("failed to reload folder: %v", err)
 		}
@@ -205,7 +203,7 @@ func TestWebDAVHonoursTheGrantRootRule(t *testing.T) {
 		env.AddMember(project.ID, user.ID, model.RoleViewer)
 
 		drop := env.CreateFolder(project, owner, "copy-drop", &root.ID)
-		if err := env.ShareGrantRepo.Create(ctx, &model.ShareGrant{
+		if err := env.CreateShareGrant(ctx, &model.ShareGrant{
 			ProjectID:    project.ID,
 			ResourceType: model.ResourceTypeFolder,
 			ResourceID:   drop.ID,
@@ -236,7 +234,7 @@ func TestWebDAVHonoursTheGrantRootRule(t *testing.T) {
 			t.Errorf("COPY overwrite by an uploader returned %d, want 403: %s", w.Code, w.Body.String())
 		}
 
-		after, err := env.FileRepo.GetByID(ctx, victim.ID)
+		after, err := env.Tree.GetFile(ctx, victim.ID)
 		if err != nil {
 			t.Fatalf("failed to reload the target: %v", err)
 		}
@@ -246,5 +244,5 @@ func TestWebDAVHonoursTheGrantRootRule(t *testing.T) {
 		_ = source
 	})
 
-	_ = handler.ErrFolderIsGrantRoot
+	_ = authorization.ErrFolderIsGrantRoot
 }

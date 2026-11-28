@@ -22,13 +22,8 @@ export function mixin(...parts) {
   return out;
 }
 
-export function roleValue(role) {
-  return role.id || role.slug;
-}
-
-export function rolePayload(roles, value) {
-  const role = roles.find((candidate) => roleValue(candidate) === value);
-  return role?.id ? { role_id: role.id } : { role: role?.slug || value };
+export function rolePayload(value) {
+  return value.startsWith('role:') ? { role: value.slice(5) } : { role_id: value };
 }
 
 export async function deleteProject(slug, name) {

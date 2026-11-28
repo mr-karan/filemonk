@@ -17,15 +17,15 @@
 	</header>
 
 	{{ if .Tokens }}
-		<div class="card page-content has-table" x-data="table()">
+		<div class="card page-content has-table" {{ if eq .Page.Pages 1 }}x-data="table()"{{ end }}>
 			<table>
 				<thead>
 					<tr>
-						<th><button type="button" data-sort="name" @click="sortBy('name')">Name</button></th>
-						<th class="hide-sm"><button type="button" data-sort="created" @click="sortBy('created')">Created</button></th>
-						<th class="hide-sm"><button type="button" data-sort="lastused" @click="sortBy('lastused')">Last used</button></th>
-						<th class="hide-md"><button type="button" data-sort="expires" @click="sortBy('expires')">Expires</button></th>
-						<th><button type="button" data-sort="status" @click="sortBy('status')">Status</button></th>
+						<th>{{ template "sort-label" dict "Key" "name" "Label" "Name" "Page" .Page }}</th>
+						<th class="hide-sm">{{ template "sort-label" dict "Key" "created" "Label" "Created" "Page" .Page }}</th>
+						<th class="hide-sm">{{ template "sort-label" dict "Key" "lastused" "Label" "Last used" "Page" .Page }}</th>
+						<th class="hide-md">{{ template "sort-label" dict "Key" "expires" "Label" "Expires" "Page" .Page }}</th>
+						<th>{{ template "sort-label" dict "Key" "status" "Label" "Status" "Page" .Page }}</th>
 						<th class="actions"><span class="sr-only">Actions</span></th>
 					</tr>
 				</thead>
@@ -69,13 +69,7 @@
 				</tbody>
 			</table>
 		</div>
-		{{ if gt .Page.Pages 1 }}
-			<nav class="pagination" aria-label="Token pages">
-				{{ if .Page.HasPrev }}<a class="button outline" href="{{ .Page.PrevURL }}">Previous</a>{{ end }}
-				<span>Page {{ .Page.Page }} of {{ .Page.Pages }}</span>
-				{{ if .Page.HasNext }}<a class="button outline" href="{{ .Page.NextURL }}">Next</a>{{ end }}
-			</nav>
-		{{ end }}
+
 	{{ else }}
 		<div class="card">
 			<div class="empty">
@@ -141,6 +135,7 @@
 			<button type="button" @click="closeReveal">Done</button>
 		</footer>
 	</dialog>
+	{{ template "pager" .Page }}
 </section>
 
 <script type="module" src="/static/js/views/tokens.js?v={{ AssetVersion }}" defer></script>

@@ -7,7 +7,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/mr-karan/filemonk/internal/database"
 	"github.com/mr-karan/filemonk/internal/database/sqlc"
 	"github.com/mr-karan/filemonk/internal/model"
 )
@@ -33,7 +32,7 @@ func (r *GroupRepository) List(ctx context.Context, search string, limit, offset
 			rows, err = r.db.Queries.ListGroups(ctx, sqlc.ListGroupsParams{Limit: int32(limit), Offset: int32(offset)})
 		}
 	} else {
-		pattern := "%" + search + "%"
+		pattern := "%" + escapeLike(search) + "%"
 		total, err = r.db.Queries.CountGroupsByName(ctx, pattern)
 		if err == nil {
 			rows, err = r.db.Queries.ListGroupsByName(ctx, sqlc.ListGroupsByNameParams{Name: pattern, Limit: int32(limit), Offset: int32(offset)})
@@ -45,7 +44,7 @@ func (r *GroupRepository) List(ctx context.Context, search string, limit, offset
 
 	groups := make([]*model.Group, len(rows))
 	for i, row := range rows {
-		groups[i] = database.GroupToModel(row)
+		groups[i] = groupToModel(row)
 	}
 	return groups, int(total), nil
 }
@@ -59,25 +58,25 @@ func (r *GroupRepository) GetByID(ctx context.Context, id uuid.UUID) (*model.Gro
 		}
 		return nil, fmt.Errorf("failed to get group: %w", err)
 	}
-	return database.GroupToModel(results), nil
+	return groupToModel(results), nil
 }
 
 // Create inserts a new group.
 func (r *GroupRepository) Create(ctx context.Context, group *model.Group) error {
 	if group.ID == uuid.Nil {
-		group.ID = uuid.New()
+		group.ID = NewUUID()
 	}
 	result, err := r.db.Queries.CreateGroup(ctx, sqlc.CreateGroupParams{
 		ID:          group.ID,
 		Name:        group.Name,
-		Description: nullString(group.Description),
+		Description: nullableString(group.Description),
 		CreatedBy:   group.CreatedBy,
 	})
 	if err != nil {
 		return fmt.Errorf("failed to create group: %w", err)
 	}
-	group.CreatedAt = database.TimestamptzToTime(result.CreatedAt)
-	group.UpdatedAt = database.TimestamptzToTime(result.UpdatedAt)
+	group.CreatedAt = TimestamptzToTime(result.CreatedAt)
+	group.UpdatedAt = TimestamptzToTime(result.UpdatedAt)
 	return nil
 }
 
@@ -86,20 +85,30 @@ func (r *GroupRepository) Update(ctx context.Context, group *model.Group) error 
 	result, err := r.db.Queries.UpdateGroup(ctx, sqlc.UpdateGroupParams{
 		ID:                group.ID,
 		Name:              group.Name,
-		Description:       nullString(group.Description),
+		Description:       nullableString(group.Description),
 		StorageQuotaBytes: group.StorageQuotaBytes,
 		MaxFileSizeBytes:  group.MaxFileSizeBytes,
-		DefaultTtlDays:    database.IntPtrToInt32(group.DefaultTTLDays),
+		DefaultTtlDays:    IntPtrToInt32(group.DefaultTTLDays),
 	})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return fmt.Errorf("group not found")
+			return ErrGroupNotFound
 		}
 		return fmt.Errorf("failed to update group: %w", err)
 	}
-	group.UpdatedAt = database.TimestamptzToTime(result.UpdatedAt)
+	group.UpdatedAt = TimestamptzToTime(result.UpdatedAt)
 	return nil
 }
+
+// ErrGroupOwnsProjects means a group cannot be deleted because projects still
+// name it as their owner.
+//
+// The database refuses this (owner_group_id is ON DELETE RESTRICT); the point
+// of a named error is that the refusal reaches the caller as "transfer these
+// first" rather than as a constraint name. Ownership is where a project's
+// policy and accounting come from, so a deletion that quietly cleared it would
+// leave projects nobody is accountable for.
+var ErrGroupOwnsProjects = errors.New("group still owns projects")
 
 // Delete removes a group by ID.
 //
@@ -109,7 +118,7 @@ func (r *GroupRepository) Update(ctx context.Context, group *model.Group) error 
 // would leave projects with no team behind them and nobody aware of it.
 func (r *GroupRepository) Delete(ctx context.Context, id uuid.UUID) error {
 	if err := r.db.Queries.DeleteGroup(ctx, id); err != nil {
-		if isForeignKeyViolation(err) {
+		if matchesPostgresError(err, pgForeignKeyViolation, "") {
 			return ErrGroupOwnsProjects
 		}
 		return fmt.Errorf("failed to delete group: %w", err)
@@ -125,15 +134,7 @@ func (r *GroupRepository) ListMembers(ctx context.Context, groupID uuid.UUID) ([
 	}
 	users := make([]*model.User, len(rows))
 	for i, row := range rows {
-		users[i] = &model.User{
-			ID:        row.ID,
-			Email:     row.Email,
-			Name:      row.Name,
-			AvatarURL: row.AvatarUrl,
-			IsAdmin:   row.IsAdmin,
-			CreatedAt: database.TimestamptzToTime(row.CreatedAt),
-			UpdatedAt: database.TimestamptzToTime(row.UpdatedAt),
-		}
+		users[i] = modelUser(row)
 	}
 	return users, nil
 }
@@ -150,11 +151,7 @@ func (r *GroupRepository) ListMembersForGroups(ctx context.Context, groupIDs []u
 	}
 	members := make(map[uuid.UUID][]*model.User, len(groupIDs))
 	for _, row := range rows {
-		members[row.GroupID] = append(members[row.GroupID], &model.User{
-			ID: row.ID, Email: row.Email, Name: row.Name, AvatarURL: row.AvatarUrl,
-			IsAdmin: row.IsAdmin, IsServiceAccount: row.IsServiceAccount,
-			CreatedAt: database.TimestamptzToTime(row.CreatedAt), UpdatedAt: database.TimestamptzToTime(row.UpdatedAt),
-		})
+		members[row.GroupID] = append(members[row.GroupID], modelUser(row.User))
 	}
 	return members, nil
 }
@@ -183,22 +180,34 @@ func (r *GroupRepository) RemoveMember(ctx context.Context, groupID, userID uuid
 
 func (r *GroupRepository) GetByIDs(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]*model.Group, error) {
 	groups := make(map[uuid.UUID]*model.Group, len(ids))
-	for _, id := range ids {
-		g, err := r.GetByID(ctx, id)
-		if err != nil {
-			return nil, err
-		}
-		if g != nil {
-			groups[id] = g
-		}
+	if len(ids) == 0 {
+		return groups, nil
+	}
+	rows, err := r.db.Queries.GetGroupsByIDs(ctx, ids)
+	if err != nil {
+		return nil, fmt.Errorf("getting groups by ID: %w", err)
+	}
+	for _, row := range rows {
+		groups[row.ID] = groupToModel(row)
 	}
 	return groups, nil
 }
 
-// nullString converts a string to *string, returning nil for empty strings.
-func nullString(s string) *string {
-	if s == "" {
-		return nil
+// EnsureEveryoneGroup creates the default human-user group if needed and adds
+// accounts that are absent from it.
+func (r *GroupRepository) EnsureEveryoneGroup(ctx context.Context, createdBy uuid.UUID) (bool, error) {
+	id, err := r.db.Queries.GetGroupIDByName(ctx, "Everyone")
+	created := errors.Is(err, pgx.ErrNoRows)
+	if created {
+		id, err = r.db.Queries.CreateEveryoneGroup(ctx, createdBy)
+		if err != nil {
+			return false, fmt.Errorf("failed to create the Everyone group: %w", err)
+		}
+	} else if err != nil {
+		return false, fmt.Errorf("failed to look up the Everyone group: %w", err)
 	}
-	return &s
+	if err := r.db.Queries.AddAllHumanUsersToGroup(ctx, id); err != nil {
+		return false, fmt.Errorf("failed to add users to the Everyone group: %w", err)
+	}
+	return created, nil
 }

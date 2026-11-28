@@ -81,8 +81,8 @@ func TestNormalizeEndpoint(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := normalizeEndpoint(tc.endpoint, tc.disableSSL); got != tc.want {
-				t.Fatalf("normalizeEndpoint(%q, %v) = %q, want %q", tc.endpoint, tc.disableSSL, got, tc.want)
+			if got := NormalizeEndpoint(tc.endpoint, tc.disableSSL); got != tc.want {
+				t.Fatalf("NormalizeEndpoint(%q, %v) = %q, want %q", tc.endpoint, tc.disableSSL, got, tc.want)
 			}
 		})
 	}
@@ -252,8 +252,8 @@ func TestClampExpiry(t *testing.T) {
 }
 
 var (
-	_ Backend           = (*S3Backend)(nil)
-	_ ExpiringPresigner = (*S3Backend)(nil)
+	_ Backend = (*S3Backend)(nil)
+	_ Backend = (*S3Backend)(nil)
 )
 
 // TestPresignedURLsUseThePublicEndpoint covers a URL that was correct for the

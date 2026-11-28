@@ -7,7 +7,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/mr-karan/filemonk/internal/database"
 	"github.com/mr-karan/filemonk/internal/database/sqlc"
 	"github.com/mr-karan/filemonk/internal/model"
 )
@@ -33,10 +32,6 @@ type ShareGrantRepository struct{ db *DB }
 
 func NewShareGrantRepository(db *DB) *ShareGrantRepository { return &ShareGrantRepository{db: db} }
 
-func (r *ShareGrantRepository) Create(ctx context.Context, grant *model.ShareGrant) error {
-	return createShareGrant(ctx, r.db.Queries, grant)
-}
-
 func (r *ShareGrantRepository) CreateBatch(ctx context.Context, grants []*model.ShareGrant) error {
 	if len(grants) == 0 {
 		return nil
@@ -59,30 +54,13 @@ func (r *ShareGrantRepository) CreateBatch(ctx context.Context, grants []*model.
 
 func createShareGrant(ctx context.Context, queries *sqlc.Queries, grant *model.ShareGrant) error {
 	if grant.ID == uuid.Nil {
-		grant.ID = uuid.New()
+		grant.ID = NewUUID()
 	}
-	roleID := grant.RoleID
-	if roleID == uuid.Nil {
-		role, err := queries.GetRBACRoleByScopeAndSlug(ctx, sqlc.GetRBACRoleByScopeAndSlugParams{
-			Scope: sqlc.RbacScopeShare,
-			Slug:  string(grant.Role),
-		})
-		if err != nil {
-			return fmt.Errorf("failed to resolve share role: %w", err)
-		}
-		roleID = role.ID
-	}
-	row, err := queries.UpsertShareGrantWithRoleID(ctx, sqlc.UpsertShareGrantWithRoleIDParams{ID: grant.ID, ProjectID: grant.ProjectID, ResourceType: sqlc.ResourceType(grant.ResourceType), ResourceID: grant.ResourceID, SubjectType: sqlc.ShareSubjectType(grant.SubjectType), SubjectID: grant.SubjectID, RoleID: roleID, CreatedBy: grant.CreatedBy})
+	row, err := queries.UpsertShareGrantWithRoleID(ctx, sqlc.UpsertShareGrantWithRoleIDParams{ID: grant.ID, ProjectID: grant.ProjectID, ResourceType: sqlc.ResourceType(grant.ResourceType), ResourceID: grant.ResourceID, SubjectType: sqlc.ShareSubjectType(grant.SubjectType), SubjectID: grant.SubjectID, RoleID: grant.RoleID, CreatedBy: grant.CreatedBy})
 	if err != nil {
 		return fmt.Errorf("failed to create share grant: %w", err)
 	}
-	created := shareGrantToModel(row)
-	created.RoleID = roleID
-	if grant.Role != "" {
-		created.Role = grant.Role
-	}
-	created.RoleName = grant.RoleName
-	*grant = created
+	*grant = shareGrantToModel(row, grant.Role, grant.RoleName)
 	return nil
 }
 
@@ -94,10 +72,7 @@ func (r *ShareGrantRepository) GetByID(ctx context.Context, id uuid.UUID) (*mode
 	if err != nil {
 		return nil, fmt.Errorf("failed to get share grant: %w", err)
 	}
-	grant := shareGrantToModel(row)
-	if err := populateShareGrantRole(ctx, r.db.Queries, &grant); err != nil {
-		return nil, err
-	}
+	grant := shareGrantToModel(row.ShareGrant, model.Role(row.RoleSlug), row.RoleName)
 	return &grant, nil
 }
 
@@ -108,9 +83,7 @@ func (r *ShareGrantRepository) ListByResource(ctx context.Context, resourceType 
 	}
 	grants := make([]*model.ShareGrant, 0, len(rows))
 	for _, row := range rows {
-		grant := shareGrantToModel(row.ShareGrant)
-		grant.Role = model.Role(row.RoleSlug)
-		grant.RoleName = row.RoleName
+		grant := shareGrantToModel(row.ShareGrant, model.Role(row.RoleSlug), row.RoleName)
 		grants = append(grants, &grant)
 	}
 	return grants, nil
@@ -118,49 +91,11 @@ func (r *ShareGrantRepository) ListByResource(ctx context.Context, resourceType 
 
 func (r *ShareGrantRepository) Delete(ctx context.Context, id uuid.UUID) error {
 	if _, err := r.db.Queries.DeleteShareGrant(ctx, id); errors.Is(err, pgx.ErrNoRows) {
-		return fmt.Errorf("share grant not found")
+		return ErrShareGrantNotFound
 	} else if err != nil {
 		return fmt.Errorf("failed to delete share grant: %w", err)
 	}
 	return nil
-}
-
-func (r *ShareGrantRepository) GetMaxRoleForFile(ctx context.Context, userID, projectID, fileID uuid.UUID) (model.Role, bool, error) {
-	role, err := r.db.Queries.GetMaxShareGrantRoleForFile(ctx, sqlc.GetMaxShareGrantRoleForFileParams{SubjectID: userID, ResourceID: fileID, ProjectID: projectID})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", false, nil
-	}
-	if err != nil {
-		return "", false, fmt.Errorf("failed to get share role for file: %w", err)
-	}
-	return model.Role(role), true, nil
-}
-
-func (r *ShareGrantRepository) GetMaxRoleForFolderPath(ctx context.Context, userID, projectID uuid.UUID, folderPath string) (model.Role, bool, error) {
-	role, err := r.db.Queries.GetMaxShareGrantRoleForFolderPath(ctx, sqlc.GetMaxShareGrantRoleForFolderPathParams{SubjectID: userID, ProjectID: projectID, Path: folderPath})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", false, nil
-	}
-	if err != nil {
-		return "", false, fmt.Errorf("failed to get share role for folder: %w", err)
-	}
-	return model.Role(role), true, nil
-}
-
-// GetMaxRolesForFolderPaths resolves all breadcrumb paths in one query.
-func (r *ShareGrantRepository) GetMaxRolesForFolderPaths(ctx context.Context, userID, projectID uuid.UUID, paths []string) (map[string]model.Role, error) {
-	if len(paths) == 0 {
-		return map[string]model.Role{}, nil
-	}
-	rows, err := r.db.Queries.GetMaxShareGrantRolesForFolderPaths(ctx, sqlc.GetMaxShareGrantRolesForFolderPathsParams{SubjectID: userID, ProjectID: projectID, Paths: paths})
-	if err != nil {
-		return nil, fmt.Errorf("failed to get share roles for folders: %w", err)
-	}
-	roles := make(map[string]model.Role, len(rows))
-	for _, row := range rows {
-		roles[row.Path] = model.Role(row.Slug)
-	}
-	return roles, nil
 }
 
 func (r *ShareGrantRepository) ListSharedFiles(ctx context.Context, userID uuid.UUID, limit, offset int) ([]*SharedFile, int, error) {
@@ -174,7 +109,10 @@ func (r *ShareGrantRepository) ListSharedFiles(ctx context.Context, userID uuid.
 	}
 	files := make([]*SharedFile, 0, len(rows))
 	for _, row := range rows {
-		file := &model.File{ID: row.ID, FolderID: row.FolderID, Name: row.Name, SizeBytes: row.SizeBytes, MimeType: row.MimeType, StorageKey: row.StorageKey, ChecksumSHA256: row.ChecksumSha256, Metadata: database.BytesToJSONB(row.Metadata), UploadedBy: row.UploadedBy, CreatedAt: row.CreatedAt.Time, UpdatedAt: row.UpdatedAt.Time}
+		file, err := fileToModel(row.File)
+		if err != nil {
+			return nil, 0, err
+		}
 		files = append(files, &SharedFile{File: file, Role: model.Role(row.Role), RoleName: row.RoleName, FolderPath: row.FolderPath, ProjectID: row.ProjectID, ProjectSlug: row.ProjectSlug, ProjectName: row.ProjectName})
 	}
 	return files, int(total), nil
@@ -191,22 +129,12 @@ func (r *ShareGrantRepository) ListSharedFolders(ctx context.Context, userID uui
 	}
 	folders := make([]*SharedFolder, 0, len(rows))
 	for _, row := range rows {
-		folder := &model.Folder{ID: row.ID, ProjectID: row.ProjectID, ParentID: database.NullableToUUIDPtr(row.ParentID), Name: row.Name, Path: row.Path, CreatedBy: row.CreatedBy, CreatedAt: row.CreatedAt.Time, UpdatedAt: row.UpdatedAt.Time}
-		folders = append(folders, &SharedFolder{Folder: folder, Role: model.Role(row.Role), RoleName: row.RoleName, ProjectID: row.ProjectID, ProjectSlug: row.ProjectSlug, ProjectName: row.ProjectName})
+		folder := folderToModel(row.Folder)
+		folders = append(folders, &SharedFolder{Folder: folder, Role: model.Role(row.Role), RoleName: row.RoleName, ProjectID: folder.ProjectID, ProjectSlug: row.ProjectSlug, ProjectName: row.ProjectName})
 	}
 	return folders, int(total), nil
 }
 
-func shareGrantToModel(row sqlc.ShareGrant) model.ShareGrant {
-	return model.ShareGrant{ID: row.ID, ProjectID: row.ProjectID, ResourceType: model.ResourceType(row.ResourceType), ResourceID: row.ResourceID, SubjectType: model.ShareSubjectType(row.SubjectType), SubjectID: row.SubjectID, RoleID: row.RoleID, Role: model.Role(row.Role), CreatedBy: row.CreatedBy, CreatedAt: row.CreatedAt.Time}
-}
-
-func populateShareGrantRole(ctx context.Context, queries *sqlc.Queries, grant *model.ShareGrant) error {
-	role, err := queries.GetRBACRoleByID(ctx, grant.RoleID)
-	if err != nil {
-		return fmt.Errorf("failed to load share role: %w", err)
-	}
-	grant.Role = model.Role(role.Slug)
-	grant.RoleName = role.DisplayName
-	return nil
+func shareGrantToModel(row sqlc.ShareGrant, role model.Role, roleName string) model.ShareGrant {
+	return model.ShareGrant{ID: row.ID, ProjectID: row.ProjectID, ResourceType: model.ResourceType(row.ResourceType), ResourceID: row.ResourceID, SubjectType: model.ShareSubjectType(row.SubjectType), SubjectID: row.SubjectID, RoleID: row.RoleID, Role: role, RoleName: roleName, CreatedBy: row.CreatedBy, CreatedAt: row.CreatedAt.Time}
 }

@@ -20,21 +20,23 @@
 	{{ template "admin-nav" . }}
 
 	{{ if .Rows }}
-		<div class="card page-content has-table" x-data="table({ sort: 'name' })">
+		<div class="card page-content has-table" {{ if eq .Page.Pages 1 }}x-data="table({ sort: 'name' })"{{ end }}>
+			{{ if eq .Page.Pages 1 }}
 			<div class="table-toolbar">
 				<input type="search" placeholder="Filter by project, owner or team" aria-label="Filter projects"
 					data-cy="admin-project-filter" x-model="query" @keydown.escape="resetFilters()" />
 				<span class="table-count" x-cloak x-show="filtered" x-text="`${matches} of ${total}`"></span>
 			</div>
+			{{ end }}
 			<table>
 				<thead>
 					<tr>
-						<th><button type="button" data-sort="name" @click="sortBy('name')">Project</button></th>
-						<th class="hide-md"><button type="button" data-sort="owner" @click="sortBy('owner')">Owner</button></th>
-						<th class="hide-md"><button type="button" data-sort="team" @click="sortBy('team')">Team</button></th>
-						<th class="hide-sm"><button type="button" data-sort="backend" @click="sortBy('backend')">Backend</button></th>
-						<th class="hide-sm align-right"><button type="button" data-sort="files" @click="sortBy('files')">Files</button></th>
-						<th class="usage-col"><button type="button" data-sort="used" @click="sortBy('used')">Storage</button></th>
+						<th>{{ template "sort-label" dict "Key" "name" "Label" "Project" "Page" .Page }}</th>
+						<th class="hide-md">{{ template "sort-label" dict "Key" "owner" "Label" "Owner" "Page" .Page }}</th>
+						<th class="hide-md">{{ template "sort-label" dict "Key" "team" "Label" "Team" "Page" .Page }}</th>
+						<th class="hide-sm">{{ template "sort-label" dict "Key" "backend" "Label" "Backend" "Page" .Page }}</th>
+						<th class="hide-sm align-right">{{ template "sort-label" dict "Key" "files" "Label" "Files" "Page" .Page }}</th>
+						<th class="usage-col">{{ template "sort-label" dict "Key" "used" "Label" "Storage" "Page" .Page }}</th>
 						<th class="actions"><span class="sr-only">Actions</span></th>
 					</tr>
 				</thead>
@@ -104,7 +106,7 @@
 											slug: {{ ToJSON .Slug }},
 											name: {{ ToJSON .Name }},
 											quota: {{ ToJSON .StorageQuotaBytes }},
-											used: {{ ToJSON .StorageUsed }},
+											used: {{ ToJSON (FormatBytes .StorageUsed) }},
 											files: {{ ToJSON .FileCount }},
 											backend: {{ ToJSON .StorageBackend }},
 											team: {{ ToJSON .OwnerGroupID }}
@@ -119,12 +121,14 @@
 							</td>
 						</tr>
 					{{ end }}
+					{{ if eq .Page.Pages 1 }}
 					<tr class="table-no-matches" data-table-skip x-cloak x-show="matches === 0">
 						<td colspan="7">
 							No project matches this filter.
 							<button type="button" class="ghost small" @click="resetFilters()">Clear</button>
 						</td>
 					</tr>
+					{{ end }}
 				</tbody>
 			</table>
 		</div>
@@ -150,7 +154,7 @@
 			<header><h3>Settings for “<span x-text="target.name"></span>”</h3></header>
 			<div>
 				<p class="text-light" style="font-size: var(--text-7);">
-					Currently using <strong class="num" x-text="usedHuman"></strong>
+					Currently using <strong class="num" x-text="target.used"></strong>
 					across <span x-text="target.files === 1 ? '1 file' : `${target.files} files`"></span>.
 				</p>
 
@@ -199,6 +203,7 @@
 			</footer>
 		</form>
 	</dialog>
+	{{ template "pager" .Page }}
 </section>
 
 <script type="module" src="/static/js/views/admin-projects.js?v={{ AssetVersion }}" defer></script>

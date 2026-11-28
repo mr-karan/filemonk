@@ -2,7 +2,9 @@ package repository
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -10,20 +12,19 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/mr-karan/filemonk/internal/database"
 	"github.com/mr-karan/filemonk/internal/database/sqlc"
 	"golang.org/x/sync/singleflight"
 )
 
 type RefreshToken struct {
-	ID         uuid.UUID  `json:"id" db:"id"`
-	UserID     uuid.UUID  `json:"user_id" db:"user_id"`
-	TokenHash  string     `json:"-" db:"token_hash"`
-	FamilyID   uuid.UUID  `json:"-" db:"family_id"`
-	ReplacedBy *uuid.UUID `json:"-" db:"replaced_by"`
-	ExpiresAt  time.Time  `json:"expires_at" db:"expires_at"`
-	CreatedAt  time.Time  `json:"created_at" db:"created_at"`
-	RevokedAt  *time.Time `json:"revoked_at,omitempty" db:"revoked_at"`
+	ID         uuid.UUID  `json:"id"`
+	UserID     uuid.UUID  `json:"user_id"`
+	TokenHash  string     `json:"-"`
+	FamilyID   uuid.UUID  `json:"-"`
+	ReplacedBy *uuid.UUID `json:"-"`
+	ExpiresAt  time.Time  `json:"expires_at"`
+	CreatedAt  time.Time  `json:"created_at"`
+	RevokedAt  *time.Time `json:"revoked_at,omitempty"`
 }
 
 type TokenRepository struct {
@@ -40,46 +41,21 @@ func HashToken(token string) string {
 	return hex.EncodeToString(hash[:])
 }
 
-func (r *TokenRepository) Create(ctx context.Context, userID uuid.UUID, token string, expiresAt time.Time) (*RefreshToken, error) {
-	tx, err := r.db.Pool.Begin(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("failed to begin sign-in: %w", err)
+func generateToken(prefix string) (raw, hash string, err error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", "", fmt.Errorf("failed to generate token: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	queries := r.db.Queries.WithTx(tx)
-	if _, err := queries.LockActiveUser(ctx, userID); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, ErrUserNotFound
-		}
-		return nil, fmt.Errorf("failed to lock account for sign-in: %w", err)
-	}
-
-	id := uuid.New()
-	result, err := queries.CreateRefreshToken(ctx, sqlc.CreateRefreshTokenParams{
-		ID: id, UserID: userID, TokenHash: HashToken(token), ExpiresAt: database.TimeToTimestamptz(expiresAt), FamilyID: id,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("failed to create refresh token: %w", err)
-	}
-	rt := refreshTokenModel(result)
-
-	if _, err := queries.UpdateUserLastSignIn(ctx, sqlc.UpdateUserLastSignInParams{ID: userID, LastSignInAt: database.TimeToTimestamptz(rt.CreatedAt)}); err != nil {
-		return nil, fmt.Errorf("failed to record sign-in: %w", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return nil, fmt.Errorf("failed to commit sign-in: %w", err)
-	}
-
-	return rt, nil
+	raw = prefix + base64.RawURLEncoding.EncodeToString(b)
+	return raw, HashToken(raw), nil
 }
 
 // ErrPasswordChanged reports that the password a login authenticated against
 // is no longer the account's password, so no session was created.
 var ErrPasswordChanged = errors.New("the password changed during sign-in")
 
-// CreateForPasswordLogin issues a refresh token for a password login, and does
-// it under the same row lock the password itself is written with.
+// Create issues a refresh token. Password login passes the hash it verified
+// so the repository can compare it under the account row lock.
 //
 // Verifying a password and recording the session are two statements, and bcrypt
 // puts about a hundred milliseconds between them. A password reset landing in
@@ -94,10 +70,10 @@ var ErrPasswordChanged = errors.New("the password changed during sign-in")
 // revokes the row it can now see; if the reset wins, this statement re-reads
 // the row it was blocked on, finds a password_hash that no longer matches, and
 // inserts nothing.
-func (r *TokenRepository) CreateForPasswordLogin(ctx context.Context, userID uuid.UUID, token string, expiresAt time.Time, verifiedHash string) (*RefreshToken, error) {
-	tx, err := r.db.Pool.Begin(ctx)
+func (r *TokenRepository) Create(ctx context.Context, userID uuid.UUID, token string, expiresAt time.Time, verifiedHash *string) (*RefreshToken, error) {
+	tx, queries, err := r.db.BeginTx(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("failed to begin password sign-in: %w", err)
+		return nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
@@ -105,32 +81,34 @@ func (r *TokenRepository) CreateForPasswordLogin(ctx context.Context, userID uui
 	// timestamp commit. A reset that won the race changes the hash before this
 	// comparison and gets ErrPasswordChanged; one that waits revokes the token
 	// this transaction just inserted.
-	queries := r.db.Queries.WithTx(tx)
 	currentHash, err := queries.LockActiveUserPassword(ctx, userID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, ErrPasswordChanged
+			if verifiedHash != nil {
+				return nil, ErrPasswordChanged
+			}
+			return nil, ErrUserNotFound
 		}
 		return nil, fmt.Errorf("failed to lock account for sign-in: %w", err)
 	}
-	if currentHash != verifiedHash {
+	if verifiedHash != nil && currentHash != *verifiedHash {
 		return nil, ErrPasswordChanged
 	}
 
-	id := uuid.New()
+	id := NewUUID()
 	result, err := queries.CreateRefreshToken(ctx, sqlc.CreateRefreshTokenParams{
-		ID: id, UserID: userID, TokenHash: HashToken(token), ExpiresAt: database.TimeToTimestamptz(expiresAt), FamilyID: id,
+		ID: id, UserID: userID, TokenHash: HashToken(token), ExpiresAt: TimeToTimestamptz(expiresAt), FamilyID: id,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to create refresh token: %w", err)
 	}
 	rt := refreshTokenModel(result)
 
-	if _, err := queries.UpdateUserLastSignIn(ctx, sqlc.UpdateUserLastSignInParams{ID: userID, LastSignInAt: database.TimeToTimestamptz(rt.CreatedAt)}); err != nil {
+	if _, err := queries.UpdateUserLastSignIn(ctx, sqlc.UpdateUserLastSignInParams{ID: userID, LastSignInAt: TimeToTimestamptz(rt.CreatedAt)}); err != nil {
 		return nil, fmt.Errorf("failed to record sign-in: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return nil, fmt.Errorf("failed to commit password sign-in: %w", err)
+		return nil, fmt.Errorf("failed to commit sign-in: %w", err)
 	}
 
 	return rt, nil
@@ -238,10 +216,10 @@ func (r *TokenRepository) Rotate(ctx context.Context, token, replacement string,
 	}
 
 	now := time.Now()
-	if !database.TimestamptzToTime(current.ExpiresAt).After(now) || current.RevokedAt.Valid {
+	if !TimestamptzToTime(current.ExpiresAt).After(now) || current.RevokedAt.Valid {
 		if current.ReplacedBy.Valid {
-			revokedAt := database.TimestamptzToTime(current.RevokedAt)
-			if database.TimestamptzToTime(current.ExpiresAt).After(now) && now.Sub(revokedAt) <= refreshTokenReuseGrace {
+			revokedAt := TimestamptzToTime(current.RevokedAt)
+			if TimestamptzToTime(current.ExpiresAt).After(now) && now.Sub(revokedAt) <= refreshTokenReuseGrace {
 				return nil, ErrRefreshTokenRotating
 			}
 			if err := queries.RevokeRefreshTokenFamily(ctx, current.FamilyID); err != nil {
@@ -255,16 +233,16 @@ func (r *TokenRepository) Rotate(ctx context.Context, token, replacement string,
 		return nil, ErrInvalidRefreshToken
 	}
 
-	nextID := uuid.New()
+	nextID := NewUUID()
 	next, err := queries.CreateRefreshToken(ctx, sqlc.CreateRefreshTokenParams{
-		ID: nextID, UserID: current.UserID, TokenHash: HashToken(replacement), ExpiresAt: database.TimeToTimestamptz(expiresAt), FamilyID: current.FamilyID,
+		ID: nextID, UserID: current.UserID, TokenHash: HashToken(replacement), ExpiresAt: TimeToTimestamptz(expiresAt), FamilyID: current.FamilyID,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to create replacement refresh token: %w", err)
 	}
 	// The replaced_by foreign key is immediate, so the child must exist before
 	// the parent points at it. Both writes remain atomic in this transaction.
-	updated, err := queries.MarkRefreshTokenReplaced(ctx, sqlc.MarkRefreshTokenReplacedParams{ID: current.ID, ReplacedBy: database.UUIDToNullable(&nextID)})
+	updated, err := queries.MarkRefreshTokenReplaced(ctx, sqlc.MarkRefreshTokenReplacedParams{ID: current.ID, ReplacedBy: UUIDToNullable(&nextID)})
 	if err != nil {
 		return nil, fmt.Errorf("failed to spend refresh token: %w", err)
 	}
@@ -280,8 +258,8 @@ func (r *TokenRepository) Rotate(ctx context.Context, token, replacement string,
 func refreshTokenModel(result sqlc.RefreshToken) *RefreshToken {
 	return &RefreshToken{
 		ID: result.ID, UserID: result.UserID, TokenHash: result.TokenHash,
-		FamilyID: result.FamilyID, ReplacedBy: database.NullableToUUIDPtr(result.ReplacedBy),
-		ExpiresAt: database.TimestamptzToTime(result.ExpiresAt), CreatedAt: database.TimestamptzToTime(result.CreatedAt), RevokedAt: database.TimestamptzToTimePtr(result.RevokedAt),
+		FamilyID: result.FamilyID, ReplacedBy: NullableToUUIDPtr(result.ReplacedBy),
+		ExpiresAt: TimestamptzToTime(result.ExpiresAt), CreatedAt: TimestamptzToTime(result.CreatedAt), RevokedAt: TimestamptzToTimePtr(result.RevokedAt),
 	}
 }
 
@@ -305,4 +283,11 @@ func (rt *RefreshToken) IsValid() bool {
 		return false
 	}
 	return true
+}
+
+func (r *TokenRepository) CleanupExpired(ctx context.Context) error {
+	if err := r.db.Queries.CleanupExpiredRefreshTokens(ctx); err != nil {
+		return fmt.Errorf("cleaning up expired refresh tokens: %w", err)
+	}
+	return nil
 }

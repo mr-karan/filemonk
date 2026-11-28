@@ -2,10 +2,11 @@ package handler
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
-	"strconv"
 
 	"github.com/go-chi/chi/v5"
+
 	"github.com/mr-karan/filemonk/internal/jobs"
 )
 
@@ -60,7 +61,7 @@ func (h *JobHandler) RunNow(w http.ResponseWriter, r *http.Request) {
 	jobID := chi.URLParam(r, "id")
 
 	if err := h.runner.RunNow(r.Context(), jobID); err != nil {
-		if err.Error() == "job not found: "+jobID {
+		if errors.Is(err, jobs.ErrJobNotFound) {
 			NotFound(w, "job not found")
 			return
 		}
@@ -108,11 +109,7 @@ func (h *JobHandler) Update(w http.ResponseWriter, r *http.Request) {
 func (h *JobHandler) ListRuns(w http.ResponseWriter, r *http.Request) {
 	jobID := chi.URLParam(r, "id")
 
-	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
-	if limit <= 0 || limit > 100 {
-		limit = 20
-	}
+	limit, offset := pageParams(r, 20, 100)
 
 	runs, total, err := h.runner.GetJobRuns(r.Context(), jobID, limit, offset)
 	if err != nil {

@@ -23,18 +23,20 @@
 	{{ template "admin-nav" . }}
 
 	{{ if .Groups }}
-		<div class="card page-content has-table" x-data="table({ sort: 'name' })">
+		<div class="card page-content has-table" {{ if eq .Page.Pages 1 }}x-data="table({ sort: 'name' })"{{ end }}>
+			{{ if eq .Page.Pages 1 }}
 			<div class="table-toolbar">
 				<input type="search" placeholder="Filter groups" aria-label="Filter groups"
 					data-cy="group-filter" x-model="query" @keydown.escape="resetFilters()" />
 				<span class="table-count" x-cloak x-show="filtered" x-text="`${matches} of ${total}`"></span>
 			</div>
+			{{ end }}
 			<table>
 				<thead>
 					<tr>
-						<th><button type="button" data-sort="name" @click="sortBy('name')">Group</button></th>
-						<th><button type="button" data-sort="members" @click="sortBy('members')">Members</button></th>
-						<th class="hide-md"><button type="button" data-sort="created" @click="sortBy('created')">Created</button></th>
+						<th>{{ template "sort-label" dict "Key" "name" "Label" "Group" "Page" .Page }}</th>
+						<th>{{ template "sort-label" dict "Key" "members" "Label" "Members" "Page" .Page }}</th>
+						<th class="hide-md">{{ template "sort-label" dict "Key" "created" "Label" "Created" "Page" .Page }}</th>
 						<th class="actions"><span class="sr-only">Actions</span></th>
 					</tr>
 				</thead>
@@ -92,12 +94,14 @@
 							</td>
 						</tr>
 					{{ end }}
+					{{ if eq .Page.Pages 1 }}
 					<tr class="table-no-matches" data-table-skip x-cloak x-show="matches === 0">
 						<td colspan="4">
 							No group matches this filter.
 							<button type="button" class="ghost small" @click="resetFilters()">Clear</button>
 						</td>
 					</tr>
+					{{ end }}
 				</tbody>
 			</table>
 		</div>
@@ -194,6 +198,7 @@
 			</button>
 		</footer>
 	</dialog>
+	{{ template "pager" .Page }}
 </section>
 
 <script type="module" src="/static/js/views/groups.js?v={{ AssetVersion }}" defer></script>

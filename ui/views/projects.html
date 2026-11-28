@@ -4,7 +4,7 @@
 <section x-data="projectsView">
 	<header class="page-header">
 		<div>
-			<h1 class="page-title">Projects <span>({{ .Total }})</span></h1>
+			<h1 class="page-title">Projects <span>({{ .Page.Total }})</span></h1>
 			<p class="page-subtitle">Isolated storage spaces. Files, folders and access are scoped to one project.</p>
 		</div>
 		<div class="page-actions">
@@ -15,20 +15,22 @@
 	</header>
 
 	{{ if .Projects }}
-		<div class="card page-content has-table" x-data="table({ sort: 'name' })">
+		<div class="card page-content has-table" {{ if eq .Page.Pages 1 }}x-data="table({ sort: 'name' })"{{ end }}>
+			{{ if eq .Page.Pages 1 }}
 			<div class="table-toolbar">
 				<input type="search" placeholder="Filter projects" aria-label="Filter projects"
 					data-cy="project-filter" x-model="query" @keydown.escape="resetFilters()" />
 				<span class="table-count" x-cloak x-show="filtered" x-text="`${matches} of ${total}`"></span>
 			</div>
+			{{ end }}
 			<table>
 				<thead>
 					<tr>
-						<th><button type="button" data-sort="name" @click="sortBy('name')">Name</button></th>
-						<th class="hide-sm"><button type="button" data-sort="backend" @click="sortBy('backend')">Storage</button></th>
-						<th class="hide-sm align-right"><button type="button" data-sort="files" @click="sortBy('files')">Files</button></th>
-						<th class="hide-md align-right"><button type="button" data-sort="used" @click="sortBy('used')">Used</button></th>
-						<th class="hide-md"><button type="button" data-sort="role" @click="sortBy('role')">Your role</button></th>
+						<th>{{ template "sort-label" dict "Key" "name" "Label" "Name" "Page" .Page }}</th>
+						<th class="hide-sm">{{ template "sort-label" dict "Key" "backend" "Label" "Storage" "Page" .Page }}</th>
+						<th class="hide-sm align-right">{{ template "sort-label" dict "Key" "files" "Label" "Files" "Page" .Page }}</th>
+						<th class="hide-md align-right">{{ template "sort-label" dict "Key" "used" "Label" "Used" "Page" .Page }}</th>
+						<th class="hide-md">{{ template "sort-label" dict "Key" "role" "Label" "Your role" "Page" .Page }}</th>
 						<th class="actions"><span class="sr-only">Actions</span></th>
 					</tr>
 				</thead>
@@ -83,12 +85,14 @@
 							</td>
 						</tr>
 					{{ end }}
+					{{ if eq .Page.Pages 1 }}
 					<tr class="table-no-matches" data-table-skip x-cloak x-show="matches === 0">
 						<td colspan="6">
 							No project matches this filter.
 							<button type="button" class="ghost small" @click="resetFilters()">Clear</button>
 						</td>
 					</tr>
+					{{ end }}
 				</tbody>
 			</table>
 		</div>
@@ -136,6 +140,7 @@
 			</footer>
 		</form>
 	</dialog>
+	{{ template "pager" .Page }}
 </section>
 
 <script type="module" src="/static/js/views/projects.js?v={{ AssetVersion }}" defer></script>

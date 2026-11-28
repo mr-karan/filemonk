@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -11,8 +12,10 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/testutil"
+	"github.com/mr-karan/filemonk/internal/web"
 )
 
 func TestArchiveAuthorization(t *testing.T) {
@@ -45,27 +48,53 @@ func TestArchiveAuthorization(t *testing.T) {
 	projectURL := "/api/v1/projects/" + project.Slug + "/files/" + file.ID.String() + "/download"
 	sharedURL := "/api/v1/shared/files/" + file.ID.String() + "/download"
 
+	server, err := web.NewServer(web.Deps{
+		Logger:        slog.New(slog.DiscardHandler),
+		BaseURL:       "http://localhost:8080",
+		Settings:      env.Settings,
+		ProjectRepo:   env.ProjectRepo,
+		Tree:          env.Tree,
+		Authorizer:    env.Authorizer,
+		Authenticator: middleware.NewAuthenticator(env.JWTManager, env.UserRepo, env.PATRepo),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	router := server.Routes()
+	folderPage := func(token string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodGet, "/shared/folders/"+sharedFolder.ID.String(), nil)
+		request.AddCookie(&http.Cookie{Name: middleware.SessionCookie, Value: token})
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, request)
+		return response
+	}
+
 	t.Run("project access and file identity remain scoped", func(t *testing.T) {
 		env.AssertStatus(env.Request(http.MethodGet, projectURL+"?archive=list", nil, ""), http.StatusUnauthorized)
 		env.AssertStatus(env.Request(http.MethodGet, projectURL+"?archive=list", nil, ownerToken), http.StatusOK)
 		env.AssertStatus(env.Request(http.MethodGet, "/api/v1/projects/"+otherProject.Slug+"/files/"+file.ID.String()+"/download?archive=list", nil, ownerToken), http.StatusNotFound)
 	})
 	t.Run("grant access is required for both listing and member bytes", func(t *testing.T) {
-		env.AssertStatus(env.Request(http.MethodGet, sharedURL+"?archive=list", nil, readerToken), http.StatusForbidden)
+		env.AssertStatus(env.Request(http.MethodGet, "/api/v1/shared/folders/"+sharedFolder.ID.String(), nil, readerToken), http.StatusNotFound)
+		env.AssertStatus(env.Request(http.MethodGet, "/api/v1/shared/files/"+file.ID.String(), nil, readerToken), http.StatusNotFound)
+		env.AssertStatus(env.Request(http.MethodGet, sharedURL+"?archive=list", nil, readerToken), http.StatusNotFound)
+		env.AssertStatus(env.Request(http.MethodGet, sharedURL+"?archive=list", nil, ownerToken), http.StatusNotFound)
+		env.AssertStatus(folderPage(readerToken), http.StatusNotFound)
 		grant := &model.ShareGrant{
 			ProjectID: project.ID, ResourceType: model.ResourceTypeFolder, ResourceID: sharedFolder.ID,
 			SubjectType: model.ShareSubjectUser, SubjectID: outsider.ID, Role: model.RoleViewer, CreatedBy: owner.ID,
 		}
-		if err := env.ShareGrantRepo.Create(t.Context(), grant); err != nil {
+		if err := env.CreateShareGrant(t.Context(), grant); err != nil {
 			t.Fatal(err)
 		}
 		env.AssertStatus(env.Request(http.MethodGet, sharedURL+"?archive=list", nil, readerToken), http.StatusOK)
+		env.AssertStatus(folderPage(readerToken), http.StatusOK)
 		response := env.Request(http.MethodGet, sharedURL+"?archive=entry&entry=0", nil, readerToken)
 		env.AssertStatus(response, http.StatusOK)
 		if response.Body.String() != "verified member bytes" {
 			t.Fatalf("wrong member: %q", response.Body.String())
 		}
-		env.AssertStatus(env.Request(http.MethodGet, "/api/v1/shared/files/"+outside.ID.String()+"/download?archive=entry&entry=0", nil, readerToken), http.StatusForbidden)
+		env.AssertStatus(env.Request(http.MethodGet, "/api/v1/shared/files/"+outside.ID.String()+"/download?archive=entry&entry=0", nil, readerToken), http.StatusNotFound)
 	})
 	type linkRequest struct {
 		ResourceType string    `json:"resource_type"`

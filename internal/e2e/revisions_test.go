@@ -33,7 +33,7 @@ func TestFileRevisions(t *testing.T) {
 	}
 	current := func() *model.File {
 		t.Helper()
-		f, err := env.FileRepo.GetByIDForProject(t.Context(), file.ID, project.ID)
+		f, err := env.Tree.GetProjectFile(t.Context(), file.ID, project.ID)
 		if err != nil || f == nil {
 			t.Fatalf("current file: %v", err)
 		}
@@ -89,7 +89,7 @@ func TestFileRevisions(t *testing.T) {
 	if head.Header().Get("X-File-Id") != file.ID.String() {
 		t.Fatal("receipt returned upload identity instead of file identity")
 	}
-	versions, err := env.FileRepo.Revisions(t.Context(), project.ID, file.ID)
+	versions, err := env.Tree.Revisions(t.Context(), project.ID, file.ID)
 	if err != nil || len(versions) != 2 {
 		t.Fatalf("versions: %v %v", versions, err)
 	}
@@ -125,7 +125,7 @@ func TestFileRevisions(t *testing.T) {
 	if request(http.MethodHead, zero, "").Header().Get("X-File-Id") != file.ID.String() {
 		t.Fatal("empty replacement lost logical identity")
 	}
-	versions, err = env.FileRepo.Revisions(t.Context(), project.ID, file.ID)
+	versions, err = env.Tree.Revisions(t.Context(), project.ID, file.ID)
 	if err != nil || len(versions) != 1 || versions[0].SizeBytes != 0 {
 		t.Fatalf("limit 1 or empty version failed: %v %v", versions, err)
 	}
@@ -155,7 +155,7 @@ func TestWebDAVFileReplacementMethods(t *testing.T) {
 			rr := httptest.NewRecorder()
 			env.Router.ServeHTTP(rr, req)
 			env.AssertStatus(rr, http.StatusNoContent)
-			versions, err := env.FileRepo.Revisions(t.Context(), project.ID, destination.ID)
+			versions, err := env.Tree.Revisions(t.Context(), project.ID, destination.ID)
 			if err != nil || len(versions) != 2 {
 				t.Fatalf("destination history: %v %v", versions, err)
 			}
@@ -167,7 +167,7 @@ func TestWebDAVFileReplacementMethods(t *testing.T) {
 					t.Fatalf("version bytes: %d %s", result.Code, result.Body.String())
 				}
 			}
-			live, err := env.FileRepo.GetByID(t.Context(), source.ID)
+			live, err := env.Tree.GetFile(t.Context(), source.ID)
 			if err != nil || (method == "MOVE" && live != nil) || (method == "COPY" && live == nil) {
 				t.Fatalf("source state after %s: %v %v", method, live, err)
 			}
@@ -191,16 +191,16 @@ func TestRevisionPermissionsQuotaAndPurge(t *testing.T) {
 	env.AssertStatus(davPut(t, env, project.Slug, "report.txt", user.Email, pat, []byte("old")), http.StatusCreated)
 	env.AssertStatus(davPut(t, env, project.Slug, "report.txt", user.Email, pat, []byte("new")), http.StatusNoContent)
 	root := env.GetRootFolder(project)
-	file, err := env.FileRepo.GetByNameInFolder(t.Context(), root.ID, "report.txt")
+	file, err := env.Tree.GetByNameInFolder(t.Context(), root.ID, "report.txt")
 	if err != nil || file == nil {
 		t.Fatalf("file: %v", err)
 	}
-	versions, err := env.FileRepo.Revisions(t.Context(), project.ID, file.ID)
+	versions, err := env.Tree.Revisions(t.Context(), project.ID, file.ID)
 	if err != nil || len(versions) != 2 {
 		t.Fatalf("versions: %v %v", versions, err)
 	}
 	fileURL := base + "/files/" + file.ID.String()
-	oldObject, err := env.FileRepo.RevisionObject(t.Context(), project.ID, file.ID, versions[1].ID)
+	oldObject, err := env.Tree.RevisionObject(t.Context(), project.ID, file.ID, versions[1].ID)
 	if err != nil || oldObject == nil {
 		t.Fatalf("old object: %v", err)
 	}
@@ -217,7 +217,7 @@ func TestRevisionPermissionsQuotaAndPurge(t *testing.T) {
 		t.Fatal(err)
 	}
 	env.AssertStatus(davPut(t, env, project.Slug, "report.txt", user.Email, pat, []byte("x")), http.StatusInsufficientStorage)
-	retained, err := env.FileRepo.Revisions(t.Context(), project.ID, file.ID)
+	retained, err := env.Tree.Revisions(t.Context(), project.ID, file.ID)
 	if err != nil || len(retained) != 2 || retained[0].ID != file.RevisionID {
 		t.Fatal("quota failure changed history")
 	}

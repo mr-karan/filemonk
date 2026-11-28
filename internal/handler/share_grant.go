@@ -18,35 +18,32 @@ import (
 // Share grants are user/group-based and authenticated.
 type ShareGrantHandler struct {
 	shareRepo    *repository.ShareGrantRepository
-	fileRepo     *repository.FileRepository
-	folderRepo   *repository.FolderRepository
+	tree         *repository.TreeStore
 	userRepo     *repository.UserRepository
 	groupRepo    *repository.GroupRepository
 	auditService *service.AuditService
 	roles        *repository.AuthorizationRepository
-}
-
-func (h *ShareGrantHandler) WithRoles(roles *repository.AuthorizationRepository) *ShareGrantHandler {
-	h.roles = roles
-	return h
+	authorizer   *authorization.Evaluator
 }
 
 // NewShareGrantHandler creates a new ShareGrantHandler
 func NewShareGrantHandler(
 	shareRepo *repository.ShareGrantRepository,
-	fileRepo *repository.FileRepository,
-	folderRepo *repository.FolderRepository,
+	tree *repository.TreeStore,
 	userRepo *repository.UserRepository,
 	groupRepo *repository.GroupRepository,
 	auditService *service.AuditService,
+	roles *repository.AuthorizationRepository,
+	authorizer *authorization.Evaluator,
 ) *ShareGrantHandler {
 	return &ShareGrantHandler{
 		shareRepo:    shareRepo,
-		fileRepo:     fileRepo,
-		folderRepo:   folderRepo,
+		tree:         tree,
 		userRepo:     userRepo,
 		groupRepo:    groupRepo,
 		auditService: auditService,
+		roles:        roles,
+		authorizer:   authorizer,
 	}
 }
 
@@ -91,7 +88,7 @@ func (h *ShareGrantHandler) Create(w http.ResponseWriter, r *http.Request) {
 		BadRequest(w, "invalid role")
 		return
 	}
-	allowed, err := canAssignRole(r.Context(), h.roles, user, project.ID, role)
+	allowed, err := h.authorizer.CanAssignRole(r.Context(), authorization.PrincipalFromUser(user), project.ID, role.Permissions)
 	if err != nil {
 		InternalError(w, "failed to validate role assignment")
 		return
@@ -181,9 +178,9 @@ func (h *ShareGrantHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.auditService.Log(r.Context(), &service.AuditEntry{
+	h.auditService.Log(middleware.RequestFacts(r.Context()), service.AuditEntry{
 		UserID:       &user.ID,
-		Action:       "share.grant",
+		Action:       model.AuditShareGrant,
 		ResourceType: string(req.ResourceType),
 		ResourceID:   req.ResourceID,
 		ProjectID:    project.ID,
@@ -341,9 +338,9 @@ func (h *ShareGrantHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.auditService.Log(r.Context(), &service.AuditEntry{
+	h.auditService.Log(middleware.RequestFacts(r.Context()), service.AuditEntry{
 		UserID:       &user.ID,
-		Action:       "share.revoke",
+		Action:       model.AuditShareRevoke,
 		ResourceType: string(grant.ResourceType),
 		ResourceID:   grant.ResourceID,
 		ProjectID:    project.ID,
@@ -359,17 +356,17 @@ func (h *ShareGrantHandler) Delete(w http.ResponseWriter, r *http.Request) {
 func (h *ShareGrantHandler) resourceBelongsToProject(r *http.Request, projectID uuid.UUID, resourceType model.ResourceType, resourceID uuid.UUID) bool {
 	switch resourceType {
 	case model.ResourceTypeFile:
-		file, err := h.fileRepo.GetByID(r.Context(), resourceID)
+		file, err := h.tree.GetFile(r.Context(), resourceID)
 		if err != nil || file == nil {
 			return false
 		}
-		folder, err := h.folderRepo.GetByID(r.Context(), file.FolderID)
+		folder, err := h.tree.GetFolder(r.Context(), file.FolderID)
 		if err != nil || folder == nil {
 			return false
 		}
 		return folder.ProjectID == projectID
 	case model.ResourceTypeFolder:
-		folder, err := h.folderRepo.GetByID(r.Context(), resourceID)
+		folder, err := h.tree.GetFolder(r.Context(), resourceID)
 		if err != nil || folder == nil {
 			return false
 		}

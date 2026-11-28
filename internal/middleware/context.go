@@ -12,33 +12,33 @@ import (
 type contextKey string
 
 const (
-	// UserContextKey is the context key for the authenticated *model.User.
-	UserContextKey contextKey = "user"
+	// userContextKey is the context key for the authenticated *model.User.
+	userContextKey contextKey = "user"
 
-	// ProjectContextKey is the context key for the current *model.Project.
-	ProjectContextKey contextKey = "project"
+	// projectContextKey is the context key for the current *model.Project.
+	projectContextKey contextKey = "project"
 )
 
 // GetUserFromContext retrieves the authenticated user from the request context.
 // Returns nil if no user has been set.
 func GetUserFromContext(ctx context.Context) *model.User {
-	u, _ := ctx.Value(UserContextKey).(*model.User)
+	u, _ := ctx.Value(userContextKey).(*model.User)
 	return u
 }
 
 // GetProjectFromContext retrieves the current project from the request context.
 // Returns nil if no project has been set.
 func GetProjectFromContext(ctx context.Context) *model.Project {
-	p, _ := ctx.Value(ProjectContextKey).(*model.Project)
+	p, _ := ctx.Value(projectContextKey).(*model.Project)
 	return p
 }
 
 // WithUser returns a new context with the given user attached.
 func WithUser(ctx context.Context, user *model.User) context.Context {
-	return context.WithValue(ctx, UserContextKey, user)
+	return context.WithValue(ctx, userContextKey, user)
 }
 
 // WithProject returns a new context with the given project attached.
 func WithProject(ctx context.Context, project *model.Project) context.Context {
-	return context.WithValue(ctx, ProjectContextKey, project)
+	return context.WithValue(ctx, projectContextKey, project)
 }

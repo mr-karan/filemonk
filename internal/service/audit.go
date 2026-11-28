@@ -3,14 +3,12 @@ package service
 import (
 	"context"
 	"log/slog"
-	"net/http"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/mr-karan/filemonk/internal/metrics"
-	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
 )
@@ -23,7 +21,7 @@ type AuditEntry struct {
 	// ActorLabel names who acted, captured now so the record stays readable
 	// after the account is deleted.
 	ActorLabel   string
-	Action       string
+	Action       model.AuditAction
 	ResourceType string
 	ResourceID   uuid.UUID
 	ProjectID    uuid.UUID
@@ -33,26 +31,19 @@ type AuditEntry struct {
 	Metadata     model.JSONB
 }
 
-// fillFromContext defaults the durable labels from the request context, so
-// every call site gets a record that stays readable after the project or
-// account it names is deleted — without each handler remembering to.
-func (e *AuditEntry) fillFromContext(ctx context.Context) {
+// fillFromRequest preserves the labels of accounts and projects at the time of
+// the action, even if they are later removed.
+func (e *AuditEntry) fillFromRequest(facts model.RequestFacts) {
 	if e.ProjectLabel == "" {
-		if p := middleware.GetProjectFromContext(ctx); p != nil {
-			e.ProjectLabel = p.Name
-			if e.ProjectID == uuid.Nil {
-				e.ProjectID = p.ID
-			}
+		e.ProjectLabel = facts.ProjectLabel
+		if e.ProjectID == uuid.Nil {
+			e.ProjectID = facts.ProjectID
 		}
 	}
-
 	if e.ActorLabel == "" {
-		if u := middleware.GetUserFromContext(ctx); u != nil {
-			e.ActorLabel = u.Email
-			if e.UserID == nil {
-				id := u.ID
-				e.UserID = &id
-			}
+		e.ActorLabel = facts.ActorLabel
+		if e.UserID == nil {
+			e.UserID = facts.UserID
 		}
 	}
 }
@@ -62,7 +53,7 @@ func (e *AuditEntry) toLog(ip, userAgent string) *model.AuditLog {
 	log := &model.AuditLog{
 		UserID:       e.UserID,
 		ActorLabel:   e.ActorLabel,
-		Action:       e.Action,
+		Action:       string(e.Action),
 		ResourceType: e.ResourceType,
 		ProjectLabel: e.ProjectLabel,
 		IPAddress:    ip,
@@ -93,6 +84,7 @@ type AuditService struct {
 	wg           sync.WaitGroup
 	done         chan struct{}
 	droppedCount atomic.Int64
+	stopOnce     sync.Once
 }
 
 const (
@@ -101,22 +93,20 @@ const (
 )
 
 func NewAuditService(auditRepo *repository.AuditRepository, logger *slog.Logger) *AuditService {
-	return &AuditService{
+	s := &AuditService{
 		auditRepo: auditRepo,
 		logger:    logger.With("component", "audit_service"),
 		buffer:    make(chan *auditLog, 10000),
 		done:      make(chan struct{}),
 	}
-}
-
-func (s *AuditService) Start(ctx context.Context) {
 	s.wg.Add(1)
-	go s.processLoop(ctx)
+	go s.processLoop(context.Background())
 	s.logger.Info("audit service started")
+	return s
 }
 
 func (s *AuditService) Stop() {
-	close(s.done)
+	s.stopOnce.Do(func() { close(s.done) })
 	s.wg.Wait()
 	dropped := s.droppedCount.Load()
 	if dropped > 0 {
@@ -190,9 +180,9 @@ func (s *AuditService) writeBatch(ctx context.Context, entries []*model.AuditLog
 // Log queues an entry for asynchronous persistence. It returns nothing:
 // failures to persist are already logged, counted in metrics.AuditLogsDropped
 // and dropped visibly, so a caller had nothing useful to do with an error.
-func (s *AuditService) Log(ctx context.Context, entry *AuditEntry) {
-	entry.fillFromContext(ctx)
-	log := entry.toLog(middleware.ClientIPFromContext(ctx), middleware.UserAgentFromContext(ctx))
+func (s *AuditService) Log(facts model.RequestFacts, entry AuditEntry) {
+	entry.fillFromRequest(facts)
+	log := entry.toLog(facts.IPAddress, facts.UserAgent)
 
 	select {
 	case s.buffer <- &auditLog{log: log}:
@@ -219,11 +209,4 @@ func (s *AuditService) Log(ctx context.Context, entry *AuditEntry) {
 			)
 		}
 	}
-}
-
-// LogWithRequest is Log for handlers that hold the request rather than the
-// context. RequestInfo runs router-wide, so the request's context carries
-// everything Log needs.
-func (s *AuditService) LogWithRequest(r *http.Request, entry *AuditEntry) {
-	s.Log(r.Context(), entry)
 }

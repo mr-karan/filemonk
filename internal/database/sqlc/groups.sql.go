@@ -149,6 +149,40 @@ func (q *Queries) GetGroupIDByName(ctx context.Context, name string) (uuid.UUID,
 	return id, err
 }
 
+const getGroupsByIDs = `-- name: GetGroupsByIDs :many
+SELECT id, name, description, created_by, created_at, updated_at, storage_quota_bytes, max_file_size_bytes, default_ttl_days FROM groups WHERE id = ANY($1::uuid[])
+`
+
+func (q *Queries) GetGroupsByIDs(ctx context.Context, ids []uuid.UUID) ([]Group, error) {
+	rows, err := q.db.Query(ctx, getGroupsByIDs, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Group{}
+	for rows.Next() {
+		var i Group
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.Description,
+			&i.CreatedBy,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.StorageQuotaBytes,
+			&i.MaxFileSizeBytes,
+			&i.DefaultTtlDays,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const grantTeamProjectAccessWithRoleID = `-- name: GrantTeamProjectAccessWithRoleID :exec
 INSERT INTO team_project_access (group_id, project_id, role_id)
 VALUES ($1, $2, $3)
@@ -167,9 +201,7 @@ func (q *Queries) GrantTeamProjectAccessWithRoleID(ctx context.Context, arg Gran
 }
 
 const listGroupMembers = `-- name: ListGroupMembers :many
-SELECT u.id, u.email, u.name, u.avatar_url, u.password_hash,
-       u.oidc_provider, u.oidc_subject, u.is_admin, u.is_service_account,
-       u.created_at, u.updated_at, u.last_sign_in_at, u.deleted_at
+SELECT u.id, u.email, u.name, u.avatar_url, u.password_hash, u.oidc_provider, u.oidc_subject, u.is_admin, u.is_service_account, u.created_at, u.updated_at, u.last_sign_in_at, u.deleted_at
 FROM users u
 JOIN group_members gm ON u.id = gm.user_id
 WHERE gm.group_id = $1 AND u.deleted_at IS NULL
@@ -211,9 +243,7 @@ func (q *Queries) ListGroupMembers(ctx context.Context, groupID uuid.UUID) ([]Us
 }
 
 const listGroupMembersForGroups = `-- name: ListGroupMembersForGroups :many
-SELECT gm.group_id, u.id, u.email, u.name, u.avatar_url, u.password_hash,
-       u.oidc_provider, u.oidc_subject, u.is_admin, u.is_service_account,
-       u.created_at, u.updated_at, u.last_sign_in_at, u.deleted_at
+SELECT gm.group_id, u.id, u.email, u.name, u.avatar_url, u.password_hash, u.oidc_provider, u.oidc_subject, u.is_admin, u.is_service_account, u.created_at, u.updated_at, u.last_sign_in_at, u.deleted_at
 FROM users u
 JOIN group_members gm ON u.id = gm.user_id
 WHERE gm.group_id = ANY($1::uuid[]) AND u.deleted_at IS NULL
@@ -221,20 +251,8 @@ ORDER BY gm.group_id, u.name
 `
 
 type ListGroupMembersForGroupsRow struct {
-	GroupID          uuid.UUID          `db:"group_id" json:"group_id"`
-	ID               uuid.UUID          `db:"id" json:"id"`
-	Email            string             `db:"email" json:"email"`
-	Name             string             `db:"name" json:"name"`
-	AvatarUrl        *string            `db:"avatar_url" json:"avatar_url"`
-	PasswordHash     string             `db:"password_hash" json:"password_hash"`
-	OidcProvider     *string            `db:"oidc_provider" json:"oidc_provider"`
-	OidcSubject      *string            `db:"oidc_subject" json:"oidc_subject"`
-	IsAdmin          bool               `db:"is_admin" json:"is_admin"`
-	IsServiceAccount bool               `db:"is_service_account" json:"is_service_account"`
-	CreatedAt        pgtype.Timestamptz `db:"created_at" json:"created_at"`
-	UpdatedAt        pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
-	LastSignInAt     pgtype.Timestamptz `db:"last_sign_in_at" json:"last_sign_in_at"`
-	DeletedAt        pgtype.Timestamptz `db:"deleted_at" json:"deleted_at"`
+	GroupID uuid.UUID `db:"group_id" json:"group_id"`
+	User    User      `db:"user" json:"user"`
 }
 
 func (q *Queries) ListGroupMembersForGroups(ctx context.Context, dollar_1 []uuid.UUID) ([]ListGroupMembersForGroupsRow, error) {
@@ -248,19 +266,19 @@ func (q *Queries) ListGroupMembersForGroups(ctx context.Context, dollar_1 []uuid
 		var i ListGroupMembersForGroupsRow
 		if err := rows.Scan(
 			&i.GroupID,
-			&i.ID,
-			&i.Email,
-			&i.Name,
-			&i.AvatarUrl,
-			&i.PasswordHash,
-			&i.OidcProvider,
-			&i.OidcSubject,
-			&i.IsAdmin,
-			&i.IsServiceAccount,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.LastSignInAt,
-			&i.DeletedAt,
+			&i.User.ID,
+			&i.User.Email,
+			&i.User.Name,
+			&i.User.AvatarUrl,
+			&i.User.PasswordHash,
+			&i.User.OidcProvider,
+			&i.User.OidcSubject,
+			&i.User.IsAdmin,
+			&i.User.IsServiceAccount,
+			&i.User.CreatedAt,
+			&i.User.UpdatedAt,
+			&i.User.LastSignInAt,
+			&i.User.DeletedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -367,21 +385,11 @@ ORDER BY p.name
 `
 
 type ListTeamProjectsRow struct {
-	ID                uuid.UUID          `db:"id" json:"id"`
-	Name              string             `db:"name" json:"name"`
-	Slug              string             `db:"slug" json:"slug"`
-	Description       string             `db:"description" json:"description"`
-	OwnerID           uuid.UUID          `db:"owner_id" json:"owner_id"`
-	StorageBackend    StorageBackend     `db:"storage_backend" json:"storage_backend"`
-	StorageQuotaBytes *int64             `db:"storage_quota_bytes" json:"storage_quota_bytes"`
-	CreatedAt         pgtype.Timestamptz `db:"created_at" json:"created_at"`
-	UpdatedAt         pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
-	OwnerGroupID      pgtype.UUID        `db:"owner_group_id" json:"owner_group_id"`
-	CreatedByUserID   pgtype.UUID        `db:"created_by_user_id" json:"created_by_user_id"`
-	Owned             bool               `db:"owned" json:"owned"`
-	RoleID            pgtype.UUID        `db:"role_id" json:"role_id"`
-	RoleSlug          *string            `db:"role_slug" json:"role_slug"`
-	RoleName          *string            `db:"role_name" json:"role_name"`
+	Project  Project     `db:"project" json:"project"`
+	Owned    bool        `db:"owned" json:"owned"`
+	RoleID   pgtype.UUID `db:"role_id" json:"role_id"`
+	RoleSlug *string     `db:"role_slug" json:"role_slug"`
+	RoleName *string     `db:"role_name" json:"role_name"`
 }
 
 func (q *Queries) ListTeamProjects(ctx context.Context, dollar_1 uuid.UUID) ([]ListTeamProjectsRow, error) {
@@ -394,17 +402,17 @@ func (q *Queries) ListTeamProjects(ctx context.Context, dollar_1 uuid.UUID) ([]L
 	for rows.Next() {
 		var i ListTeamProjectsRow
 		if err := rows.Scan(
-			&i.ID,
-			&i.Name,
-			&i.Slug,
-			&i.Description,
-			&i.OwnerID,
-			&i.StorageBackend,
-			&i.StorageQuotaBytes,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.OwnerGroupID,
-			&i.CreatedByUserID,
+			&i.Project.ID,
+			&i.Project.Name,
+			&i.Project.Slug,
+			&i.Project.Description,
+			&i.Project.OwnerID,
+			&i.Project.StorageBackend,
+			&i.Project.StorageQuotaBytes,
+			&i.Project.CreatedAt,
+			&i.Project.UpdatedAt,
+			&i.Project.OwnerGroupID,
+			&i.Project.CreatedByUserID,
 			&i.Owned,
 			&i.RoleID,
 			&i.RoleSlug,

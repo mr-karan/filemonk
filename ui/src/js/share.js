@@ -4,29 +4,12 @@
 // be opened straight from a row's menu.
 
 import { api, config } from './main.js';
-import { rolePayload, roleValue, searchUsers } from './lib.js';
+import { rolePayload, searchUsers } from './lib.js';
 import * as u from './utils.js';
 
-function defaultExpiry(limits) {
-  const value = Number(limits.defaultExpiryDays);
-  const max = Number(limits.maxExpiryDays) || 0;
-  if (Number.isFinite(value) && value === 0) {
-    return max > 0 ? String(max) : '';
-  }
-  if (Number.isFinite(value) && value > 0 && (!max || value <= max)) {
-    return String(value);
-  }
-  return max > 0 ? String(max) : '7';
-}
-
-export function shareMixin({ slug, groups, roles = [] }) {
-  const limits = config.share || {};
-  const defaultRole = roleValue(roles[0] || { slug: 'viewer' });
-
+export function shareMixin({ slug, groups, defaultRole, expiry, linksEnabled }) {
   return {
     groups,
-    shareRoles: roles,
-    roleValue,
     // People are searched on demand rather than listed: the directory is
     // not something every sharer should receive.
     userResults: [],
@@ -41,57 +24,9 @@ export function shareMixin({ slug, groups, roles = [] }) {
     grantForm: { subject: '', roleValue: defaultRole },
     linkForm: {
       password: '',
-      expiry: defaultExpiry(limits),
+      expiry,
       maxDownloads: '',
       allowUpload: false,
-    },
-
-    get linksEnabled() {
-      return limits.linksEnabled !== false;
-    },
-
-    get requirePassword() {
-      return limits.requirePassword === true;
-    },
-
-    get uploadLinksAllowed() {
-      return limits.allowUploadLinks === true;
-    },
-
-    // Limit expiry choices to the administrator's cap. Include configured
-    // values even when they are not presets.
-    get expiryOptions() {
-      const max = Number(limits.maxExpiryDays) || 0;
-      const configuredDefault = Number(limits.defaultExpiryDays);
-      const hasConfiguredDefault = Number.isFinite(configuredDefault) && configuredDefault >= 0;
-      const options = [
-        { value: '1', label: 'In 1 day', days: 1 },
-        { value: '7', label: 'In 7 days', days: 7 },
-        { value: '30', label: 'In 30 days', days: 30 },
-        { value: '90', label: 'In 90 days', days: 90 },
-      ].filter((o) => !max || o.days <= max);
-
-      const add = (days, label) => {
-        if (days > 0 && (!max || days <= max) && !options.some((o) => o.days === days)) {
-          options.push({ value: String(days), label, days });
-        }
-      };
-
-      add(hasConfiguredDefault ? configuredDefault : 0, `In ${configuredDefault} days`);
-      add(max, `In ${max} days`);
-
-      options.forEach((option) => {
-        const tags = [];
-        if (hasConfiguredDefault && option.days === configuredDefault) tags.push('default');
-        if (option.days === max && max > 0) tags.push('maximum');
-        if (tags.length > 0) option.label = `${option.label} (${tags.join(', ')})`;
-      });
-
-      if (!max) {
-        options.push({ value: '', label: 'Never', days: 0 });
-      }
-
-      return options.sort((a, b) => a.days - b.days);
     },
 
     // Search results minus anyone who already has access.
@@ -172,7 +107,7 @@ export function shareMixin({ slug, groups, roles = [] }) {
       this.userResults = [];
       this.linkForm = {
         password: '',
-        expiry: defaultExpiry(limits),
+        expiry,
         maxDownloads: '',
         allowUpload: false,
       };
@@ -190,7 +125,7 @@ export function shareMixin({ slug, groups, roles = [] }) {
       // Both lists are independent; a failure in one shouldn't blank the other.
       const [grants, links] = await Promise.allSettled([
         api('grants', `/projects/${slug}/shares?${query}`),
-        this.linksEnabled ? api('links', `/projects/${slug}/share-links?${query}`) : Promise.resolve([]),
+        linksEnabled ? api('links', `/projects/${slug}/share-links?${query}`) : Promise.resolve([]),
       ]);
 
       if (requestID !== this.shareLoadID || this.shareTarget.id !== resourceID) {
@@ -212,7 +147,7 @@ export function shareMixin({ slug, groups, roles = [] }) {
       await api('grants', `/projects/${slug}/shares`, 'POST', {
         resource_type: target.isFolder ? 'folder' : 'file',
         resource_id: target.id,
-        ...rolePayload(this.shareRoles, this.grantForm.roleValue),
+        ...rolePayload(this.grantForm.roleValue),
         subjects: [{ type, id }],
       });
 

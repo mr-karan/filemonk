@@ -14,6 +14,9 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"golang.org/x/crypto/bcrypt"
+	"golang.org/x/oauth2"
+
 	"github.com/mr-karan/filemonk/internal/auth"
 	"github.com/mr-karan/filemonk/internal/metrics"
 	"github.com/mr-karan/filemonk/internal/middleware"
@@ -21,21 +24,11 @@ import (
 	"github.com/mr-karan/filemonk/internal/ratelimit"
 	"github.com/mr-karan/filemonk/internal/repository"
 	"github.com/mr-karan/filemonk/internal/service"
-	"golang.org/x/crypto/bcrypt"
-	"golang.org/x/oauth2"
 )
 
 var oauthHTTPClient = &http.Client{
 	Timeout: 10 * time.Second,
 }
-
-// minPasswordLength matches what -create-admin enforces, so the two ways of
-// getting a password onto an account agree about what is acceptable.
-const minPasswordLength = 8
-
-// maxPasswordLength is bcrypt's limit. Past 72 bytes it ignores the rest, so
-// accepting a longer one would silently keep less of it than the person typed.
-const maxPasswordLength = 72
 
 // AuthHandler handles authentication endpoints
 type AuthHandler struct {
@@ -52,7 +45,7 @@ type AuthHandler struct {
 	// gets the closed door rather than the open one.
 	allowOIDCRegistration bool
 
-	// attempts throttles the unauthenticated endpoints below, keyed on client
+	// The password login limiter throttles the unauthenticated endpoints below, keyed on client
 	// address. Password guessing and token guessing are both cheap to attempt
 	// and expensive to serve — a bcrypt compare is ~100ms of CPU by design —
 	// so without a ceiling one caller can occupy the machine.
@@ -65,7 +58,7 @@ type AuthHandler struct {
 	// truthful when server.trusted_proxies names the proxies in front. Get
 	// that wrong behind Cloudflare and every request keys on a Cloudflare
 	// address, turning this into one shared bucket for the internet.
-	attempts *ratelimit.Limiter
+	passwordLogin service.PasswordLogin
 
 	// Reset requests use a separate IP allowance so they cannot lock out sign-ins.
 	resetAttempts *ratelimit.Limiter
@@ -85,15 +78,14 @@ type AuthHandler struct {
 // NewAuthHandler creates a new AuthHandler
 func NewAuthHandler(
 	oidcManager *auth.OIDCManager,
+	allowOIDCRegistration bool,
 	jwtManager *auth.JWTManager,
 	userRepo *repository.UserRepository,
 	tokenRepo *repository.TokenRepository,
 	auditService *service.AuditService,
 	baseURL string,
-	// attempts is shared with the HTML login form, which is the same password
-	// check behind a different door. One bucket, or using both doors doubles
-	// the allowance.
-	attempts *ratelimit.Limiter,
+	// The HTML form and JSON endpoint share the same password login service.
+	passwordLogin service.PasswordLogin,
 	resetAttempts *ratelimit.Limiter,
 	// resetCooldown is keyed on the account rather than the caller, because the
 	// cost of a reset falls on the account's owner. Built by the caller so
@@ -104,20 +96,21 @@ func NewAuthHandler(
 ) *AuthHandler {
 	ctx, cancel := context.WithCancel(context.Background())
 	h := &AuthHandler{
-		attempts:      attempts,
-		resetAttempts: resetAttempts,
-		resetCooldown: resetCooldown,
-		resetRequests: make(chan passwordResetJob, resetQueueDepth),
-		cancelResets:  cancel,
-		resetsDone:    make(chan struct{}),
-		mail:          mailService,
-		logger:        logger.With("component", "auth_handler"),
-		oidcManager:   oidcManager,
-		jwtManager:    jwtManager,
-		userRepo:      userRepo,
-		tokenRepo:     tokenRepo,
-		auditService:  auditService,
-		baseURL:       baseURL,
+		passwordLogin:         passwordLogin,
+		resetAttempts:         resetAttempts,
+		resetCooldown:         resetCooldown,
+		resetRequests:         make(chan passwordResetJob, resetQueueDepth),
+		cancelResets:          cancel,
+		resetsDone:            make(chan struct{}),
+		mail:                  mailService,
+		logger:                logger.With("component", "auth_handler"),
+		oidcManager:           oidcManager,
+		allowOIDCRegistration: allowOIDCRegistration,
+		jwtManager:            jwtManager,
+		userRepo:              userRepo,
+		tokenRepo:             tokenRepo,
+		auditService:          auditService,
+		baseURL:               baseURL,
 	}
 	go h.runPasswordResets(ctx)
 	return h
@@ -129,21 +122,13 @@ func (h *AuthHandler) Close() {
 	<-h.resetsDone
 }
 
-// WithOIDCRegistration says whether an unknown provider identity may create an
-// account for itself (features.enable_registration).
-func (h *AuthHandler) WithOIDCRegistration(enabled bool) *AuthHandler {
-	h.allowOIDCRegistration = enabled
-	return h
-}
-
-// RegisterRoutes registers auth routes
 // throttled reports whether this caller has spent their allowance, and answers
 // them if so.
 //
 // Deliberately the same 429 for every anonymous auth endpoint: which one they
 // tripped is not information worth giving away.
 func (h *AuthHandler) throttled(w http.ResponseWriter, r *http.Request, method string) bool {
-	if h.attempts.Permitted(middleware.ClientIPFromContext(r.Context())) {
+	if h.passwordLogin.Attempts.Permitted(middleware.ClientIPFromContext(r.Context())) {
 		return false
 	}
 	// Counted, because otherwise being throttled is invisible: the only trace
@@ -165,7 +150,7 @@ func (h *AuthHandler) throttled(w http.ResponseWriter, r *http.Request, method s
 // attacker — and the people locked out would be the ones with the right
 // password.
 func (h *AuthHandler) spendAttempt(r *http.Request) {
-	h.attempts.Record(middleware.ClientIPFromContext(r.Context()))
+	h.passwordLogin.Attempts.Record(middleware.ClientIPFromContext(r.Context()))
 }
 
 func (h *AuthHandler) RegisterRoutes(r chi.Router) {
@@ -181,8 +166,8 @@ func (h *AuthHandler) RegisterRoutes(r chi.Router) {
 	// so registering them unconditionally turned "OIDC is not configured" into
 	// a panic on a request anyone can make.
 	if h.oidcManager != nil {
-		r.Get("/login/{provider}", h.Login)
-		r.Get("/callback/{provider}", h.Callback)
+		r.Get(auth.OIDCLoginPath+"/{provider}", h.Login)
+		r.Get(auth.OIDCCallbackPath+"/{provider}", h.Callback)
 	}
 }
 
@@ -205,7 +190,7 @@ func (h *AuthHandler) ListProviders(w http.ResponseWriter, r *http.Request) {
 	for _, name := range providers {
 		result = append(result, ProviderInfo{
 			Name:     name,
-			LoginURL: fmt.Sprintf("%s/api/v1/auth/login/%s", h.baseURL, name),
+			LoginURL: h.oidcManager.LoginURL(name),
 		})
 	}
 
@@ -220,7 +205,9 @@ type LoginRequest struct {
 
 // LoginWithPassword handles email/password authentication
 func (h *AuthHandler) LoginWithPassword(w http.ResponseWriter, r *http.Request) {
-	if h.throttled(w, r, "password") {
+	ip := middleware.ClientIPFromContext(r.Context())
+	if !h.passwordLogin.Permitted(ip) {
+		TooManyRequests(w, "too many attempts, try again shortly")
 		return
 	}
 
@@ -230,69 +217,29 @@ func (h *AuthHandler) LoginWithPassword(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	if req.Email == "" || req.Password == "" {
-		BadRequest(w, "email and password required")
+	session, err := h.passwordLogin.SignIn(r.Context(), ip, req.Email, req.Password)
+	switch {
+	case errors.Is(err, service.ErrLoginMissingCredentials):
+		BadRequest(w, err.Error())
+		return
+	case errors.Is(err, service.ErrLoginCredentials):
+		Unauthorized(w, err.Error())
+		return
+	case err != nil:
+		var failure *service.LoginInternalError
+		if errors.As(err, &failure) {
+			InternalError(w, failure.Message)
+			return
+		}
+		InternalError(w, "failed to sign in")
 		return
 	}
-
-	// Get user by email
-	user, err := h.userRepo.GetByEmail(r.Context(), req.Email)
-	if err != nil {
-		InternalError(w, "failed to get user")
-		return
-	}
-	// Same answer, and the same cost, whether the account is missing or has no
-	// password yet. See auth.EqualiseLoginTiming.
-	if user == nil || user.PasswordHash == "" {
-		auth.EqualiseLoginTiming(req.Password)
-		h.spendAttempt(r)
-		metrics.AuthAttempts.WithLabelValues("password", "failure").Inc()
-		Unauthorized(w, "invalid email or password")
-		return
-	}
-
-	if err := bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(req.Password)); err != nil {
-		h.spendAttempt(r)
-		metrics.AuthAttempts.WithLabelValues("password", "failure").Inc()
-		Unauthorized(w, "invalid email or password")
-		return
-	}
-
-	metrics.AuthAttempts.WithLabelValues("password", "success").Inc()
-
-	// Generate tokens
-	accessToken, err := h.jwtManager.GenerateAccessToken(user)
-	if err != nil {
-		InternalError(w, "failed to generate access token")
-		return
-	}
-
-	refreshToken, expiresAt, err := h.jwtManager.GenerateRefreshToken()
-	if err != nil {
-		InternalError(w, "failed to generate refresh token")
-		return
-	}
-
-	// Store refresh token. Fenced against a password reset committing between
-	// the check above and this insert — see CreateForPasswordLogin.
-	storedToken, err := h.tokenRepo.CreateForPasswordLogin(r.Context(), user.ID, refreshToken, expiresAt, user.PasswordHash)
-	if errors.Is(err, repository.ErrPasswordChanged) {
-		h.spendAttempt(r)
-		metrics.AuthAttempts.WithLabelValues("password", "failure").Inc()
-		Unauthorized(w, "invalid email or password")
-		return
-	}
-	if err != nil {
-		InternalError(w, "failed to store refresh token")
-		return
-	}
-	user.LastSignInAt = &storedToken.CreatedAt
 
 	Success(w, TokenResponse{
-		AccessToken:  accessToken,
-		RefreshToken: refreshToken,
+		AccessToken:  session.Access,
+		RefreshToken: session.Refresh,
 		ExpiresIn:    int(h.jwtManager.GetAccessExpiry().Seconds()),
-		User:         user,
+		User:         session.User,
 	})
 }
 
@@ -321,12 +268,12 @@ func (h *AuthHandler) RedeemInvite(w http.ResponseWriter, r *http.Request) {
 		BadRequest(w, "token and password are required")
 		return
 	}
-	if len(req.Password) < minPasswordLength {
-		BadRequest(w, fmt.Sprintf("password must be at least %d characters", minPasswordLength))
+	if len(req.Password) < auth.MinPasswordLength {
+		BadRequest(w, fmt.Sprintf("password must be at least %d characters", auth.MinPasswordLength))
 		return
 	}
-	if len(req.Password) > maxPasswordLength {
-		BadRequest(w, fmt.Sprintf("password must be at most %d characters", maxPasswordLength))
+	if len(req.Password) > auth.MaxPasswordLength {
+		BadRequest(w, fmt.Sprintf("password must be at most %d characters", auth.MaxPasswordLength))
 		return
 	}
 
@@ -337,7 +284,11 @@ func (h *AuthHandler) RedeemInvite(w http.ResponseWriter, r *http.Request) {
 	// endpoint by posting junk tokens — the work was spent before anything
 	// established the caller had a valid one. Validating first makes a junk
 	// request cost a single indexed lookup.
-	if !h.userRepo.TokenRedeemable(r.Context(), req.Token) {
+	redeemable, err := h.userRepo.TokenRedeemable(r.Context(), req.Token)
+	if err != nil {
+		slog.ErrorContext(r.Context(), "failed to check invitation", "error", err)
+	}
+	if !redeemable {
 		h.spendAttempt(r)
 		metrics.AuthAttempts.WithLabelValues("invite", "failure").Inc()
 		BadRequest(w, "this invitation is no longer valid")
@@ -379,11 +330,11 @@ func (h *AuthHandler) RedeemInvite(w http.ResponseWriter, r *http.Request) {
 	// and an account recovering its password is the event you go looking for
 	// after a report of a lost or stolen link. One action name for both makes
 	// that history unreadable.
-	action := "user.invite.redeem"
+	action := model.AuditUserInviteRedeem
 	if purpose == repository.PurposePasswordReset {
-		action = "user.password.reset_completed"
+		action = model.AuditUserPasswordResetCompleted
 	}
-	h.auditService.Log(r.Context(), &service.AuditEntry{
+	h.auditService.Log(middleware.RequestFacts(r.Context()), service.AuditEntry{
 		UserID:       &user.ID,
 		ActorLabel:   user.Email,
 		Action:       action,
@@ -424,7 +375,7 @@ func (h *AuthHandler) issueTokens(r *http.Request, user *model.User) (string, st
 		return "", "", time.Time{}, fmt.Errorf("failed to generate refresh token: %w", err)
 	}
 
-	storedToken, err := h.tokenRepo.Create(r.Context(), user.ID, refreshToken, expiresAt)
+	storedToken, err := h.tokenRepo.Create(r.Context(), user.ID, refreshToken, expiresAt, nil)
 	if err != nil {
 		return "", "", time.Time{}, fmt.Errorf("failed to store refresh token: %w", err)
 	}
@@ -540,7 +491,7 @@ func (h *AuthHandler) Callback(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	user, err := h.resolveOIDCUser(r.Context(), providerName, userInfo)
+	user, err := h.resolveOIDCUser(r.Context(), middleware.RequestFacts(r.Context()), providerName, userInfo)
 	if err != nil {
 		switch {
 		case errors.Is(err, errOIDCNoAccount):
@@ -601,7 +552,7 @@ var (
 // Joining by address is only safe when the provider says the address is
 // verified: without that claim a directory where anyone may type their own
 // email is a way to take over a colleague's account.
-func (h *AuthHandler) resolveOIDCUser(ctx context.Context, providerName string, info *auth.UserInfo) (*model.User, error) {
+func (h *AuthHandler) resolveOIDCUser(ctx context.Context, facts model.RequestFacts, providerName string, info *auth.UserInfo) (*model.User, error) {
 	subject := info.Subject
 	user, err := h.userRepo.GetByOIDC(ctx, &providerName, &subject)
 	if err != nil {
@@ -655,10 +606,10 @@ func (h *AuthHandler) resolveOIDCUser(ctx context.Context, providerName string, 
 		return nil, err
 	}
 
-	h.auditService.Log(ctx, &service.AuditEntry{
+	h.auditService.Log(facts, service.AuditEntry{
 		UserID:       &created.ID,
 		ActorLabel:   created.Email,
-		Action:       "user.register",
+		Action:       model.AuditUserRegister,
 		ResourceType: "user",
 		ResourceID:   created.ID,
 		Metadata:     model.JSONB{"provider": providerName},

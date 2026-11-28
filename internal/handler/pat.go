@@ -2,12 +2,13 @@ package handler
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
-	"strconv"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+
 	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
@@ -51,6 +52,10 @@ func (h *PersonalAccessTokenHandler) Create(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	mintPAT(w, r, h.patRepo, user.ID)
+}
+
+func mintPAT(w http.ResponseWriter, r *http.Request, repo *repository.PersonalAccessTokenRepository, userID uuid.UUID) {
 	var req CreatePATRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		BadRequest(w, "invalid request body")
@@ -72,7 +77,7 @@ func (h *PersonalAccessTokenHandler) Create(w http.ResponseWriter, r *http.Reque
 		expiresAtPtr = &expiresAt
 	}
 
-	pat, token, err := h.patRepo.Create(r.Context(), user.ID, req.Name, expiresAtPtr)
+	pat, token, err := repo.Create(r.Context(), userID, req.Name, expiresAtPtr)
 	if err != nil {
 		InternalError(w, "failed to create token")
 		return
@@ -89,11 +94,7 @@ func (h *PersonalAccessTokenHandler) List(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
-	if limit <= 0 || limit > 100 {
-		limit = 50
-	}
+	limit, offset := pageParams(r, 50, 100)
 
 	tokens, total, err := h.patRepo.ListByUser(r.Context(), user.ID, limit, offset)
 	if err != nil {
@@ -120,7 +121,7 @@ func (h *PersonalAccessTokenHandler) Revoke(w http.ResponseWriter, r *http.Reque
 	}
 
 	if err := h.patRepo.Revoke(r.Context(), id, user.ID); err != nil {
-		if err.Error() == "personal access token not found" {
+		if errors.Is(err, repository.ErrPersonalAccessTokenNotFound) {
 			NotFound(w, "token not found")
 			return
 		}

@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
 	"github.com/mr-karan/filemonk/internal/testutil"
 )
@@ -38,6 +39,15 @@ func TestCustomRolePermissionsAndAssignment(t *testing.T) {
 		"email": reader.Email, "role_id": readerRole.ID,
 	}, ownerToken)
 	env.AssertStatus(rr, http.StatusCreated)
+	var assignment struct {
+		Data model.ProjectMemberWithUser `json:"data"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &assignment); err != nil {
+		t.Fatal(err)
+	}
+	if assignment.Data.Role != model.RoleViewer || assignment.Data.RoleID != readerRole.ID {
+		t.Fatalf("unexpected custom role assignment response: %s", rr.Body.String())
+	}
 
 	readerToken := env.GetToken(reader)
 	filePath := "/api/v1/projects/custom-roles/files/" + file.ID.String()

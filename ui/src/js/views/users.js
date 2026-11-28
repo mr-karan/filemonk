@@ -1,7 +1,7 @@
-import { api, config } from '../main.js';
+import { api } from '../main.js';
 import * as u from '../utils.js';
 
-function component() {
+function component(inviteBase) {
   return {
     form: { name: '', email: '', is_admin: false },
 
@@ -18,26 +18,8 @@ function component() {
     tokenExpiry: '',
     createdNew: false,
 
-    // Whether a relay exists, so the invite form can say what will happen
-    // before it happens rather than only afterwards. null while unknown, so
-    // the hint stays neutral instead of promising the wrong thing for a moment.
-    mailConfigured: null,
-
-    async init() {
-      // Best effort: if this fails the hint falls back to wording that is true
-      // either way. Not being able to read the relay settings is not a reason
-      // to stop somebody inviting a colleague.
-      try {
-        const cfg = await api('smtp', '/admin/settings/smtp', 'GET', null, { silent: true });
-        this.mailConfigured = !!(cfg && cfg.configured);
-      } catch {
-        this.mailConfigured = null;
-      }
-    },
-
     get inviteURL() {
-      const baseURL = (config.baseURL || window.location.origin).replace(/\/$/, '');
-      return `${baseURL}/invite${this.issuedToken ? `#${encodeURIComponent(this.issuedToken)}` : ''}`;
+      return `${inviteBase}${this.issuedToken ? `#${encodeURIComponent(this.issuedToken)}` : ''}`;
     },
 
     openNew() {

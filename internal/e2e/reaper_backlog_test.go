@@ -13,6 +13,7 @@ import (
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
 	"github.com/mr-karan/filemonk/internal/storage"
+	"github.com/mr-karan/filemonk/internal/storage/storagetest"
 	"github.com/mr-karan/filemonk/internal/testutil"
 )
 
@@ -58,7 +59,7 @@ func TestTrashReaperDrainsBeyondFailedEntries(t *testing.T) {
 	}()
 
 	logger := slog.New(slog.DiscardHandler)
-	reaper := jobs.NewTTLReaperJob(env.TrashRepo, env.ObjectDeletionRepo, env.Settings, logger)
+	reaper := jobs.NewTTLReaperJob(env.Tree, env.Settings.TrashRetentionDays, logger)
 	got, err := reaper.Run(ctx)
 	if want := jobs.TTLReaperBatchSize + 1; err != nil || got != want {
 		t.Errorf("purged %d healthy trash entries, want %d (err=%v)", got, want, err)
@@ -104,7 +105,7 @@ func TestObjectReaperDrainsBeyondFailedEntries(t *testing.T) {
 		}
 	}()
 
-	backend := storage.NewFaultyBackend(env.StorageManager.GetDefaultBackend())
+	backend := storagetest.NewFaultyBackend(env.StorageManager.GetDefaultBackend())
 	backend.FailNext("Delete", jobs.ObjectReaperBatchSize)
 	env.StorageManager.RegisterBackend(model.StorageBackendLocal, backend)
 	reaper := jobs.NewObjectReaperJob(env.ObjectDeletionRepo, env.StorageManager, slog.New(slog.DiscardHandler))

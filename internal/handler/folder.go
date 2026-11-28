@@ -2,37 +2,32 @@ package handler
 
 import (
 	"encoding/json"
-	"errors"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+
+	"github.com/mr-karan/filemonk/internal/files"
+	"github.com/mr-karan/filemonk/internal/listing"
 	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
-	"github.com/mr-karan/filemonk/internal/service"
 )
 
 // FolderHandler handles folder endpoints
 type FolderHandler struct {
-	folderRepo   *repository.FolderRepository
-	fileRepo     *repository.FileRepository
-	trashRepo    *repository.TrashRepository
-	auditService *service.AuditService
+	tree       *repository.TreeStore
+	operations *files.Operations
 }
 
 // NewFolderHandler creates a new FolderHandler
 func NewFolderHandler(
-	folderRepo *repository.FolderRepository,
-	fileRepo *repository.FileRepository,
-	trashRepo *repository.TrashRepository,
-	auditService *service.AuditService,
+	operations *files.Operations,
+	tree *repository.TreeStore,
 ) *FolderHandler {
 	return &FolderHandler{
-		folderRepo:   folderRepo,
-		fileRepo:     fileRepo,
-		trashRepo:    trashRepo,
-		auditService: auditService,
+		tree:       tree,
+		operations: operations,
 	}
 }
 
@@ -54,13 +49,13 @@ func (h *FolderHandler) GetTree(w http.ResponseWriter, r *http.Request) {
 
 	user := middleware.GetUserFromContext(r.Context())
 
-	root, err := h.folderRepo.GetRootFolder(r.Context(), project.ID, user.ID)
+	root, err := h.tree.GetRootFolder(r.Context(), project.ID, user.ID)
 	if err != nil {
 		InternalError(w, "failed to get root folder")
 		return
 	}
 
-	tree, err := h.folderRepo.GetFolderTree(r.Context(), project.ID, &root.ID, 3)
+	tree, err := h.tree.GetFolderTree(r.Context(), project.ID, &root.ID, 3)
 	if err != nil {
 		InternalError(w, "failed to get folder tree")
 		return
@@ -80,30 +75,22 @@ func (h *FolderHandler) ListRoot(w http.ResponseWriter, r *http.Request) {
 	user := middleware.GetUserFromContext(r.Context())
 
 	// Get or create root folder
-	root, err := h.folderRepo.GetRootFolder(r.Context(), project.ID, user.ID)
+	root, err := h.tree.GetRootFolder(r.Context(), project.ID, user.ID)
 	if err != nil {
 		InternalError(w, "failed to get root folder")
 		return
 	}
 
-	// Get subfolders (child folders of root)
-	folders, err := h.folderRepo.ListByParent(r.Context(), project.ID, &root.ID)
+	contents, err := listing.Read(r.Context(), h.tree, root)
 	if err != nil {
-		InternalError(w, "failed to list folders")
-		return
-	}
-
-	// Get files in root
-	files, err := h.fileRepo.ListByFolder(r.Context(), root.ID)
-	if err != nil {
-		InternalError(w, "failed to list files")
+		InternalError(w, "failed to list folder contents")
 		return
 	}
 
 	result := &FolderContents{
 		Folder:  root,
-		Folders: folders,
-		Files:   files,
+		Folders: contents.Folders,
+		Files:   contents.Files,
 	}
 
 	Success(w, result)
@@ -124,81 +111,17 @@ func (h *FolderHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	user := middleware.GetUserFromContext(r.Context())
-
 	var req CreateFolderRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		BadRequest(w, "invalid request body")
 		return
 	}
 
-	if req.Name == "" {
-		BadRequest(w, "name is required")
+	folder, err := h.operations.CreateFolder(r.Context(), requestActor(r, files.ProjectAccess), project.ID, req.ParentID, req.Name, req.DefaultTTLDays)
+	if err != nil {
+		writeJSONFileError(w, err, folderCreateErrors)
 		return
 	}
-
-	// Validate name
-	if !isValidFolderName(req.Name) {
-		BadRequest(w, "invalid folder name")
-		return
-	}
-
-	// Validate default_ttl_days if provided
-	if req.DefaultTTLDays != nil && *req.DefaultTTLDays <= 0 {
-		BadRequest(w, "default_ttl_days must be greater than 0")
-		return
-	}
-
-	// If no parent specified, use root folder
-	var parentID *uuid.UUID
-	if req.ParentID != nil {
-		// Verify parent exists and belongs to project
-		parent, err := h.folderRepo.GetByID(r.Context(), *req.ParentID)
-		if err != nil {
-			InternalError(w, "failed to get parent folder")
-			return
-		}
-		if parent == nil || parent.ProjectID != project.ID {
-			BadRequest(w, "invalid parent folder")
-			return
-		}
-		parentID = req.ParentID
-	} else {
-		root, err := h.folderRepo.GetRootFolder(r.Context(), project.ID, user.ID)
-		if err != nil {
-			InternalError(w, "failed to get root folder")
-			return
-		}
-		parentID = &root.ID
-	}
-
-	folder := &model.Folder{
-		ProjectID:      project.ID,
-		ParentID:       parentID,
-		Name:           req.Name,
-		DefaultTTLDays: req.DefaultTTLDays,
-		CreatedBy:      user.ID,
-	}
-
-	if err := h.folderRepo.Create(r.Context(), folder); err != nil {
-		if isDuplicateError(err) {
-			Conflict(w, "folder with this name already exists")
-			return
-		}
-		InternalError(w, "failed to create folder")
-		return
-	}
-
-	// Log audit event
-	h.auditService.Log(r.Context(), &service.AuditEntry{
-		UserID:       &user.ID,
-		Action:       "folder.create",
-		ResourceType: "folder",
-		ResourceID:   folder.ID,
-		ProjectID:    project.ID,
-		Metadata:     model.JSONB{"name": folder.Name, "path": folder.Path},
-	})
-
 	Created(w, folder)
 }
 
@@ -217,7 +140,7 @@ func (h *FolderHandler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	folder, err := h.folderRepo.GetByID(r.Context(), id)
+	folder, err := h.tree.GetFolder(r.Context(), id)
 	if err != nil {
 		InternalError(w, "failed to get folder")
 		return
@@ -227,22 +150,14 @@ func (h *FolderHandler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Get subfolders
-	folders, err := h.folderRepo.ListByParent(r.Context(), project.ID, &id)
+	contents, err := listing.Read(r.Context(), h.tree, folder)
 	if err != nil {
-		InternalError(w, "failed to list folders")
-		return
-	}
-
-	// Get files
-	files, err := h.fileRepo.ListByFolder(r.Context(), id)
-	if err != nil {
-		InternalError(w, "failed to list files")
+		InternalError(w, "failed to list folder contents")
 		return
 	}
 
 	// Get ancestor IDs for breadcrumb navigation
-	ancestorIDs, err := h.folderRepo.GetAncestorIDs(r.Context(), project.ID, folder.Path)
+	ancestorIDs, err := h.tree.GetAncestorIDs(r.Context(), project.ID, folder.Path)
 	if err != nil {
 		// Non-fatal, continue without ancestors
 		ancestorIDs = nil
@@ -250,8 +165,8 @@ func (h *FolderHandler) Get(w http.ResponseWriter, r *http.Request) {
 
 	result := &FolderContents{
 		Folder:      folder,
-		Folders:     folders,
-		Files:       files,
+		Folders:     contents.Folders,
+		Files:       contents.Files,
 		AncestorIDs: ancestorIDs,
 	}
 
@@ -300,8 +215,6 @@ func (h *FolderHandler) update(w http.ResponseWriter, r *http.Request, mode fold
 		return
 	}
 
-	user := middleware.GetUserFromContext(r.Context())
-
 	idStr := chi.URLParam(r, "id")
 	id, err := uuid.Parse(idStr)
 	if err != nil {
@@ -309,7 +222,7 @@ func (h *FolderHandler) update(w http.ResponseWriter, r *http.Request, mode fold
 		return
 	}
 
-	folder, err := h.folderRepo.GetByID(r.Context(), id)
+	folder, err := h.tree.GetFolder(r.Context(), id)
 	if err != nil {
 		InternalError(w, "failed to get folder")
 		return
@@ -335,53 +248,13 @@ func (h *FolderHandler) update(w http.ResponseWriter, r *http.Request, mode fold
 		return
 	}
 
-	oldPath := folder.Path
-	oldName := folder.Name
-
-	if req.Name != nil && !isValidFolderName(*req.Name) {
-		BadRequest(w, "invalid folder name")
-		return
-	}
-	if !req.ClearTTL && req.DefaultTTLDays != nil && *req.DefaultTTLDays <= 0 {
-		BadRequest(w, "default_ttl_days must be greater than 0")
-		return
-	}
-
-	folder, err = h.folderRepo.UpdateWithin(r.Context(), project.ID, id, repository.FolderChanges{
+	folder, err = h.operations.ChangeFolder(r.Context(), requestActor(r, files.ProjectAccess), folder, repository.FolderChanges{
 		Name: req.Name, ParentID: req.ParentID, DefaultTTLDays: req.DefaultTTLDays, ClearTTL: req.ClearTTL,
-	}, nil)
-	switch {
-	case errors.Is(err, repository.ErrEntryNotFound):
-		NotFound(w, "folder not found")
-		return
-	case errors.Is(err, repository.ErrInvalidEntryParent):
-		BadRequest(w, "invalid parent folder")
-		return
-	case errors.Is(err, repository.ErrFolderMoveCycle), errors.Is(err, repository.ErrModifyRoot):
-		BadRequest(w, err.Error())
-		return
-	case isDuplicateError(err):
-		Conflict(w, "folder with this name already exists")
-		return
-	case err != nil:
-		InternalError(w, "failed to update folder")
-		return
-	}
-
-	// Log audit event
-	action := "folder.rename"
-	if req.ParentID != nil {
-		action = "folder.move"
-	}
-	h.auditService.Log(r.Context(), &service.AuditEntry{
-		UserID:       &user.ID,
-		Action:       action,
-		ResourceType: "folder",
-		ResourceID:   folder.ID,
-		ProjectID:    project.ID,
-		Metadata:     model.JSONB{"old_name": oldName, "new_name": folder.Name, "old_path": oldPath, "new_path": folder.Path},
 	})
-
+	if err != nil {
+		writeJSONFileError(w, err, folderUpdateErrors)
+		return
+	}
 	Success(w, folder)
 }
 
@@ -412,8 +285,6 @@ func (h *FolderHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	user := middleware.GetUserFromContext(r.Context())
-
 	idStr := chi.URLParam(r, "id")
 	id, err := uuid.Parse(idStr)
 	if err != nil {
@@ -421,7 +292,7 @@ func (h *FolderHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	folder, err := h.folderRepo.GetByID(r.Context(), id)
+	folder, err := h.tree.GetFolder(r.Context(), id)
 	if err != nil {
 		InternalError(w, "failed to get folder")
 		return
@@ -437,39 +308,9 @@ func (h *FolderHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.trashRepo.TrashFolder(r.Context(), project.ID, id, user.ID); err != nil {
-		if errors.Is(err, repository.ErrTrashEntryNotFound) {
-			NotFound(w, "folder not found")
-			return
-		}
-		// Refusing the project root is a decision about the request, not a
-		// fault: reporting it as a server error told the caller nothing and
-		// implied something had gone wrong.
-		if errors.Is(err, repository.ErrCannotTrashRoot) {
-			Forbidden(w, "the project root cannot be deleted")
-			return
-		}
-		InternalError(w, "failed to delete folder")
+	if err := h.operations.TrashFolder(r.Context(), requestActor(r, files.ProjectAccess), folder); err != nil {
+		writeJSONFileError(w, err, folderDeleteErrors)
 		return
 	}
-
-	h.auditService.Log(r.Context(), &service.AuditEntry{
-		UserID:       &user.ID,
-		Action:       "folder.delete",
-		ResourceType: "folder",
-		ResourceID:   folder.ID,
-		ProjectID:    project.ID,
-		Metadata:     model.JSONB{"name": folder.Name, "path": folder.Path},
-	})
-
 	NoContent(w)
-}
-
-func isValidFolderName(name string) bool {
-	return isValidFileName(name)
-}
-
-// isDuplicateError reports whether err means a name that already exists.
-func isDuplicateError(err error) bool {
-	return errors.Is(err, repository.ErrUploadNameConflict) || repository.IsUniqueViolation(err)
 }

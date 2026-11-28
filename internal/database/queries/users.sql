@@ -80,7 +80,7 @@ ORDER BY email
 LIMIT $2 OFFSET $3;
 
 -- name: ListMailableAdmins :many
-SELECT id, email, name
+SELECT *
 FROM users
 WHERE deleted_at IS NULL
   AND is_admin AND NOT is_service_account AND password_hash <> ''
@@ -111,6 +111,7 @@ cleared_credentials_actor AS (UPDATE storage_credentials SET updated_by = NULL W
 UPDATE smtp_config SET updated_by = NULL WHERE smtp_config.updated_by = $1;
 
 -- name: ProjectsWithUserEntryAttribution :many
+-- trash-exempt: User deletion finds attribution in live files, live folders, and trash.
 -- Which projects hold a tree entry this user deleted, so each one's attribution
 -- can be cleared inside that project's lock.
 SELECT DISTINCT project_id FROM (
@@ -123,6 +124,7 @@ SELECT DISTINCT project_id FROM (
 ORDER BY project_id;
 
 -- name: ClearUserEntryAttributionForProject :exec
+-- trash-exempt: User deletion clears attribution from live entries and trash.
 -- One project's worth, run while that project's advisory lock is held, so this
 -- cannot interleave with a restore that locks a parent and then its subtree.
 WITH cleared_files AS (

@@ -107,6 +107,45 @@ type File struct {
 	UpdatedAt        time.Time  `json:"updated_at"`
 }
 
+// FileContent identifies the object to serve for a file or a retained revision.
+type FileContent struct {
+	Name           string
+	SizeBytes      int64
+	MimeType       string
+	StorageKey     string
+	ChecksumSHA256 string
+	UpdatedAt      time.Time
+}
+
+func (f *File) Content() FileContent {
+	return FileContent{
+		Name: f.Name, SizeBytes: f.SizeBytes, MimeType: f.MimeType,
+		StorageKey: f.StorageKey, ChecksumSHA256: f.ChecksumSHA256, UpdatedAt: f.UpdatedAt,
+	}
+}
+
+// RevisionObject identifies the bytes of a particular file revision.
+type RevisionObject struct {
+	FileID     uuid.UUID
+	RevisionID uuid.UUID
+	FileContent
+}
+
+// FileRevision describes a file version in its history, including the current one.
+type FileRevision struct {
+	ID             uuid.UUID `json:"id"`
+	FileID         uuid.UUID `json:"file_id"`
+	RevisionNumber int64     `json:"revision_number"`
+	Name           string    `json:"name"`
+	SizeBytes      int64     `json:"size_bytes"`
+	MimeType       string    `json:"mime_type"`
+	ChecksumSha256 string    `json:"checksum_sha256"`
+	UploadedBy     uuid.UUID `json:"uploaded_by"`
+	UploaderName   string    `json:"uploader_name"`
+	CreatedAt      time.Time `json:"created_at"`
+	IsCurrent      bool      `json:"is_current"`
+}
+
 // PersonalAccessToken is a long-lived credential for API and WebDAV access.
 type PersonalAccessToken struct {
 	ID         uuid.UUID  `json:"id"`

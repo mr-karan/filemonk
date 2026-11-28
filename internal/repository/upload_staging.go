@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
-	"github.com/mr-karan/filemonk/internal/database"
 	"github.com/mr-karan/filemonk/internal/database/sqlc"
 	"github.com/mr-karan/filemonk/internal/model"
 )
@@ -72,7 +71,7 @@ func (r *IncompleteUploadRepository) GetBlock(ctx context.Context, id uuid.UUID,
 func (r *IncompleteUploadRepository) RegisterBlock(ctx context.Context, id, lease uuid.UUID, block UploadBlock, backend model.StorageBackend) error {
 	n, err := r.db.Queries.RegisterUploadBlock(ctx, sqlc.RegisterUploadBlockParams{
 		StorageKey: block.StorageKey, BlockOffset: block.Offset, SizeBytes: block.Size, StorageBackend: string(backend),
-		ID: id, LeaseToken: database.UUIDToNullable(&lease),
+		ID: id, LeaseToken: UUIDToNullable(&lease),
 	})
 	if err != nil {
 		return fmt.Errorf("registering staged block: %w", err)
@@ -90,7 +89,7 @@ func (r *IncompleteUploadRepository) CommitBlock(ctx context.Context, id, lease 
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	queries := r.db.Queries.WithTx(tx)
-	token := database.UUIDToNullable(&lease)
+	token := UUIDToNullable(&lease)
 	n, err := queries.AdvanceStagedUploadOffset(ctx, sqlc.AdvanceStagedUploadOffsetParams{
 		ID: id, LeaseToken: token, ExpectedOffset: expected, NewOffset: block.Offset + block.Size, ChecksumState: checksum,
 	})
@@ -117,7 +116,7 @@ func (r *IncompleteUploadRepository) CommitBlock(ctx context.Context, id, lease 
 }
 
 func (r *IncompleteUploadRepository) RenewLease(ctx context.Context, id, lease uuid.UUID, ttl time.Duration) error {
-	n, err := r.db.Queries.RenewIncompleteUploadLease(ctx, sqlc.RenewIncompleteUploadLeaseParams{ID: id, LeaseToken: database.UUIDToNullable(&lease), LeaseTtl: interval(ttl)})
+	n, err := r.db.Queries.RenewIncompleteUploadLease(ctx, sqlc.RenewIncompleteUploadLeaseParams{ID: id, LeaseToken: UUIDToNullable(&lease), LeaseTtl: interval(ttl)})
 	if err != nil {
 		return fmt.Errorf("renewing upload lease: %w", err)
 	}

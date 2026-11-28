@@ -15,7 +15,7 @@ import (
 const addProjectMemberWithRoleID = `-- name: AddProjectMemberWithRoleID :one
 INSERT INTO project_members (project_id, user_id, role_id)
 VALUES ($1, $2, $3)
-RETURNING project_id, user_id, role, created_at, role_id
+RETURNING project_id, user_id, created_at, role_id
 `
 
 type AddProjectMemberWithRoleIDParams struct {
@@ -30,7 +30,6 @@ func (q *Queries) AddProjectMemberWithRoleID(ctx context.Context, arg AddProject
 	err := row.Scan(
 		&i.ProjectID,
 		&i.UserID,
-		&i.Role,
 		&i.CreatedAt,
 		&i.RoleID,
 	)
@@ -38,14 +37,10 @@ func (q *Queries) AddProjectMemberWithRoleID(ctx context.Context, arg AddProject
 }
 
 const getEffectiveProjectRole = `-- name: GetEffectiveProjectRole :one
-SELECT role FROM (
-  SELECT pm.role FROM project_members pm WHERE pm.project_id = $1 AND pm.user_id = $2
-  UNION ALL
-  SELECT tpa.role FROM team_project_access tpa
-  JOIN group_members gm ON gm.group_id = tpa.group_id
-  WHERE tpa.project_id = $1 AND gm.user_id = $2
-) AS roles
-ORDER BY CASE role WHEN 'admin' THEN 4 WHEN 'editor' THEN 3 WHEN 'uploader' THEN 2 WHEN 'viewer' THEN 1 ELSE 0 END DESC
+SELECT rr.slug
+FROM user_project_bindings b JOIN rbac_roles rr ON rr.id = b.role_id
+WHERE b.project_id = $1 AND b.user_id = $2
+ORDER BY rr.rank DESC, rr.display_name, rr.id
 LIMIT 1
 `
 
@@ -54,15 +49,15 @@ type GetEffectiveProjectRoleParams struct {
 	UserID    uuid.UUID `db:"user_id" json:"user_id"`
 }
 
-func (q *Queries) GetEffectiveProjectRole(ctx context.Context, arg GetEffectiveProjectRoleParams) (UserRole, error) {
+func (q *Queries) GetEffectiveProjectRole(ctx context.Context, arg GetEffectiveProjectRoleParams) (string, error) {
 	row := q.db.QueryRow(ctx, getEffectiveProjectRole, arg.ProjectID, arg.UserID)
-	var role UserRole
-	err := row.Scan(&role)
-	return role, err
+	var slug string
+	err := row.Scan(&slug)
+	return slug, err
 }
 
 const getProjectMember = `-- name: GetProjectMember :one
-SELECT pm.project_id, pm.user_id, pm.role, pm.created_at, pm.role_id, u.email, u.name as user_name, u.avatar_url,
+SELECT pm.project_id, pm.user_id, pm.created_at, pm.role_id, u.email, u.name as user_name, u.avatar_url,
        rr.slug AS role_slug, rr.display_name AS role_name
 FROM project_members pm
 JOIN users u ON pm.user_id = u.id
@@ -78,7 +73,6 @@ type GetProjectMemberParams struct {
 type GetProjectMemberRow struct {
 	ProjectID uuid.UUID          `db:"project_id" json:"project_id"`
 	UserID    uuid.UUID          `db:"user_id" json:"user_id"`
-	Role      UserRole           `db:"role" json:"role"`
 	CreatedAt pgtype.Timestamptz `db:"created_at" json:"created_at"`
 	RoleID    uuid.UUID          `db:"role_id" json:"role_id"`
 	Email     string             `db:"email" json:"email"`
@@ -94,7 +88,6 @@ func (q *Queries) GetProjectMember(ctx context.Context, arg GetProjectMemberPara
 	err := row.Scan(
 		&i.ProjectID,
 		&i.UserID,
-		&i.Role,
 		&i.CreatedAt,
 		&i.RoleID,
 		&i.Email,
@@ -107,7 +100,7 @@ func (q *Queries) GetProjectMember(ctx context.Context, arg GetProjectMemberPara
 }
 
 const listProjectMembers = `-- name: ListProjectMembers :many
-SELECT pm.project_id, pm.user_id, pm.role, pm.created_at, pm.role_id, u.email, u.name as user_name, u.avatar_url, u.is_admin,
+SELECT pm.project_id, pm.user_id, pm.created_at, pm.role_id, u.id, u.email, u.name, u.avatar_url, u.password_hash, u.oidc_provider, u.oidc_subject, u.is_admin, u.is_service_account, u.created_at, u.updated_at, u.last_sign_in_at, u.deleted_at,
        rr.slug AS role_slug, rr.display_name AS role_name
 FROM project_members pm
 JOIN users u ON pm.user_id = u.id
@@ -119,13 +112,9 @@ ORDER BY pm.created_at
 type ListProjectMembersRow struct {
 	ProjectID uuid.UUID          `db:"project_id" json:"project_id"`
 	UserID    uuid.UUID          `db:"user_id" json:"user_id"`
-	Role      UserRole           `db:"role" json:"role"`
 	CreatedAt pgtype.Timestamptz `db:"created_at" json:"created_at"`
 	RoleID    uuid.UUID          `db:"role_id" json:"role_id"`
-	Email     string             `db:"email" json:"email"`
-	UserName  string             `db:"user_name" json:"user_name"`
-	AvatarUrl *string            `db:"avatar_url" json:"avatar_url"`
-	IsAdmin   bool               `db:"is_admin" json:"is_admin"`
+	User      User               `db:"user" json:"user"`
 	RoleSlug  string             `db:"role_slug" json:"role_slug"`
 	RoleName  string             `db:"role_name" json:"role_name"`
 }
@@ -142,13 +131,21 @@ func (q *Queries) ListProjectMembers(ctx context.Context, projectID uuid.UUID) (
 		if err := rows.Scan(
 			&i.ProjectID,
 			&i.UserID,
-			&i.Role,
 			&i.CreatedAt,
 			&i.RoleID,
-			&i.Email,
-			&i.UserName,
-			&i.AvatarUrl,
-			&i.IsAdmin,
+			&i.User.ID,
+			&i.User.Email,
+			&i.User.Name,
+			&i.User.AvatarUrl,
+			&i.User.PasswordHash,
+			&i.User.OidcProvider,
+			&i.User.OidcSubject,
+			&i.User.IsAdmin,
+			&i.User.IsServiceAccount,
+			&i.User.CreatedAt,
+			&i.User.UpdatedAt,
+			&i.User.LastSignInAt,
+			&i.User.DeletedAt,
 			&i.RoleSlug,
 			&i.RoleName,
 		); err != nil {
@@ -178,7 +175,7 @@ func (q *Queries) RemoveProjectMember(ctx context.Context, arg RemoveProjectMemb
 
 const updateProjectMemberRoleID = `-- name: UpdateProjectMemberRoleID :one
 UPDATE project_members SET role_id = $3 WHERE project_id = $1 AND user_id = $2
-RETURNING project_id, user_id, role, created_at, role_id
+RETURNING project_id, user_id, created_at, role_id
 `
 
 type UpdateProjectMemberRoleIDParams struct {
@@ -193,7 +190,6 @@ func (q *Queries) UpdateProjectMemberRoleID(ctx context.Context, arg UpdateProje
 	err := row.Scan(
 		&i.ProjectID,
 		&i.UserID,
-		&i.Role,
 		&i.CreatedAt,
 		&i.RoleID,
 	)

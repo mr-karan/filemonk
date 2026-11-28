@@ -4,10 +4,10 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"strconv"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+
 	"github.com/mr-karan/filemonk/internal/authorization"
 	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/model"
@@ -24,35 +24,27 @@ type GroupHandler struct {
 	roles       *repository.AuthorizationRepository
 }
 
-func (h *GroupHandler) WithRoles(roles *repository.AuthorizationRepository) *GroupHandler {
-	h.roles = roles
-	return h
-}
-
 // NewGroupHandler creates a new GroupHandler
 func NewGroupHandler(
 	groupRepo *repository.GroupRepository,
 	userRepo *repository.UserRepository,
 	teamRepo *repository.TeamRepository,
 	projectRepo *repository.ProjectRepository,
+	roles *repository.AuthorizationRepository,
 ) *GroupHandler {
 	return &GroupHandler{
 		groupRepo:   groupRepo,
 		userRepo:    userRepo,
 		teamRepo:    teamRepo,
 		projectRepo: projectRepo,
+		roles:       roles,
 	}
 }
 
 // List lists groups
 func (h *GroupHandler) List(w http.ResponseWriter, r *http.Request) {
-	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+	limit, offset := pageParams(r, 50, 100)
 	search := r.URL.Query().Get("query")
-
-	if limit <= 0 || limit > 100 {
-		limit = 50
-	}
 
 	groups, total, err := h.groupRepo.List(r.Context(), search, limit, offset)
 	if err != nil {
@@ -193,7 +185,7 @@ func (h *GroupHandler) Delete(w http.ResponseWriter, r *http.Request) {
 			Conflict(w, "this team still owns projects; transfer them to another team first")
 			return
 		}
-		if err.Error() == "group not found" {
+		if errors.Is(err, repository.ErrGroupNotFound) {
 			NotFound(w, "group not found")
 			return
 		}
@@ -442,10 +434,6 @@ func (h *GroupHandler) RemoveMember(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := h.groupRepo.RemoveMember(r.Context(), groupID, userID); err != nil {
-		if err.Error() == "member not found" {
-			NotFound(w, "member not found")
-			return
-		}
 		InternalError(w, "failed to remove group member")
 		return
 	}

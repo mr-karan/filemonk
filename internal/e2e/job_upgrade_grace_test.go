@@ -31,7 +31,7 @@ func TestUpgradeDoesNotDuplicateARunningJob(t *testing.T) {
 	ctx := context.Background()
 
 	job := &countingJob{id: "upgrade_job"}
-	if err := env.JobRunner.Register(job); err != nil {
+	if err := env.JobRunner.Register(job.definition()); err != nil {
 		t.Fatalf("failed to register job: %v", err)
 	}
 

@@ -13,7 +13,7 @@ import (
 	"testing"
 
 	"github.com/mr-karan/filemonk/internal/model"
-	"github.com/mr-karan/filemonk/internal/storage"
+	"github.com/mr-karan/filemonk/internal/storage/storagetest"
 	"github.com/mr-karan/filemonk/internal/testutil"
 )
 
@@ -48,7 +48,7 @@ func TestChecksumSurvivesAFailedFinalization(t *testing.T) {
 
 	// A backend that can be told to fail the finalizing Put exactly once.
 	inner := env.StorageManager.GetDefaultBackend()
-	faulty := storage.NewFaultyBackend(inner)
+	faulty := storagetest.NewFaultyBackend(inner)
 	env.StorageManager.RegisterBackend(model.StorageBackendLocal, faulty)
 
 	owner := env.CreateUser("checksum@test.com", "Owner", true)
@@ -128,7 +128,7 @@ func TestChecksumSurvivesAFailedFinalization(t *testing.T) {
 	}
 
 	// The file is published. Its checksum must describe its bytes.
-	files, err := env.FileRepo.ListByFolder(ctx, root.ID)
+	files, err := env.Tree.ListByFolder(ctx, root.ID)
 	if err != nil {
 		t.Fatalf("failed to list files: %v", err)
 	}

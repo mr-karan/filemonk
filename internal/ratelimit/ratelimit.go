@@ -13,12 +13,8 @@ import (
 	"time"
 )
 
-// Limiter counts events per key inside a sliding window and reports when
-// a key has exceeded its allowance.
-//
-// Unlike the password limiter this counts *every* attempt, not just failures:
-// for an anonymous upload there is no such thing as a failed attempt to
-// throttle, and the resource being spent is the successful path.
+// Limiter counts recorded events per key in a rolling window. Callers decide
+// which events spend the allowance.
 type Limiter struct {
 	mu     sync.Mutex
 	limit  int

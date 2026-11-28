@@ -46,6 +46,7 @@ type ClearUserEntryAttributionForProjectParams struct {
 	ProjectID uuid.UUID   `db:"project_id" json:"project_id"`
 }
 
+// trash-exempt: User deletion clears attribution from live entries and trash.
 // One project's worth, run while that project's advisory lock is held, so this
 // cannot interleave with a restore that locks a parent and then its subtree.
 func (q *Queries) ClearUserEntryAttributionForProject(ctx context.Context, arg ClearUserEntryAttributionForProjectParams) error {
@@ -463,29 +464,37 @@ func (q *Queries) ListActiveUsersBySearch(ctx context.Context, arg ListActiveUse
 }
 
 const listMailableAdmins = `-- name: ListMailableAdmins :many
-SELECT id, email, name
+SELECT id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject, is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at
 FROM users
 WHERE deleted_at IS NULL
   AND is_admin AND NOT is_service_account AND password_hash <> ''
 ORDER BY email
 `
 
-type ListMailableAdminsRow struct {
-	ID    uuid.UUID `db:"id" json:"id"`
-	Email string    `db:"email" json:"email"`
-	Name  string    `db:"name" json:"name"`
-}
-
-func (q *Queries) ListMailableAdmins(ctx context.Context) ([]ListMailableAdminsRow, error) {
+func (q *Queries) ListMailableAdmins(ctx context.Context) ([]User, error) {
 	rows, err := q.db.Query(ctx, listMailableAdmins)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []ListMailableAdminsRow{}
+	items := []User{}
 	for rows.Next() {
-		var i ListMailableAdminsRow
-		if err := rows.Scan(&i.ID, &i.Email, &i.Name); err != nil {
+		var i User
+		if err := rows.Scan(
+			&i.ID,
+			&i.Email,
+			&i.Name,
+			&i.AvatarUrl,
+			&i.PasswordHash,
+			&i.OidcProvider,
+			&i.OidcSubject,
+			&i.IsAdmin,
+			&i.IsServiceAccount,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.LastSignInAt,
+			&i.DeletedAt,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -640,6 +649,7 @@ SELECT DISTINCT project_id FROM (
 ORDER BY project_id
 `
 
+// trash-exempt: User deletion finds attribution in live files, live folders, and trash.
 // Which projects hold a tree entry this user deleted, so each one's attribution
 // can be cleared inside that project's lock.
 func (q *Queries) ProjectsWithUserEntryAttribution(ctx context.Context, deletedBy pgtype.UUID) ([]uuid.UUID, error) {

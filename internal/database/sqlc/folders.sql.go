@@ -241,14 +241,12 @@ WITH RECURSIVE root_info AS (
         FROM folders root WHERE root.id = $1 AND root.project_id = $2
     ), 0) AS base_depth
 ), folder_tree AS (
-    SELECT f0.id, f0.project_id, f0.parent_id, f0.name, f0.path, f0.default_ttl_days,
-           f0.created_at, f0.updated_at
+    SELECT f0.id
     FROM folders f0
     WHERE f0.project_id = $2 AND ($1::uuid IS NULL AND f0.parent_id IS NULL OR f0.parent_id = $1::uuid)
       AND f0.deleted_at IS NULL
     UNION ALL
-    SELECT f.id, f.project_id, f.parent_id, f.name, f.path, f.default_ttl_days,
-           f.created_at, f.updated_at
+    SELECT f.id
     FROM folders f
     JOIN folder_tree ft ON f.parent_id = ft.id
     CROSS JOIN root_info ri
@@ -257,8 +255,7 @@ WITH RECURSIVE root_info AS (
       AND (CASE WHEN f.path = '/' THEN 1
                 ELSE length(f.path) - length(replace(f.path, '/', '')) + 1 END) - ri.base_depth <= $3::int
 )
-SELECT id, project_id, parent_id, name, path, default_ttl_days, created_at, updated_at
-FROM folder_tree
+SELECT f.id, f.project_id, f.parent_id, f.name, f.path, f.default_ttl_days, f.created_by, f.created_at, f.updated_at, f.deleted_at, f.deleted_by FROM folder_tree ft JOIN folders f ON f.id = ft.id
 `
 
 type GetFolderTreeParams struct {
@@ -267,26 +264,16 @@ type GetFolderTreeParams struct {
 	MaxDepth  int32       `db:"max_depth" json:"max_depth"`
 }
 
-type GetFolderTreeRow struct {
-	ID             uuid.UUID          `db:"id" json:"id"`
-	ProjectID      uuid.UUID          `db:"project_id" json:"project_id"`
-	ParentID       pgtype.UUID        `db:"parent_id" json:"parent_id"`
-	Name           string             `db:"name" json:"name"`
-	Path           string             `db:"path" json:"path"`
-	DefaultTtlDays *int32             `db:"default_ttl_days" json:"default_ttl_days"`
-	CreatedAt      pgtype.Timestamptz `db:"created_at" json:"created_at"`
-	UpdatedAt      pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
-}
-
-func (q *Queries) GetFolderTree(ctx context.Context, arg GetFolderTreeParams) ([]GetFolderTreeRow, error) {
+// trash-exempt: The caller resolves the root. Its row supplies depth; recursive candidates are filtered before hydration.
+func (q *Queries) GetFolderTree(ctx context.Context, arg GetFolderTreeParams) ([]Folder, error) {
 	rows, err := q.db.Query(ctx, getFolderTree, arg.RootID, arg.ProjectID, arg.MaxDepth)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []GetFolderTreeRow{}
+	items := []Folder{}
 	for rows.Next() {
-		var i GetFolderTreeRow
+		var i Folder
 		if err := rows.Scan(
 			&i.ID,
 			&i.ProjectID,
@@ -294,8 +281,11 @@ func (q *Queries) GetFolderTree(ctx context.Context, arg GetFolderTreeParams) ([
 			&i.Name,
 			&i.Path,
 			&i.DefaultTtlDays,
+			&i.CreatedBy,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.DeletedAt,
+			&i.DeletedBy,
 		); err != nil {
 			return nil, err
 		}
@@ -326,46 +316,12 @@ func (q *Queries) GetInheritedTTL(ctx context.Context, id uuid.UUID) (*int32, er
 	return default_ttl_days, err
 }
 
-const getParentPathForCreate = `-- name: GetParentPathForCreate :one
-SELECT path FROM folders WHERE id = $1 AND deleted_at IS NULL FOR UPDATE
+const getRootFolder = `-- name: GetRootFolder :one
+SELECT id, project_id, parent_id, name, path, default_ttl_days, created_by, created_at, updated_at, deleted_at, deleted_by FROM folders WHERE project_id = $1 AND parent_id IS NULL AND name = '' AND deleted_at IS NULL
 `
 
-func (q *Queries) GetParentPathForCreate(ctx context.Context, id uuid.UUID) (string, error) {
-	row := q.db.QueryRow(ctx, getParentPathForCreate, id)
-	var path string
-	err := row.Scan(&path)
-	return path, err
-}
-
-const getParentPathForUpdate = `-- name: GetParentPathForUpdate :one
-SELECT path FROM folders
-WHERE id = $1 AND project_id = $2 AND deleted_at IS NULL
-FOR UPDATE
-`
-
-type GetParentPathForUpdateParams struct {
-	ID        uuid.UUID `db:"id" json:"id"`
-	ProjectID uuid.UUID `db:"project_id" json:"project_id"`
-}
-
-func (q *Queries) GetParentPathForUpdate(ctx context.Context, arg GetParentPathForUpdateParams) (string, error) {
-	row := q.db.QueryRow(ctx, getParentPathForUpdate, arg.ID, arg.ProjectID)
-	var path string
-	err := row.Scan(&path)
-	return path, err
-}
-
-const getRootFolderByName = `-- name: GetRootFolderByName :one
-SELECT id, project_id, parent_id, name, path, default_ttl_days, created_by, created_at, updated_at, deleted_at, deleted_by FROM folders WHERE project_id = $1 AND parent_id IS NULL AND name = $2 AND deleted_at IS NULL
-`
-
-type GetRootFolderByNameParams struct {
-	ProjectID uuid.UUID `db:"project_id" json:"project_id"`
-	Name      string    `db:"name" json:"name"`
-}
-
-func (q *Queries) GetRootFolderByName(ctx context.Context, arg GetRootFolderByNameParams) (Folder, error) {
-	row := q.db.QueryRow(ctx, getRootFolderByName, arg.ProjectID, arg.Name)
+func (q *Queries) GetRootFolder(ctx context.Context, projectID uuid.UUID) (Folder, error) {
+	row := q.db.QueryRow(ctx, getRootFolder, projectID)
 	var i Folder
 	err := row.Scan(
 		&i.ID,
@@ -462,42 +418,36 @@ func (q *Queries) ListRootFolders(ctx context.Context, projectID uuid.UUID) ([]F
 	return items, nil
 }
 
-const lockProjectForFolderMutation = `-- name: LockProjectForFolderMutation :exec
-SELECT pg_advisory_xact_lock($1, hashtext($2::text))
+const lockProjectMutation = `-- name: LockProjectMutation :exec
+SELECT pg_advisory_xact_lock($1::int, hashtext($2::text))
 `
 
-type LockProjectForFolderMutationParams struct {
-	PgAdvisoryXactLock int32  `db:"pg_advisory_xact_lock" json:"pg_advisory_xact_lock"`
-	Column2            string `db:"column_2" json:"column_2"`
+type LockProjectMutationParams struct {
+	LockNamespace int32  `db:"lock_namespace" json:"lock_namespace"`
+	ProjectKey    string `db:"project_key" json:"project_key"`
 }
 
 // trash-exempt: advisory lock does not read application rows.
-func (q *Queries) LockProjectForFolderMutation(ctx context.Context, arg LockProjectForFolderMutationParams) error {
-	_, err := q.db.Exec(ctx, lockProjectForFolderMutation, arg.PgAdvisoryXactLock, arg.Column2)
+func (q *Queries) LockProjectMutation(ctx context.Context, arg LockProjectMutationParams) error {
+	_, err := q.db.Exec(ctx, lockProjectMutation, arg.LockNamespace, arg.ProjectKey)
 	return err
 }
 
 const updateDescendantFolderPaths = `-- name: UpdateDescendantFolderPaths :exec
 UPDATE folders
 SET path = $1::text || SUBSTRING(path FROM LENGTH($2::text) + 1), updated_at = NOW()
-WHERE project_id = $3 AND path LIKE $4::text || '/%'
+WHERE project_id = $3 AND path <> $2 AND path_within(path, $2)
 `
 
 type UpdateDescendantFolderPathsParams struct {
-	NewPath        string    `db:"new_path" json:"new_path"`
-	OldPath        string    `db:"old_path" json:"old_path"`
-	ProjectID      uuid.UUID `db:"project_id" json:"project_id"`
-	OldPathEscaped string    `db:"old_path_escaped" json:"old_path_escaped"`
+	NewPath   string    `db:"new_path" json:"new_path"`
+	OldPath   string    `db:"old_path" json:"old_path"`
+	ProjectID uuid.UUID `db:"project_id" json:"project_id"`
 }
 
 // trash-exempt: trashed descendants move with their parent so later restore paths remain valid.
 func (q *Queries) UpdateDescendantFolderPaths(ctx context.Context, arg UpdateDescendantFolderPathsParams) error {
-	_, err := q.db.Exec(ctx, updateDescendantFolderPaths,
-		arg.NewPath,
-		arg.OldPath,
-		arg.ProjectID,
-		arg.OldPathEscaped,
-	)
+	_, err := q.db.Exec(ctx, updateDescendantFolderPaths, arg.NewPath, arg.OldPath, arg.ProjectID)
 	return err
 }
 

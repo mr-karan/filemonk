@@ -1,0 +1,254 @@
+package files
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/mr-karan/filemonk/internal/authorization"
+	"github.com/mr-karan/filemonk/internal/model"
+	"github.com/mr-karan/filemonk/internal/repository"
+	"github.com/mr-karan/filemonk/internal/service"
+	"github.com/mr-karan/filemonk/internal/storage"
+)
+
+var (
+	ErrFileTooLarge            = errors.New("file too large")
+	ErrShareLinkNoLongerUsable = errors.New("share link is no longer usable")
+	ErrSameEntry               = errors.New("source and destination are the same entry")
+)
+
+// Upload contains the file fields supplied by the uploader.
+type Upload struct {
+	FolderID uuid.UUID
+	Name     string
+	Size     int64
+	MimeType string
+	Body     io.Reader
+}
+
+const (
+	shareUploadCeiling = 2 << 30
+	MultipartSlack     = 1 << 20
+)
+
+func (o *Operations) SharedUploadLimit(ctx context.Context, projectID uuid.UUID) int64 {
+	configured := o.deps.Limits.ForProject(ctx, projectID).MaxFileSizeBytes
+	if configured <= 0 {
+		return shareUploadCeiling
+	}
+	return min(configured, shareUploadCeiling)
+}
+
+func (o *Operations) ValidateUploadName(name string) error {
+	if !ValidName(name) {
+		return ErrInvalidName
+	}
+	policy := o.UploadPolicy()
+	if !policy.Allows(name) {
+		return &FileTypeError{Name: name, Policy: policy}
+	}
+	return nil
+}
+
+func (o *Operations) AuthorizeUpload(ctx context.Context, actor Actor, projectID, folderID uuid.UUID) (string, error) {
+	return o.require(ctx, actor, authorization.FolderResource(projectID, folderID), authorization.ActionFileUpload)
+}
+
+func (o *Operations) Upload(ctx context.Context, actor Actor, project *model.Project, input Upload, link *model.ShareLink) (*model.File, error) {
+	var role string
+	check := folderCheck(actor, authorization.ActionFileUpload)
+	action := model.AuditFileUpload
+	uploader := actor.Principal.ID
+	metadata := model.JSONB{}
+	if link != nil {
+		check = UploadLinkStillUsable(link, o.deps.Settings)
+		action = model.AuditShareUpload
+		uploader = link.CreatedBy
+		metadata["uploaded_via"] = "share_link"
+		actor.Facts.UserID = nil
+		actor.Facts.ActorLabel = "anonymous via share link"
+		actor.Facts.ProjectLabel = project.Name
+	} else {
+		var err error
+		role, err = o.AuthorizeUpload(ctx, actor, project.ID, input.FolderID)
+		if err != nil {
+			return nil, err
+		}
+		if actor.Access == SharedAccess {
+			metadata["uploaded_via"] = "share_grant"
+		}
+	}
+	if err := o.ValidateUploadName(input.Name); err != nil {
+		return nil, err
+	}
+	if err := o.validateSize(ctx, actor, project.ID, input.Size, link != nil); err != nil {
+		return nil, err
+	}
+	if link != nil {
+		if err := o.CheckUploadQuota(ctx, project, input.Size); err != nil {
+			return nil, err
+		}
+	}
+	file := &model.File{
+		ID: repository.NewUUID(), FolderID: input.FolderID, Name: input.Name, SizeBytes: input.Size,
+		MimeType: input.MimeType, StorageKey: storage.NewObjectKey(project.ID), Metadata: metadata, UploadedBy: uploader,
+	}
+	if err := o.writeNew(ctx, project, file, check, input.Body, "", nil); err != nil {
+		return nil, err
+	}
+	o.record(actor, role, action, authorization.FileResource(project.ID, file.ID), model.JSONB{"name": file.Name, "size_bytes": file.SizeBytes})
+	return file, nil
+}
+
+func (o *Operations) validateSize(ctx context.Context, actor Actor, projectID uuid.UUID, size int64, link bool) error {
+	var limit int64
+	if link || actor.Access == SharedAccess {
+		limit = o.SharedUploadLimit(ctx, projectID)
+	} else {
+		limit = o.deps.Limits.ForProject(ctx, projectID).MaxFileSizeBytes
+	}
+	if limit > 0 && size > limit {
+		return ErrFileTooLarge
+	}
+	return nil
+}
+
+func (o *Operations) writeNew(ctx context.Context, project *model.Project, file *model.File, check authorization.FolderMutationCheck, body io.Reader, sourceKey string, replacement *repository.EntryMove) error {
+	backend := o.deps.Storage.GetBackendForProject(project)
+	publish := func(ctx context.Context) error {
+		file.ExpiresAt = o.deps.Limits.ExpiresAt(ctx, project.ID, file.FolderID, nil)
+		if replacement != nil {
+			return o.deps.Tree.CreateFileReplacing(ctx, project.ID, file, check, *replacement)
+		}
+		return o.deps.Tree.CreateFileWithinQuota(ctx, project.ID, file, check)
+	}
+	if body != nil {
+		return putAndPublishObject(ctx, o.deps.Deletions, backend, project.StorageBackend, file, body, publish)
+	}
+	return copyAndPublishObject(ctx, o.deps.Deletions, backend, project.StorageBackend, sourceKey, file.StorageKey, publish)
+}
+
+func UploadLinkStillUsable(authorized *model.ShareLink, settings *service.SettingsService) authorization.FolderMutationCheck {
+	return func(ctx context.Context, folder authorization.FolderSnapshot, access authorization.TxAccess) error {
+		link, err := service.ResolvePublicShareLink(ctx, access.ShareLinkByToken, settings.Get(), authorized.Token, service.ShareLinkUpload)
+		if err != nil {
+			return fmt.Errorf("re-reading upload link: %w", err)
+		}
+		if link == nil || link.ID != authorized.ID || link.ResourceID != folder.ID {
+			return ErrShareLinkNoLongerUsable
+		}
+		return nil
+	}
+}
+
+type replacement struct {
+	fileID    uuid.UUID
+	expected  uuid.UUID
+	next      *model.File
+	body      io.Reader
+	sourceKey string
+	move      *contentMove
+	action    model.AuditAction
+	metadata  model.JSONB
+}
+
+type contentMove struct {
+	source, destination *model.File
+	sourceActions       []authorization.Action
+}
+
+func (o *Operations) ReplaceUpload(ctx context.Context, actor Actor, project *model.Project, file *model.File, input Upload) (*model.File, error) {
+	if _, err := o.AuthorizeUpload(ctx, actor, project.ID, input.FolderID); err != nil {
+		return nil, err
+	}
+	if err := o.ValidateUploadName(input.Name); err != nil {
+		return nil, err
+	}
+	if err := o.validateSize(ctx, actor, project.ID, input.Size, false); err != nil {
+		return nil, err
+	}
+	return o.replace(ctx, actor, project, replacement{
+		fileID: file.ID, expected: file.RevisionID,
+		next: &model.File{SizeBytes: input.Size, MimeType: input.MimeType, UploadedBy: actor.Principal.ID},
+		body: input.Body, action: model.AuditFileUpload,
+		metadata: model.JSONB{"name": input.Name, "size_bytes": input.Size},
+	})
+}
+
+func (o *Operations) RestoreRevision(ctx context.Context, actor Actor, project *model.Project, revision *model.RevisionObject, expected uuid.UUID) (*model.File, error) {
+	return o.replace(ctx, actor, project, replacement{
+		fileID: revision.FileID, expected: expected,
+		next:      &model.File{SizeBytes: revision.SizeBytes, MimeType: revision.MimeType, ChecksumSHA256: revision.ChecksumSHA256, UploadedBy: actor.Principal.ID},
+		sourceKey: revision.StorageKey, action: model.AuditFileRevisionRestore,
+		metadata: model.JSONB{"source_revision_id": revision.RevisionID},
+	})
+}
+
+func (o *Operations) replace(ctx context.Context, actor Actor, project *model.Project, request replacement) (*model.File, error) {
+	resource := authorization.FileResource(project.ID, request.fileID)
+	role, err := o.require(ctx, actor, resource, authorization.ActionFileUpload, authorization.ActionFileDelete)
+	if err != nil {
+		return nil, err
+	}
+	target := fileCheck(actor, authorization.ActionFileUpload, authorization.ActionFileDelete)
+	request.next.StorageKey = storage.NewObjectKey(project.ID)
+	if request.body == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 10*time.Minute)
+		defer cancel()
+	}
+	if move := request.move; move != nil {
+		source := authorization.FileResource(project.ID, move.source.ID)
+		if _, err := o.require(ctx, actor, source, authorization.ActionFileDelete, move.sourceActions...); err != nil {
+			return nil, err
+		}
+	}
+	publish := func(ctx context.Context) error {
+		versionLimit := o.deps.Settings.Get().FileVersionLimit
+		if move := request.move; move != nil {
+			return o.deps.Tree.ReplaceFileByMove(ctx, project.ID, move.destination, move.source, request.next.StorageKey, actor.Principal.ID, versionLimit, target,
+				fileCheck(actor, authorization.ActionFileDelete, move.sourceActions...))
+		}
+		return o.deps.Tree.ReplaceFileContentWithinQuota(ctx, project.ID, request.fileID, request.next, request.expected, versionLimit, target)
+	}
+	backend := o.deps.Storage.GetBackendForProject(project)
+	if request.body != nil {
+		err = putAndPublishObject(ctx, o.deps.Deletions, backend, project.StorageBackend, request.next, request.body, publish)
+	} else {
+		err = copyAndPublishObject(ctx, o.deps.Deletions, backend, project.StorageBackend, request.sourceKey, request.next.StorageKey, publish)
+	}
+	if err != nil {
+		return nil, err
+	}
+	current, err := o.deps.Tree.GetProjectFile(ctx, request.fileID, project.ID)
+	if err != nil {
+		return nil, fmt.Errorf("reload replacement: %w", err)
+	}
+	if current == nil {
+		return nil, repository.ErrEntryNotFound
+	}
+	request.metadata["revision_id"] = current.RevisionID
+	o.record(actor, role, request.action, resource, request.metadata)
+	return current, nil
+}
+
+// CheckUploadQuota rejects a plainly oversized new upload before storage I/O.
+// Publication makes the binding decision under the project lock.
+func (o *Operations) CheckUploadQuota(ctx context.Context, project *model.Project, size int64) error {
+	if project.StorageQuotaBytes == nil {
+		return nil
+	}
+	used, err := o.deps.Projects.GetStorageUsed(ctx, project.ID)
+	if err != nil {
+		return fmt.Errorf("checking storage quota: %w", err)
+	}
+	if used+size > *project.StorageQuotaBytes {
+		return repository.ErrQuotaExceeded
+	}
+	return nil
+}

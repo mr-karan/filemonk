@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"context"
+	"github.com/mr-karan/filemonk/internal/repository"
 	"log/slog"
 	"slices"
 	"strings"
@@ -74,7 +75,7 @@ func TestReconcilerSeeksFromSavedCursor(t *testing.T) {
 	}
 	defer pool.Close()
 
-	job := jobs.NewReconcilerJob(pool, storage.NewManager("local"), slog.New(slog.DiscardHandler))
+	job := jobs.NewReconcilerJob(repository.NewJobRepository(pool), storage.NewManager("local"), slog.New(slog.DiscardHandler))
 	if _, err := job.Run(ctx); err != nil {
 		t.Fatal(err)
 	}

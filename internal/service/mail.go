@@ -46,16 +46,13 @@ func (c MailCredentials) LogValue() slog.Value { return slog.StringValue("redact
 // Assembled in a fixed order rather than marshalled from a map, because Go
 // sorts map keys and the bytes are what already-sealed passwords are bound to.
 func mailAAD(c *repository.SMTPConfig) []byte {
-	b, err := json.Marshal([]string{
+	b, _ := json.Marshal([]string{
 		"filemonk/smtp/v1",
 		c.Host,
 		fmt.Sprintf("%d", c.Port),
 		c.Username,
 		c.FromAddress,
 	})
-	if err != nil {
-		return []byte("filemonk/smtp/unbindable")
-	}
 	return b
 }
 
@@ -184,11 +181,11 @@ func (s *MailService) run() {
 // Configured reports whether mail can be sent at all. The login page uses this
 // to decide whether offering a password reset would be a lie.
 func (s *MailService) Configured(ctx context.Context) bool {
-	_, err := s.config(ctx)
+	_, err := s.Relay(ctx)
 	return err == nil
 }
 
-func (s *MailService) config(ctx context.Context) (*repository.SMTPConfig, error) {
+func (s *MailService) Relay(ctx context.Context) (*repository.SMTPConfig, error) {
 	s.mu.RLock()
 	cached, gen := s.loaded, s.gen
 	s.mu.RUnlock()
@@ -217,9 +214,23 @@ func (s *MailService) config(ctx context.Context) (*repository.SMTPConfig, error
 	return cfg, nil
 }
 
-// Invalidate drops the cached relay settings, after an administrator edits
-// them.
-func (s *MailService) Invalidate() {
+func (s *MailService) SaveRelay(ctx context.Context, cfg *repository.SMTPConfig) error {
+	if err := s.repo.Save(ctx, cfg); err != nil {
+		return err
+	}
+	s.invalidateRelay()
+	return nil
+}
+
+func (s *MailService) DeleteRelay(ctx context.Context) error {
+	if err := s.repo.Delete(ctx); err != nil {
+		return err
+	}
+	s.invalidateRelay()
+	return nil
+}
+
+func (s *MailService) invalidateRelay() {
 	s.mu.Lock()
 	s.loaded = nil
 	s.gen++
@@ -231,41 +242,61 @@ func (s *MailService) Invalidate() {
 // SendInvite queues the message an invited person receives. It never returns
 // an error the caller should act on: the invitation exists regardless, and the
 // link is on the administrator's screen.
-func (s *MailService) SendInvite(ctx context.Context, to, inviteURL string) {
-	s.enqueue(ctx, "invitation", to, "You have been invited to FileMonk", strings.Join([]string{
+func (s *MailService) SendInvite(ctx context.Context, to, token string, ttl time.Duration) bool {
+	if !s.Configured(ctx) {
+		return false
+	}
+	s.enqueue("invitation", to, "You have been invited to FileMonk", strings.Join([]string{
 		"You have been given an account on FileMonk.",
 		"",
 		"Open this link to choose a password:",
-		inviteURL,
+		s.AccountLink(token),
 		"",
-		"The link works once and expires in seven days. If it has expired, ask",
+		"The link works once and expires in " + expiryDuration(ttl) + ". If it has expired, ask",
 		"whoever invited you for another.",
 	}, "\r\n"))
+	return true
 }
 
 // SendPasswordReset queues a reset message.
-func (s *MailService) SendPasswordReset(ctx context.Context, to, resetURL string) {
-	s.enqueue(ctx, "password_reset", to, "Reset your FileMonk password", strings.Join([]string{
+func (s *MailService) SendPasswordReset(to, token string, ttl time.Duration) {
+	s.enqueue("password_reset", to, "Reset your FileMonk password", strings.Join([]string{
 		"Someone asked to reset the password for this account.",
 		"",
 		"Open this link to choose a new one:",
-		resetURL,
+		s.AccountLink(token),
 		"",
-		"The link works once and expires in 45 minutes. Opening it signs out",
+		"The link works once and expires in " + expiryDuration(ttl) + ". Opening it signs out",
 		"every device currently using the account.",
 		"",
 		"If this was not you, nothing has changed and you can ignore this.",
 	}, "\r\n"))
 }
 
+func expiryDuration(ttl time.Duration) string {
+	for _, unit := range []struct {
+		duration time.Duration
+		name     string
+	}{
+		{24 * time.Hour, "day"},
+		{time.Hour, "hour"},
+		{time.Minute, "minute"},
+	} {
+		if ttl > 0 && ttl%unit.duration == 0 {
+			n := ttl / unit.duration
+			if n == 1 {
+				return "1 " + unit.name
+			}
+			return fmt.Sprintf("%d %ss", n, unit.name)
+		}
+	}
+	return ttl.String()
+}
+
 // SendTest delivers a message to the administrator who asked for it, and does
 // so synchronously so a misconfiguration is discovered here rather than in a
 // lost invitation.
 func (s *MailService) SendTest(ctx context.Context, to string) error {
-	if _, err := s.config(ctx); err != nil {
-		return err
-	}
-
 	ctx, cancel := context.WithTimeout(ctx, smtpTimeout)
 	defer cancel()
 
@@ -277,11 +308,7 @@ func (s *MailService) SendTest(ctx context.Context, to string) error {
 	})
 }
 
-func (s *MailService) enqueue(ctx context.Context, kind, to, subject, body string) {
-	if !s.Configured(ctx) {
-		return
-	}
-
+func (s *MailService) enqueue(kind, to, subject, body string) {
 	s.sendMu.RLock()
 	defer s.sendMu.RUnlock()
 	if s.closed {
@@ -344,7 +371,7 @@ func buildMessage(fromName, fromAddr, to, subject, body string) (string, error) 
 }
 
 func (s *MailService) send(ctx context.Context, job mailJob) error {
-	cfg, err := s.config(ctx)
+	cfg, err := s.Relay(ctx)
 	if err != nil {
 		return err
 	}
@@ -473,5 +500,12 @@ func (s *MailService) RebindPassword(existing, next *repository.SMTPConfig) (*re
 	return s.keys.seal(plaintext, mailAAD(next))
 }
 
-// BaseURL is where links in messages point.
-func (s *MailService) BaseURL() string { return s.baseURL }
+// AccountLink places the token in the fragment so it is available only to the
+// browser during navigation to the redemption page.
+func (s *MailService) AccountLink(token string) string {
+	page := "/invite"
+	if strings.HasPrefix(token, repository.ResetPrefix) {
+		page = "/reset"
+	}
+	return s.baseURL + page + "#" + token
+}

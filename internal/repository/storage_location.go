@@ -8,14 +8,13 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/mr-karan/filemonk/internal/database"
 	"github.com/mr-karan/filemonk/internal/database/sqlc"
 	"github.com/mr-karan/filemonk/internal/model"
 )
 
 var (
-	ErrStorageLocationNotFound   = errors.New("storage location not found")
-	ErrStorageCredentialNotFound = errors.New("storage credential not found")
+	ErrStorageLocationNotFound   = notFoundError("storage location not found")
+	ErrStorageCredentialNotFound = notFoundError("storage credential not found")
 )
 
 type StorageLocation struct {
@@ -109,7 +108,7 @@ func (r *StorageLocationRepository) Count(ctx context.Context) (int, error) {
 
 func (r *StorageLocationRepository) Create(ctx context.Context, loc *StorageLocation) error {
 	if loc.ID == uuid.Nil {
-		loc.ID = uuid.New()
+		loc.ID = NewUUID()
 	}
 	row, err := r.db.Queries.CreateStorageLocation(ctx, storageLocationParams(loc))
 	if err != nil {
@@ -139,6 +138,14 @@ func (r *StorageLocationRepository) HoldsData(ctx context.Context, backend model
 	return used != nil && *used, nil
 }
 
+func (r *StorageLocationRepository) HasProjects(ctx context.Context, backend model.StorageBackend) (bool, error) {
+	used, err := r.db.Queries.StorageBackendHasProjects(ctx, sqlc.StorageBackend(backend))
+	if err != nil {
+		return false, fmt.Errorf("failed to check projects using storage backend %q: %w", backend, err)
+	}
+	return used, nil
+}
+
 func (r *StorageLocationRepository) GetCredential(ctx context.Context, locationID uuid.UUID) (*StorageCredentialEnvelope, error) {
 	row, err := r.db.Queries.GetStorageCredential(ctx, locationID)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -161,19 +168,43 @@ func (r *StorageLocationRepository) HasCredential(ctx context.Context, locationI
 type CredentialAudit struct {
 	UserID     *uuid.UUID
 	ActorLabel string
-	Action     string
+	Action     model.AuditAction
 	IPAddress  string
 	UserAgent  string
 	Metadata   model.JSONB
 }
 
+// CreateWithCredential inserts the location, its first credential and the audit
+// entry in one transaction.
+func (r *StorageLocationRepository) CreateWithCredential(ctx context.Context, loc *StorageLocation, env *StorageCredentialEnvelope, audit CredentialAudit) error {
+	return r.withCredentialTx(ctx, audit, func(q *sqlc.Queries) error {
+		row, err := q.CreateStorageLocation(ctx, storageLocationParams(loc))
+		if err != nil {
+			return fmt.Errorf("failed to create storage location: %w", err)
+		}
+		*loc = storageLocationFromRow(row)
+		return upsertCredential(ctx, q, env, audit.UserID)
+	})
+}
+
 func (r *StorageLocationRepository) SaveCredential(ctx context.Context, env *StorageCredentialEnvelope, audit CredentialAudit) error {
 	return r.withCredentialTx(ctx, audit, func(q *sqlc.Queries) error {
-		if err := q.UpsertStorageCredential(ctx, sqlc.UpsertStorageCredentialParams{LocationID: env.LocationID, FormatVersion: int16(env.FormatVersion), KeyID: env.KeyID, Nonce: env.Nonce, Ciphertext: env.Ciphertext, UpdatedBy: database.UUIDToNullable(audit.UserID)}); err != nil {
-			return fmt.Errorf("failed to save storage credential: %w", err)
+		if err := upsertCredential(ctx, q, env, audit.UserID); err != nil {
+			return err
 		}
 		return setCredentialMode(ctx, q, env.LocationID, CredentialModeStored)
 	})
+}
+
+func upsertCredential(ctx context.Context, q *sqlc.Queries, env *StorageCredentialEnvelope, actor *uuid.UUID) error {
+	err := q.UpsertStorageCredential(ctx, sqlc.UpsertStorageCredentialParams{
+		LocationID: env.LocationID, FormatVersion: int16(env.FormatVersion), KeyID: env.KeyID,
+		Nonce: env.Nonce, Ciphertext: env.Ciphertext, UpdatedBy: UUIDToNullable(actor),
+	})
+	if err != nil {
+		return fmt.Errorf("failed to save storage credential: %w", err)
+	}
+	return nil
 }
 
 func (r *StorageLocationRepository) ReplaceCredentialEnvelope(ctx context.Context, locationID uuid.UUID, env *StorageCredentialEnvelope) error {
@@ -228,15 +259,20 @@ func (r *StorageLocationRepository) withCredentialTx(ctx context.Context, audit 
 }
 
 func insertCredentialAudit(ctx context.Context, q *sqlc.Queries, audit CredentialAudit) error {
-	return q.CreateStorageCredentialAuditLog(ctx, sqlc.CreateStorageCredentialAuditLogParams{ID: uuid.New(), UserID: database.UUIDToNullable(audit.UserID), ActorLabel: nullableString(audit.ActorLabel), Action: audit.Action, IpAddress: nullableString(audit.IPAddress), UserAgent: nullableString(audit.UserAgent), Metadata: database.JSONBToBytes(audit.Metadata)})
+	entry := &model.AuditLog{
+		UserID: audit.UserID, ActorLabel: audit.ActorLabel, Action: string(audit.Action),
+		ResourceType: "storage_location", IPAddress: audit.IPAddress, UserAgent: audit.UserAgent,
+		Metadata: audit.Metadata,
+	}
+	return createAuditBatch(ctx, q, []*model.AuditLog{entry})
 }
 
 func storageLocationFromRow(row sqlc.StorageLocation) StorageLocation {
-	return StorageLocation{ID: row.ID, Name: row.Name, Type: model.StorageBackend(row.Type), Endpoint: row.Endpoint, PublicEndpoint: row.PublicEndpoint, Bucket: row.Bucket, Root: row.Root, Region: row.Region, Addressing: row.Addressing, CredentialMode: string(row.CredentialMode), State: string(row.State), CreatedBy: database.NullableToUUIDPtr(row.CreatedBy), CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt}
+	return StorageLocation{ID: row.ID, Name: row.Name, Type: model.StorageBackend(row.Type), Endpoint: row.Endpoint, PublicEndpoint: row.PublicEndpoint, Bucket: row.Bucket, Root: row.Root, Region: row.Region, Addressing: row.Addressing, CredentialMode: string(row.CredentialMode), State: string(row.State), CreatedBy: NullableToUUIDPtr(row.CreatedBy), CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt}
 }
 
 func storageLocationParams(loc *StorageLocation) sqlc.CreateStorageLocationParams {
-	return sqlc.CreateStorageLocationParams{ID: loc.ID, Name: loc.Name, Type: sqlc.StorageBackend(loc.Type), Endpoint: loc.Endpoint, PublicEndpoint: loc.PublicEndpoint, Bucket: loc.Bucket, Root: loc.Root, Region: loc.Region, Addressing: loc.Addressing, CredentialMode: sqlc.StorageCredentialMode(loc.CredentialMode), State: sqlc.StorageLocationState(loc.State), CreatedBy: database.UUIDToNullable(loc.CreatedBy)}
+	return sqlc.CreateStorageLocationParams{ID: loc.ID, Name: loc.Name, Type: sqlc.StorageBackend(loc.Type), Endpoint: loc.Endpoint, PublicEndpoint: loc.PublicEndpoint, Bucket: loc.Bucket, Root: loc.Root, Region: loc.Region, Addressing: loc.Addressing, CredentialMode: sqlc.StorageCredentialMode(loc.CredentialMode), State: sqlc.StorageLocationState(loc.State), CreatedBy: UUIDToNullable(loc.CreatedBy)}
 }
 
 func updateStorageLocationParams(loc *StorageLocation) sqlc.UpdateStorageLocationParams {

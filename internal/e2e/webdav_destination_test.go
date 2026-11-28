@@ -34,7 +34,7 @@ func TestWebDAVMoveDecodesDestination(t *testing.T) {
 	}
 
 	root := env.GetRootFolder(project)
-	files, err := env.FileRepo.ListByFolder(ctx, root.ID)
+	files, err := env.Tree.ListByFolder(ctx, root.ID)
 	if err != nil {
 		t.Fatalf("failed to list moved file: %v", err)
 	}
@@ -88,7 +88,7 @@ func TestWebDAVRejectsDisallowedDestinationBeforeOverwrite(t *testing.T) {
 			t.Fatalf("%s returned %d, want 415: %s", method, response.Code, response.Body.String())
 		}
 
-		stillThere, err := env.FileRepo.GetByID(ctx, wantID)
+		stillThere, err := env.Tree.GetFile(ctx, wantID)
 		if err != nil {
 			t.Fatalf("%s target lookup: %v", method, err)
 		}

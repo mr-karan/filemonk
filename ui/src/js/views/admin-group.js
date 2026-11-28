@@ -1,21 +1,19 @@
 import { api } from '../main.js';
-import { rolePayload, roleValue, searchUsers } from '../lib.js';
+import { rolePayload, searchUsers } from '../lib.js';
 import * as u from '../utils.js';
 
-function component({ group, members, projects, projectRoles = [] }) {
+function component({ group, members, projects, grantRole }) {
   return {
     group,
     members,
     users: [],
     userSearch: '',
     projects,
-    projectRoles,
 
     addUserID: '',
     grantProjectID: '',
-    grantRoleValue: roleValue(projectRoles.find((role) => role.slug === 'editor') || projectRoles[0] || { slug: 'editor' }),
+    grantRoleValue: grantRole,
 
-    roleValue,
 
     limits: { quotaGiB: '', maxFileGiB: '', ttlDays: '' },
 
@@ -72,7 +70,7 @@ function component({ group, members, projects, projectRoles = [] }) {
     async grant() {
       await api('team', `/groups/${this.group.id}/projects`, 'POST', {
         project_id: this.grantProjectID,
-        ...rolePayload(this.projectRoles, this.grantRoleValue),
+        ...rolePayload(this.grantRoleValue),
       });
 
       u.reload('Access granted');

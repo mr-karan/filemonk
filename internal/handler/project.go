@@ -6,10 +6,11 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
-	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
+
+	"github.com/mr-karan/filemonk/internal/authorization"
 	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
@@ -27,8 +28,6 @@ type ProjectHandler struct {
 	// project naming an unconfigured backend is not a harmless typo: its files
 	// end up on whatever the default is, while the record says otherwise.
 	storage *storage.Manager
-	// deletions retires the objects a deleted project leaves behind.
-	deletions *repository.ObjectDeletionRepository
 }
 
 // NewProjectHandler creates a new ProjectHandler
@@ -38,7 +37,6 @@ func NewProjectHandler(
 	groupRepo *repository.GroupRepository,
 	auditService *service.AuditService,
 	storageManager *storage.Manager,
-	deletions *repository.ObjectDeletionRepository,
 ) *ProjectHandler {
 	return &ProjectHandler{
 		projectRepo:  projectRepo,
@@ -46,7 +44,6 @@ func NewProjectHandler(
 		groupRepo:    groupRepo,
 		auditService: auditService,
 		storage:      storageManager,
-		deletions:    deletions,
 	}
 }
 
@@ -67,14 +64,9 @@ func (h *ProjectHandler) List(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+	limit, offset := pageParams(r, 50, 100)
 
-	if limit <= 0 || limit > 100 {
-		limit = 50
-	}
-
-	projects, total, err := middleware.ListAccessibleProjects(r.Context(), h.projectRepo, user, limit, offset)
+	projects, total, err := authorization.ListAccessibleProjects(r.Context(), h.projectRepo, authorization.PrincipalFromUser(user), limit, offset)
 	if err != nil {
 		InternalError(w, "failed to list projects")
 		return
@@ -231,9 +223,9 @@ func (h *ProjectHandler) Create(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Log audit event
-	h.auditService.Log(r.Context(), &service.AuditEntry{
+	h.auditService.Log(middleware.RequestFacts(r.Context()), service.AuditEntry{
 		UserID:       &user.ID,
-		Action:       "project.create",
+		Action:       model.AuditProjectCreate,
 		ResourceType: "project",
 		ResourceID:   project.ID,
 		ProjectID:    project.ID,
@@ -354,9 +346,9 @@ func (h *ProjectHandler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Log audit event
-	h.auditService.Log(r.Context(), &service.AuditEntry{
+	h.auditService.Log(middleware.RequestFacts(r.Context()), service.AuditEntry{
 		UserID:       &user.ID,
-		Action:       "project.update",
+		Action:       model.AuditProjectUpdate,
 		ResourceType: "project",
 		ResourceID:   project.ID,
 		ProjectID:    project.ID,
@@ -378,10 +370,10 @@ func (h *ProjectHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	// Queued before deletion, but the audit service writes asynchronously,
 	// so the row may land after the project is gone. The labels keep the
 	// record meaningful once the references are cleared.
-	h.auditService.Log(r.Context(), &service.AuditEntry{
+	h.auditService.Log(middleware.RequestFacts(r.Context()), service.AuditEntry{
 		UserID:       &user.ID,
 		ActorLabel:   user.Email,
-		Action:       "project.delete",
+		Action:       model.AuditProjectDelete,
 		ResourceType: "project",
 		ResourceID:   project.ID,
 		ProjectID:    project.ID,
@@ -389,7 +381,7 @@ func (h *ProjectHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		Metadata:     model.JSONB{"name": project.Name, "slug": project.Slug},
 	})
 
-	if err := h.projectRepo.DeleteWithCleanup(r.Context(), project.ID, h.deletions); err != nil {
+	if err := h.projectRepo.DeleteWithCleanup(r.Context(), project.ID); err != nil {
 		if errors.Is(err, repository.ErrProjectNotFound) {
 			NotFound(w, "project not found")
 			return

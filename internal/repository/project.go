@@ -4,13 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
-	"github.com/mr-karan/filemonk/internal/database"
 	"github.com/mr-karan/filemonk/internal/database/sqlc"
 	"github.com/mr-karan/filemonk/internal/model"
 )
@@ -33,7 +30,7 @@ var ErrProjectSlugExists = errors.New("project slug already exists")
 
 // ErrProjectNotFound means the project disappeared before a mutating operation
 // could complete.
-var ErrProjectNotFound = errors.New("project not found")
+var ErrProjectNotFound = notFoundError("project not found")
 
 func NewProjectRepository(db *DB) *ProjectRepository {
 	return &ProjectRepository{db: db}
@@ -68,15 +65,8 @@ func (r *ProjectRepository) CreateWithOwnerSetup(ctx context.Context, project *m
 		return fmt.Errorf("failed to create project owner membership: %w", err)
 	}
 
-	if _, err := queries.CreateFolder(ctx, sqlc.CreateFolderParams{
-		ID:        NewUUID(),
-		ProjectID: project.ID,
-		ParentID:  pgtype.UUID{},
-		Name:      "",
-		Path:      "/",
-		CreatedBy: project.OwnerID,
-	}); err != nil {
-		return fmt.Errorf("failed to create project root folder: %w", err)
+	if _, err := createRootFolder(ctx, queries, project.ID, project.OwnerID); err != nil {
+		return err
 	}
 
 	if err := tx.Commit(ctx); err != nil {
@@ -98,19 +88,18 @@ func createProjectOn(ctx context.Context, queries *sqlc.Queries, project *model.
 		OwnerID:           project.OwnerID,
 		StorageBackend:    sqlc.StorageBackend(project.StorageBackend),
 		StorageQuotaBytes: project.StorageQuotaBytes,
-		OwnerGroupID:      database.UUIDToNullable(project.OwnerGroupID),
-		CreatedByUserID:   database.UUIDToNullable(project.CreatedByUserID),
+		OwnerGroupID:      UUIDToNullable(project.OwnerGroupID),
+		CreatedByUserID:   UUIDToNullable(project.CreatedByUserID),
 	})
 	if err != nil {
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "projects_slug_key" {
+		if matchesPostgresError(err, pgUniqueViolation, "projects_slug_key") {
 			return fmt.Errorf("project slug %q already exists: %w", project.Slug, ErrProjectSlugExists)
 		}
 		return fmt.Errorf("failed to create project: %w", err)
 	}
 
-	project.CreatedAt = database.TimestamptzToTime(result.CreatedAt)
-	project.UpdatedAt = database.TimestamptzToTime(result.UpdatedAt)
+	project.CreatedAt = TimestamptzToTime(result.CreatedAt)
+	project.UpdatedAt = TimestamptzToTime(result.UpdatedAt)
 	return nil
 }
 
@@ -122,7 +111,7 @@ func (r *ProjectRepository) GetByID(ctx context.Context, id uuid.UUID) (*model.P
 		}
 		return nil, fmt.Errorf("failed to get project: %w", err)
 	}
-	return database.ProjectToModel(result), nil
+	return projectToModel(result), nil
 }
 
 func (r *ProjectRepository) GetBySlug(ctx context.Context, slug string) (*model.Project, error) {
@@ -133,7 +122,7 @@ func (r *ProjectRepository) GetBySlug(ctx context.Context, slug string) (*model.
 		}
 		return nil, fmt.Errorf("failed to get project by slug: %w", err)
 	}
-	return database.ProjectToModel(result), nil
+	return projectToModel(result), nil
 }
 
 func (r *ProjectRepository) Update(ctx context.Context, project *model.Project) error {
@@ -143,16 +132,16 @@ func (r *ProjectRepository) Update(ctx context.Context, project *model.Project) 
 		Description:       project.Description,
 		StorageBackend:    sqlc.StorageBackend(project.StorageBackend),
 		StorageQuotaBytes: project.StorageQuotaBytes,
-		OwnerGroupID:      database.UUIDToNullable(project.OwnerGroupID),
+		OwnerGroupID:      UUIDToNullable(project.OwnerGroupID),
 	})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return fmt.Errorf("project not found")
+			return ErrProjectNotFound
 		}
 		return fmt.Errorf("failed to update project: %w", err)
 	}
 
-	project.UpdatedAt = database.TimestamptzToTime(result.UpdatedAt)
+	project.UpdatedAt = TimestamptzToTime(result.UpdatedAt)
 	return nil
 }
 
@@ -161,47 +150,31 @@ func (r *ProjectRepository) Update(ctx context.Context, project *model.Project) 
 // Foreign keys force concurrent file or upload inserts to become visible to
 // this transaction or fail after it commits. Staged upload blocks and retained
 // versions queue their own objects by trigger as the cascade removes them.
-func (r *ProjectRepository) DeleteWithCleanup(ctx context.Context, id uuid.UUID, deletions *ObjectDeletionRepository) error {
-	tx, err := r.db.Pool.Begin(ctx)
-	if err != nil {
-		return fmt.Errorf("failed to begin project deletion: %w", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	queries := r.db.Queries.WithTx(tx)
-
-	// Advisory lock first, like every other path that touches the tree. Without
-	// it this holds the project row and then cascades into folders and files,
-	// while a restore holds a trashed folder and reaches for the project row,
-	// and Postgres has to abort one of them.
-	if err := queries.LockProjectForFolderMutation(ctx, sqlc.LockProjectForFolderMutationParams{PgAdvisoryXactLock: AdvisoryLockFolderMutation, Column2: id.String()}); err != nil {
-		return fmt.Errorf("failed to lock project for deletion: %w", err)
-	}
-
-	backend, err := queries.LockProjectStorageBackend(ctx, id)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrProjectNotFound
+func (r *ProjectRepository) DeleteWithCleanup(ctx context.Context, id uuid.UUID) error {
+	return r.db.mutateProject(ctx, id, false, func(m *projectMutation) error {
+		queries := m.q
+		backend, err := queries.LockProjectStorageBackend(ctx, id)
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrProjectNotFound
+			}
+			return fmt.Errorf("failed to lock project for deletion: %w", err)
 		}
-		return fmt.Errorf("failed to lock project for deletion: %w", err)
-	}
 
-	fileKeys, err := queries.ListProjectFileStorageKeys(ctx, id)
-	if err != nil {
-		return fmt.Errorf("failed to list project file keys: %w", err)
-	}
-	if err := deletions.EnqueueAtTx(ctx, tx, model.StorageBackend(backend), fileKeys, time.Now().Add(ObjectDeletionGrace)); err != nil {
-		return err
-	}
+		fileKeys, err := queries.ListProjectFileStorageKeys(ctx, id)
+		if err != nil {
+			return fmt.Errorf("failed to list project file keys: %w", err)
+		}
+		if err := enqueueObjectDeletions(ctx, m.q, model.StorageBackend(backend), fileKeys, pgtype.Timestamptz{}); err != nil {
+			return err
+		}
 
-	if err := queries.DeleteProject(ctx, id); err != nil {
-		return fmt.Errorf("failed to delete project: %w", err)
-	}
+		if err := queries.DeleteProject(ctx, id); err != nil {
+			return fmt.Errorf("failed to delete project: %w", err)
+		}
 
-	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("failed to commit project deletion: %w", err)
-	}
-	return nil
+		return nil
+	})
 }
 
 // ListByUser returns the projects a user can open: the ones they own, the ones
@@ -215,13 +188,13 @@ func (r *ProjectRepository) ListByUser(ctx context.Context, userID uuid.UUID, li
 	if err != nil {
 		return nil, 0, fmt.Errorf("failed to count projects: %w", err)
 	}
-	rows, err := r.db.Queries.ListAccessibleProjects(ctx, sqlc.ListAccessibleProjectsParams{OwnerID: userID, Limit: int32(limit), Offset: int32(offset)})
+	rows, err := r.db.Queries.ListAccessibleProjects(ctx, sqlc.ListAccessibleProjectsParams{UserID: userID, Limit: int32(limit), Offset: int32(offset)})
 	if err != nil {
 		return nil, 0, fmt.Errorf("failed to list projects: %w", err)
 	}
 	projects := make([]*model.Project, len(rows))
 	for i, row := range rows {
-		projects[i] = database.ProjectToModel(row)
+		projects[i] = projectToModel(row)
 	}
 	return projects, int(total), nil
 }
@@ -233,14 +206,14 @@ func (r *ProjectRepository) ListAccessibleWithRoles(ctx context.Context, userID 
 	if err != nil {
 		return nil, 0, fmt.Errorf("failed to count projects: %w", err)
 	}
-	rows, err := r.db.Queries.ListAccessibleProjectsWithRoles(ctx, sqlc.ListAccessibleProjectsWithRolesParams{OwnerID: userID, Limit: int32(limit), Offset: int32(offset)})
+	rows, err := r.db.Queries.ListAccessibleProjectsWithRoles(ctx, sqlc.ListAccessibleProjectsWithRolesParams{UserID: userID, Limit: int32(limit), Offset: int32(offset)})
 	if err != nil {
 		return nil, 0, fmt.Errorf("failed to list project roles: %w", err)
 	}
 	projects := make([]AccessibleProject, len(rows))
 	for i, row := range rows {
 		projects[i] = AccessibleProject{
-			Project:  database.ProjectToModel(row.Project),
+			Project:  projectToModel(row.Project),
 			Role:     model.Role(row.Role),
 			RoleName: row.RoleName,
 		}
@@ -268,13 +241,13 @@ func (r *ProjectRepository) ListAll(ctx context.Context, limit, offset int) ([]*
 	}
 	projects := make([]*model.Project, len(rows))
 	for i, row := range rows {
-		projects[i] = database.ProjectToModel(row)
+		projects[i] = projectToModel(row)
 	}
 	return projects, int(total), nil
 }
 
 func (r *ProjectRepository) GetStorageUsed(ctx context.Context, projectID uuid.UUID) (int64, error) {
-	used, err := r.db.Queries.GetProjectStorageUsed(ctx, projectID)
+	used, err := r.db.Queries.StorageUsedForProject(ctx, projectID)
 	if err != nil {
 		return 0, fmt.Errorf("failed to get storage used: %w", err)
 	}
@@ -309,4 +282,22 @@ func (r *ProjectRepository) GetProjectsStats(ctx context.Context, projectIDs []u
 	}
 
 	return result, nil
+}
+
+type ProjectBackendSummary struct {
+	Backend model.StorageBackend
+	Count   int64
+	Example string
+}
+
+func (r *ProjectRepository) StorageBackendSummary(ctx context.Context) ([]ProjectBackendSummary, error) {
+	rows, err := r.db.Queries.ListProjectStorageBackendSummary(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("listing project storage backends: %w", err)
+	}
+	summaries := make([]ProjectBackendSummary, len(rows))
+	for i, row := range rows {
+		summaries[i] = ProjectBackendSummary{Backend: model.StorageBackend(row.StorageBackend), Count: row.Count, Example: row.Example}
+	}
+	return summaries, nil
 }

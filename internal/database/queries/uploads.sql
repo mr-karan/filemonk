@@ -47,12 +47,6 @@ WHERE id IN (
 )
 RETURNING id;
 
--- name: LockFolderForEntry :one
--- Returns the path as well as the id: a caller re-checking its authority over
--- this destination needs to know where the folder actually is, not only that it
--- still exists.
-SELECT id, path FROM folders WHERE id = sqlc.arg(id) AND deleted_at IS NULL FOR UPDATE;
-
 -- name: GetUploadReceipt :one
 SELECT size_bytes, filename, file_id FROM upload_receipts
 WHERE id = sqlc.arg(id) AND project_id = sqlc.arg(project_id) AND uploaded_by = sqlc.arg(uploaded_by)

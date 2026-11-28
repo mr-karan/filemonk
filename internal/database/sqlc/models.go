@@ -310,50 +310,6 @@ func (ns NullStorageLocationState) Value() (driver.Value, error) {
 	return string(ns.StorageLocationState), nil
 }
 
-type UserRole string
-
-const (
-	UserRoleViewer   UserRole = "viewer"
-	UserRoleUploader UserRole = "uploader"
-	UserRoleEditor   UserRole = "editor"
-	UserRoleAdmin    UserRole = "admin"
-)
-
-func (e *UserRole) Scan(src interface{}) error {
-	switch s := src.(type) {
-	case []byte:
-		*e = UserRole(s)
-	case string:
-		*e = UserRole(s)
-	default:
-		return fmt.Errorf("unsupported scan type for UserRole: %T", src)
-	}
-	return nil
-}
-
-type NullUserRole struct {
-	UserRole UserRole `json:"user_role"`
-	Valid    bool     `json:"valid"` // Valid is true if UserRole is not NULL
-}
-
-// Scan implements the Scanner interface.
-func (ns *NullUserRole) Scan(value interface{}) error {
-	if value == nil {
-		ns.UserRole, ns.Valid = "", false
-		return nil
-	}
-	ns.Valid = true
-	return ns.UserRole.Scan(value)
-}
-
-// Value implements the driver Valuer interface.
-func (ns NullUserRole) Value() (driver.Value, error) {
-	if !ns.Valid {
-		return nil, nil
-	}
-	return string(ns.UserRole), nil
-}
-
 type UserTokenPurpose string
 
 const (
@@ -573,7 +529,6 @@ type Project struct {
 type ProjectMember struct {
 	ProjectID uuid.UUID          `db:"project_id" json:"project_id"`
 	UserID    uuid.UUID          `db:"user_id" json:"user_id"`
-	Role      UserRole           `db:"role" json:"role"`
 	CreatedAt pgtype.Timestamptz `db:"created_at" json:"created_at"`
 	RoleID    uuid.UUID          `db:"role_id" json:"role_id"`
 }
@@ -643,7 +598,6 @@ type ShareGrant struct {
 	ResourceID   uuid.UUID          `db:"resource_id" json:"resource_id"`
 	SubjectType  ShareSubjectType   `db:"subject_type" json:"subject_type"`
 	SubjectID    uuid.UUID          `db:"subject_id" json:"subject_id"`
-	Role         UserRole           `db:"role" json:"role"`
 	CreatedBy    uuid.UUID          `db:"created_by" json:"created_by"`
 	CreatedAt    pgtype.Timestamptz `db:"created_at" json:"created_at"`
 	RoleID       uuid.UUID          `db:"role_id" json:"role_id"`
@@ -716,7 +670,6 @@ type StorageLocation struct {
 type TeamProjectAccess struct {
 	GroupID   uuid.UUID `db:"group_id" json:"group_id"`
 	ProjectID uuid.UUID `db:"project_id" json:"project_id"`
-	Role      UserRole  `db:"role" json:"role"`
 	CreatedAt time.Time `db:"created_at" json:"created_at"`
 	RoleID    uuid.UUID `db:"role_id" json:"role_id"`
 }
@@ -756,6 +709,14 @@ type User struct {
 	DeletedAt        pgtype.Timestamptz `db:"deleted_at" json:"deleted_at"`
 }
 
+type UserGrantBinding struct {
+	UserID       uuid.UUID    `db:"user_id" json:"user_id"`
+	ProjectID    uuid.UUID    `db:"project_id" json:"project_id"`
+	ResourceType ResourceType `db:"resource_type" json:"resource_type"`
+	ResourceID   uuid.UUID    `db:"resource_id" json:"resource_id"`
+	RoleID       uuid.UUID    `db:"role_id" json:"role_id"`
+}
+
 type UserInvite struct {
 	ID     uuid.UUID `db:"id" json:"id"`
 	UserID uuid.UUID `db:"user_id" json:"user_id"`
@@ -766,4 +727,10 @@ type UserInvite struct {
 	RedeemedAt pgtype.Timestamptz `db:"redeemed_at" json:"redeemed_at"`
 	CreatedAt  time.Time          `db:"created_at" json:"created_at"`
 	Purpose    UserTokenPurpose   `db:"purpose" json:"purpose"`
+}
+
+type UserProjectBinding struct {
+	UserID    uuid.UUID `db:"user_id" json:"user_id"`
+	ProjectID uuid.UUID `db:"project_id" json:"project_id"`
+	RoleID    uuid.UUID `db:"role_id" json:"role_id"`
 }

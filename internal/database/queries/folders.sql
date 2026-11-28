@@ -13,8 +13,8 @@ SELECT * FROM folders WHERE id = $1 AND deleted_at IS NULL;
 SELECT * FROM folders WHERE project_id = $1 AND path = $2 AND deleted_at IS NULL;
 -- name: ListFoldersByParent :many
 SELECT * FROM folders WHERE project_id = $1 AND parent_id = $2 AND deleted_at IS NULL ORDER BY name;
--- name: GetRootFolderByName :one
-SELECT * FROM folders WHERE project_id = $1 AND parent_id IS NULL AND name = $2 AND deleted_at IS NULL;
+-- name: GetRootFolder :one
+SELECT * FROM folders WHERE project_id = $1 AND parent_id IS NULL AND name = '' AND deleted_at IS NULL;
 -- name: GetInheritedTTL :one
 WITH RECURSIVE folder_chain AS (
     SELECT f0.id, f0.parent_id, f0.default_ttl_days, 0 AS depth FROM folders f0 WHERE f0.id = $1 AND f0.deleted_at IS NULL
@@ -26,17 +26,9 @@ WITH RECURSIVE folder_chain AS (
 )
 SELECT default_ttl_days FROM folder_chain WHERE default_ttl_days IS NOT NULL ORDER BY depth ASC LIMIT 1;
 
--- name: LockProjectForFolderMutation :exec
+-- name: LockProjectMutation :exec
 -- trash-exempt: advisory lock does not read application rows.
-SELECT pg_advisory_xact_lock($1, hashtext($2::text));
-
--- name: GetParentPathForUpdate :one
-SELECT path FROM folders
-WHERE id = $1 AND project_id = $2 AND deleted_at IS NULL
-FOR UPDATE;
-
--- name: GetParentPathForCreate :one
-SELECT path FROM folders WHERE id = $1 AND deleted_at IS NULL FOR UPDATE;
+SELECT pg_advisory_xact_lock(sqlc.arg(lock_namespace)::int, hashtext(sqlc.arg(project_key)::text));
 
 -- name: ListRootFolders :many
 SELECT * FROM folders
@@ -44,6 +36,7 @@ WHERE project_id = $1 AND parent_id IS NULL AND name != '' AND deleted_at IS NUL
 ORDER BY name;
 
 -- name: GetFolderTree :many
+-- trash-exempt: The caller resolves the root. Its row supplies depth; recursive candidates are filtered before hydration.
 WITH RECURSIVE root_info AS (
     SELECT COALESCE((
         SELECT CASE WHEN root.path = '/' THEN 1
@@ -51,14 +44,12 @@ WITH RECURSIVE root_info AS (
         FROM folders root WHERE root.id = sqlc.narg('root_id') AND root.project_id = sqlc.arg('project_id')
     ), 0) AS base_depth
 ), folder_tree AS (
-    SELECT f0.id, f0.project_id, f0.parent_id, f0.name, f0.path, f0.default_ttl_days,
-           f0.created_at, f0.updated_at
+    SELECT f0.id
     FROM folders f0
     WHERE f0.project_id = sqlc.arg('project_id') AND (sqlc.narg('root_id')::uuid IS NULL AND f0.parent_id IS NULL OR f0.parent_id = sqlc.narg('root_id')::uuid)
       AND f0.deleted_at IS NULL
     UNION ALL
-    SELECT f.id, f.project_id, f.parent_id, f.name, f.path, f.default_ttl_days,
-           f.created_at, f.updated_at
+    SELECT f.id
     FROM folders f
     JOIN folder_tree ft ON f.parent_id = ft.id
     CROSS JOIN root_info ri
@@ -67,8 +58,7 @@ WITH RECURSIVE root_info AS (
       AND (CASE WHEN f.path = '/' THEN 1
                 ELSE length(f.path) - length(replace(f.path, '/', '')) + 1 END) - ri.base_depth <= sqlc.arg('max_depth')::int
 )
-SELECT id, project_id, parent_id, name, path, default_ttl_days, created_at, updated_at
-FROM folder_tree;
+SELECT f.* FROM folder_tree ft JOIN folders f ON f.id = ft.id;
 
 -- name: GetAncestorFolders :many
 SELECT id, path FROM folders
@@ -102,4 +92,4 @@ FOR UPDATE;
 -- trash-exempt: trashed descendants move with their parent so later restore paths remain valid.
 UPDATE folders
 SET path = sqlc.arg('new_path')::text || SUBSTRING(path FROM LENGTH(sqlc.arg('old_path')::text) + 1), updated_at = NOW()
-WHERE project_id = sqlc.arg('project_id') AND path LIKE sqlc.arg('old_path_escaped')::text || '/%';
+WHERE project_id = sqlc.arg('project_id') AND path <> sqlc.arg('old_path') AND path_within(path, sqlc.arg('old_path'));

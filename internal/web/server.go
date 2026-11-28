@@ -8,10 +8,10 @@ import (
 
 	"github.com/mr-karan/filemonk/internal/auth"
 	"github.com/mr-karan/filemonk/internal/authorization"
+	"github.com/mr-karan/filemonk/internal/config"
 	"github.com/mr-karan/filemonk/internal/jobs"
 	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/model"
-	"github.com/mr-karan/filemonk/internal/ratelimit"
 	"github.com/mr-karan/filemonk/internal/repository"
 	"github.com/mr-karan/filemonk/internal/service"
 )
@@ -20,38 +20,9 @@ import (
 // the JSON API uses; page scripts call that API for mutations, so there is
 // exactly one implementation of every write path.
 type Server struct {
-	renderer *Renderer
-	logger   *slog.Logger
-	baseURL  string
-
-	jwtManager        *auth.JWTManager
-	userRepo          *repository.UserRepository
-	tokenRepo         *repository.TokenRepository
-	projectRepo       *repository.ProjectRepository
-	memberRepo        *repository.MemberRepository
-	folderRepo        *repository.FolderRepository
-	fileRepo          *repository.FileRepository
-	trashRepo         *repository.TrashRepository
-	patRepo           *repository.PersonalAccessTokenRepository
-	shareRepo         *repository.ShareGrantRepository
-	linkRepo          *repository.ShareRepository
-	groupRepo         *repository.GroupRepository
-	teamRepo          *repository.TeamRepository
-	authorizationRepo *repository.AuthorizationRepository
-	auditRepo         *repository.AuditRepository
-	jobRunner         *jobs.Runner
-	settings          *service.SettingsService
-	limits            *service.LimitsService
-
-	// loginAttempts is shared with the JSON login endpoint — the same password
-	// check behind a different door.
-	loginAttempts *ratelimit.Limiter
-
-	// mail decides one thing here: whether the sign-in page offers a password
-	// reset. Rendered server-side rather than fetched, so the control is either
-	// there on first paint or never appears — a link that materialises a moment
-	// later reads as a glitch, and one that vanishes reads worse.
-	mail *service.MailService
+	deps        Deps
+	renderer    *Renderer
+	auditLabels *service.AuditLabelCache
 }
 
 // Deps carries the collaborators the frontend needs.
@@ -60,28 +31,29 @@ type Deps struct {
 	BaseURL      string
 	AssetVersion string
 
-	JWTManager        *auth.JWTManager
-	UserRepo          *repository.UserRepository
-	TokenRepo         *repository.TokenRepository
-	ProjectRepo       *repository.ProjectRepository
-	MemberRepo        *repository.MemberRepository
-	FolderRepo        *repository.FolderRepository
-	FileRepo          *repository.FileRepository
-	TrashRepo         *repository.TrashRepository
-	PATRepo           *repository.PersonalAccessTokenRepository
-	ShareRepo         *repository.ShareGrantRepository
-	LinkRepo          *repository.ShareRepository
-	GroupRepo         *repository.GroupRepository
-	TeamRepo          *repository.TeamRepository
-	AuthorizationRepo *repository.AuthorizationRepository
-	AuditRepo         *repository.AuditRepository
-	JobRunner         *jobs.Runner
-	Settings          *service.SettingsService
-	Limits            *service.LimitsService
+	JWTManager          *auth.JWTManager
+	UserRepo            *repository.UserRepository
+	TokenRepo           *repository.TokenRepository
+	ProjectRepo         *repository.ProjectRepository
+	Tree                *repository.TreeStore
+	PATRepo             *repository.PersonalAccessTokenRepository
+	ShareRepo           *repository.ShareGrantRepository
+	LinkRepo            *repository.ShareRepository
+	GroupRepo           *repository.GroupRepository
+	TeamRepo            *repository.TeamRepository
+	AuthorizationRepo   *repository.AuthorizationRepository
+	Authorizer          *authorization.Evaluator
+	Authenticator       *middleware.Authenticator
+	AuditRepo           *repository.AuditRepository
+	JobRunner           *jobs.Runner
+	Settings            *service.SettingsService
+	Limits              *service.LimitsService
+	StorageConfig       *service.StorageConfigService
+	SMTPRepo            *repository.SMTPRepository
+	SystemInfo          config.SystemInfo
+	RegistrationEnabled bool
 
-	// LoginAttempts is shared with the JSON login endpoint — the same password
-	// check behind a different door.
-	LoginAttempts *ratelimit.Limiter
+	PasswordLogin service.PasswordLogin
 
 	// Mail decides whether the sign-in page offers a password reset.
 	Mail *service.MailService
@@ -94,32 +66,7 @@ func NewServer(d Deps) (*Server, error) {
 		return nil, err
 	}
 
-	return &Server{
-		renderer:          renderer,
-		logger:            d.Logger,
-		baseURL:           d.BaseURL,
-		jwtManager:        d.JWTManager,
-		userRepo:          d.UserRepo,
-		tokenRepo:         d.TokenRepo,
-		projectRepo:       d.ProjectRepo,
-		memberRepo:        d.MemberRepo,
-		folderRepo:        d.FolderRepo,
-		fileRepo:          d.FileRepo,
-		trashRepo:         d.TrashRepo,
-		patRepo:           d.PATRepo,
-		shareRepo:         d.ShareRepo,
-		linkRepo:          d.LinkRepo,
-		groupRepo:         d.GroupRepo,
-		teamRepo:          d.TeamRepo,
-		authorizationRepo: d.AuthorizationRepo,
-		auditRepo:         d.AuditRepo,
-		jobRunner:         d.JobRunner,
-		settings:          d.Settings,
-		limits:            d.Limits,
-
-		loginAttempts: d.LoginAttempts,
-		mail:          d.Mail,
-	}, nil
+	return &Server{deps: d, renderer: renderer, auditLabels: service.NewAuditLabelCache(d.AuditRepo)}, nil
 }
 
 // Routes returns the page router. Mount it last, at "/", so the JSON API and
@@ -135,7 +82,7 @@ func (s *Server) Routes() http.Handler {
 	// prevents a direct POST from silently switching an authenticated browser
 	// to a different account.
 	r.Group(func(r chi.Router) {
-		r.Use(middleware.OptionalSessionAuth(s.jwtManager, s.userRepo, s.tokenRepo, s.baseURL))
+		r.Use(s.deps.Authenticator.SessionAuth(s.deps.TokenRepo, s.deps.BaseURL, true))
 		r.Get("/login", s.LoginPage)
 		r.Post("/login", s.LoginSubmit)
 	})
@@ -147,13 +94,13 @@ func (s *Server) Routes() http.Handler {
 
 	// Public share links render for signed-in and anonymous visitors alike.
 	r.Group(func(r chi.Router) {
-		r.Use(middleware.OptionalSessionAuth(s.jwtManager, s.userRepo, s.tokenRepo, s.baseURL))
+		r.Use(s.deps.Authenticator.SessionAuth(s.deps.TokenRepo, s.deps.BaseURL, true))
 		r.Get("/s/{token}", s.SharePage)
 	})
 
 	// Everything else requires a session.
 	r.Group(func(r chi.Router) {
-		r.Use(middleware.SessionAuth(s.jwtManager, s.userRepo, s.tokenRepo, s.baseURL))
+		r.Use(s.deps.Authenticator.SessionAuth(s.deps.TokenRepo, s.deps.BaseURL, false))
 
 		r.Get("/", s.ProjectsPage)
 		r.Get("/shared", s.SharedPage)
@@ -218,20 +165,18 @@ func (s *Server) requireAdmin(next http.Handler) http.Handler {
 // render executes a page, logging and reporting failures as a 500 page.
 func (s *Server) render(w http.ResponseWriter, r *http.Request, name string, data any) {
 	if err := s.renderer.HTML(w, http.StatusOK, name, data); err != nil {
-		s.logger.Error("failed to render page", "template", name, "path", r.URL.Path, "error", err)
+		s.deps.Logger.Error("failed to render page", "template", name, "path", r.URL.Path, "error", err)
 		http.Error(w, "internal server error", http.StatusInternalServerError)
 	}
 }
 
-// view builds the shell data for an authenticated page, including the
-// sidebar's project list and any pending flash message.
-func (s *Server) view(w http.ResponseWriter, r *http.Request, title, pageID string) View {
+func (s *Server) page(r *http.Request, title, pageID string) View {
 	user := middleware.GetUserFromContext(r.Context())
+	return View{Title: title, PageID: pageID, User: user, SidebarProjects: s.sidebarProjects(r, user)}
+}
 
-	v := View{Title: title, PageID: pageID, User: user}
-	v.Projects = s.sidebarProjects(r, user)
-
-	return v
+func (s *Server) projectPage(r *http.Request, title, pageID string, project *model.Project, capabilities authorization.Capabilities) ProjectView {
+	return ProjectView{View: s.page(r, title, pageID), Project: *project, Perms: capabilities}
 }
 
 // sidebarProjects loads the bounded project list shown in the sidebar. A
@@ -241,9 +186,9 @@ func (s *Server) sidebarProjects(r *http.Request, user *model.User) []model.Proj
 		return nil
 	}
 
-	projects, _, err := middleware.ListAccessibleProjects(r.Context(), s.projectRepo, user, 20, 0)
+	projects, _, err := authorization.ListAccessibleProjects(r.Context(), s.deps.ProjectRepo, authorization.PrincipalFromUser(user), 20, 0)
 	if err != nil {
-		s.logger.Warn("failed to list projects for sidebar", "error", err)
+		s.deps.Logger.Warn("failed to list projects for sidebar", "error", err)
 		return nil
 	}
 
@@ -269,7 +214,7 @@ func (s *Server) projectContext(r *http.Request) (*model.Project, authorization.
 		return nil, authorization.Capabilities{}, errUnauthorized
 	}
 
-	project, err := s.projectRepo.GetBySlug(r.Context(), chi.URLParam(r, "slug"))
+	project, err := s.deps.ProjectRepo.GetBySlug(r.Context(), chi.URLParam(r, "slug"))
 	if err != nil {
 		return nil, authorization.Capabilities{}, err
 	}
@@ -277,27 +222,12 @@ func (s *Server) projectContext(r *http.Request) (*model.Project, authorization.
 		return nil, authorization.Capabilities{}, errNotFound
 	}
 
-	if user.IsAdmin {
-		return project, authorization.ProjectAdminCapabilities(), nil
+	capabilities, err := s.deps.Authorizer.ProjectCapabilities(r.Context(), authorization.PrincipalFromUser(user), project.ID)
+	if authorization.IsDenied(err) {
+		return nil, authorization.Capabilities{}, errForbidden
 	}
-
-	_, ok, err := middleware.EffectiveProjectRole(r.Context(), s.memberRepo, user, project.ID)
 	if err != nil {
 		return nil, authorization.Capabilities{}, err
 	}
-	if !ok {
-		return nil, authorization.Capabilities{}, errForbidden
-	}
-
-	access, err := s.authorizationRepo.ResolveEffectiveAccess(
-		r.Context(), user.ID, project.ID, string(authorization.ResourceProject), nil,
-	)
-	if err != nil {
-		return nil, authorization.Capabilities{}, err
-	}
-	if !access.HasBinding {
-		return nil, authorization.Capabilities{}, errForbidden
-	}
-
-	return project, authorization.FromPermissionCodes(access.PermissionCodes), nil
+	return project, capabilities, nil
 }

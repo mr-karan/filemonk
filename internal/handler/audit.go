@@ -2,11 +2,11 @@ package handler
 
 import (
 	"net/http"
-	"strconv"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+
 	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/repository"
 )
@@ -34,7 +34,7 @@ func (h *AuditHandler) List(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	filter := repository.AuditFilter{}
+	filter := repository.AuditQuery{ProjectID: &project.ID}
 
 	// Parse query parameters
 	if action := r.URL.Query().Get("action"); action != "" {
@@ -62,17 +62,12 @@ func (h *AuditHandler) List(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
-
-	if limit <= 0 || limit > 200 {
-		limit = 50
-	}
+	limit, offset := pageParams(r, 50, 200)
 
 	filter.Limit = limit
 	filter.Offset = offset
 
-	logs, total, err := h.auditRepo.List(r.Context(), project.ID, filter)
+	logs, total, err := h.auditRepo.List(r.Context(), filter)
 	if err != nil {
 		InternalError(w, "failed to list audit logs")
 		return

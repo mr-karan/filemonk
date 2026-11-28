@@ -233,6 +233,17 @@ func (q *Queries) SetStorageLocationCredentialMode(ctx context.Context, arg SetS
 	return id, err
 }
 
+const storageBackendHasProjects = `-- name: StorageBackendHasProjects :one
+SELECT EXISTS (SELECT 1 FROM projects WHERE storage_backend = $1)
+`
+
+func (q *Queries) StorageBackendHasProjects(ctx context.Context, storageBackend StorageBackend) (bool, error) {
+	row := q.db.QueryRow(ctx, storageBackendHasProjects, storageBackend)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const storageLocationHoldsData = `-- name: StorageLocationHoldsData :one
 SELECT EXISTS (
     SELECT 1 FROM files f
@@ -243,9 +254,13 @@ SELECT EXISTS (
     SELECT 1 FROM incomplete_uploads iu
     JOIN projects p ON p.id = iu.project_id
     WHERE p.storage_backend = $1
+) OR EXISTS (
+    SELECT 1 FROM pending_object_deletions
+    WHERE storage_backend = ($1::storage_backend)::text
 )
 `
 
+// trash-exempt: Trashed files still have objects on their configured storage backend.
 func (q *Queries) StorageLocationHoldsData(ctx context.Context, storageBackend StorageBackend) (*bool, error) {
 	row := q.db.QueryRow(ctx, storageLocationHoldsData, storageBackend)
 	var column_1 *bool

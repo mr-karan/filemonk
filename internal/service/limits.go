@@ -32,13 +32,13 @@ type Limits struct {
 // is used.
 type LimitsService struct {
 	projects *repository.ProjectRepository
-	folders  *repository.FolderRepository
+	folders  *repository.TreeStore
 	settings *SettingsService
 	logger   *slog.Logger
 }
 
 // NewLimitsService creates a LimitsService.
-func NewLimitsService(projects *repository.ProjectRepository, folders *repository.FolderRepository, settings *SettingsService, logger *slog.Logger) *LimitsService {
+func NewLimitsService(projects *repository.ProjectRepository, folders *repository.TreeStore, settings *SettingsService, logger *slog.Logger) *LimitsService {
 	return &LimitsService{projects: projects, folders: folders, settings: settings, logger: logger}
 }
 
@@ -50,36 +50,31 @@ func NewLimitsService(projects *repository.ProjectRepository, folders *repositor
 // be used to slip past a quota — the quota that decides an insert is read again
 // under the row lock, never from here.
 func (s *LimitsService) ForProject(ctx context.Context, projectID uuid.UUID) Limits {
-	instance := s.settings.Get()
-
 	resolved, err := s.projects.ResolveLimits(ctx, projectID)
 	if err != nil {
 		s.logger.Warn("failed to resolve project limits, using instance settings",
 			"project", projectID, "error", err)
-		return Limits{
-			MaxFileSizeBytes: instance.MaxFileSizeBytes,
-			DefaultTTLDays:   instance.DefaultTTLDays,
-		}
+		resolved = repository.Limits{}
 	}
+	return s.effectiveLimits(resolved)
+}
 
+// A project or team override wins even when it raises the instance limit.
+func (s *LimitsService) effectiveLimits(overrides repository.Limits) Limits {
+	instance := s.settings.Get()
 	limits := Limits{
 		MaxFileSizeBytes: instance.MaxFileSizeBytes,
 		DefaultTTLDays:   instance.DefaultTTLDays,
 	}
-
-	// A project or team that has set a limit overrides the instance, including
-	// when that makes it larger: an administrator setting a team's ceiling has
-	// said what they meant.
-	if resolved.StorageQuotaBytes != nil {
-		limits.StorageQuotaBytes = *resolved.StorageQuotaBytes
+	if overrides.StorageQuotaBytes != nil {
+		limits.StorageQuotaBytes = *overrides.StorageQuotaBytes
 	}
-	if resolved.MaxFileSizeBytes != nil {
-		limits.MaxFileSizeBytes = *resolved.MaxFileSizeBytes
+	if overrides.MaxFileSizeBytes != nil {
+		limits.MaxFileSizeBytes = *overrides.MaxFileSizeBytes
 	}
-	if resolved.DefaultTTLDays != nil {
-		limits.DefaultTTLDays = *resolved.DefaultTTLDays
+	if overrides.DefaultTTLDays != nil {
+		limits.DefaultTTLDays = *overrides.DefaultTTLDays
 	}
-
 	return limits
 }
 
@@ -132,26 +127,12 @@ func (s *LimitsService) ExpiresAt(ctx context.Context, projectID, folderID uuid.
 // project of that team can still end up stricter — its own override, or another
 // team it is shared with — so this is what the team contributes, not a promise.
 func (s *LimitsService) ForGroup(group *model.Group) Limits {
-	instance := s.settings.Get()
-
-	limits := Limits{
-		MaxFileSizeBytes: instance.MaxFileSizeBytes,
-		DefaultTTLDays:   instance.DefaultTTLDays,
-	}
-
 	if group == nil {
-		return limits
+		return s.effectiveLimits(repository.Limits{})
 	}
-
-	if group.StorageQuotaBytes != nil {
-		limits.StorageQuotaBytes = *group.StorageQuotaBytes
-	}
-	if group.MaxFileSizeBytes != nil {
-		limits.MaxFileSizeBytes = *group.MaxFileSizeBytes
-	}
-	if group.DefaultTTLDays != nil {
-		limits.DefaultTTLDays = *group.DefaultTTLDays
-	}
-
-	return limits
+	return s.effectiveLimits(repository.Limits{
+		StorageQuotaBytes: group.StorageQuotaBytes,
+		MaxFileSizeBytes:  group.MaxFileSizeBytes,
+		DefaultTTLDays:    group.DefaultTTLDays,
+	})
 }

@@ -4,11 +4,10 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"strconv"
-	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+
 	"github.com/mr-karan/filemonk/internal/repository"
 )
 
@@ -36,11 +35,7 @@ func (h *ServiceAccountHandler) RegisterRoutes(r chi.Router) {
 
 // List lists service accounts
 func (h *ServiceAccountHandler) List(w http.ResponseWriter, r *http.Request) {
-	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
-	if limit <= 0 || limit > 100 {
-		limit = 50
-	}
+	limit, offset := pageParams(r, 50, 100)
 
 	accounts, total, err := h.userRepo.ListServiceAccounts(r.Context(), limit, offset)
 	if err != nil {
@@ -208,12 +203,6 @@ func (h *ServiceAccountHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	NoContent(w)
 }
 
-// CreateServiceAccountTokenRequest represents a request to create a PAT for a service account
-type CreateServiceAccountTokenRequest struct {
-	Name      string  `json:"name"`
-	ExpiresAt *string `json:"expires_at,omitempty"`
-}
-
 // CreateToken creates a PAT for a service account
 func (h *ServiceAccountHandler) CreateToken(w http.ResponseWriter, r *http.Request) {
 	idStr := chi.URLParam(r, "id")
@@ -233,32 +222,5 @@ func (h *ServiceAccountHandler) CreateToken(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	var req CreateServiceAccountTokenRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		BadRequest(w, "invalid request body")
-		return
-	}
-
-	if req.Name == "" {
-		BadRequest(w, "name is required")
-		return
-	}
-
-	var expiresAtPtr *time.Time
-	if req.ExpiresAt != nil {
-		expiresAt, err := time.Parse(time.RFC3339, *req.ExpiresAt)
-		if err != nil {
-			BadRequest(w, "invalid expires_at")
-			return
-		}
-		expiresAtPtr = &expiresAt
-	}
-
-	pat, token, err := h.patRepo.Create(r.Context(), user.ID, req.Name, expiresAtPtr)
-	if err != nil {
-		InternalError(w, "failed to create token")
-		return
-	}
-
-	Created(w, CreatePATResponse{Token: token, PAT: pat})
+	mintPAT(w, r, h.patRepo, user.ID)
 }

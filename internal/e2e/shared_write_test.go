@@ -50,7 +50,7 @@ func TestSharedWriteAccess(t *testing.T) {
 			Role:         role,
 			CreatedBy:    owner.ID,
 		}
-		if err := env.ShareGrantRepo.Create(ctx, grant); err != nil {
+		if err := env.CreateShareGrant(ctx, grant); err != nil {
 			t.Fatalf("failed to create %s grant: %v", role, err)
 		}
 
@@ -125,7 +125,7 @@ func TestSharedWriteAccess(t *testing.T) {
 			nil, token), http.StatusForbidden)
 
 		// The file it could not rename or delete is untouched.
-		after, err := env.FileRepo.GetByID(ctx, existing.ID)
+		after, err := env.Tree.GetFile(ctx, existing.ID)
 		if err != nil {
 			t.Fatalf("failed to reload file: %v", err)
 		}
@@ -135,7 +135,7 @@ func TestSharedWriteAccess(t *testing.T) {
 
 		// The upload landed where it was meant to, and is attributed to the
 		// grantee rather than to whoever shared the folder.
-		files, err := env.FileRepo.ListByFolder(ctx, folderA.ID)
+		files, err := env.Tree.ListByFolder(ctx, folderA.ID)
 		if err != nil {
 			t.Fatalf("failed to list folder: %v", err)
 		}
@@ -164,7 +164,7 @@ func TestSharedWriteAccess(t *testing.T) {
 		env.AssertStatus(env.Request(http.MethodPatch, "/api/v1/shared/files/"+existing.ID.String(),
 			map[string]any{"name": "editor-renamed.txt"}, token), http.StatusOK)
 
-		renamed, err := env.FileRepo.GetByID(ctx, existing.ID)
+		renamed, err := env.Tree.GetFile(ctx, existing.ID)
 		if err != nil {
 			t.Fatalf("failed to reload file: %v", err)
 		}
@@ -175,7 +175,7 @@ func TestSharedWriteAccess(t *testing.T) {
 		env.AssertStatus(env.Request(http.MethodDelete, "/api/v1/shared/files/"+existing.ID.String(),
 			nil, token), http.StatusNoContent)
 
-		gone, err := env.FileRepo.GetByID(ctx, existing.ID)
+		gone, err := env.Tree.GetFile(ctx, existing.ID)
 		if err != nil {
 			t.Fatalf("failed to reload file: %v", err)
 		}
@@ -205,7 +205,7 @@ func TestSharedWriteAccess(t *testing.T) {
 			nil, token), http.StatusForbidden)
 
 		// And it really is still there.
-		if still, err := env.FileRepo.GetByID(ctx, outside.ID); err != nil {
+		if still, err := env.Tree.GetFile(ctx, outside.ID); err != nil {
 			t.Fatalf("failed to reload file: %v", err)
 		} else if still == nil {
 			t.Error("a grant on /a deleted a file in /b")
@@ -223,7 +223,7 @@ func TestSharedWriteAccess(t *testing.T) {
 		quotaFolder := env.CreateFolder(quotaProject, owner, "drop", &quotaRoot.ID)
 
 		user := env.CreateUser("write-quota-grantee@test.com", "Quota Grantee", false)
-		if err := env.ShareGrantRepo.Create(ctx, &model.ShareGrant{
+		if err := env.CreateShareGrant(ctx, &model.ShareGrant{
 			ProjectID:    quotaProject.ID,
 			ResourceType: model.ResourceTypeFolder,
 			ResourceID:   quotaFolder.ID,
@@ -252,7 +252,7 @@ func TestSharedWriteAccess(t *testing.T) {
 		}
 
 		// The rejected upload must not have left a row behind.
-		files, err := env.FileRepo.ListByFolder(ctx, quotaFolder.ID)
+		files, err := env.Tree.ListByFolder(ctx, quotaFolder.ID)
 		if err != nil {
 			t.Fatalf("failed to list folder: %v", err)
 		}

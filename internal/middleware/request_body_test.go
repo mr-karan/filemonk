@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/go-chi/chi/v5"
 )
 
 type deadlineRecorder struct {
@@ -21,7 +23,7 @@ func (r *deadlineRecorder) SetReadDeadline(deadline time.Time) error {
 }
 
 func TestRequestBodyLimitScopesUploadProtocolsOut(t *testing.T) {
-	h := RequestBodyLimit(4, time.Second)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	read := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
 			w.WriteHeader(http.StatusRequestEntityTooLarge)
@@ -29,7 +31,14 @@ func TestRequestBodyLimitScopesUploadProtocolsOut(t *testing.T) {
 		}
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(body)
-	}))
+	})
+	h := chi.NewRouter()
+	h.With(RequestBodyLimit(4, time.Second)).Post("/api/v1/projects", read)
+	uploads := h.With(UploadReadTimeout(time.Second))
+	uploads.Post("/api/v1/projects/{slug}/upload/{id}", read)
+	uploads.Post("/api/v1/s/{token}/upload", read)
+	uploads.Post("/api/v1/shared/folders/{id}/files", read)
+	uploads.Post("/dav/{slug}/*", read)
 
 	for _, tc := range []struct {
 		name string
@@ -54,19 +63,19 @@ func TestRequestBodyLimitScopesUploadProtocolsOut(t *testing.T) {
 }
 
 func TestRequestBodyLimitAppliesStreamingUploadDeadlines(t *testing.T) {
-	h := RequestBodyLimit(4, time.Second)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	read := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.ReadAll(r.Body)
 		w.WriteHeader(http.StatusOK)
-	}))
+	})
 
 	ordinary := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
-	h.ServeHTTP(ordinary, httptest.NewRequest(http.MethodPost, "/api/v1/projects", strings.NewReader("1")))
+	RequestBodyLimit(4, time.Second)(read).ServeHTTP(ordinary, httptest.NewRequest(http.MethodPost, "/api/v1/projects", strings.NewReader("1")))
 	if len(ordinary.deadlines) != 2 || ordinary.deadlines[0].IsZero() || !ordinary.deadlines[1].IsZero() {
 		t.Fatalf("ordinary deadlines = %v, want initial deadline followed by clear", ordinary.deadlines)
 	}
 
 	upload := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
-	h.ServeHTTP(upload, httptest.NewRequest(http.MethodPost, "/api/v1/projects/demo/upload/123", strings.NewReader("12345")))
+	UploadReadTimeout(time.Second)(read).ServeHTTP(upload, httptest.NewRequest(http.MethodPost, "/api/v1/projects/demo/upload/123", strings.NewReader("12345")))
 	if len(upload.deadlines) < 3 || upload.deadlines[0].IsZero() || !upload.deadlines[len(upload.deadlines)-1].IsZero() {
 		t.Fatalf("upload deadlines = %v, want initial, renewed, and cleared deadlines", upload.deadlines)
 	}

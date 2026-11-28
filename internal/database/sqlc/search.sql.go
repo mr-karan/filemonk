@@ -7,11 +7,90 @@ package sqlc
 
 import (
 	"context"
-	"encoding/json"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 )
+
+const getSearchFiles = `-- name: GetSearchFiles :many
+SELECT id, folder_id, name, size_bytes, mime_type, storage_key, checksum_sha256, metadata, expires_at, uploaded_by, created_at, updated_at, deleted_at, deleted_by, revision_id, revision_number, content_created_at FROM files WHERE id = ANY($1::uuid[]) AND deleted_at IS NULL
+ORDER BY array_position($1::uuid[], id)
+`
+
+func (q *Queries) GetSearchFiles(ctx context.Context, ids []uuid.UUID) ([]File, error) {
+	rows, err := q.db.Query(ctx, getSearchFiles, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []File{}
+	for rows.Next() {
+		var i File
+		if err := rows.Scan(
+			&i.ID,
+			&i.FolderID,
+			&i.Name,
+			&i.SizeBytes,
+			&i.MimeType,
+			&i.StorageKey,
+			&i.ChecksumSha256,
+			&i.Metadata,
+			&i.ExpiresAt,
+			&i.UploadedBy,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.DeletedAt,
+			&i.DeletedBy,
+			&i.RevisionID,
+			&i.RevisionNumber,
+			&i.ContentCreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const getSearchFolders = `-- name: GetSearchFolders :many
+SELECT id, project_id, parent_id, name, path, default_ttl_days, created_by, created_at, updated_at, deleted_at, deleted_by FROM folders WHERE id = ANY($1::uuid[]) AND deleted_at IS NULL
+ORDER BY array_position($1::uuid[], id)
+`
+
+func (q *Queries) GetSearchFolders(ctx context.Context, ids []uuid.UUID) ([]Folder, error) {
+	rows, err := q.db.Query(ctx, getSearchFolders, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Folder{}
+	for rows.Next() {
+		var i Folder
+		if err := rows.Scan(
+			&i.ID,
+			&i.ProjectID,
+			&i.ParentID,
+			&i.Name,
+			&i.Path,
+			&i.DefaultTtlDays,
+			&i.CreatedBy,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.DeletedAt,
+			&i.DeletedBy,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
 
 const listSearchUploaders = `-- name: ListSearchUploaders :many
 SELECT DISTINCT u.id, u.name FROM files f
@@ -56,27 +135,25 @@ WITH matches AS MATERIALIZED (
       AND f.name ILIKE $3::text ESCAPE '\'
       AND ($4::timestamptz IS NULL OR f.updated_at >= $4)
       AND ($5::timestamptz IS NULL OR f.updated_at < $5)
-      AND ($6::text IS NULL OR fo.path = $6 OR fo.path LIKE $7::text ESCAPE '\')
-      AND ($8::text = '' OR f.mime_type LIKE $8 ESCAPE '\')
-      AND ($9::uuid IS NULL OR f.uploaded_by = $9)
-      AND ($10::bigint IS NULL OR f.size_bytes >= $10)
-      AND ($11::bigint IS NULL OR f.size_bytes <= $11)
+      AND ($6::text IS NULL OR path_within(fo.path, $6))
+      AND ($7::text = '' OR f.mime_type LIKE $7 ESCAPE '\')
+      AND ($8::uuid IS NULL OR f.uploaded_by = $8)
+      AND ($9::bigint IS NULL OR f.size_bytes >= $9)
+      AND ($10::bigint IS NULL OR f.size_bytes <= $10)
     UNION ALL
     SELECT 'folder'::text AS kind, f.id, f.name FROM folders f
     WHERE f.project_id = $1 AND f.deleted_at IS NULL AND f.parent_id IS NOT NULL
-      AND $2::text <> 'file' AND NOT $12::boolean
+      AND $2::text <> 'file' AND NOT $11::boolean
       AND f.name ILIKE $3::text ESCAPE '\'
       AND ($4::timestamptz IS NULL OR f.updated_at >= $4)
       AND ($5::timestamptz IS NULL OR f.updated_at < $5)
-      AND ($6::text IS NULL OR f.path LIKE $7::text ESCAPE '\')
+      AND ($6::text IS NULL OR (f.path <> $6 AND path_within(f.path, $6)))
 ), page AS (
-    SELECT kind, id, name FROM matches ORDER BY kind DESC, lower(name), name, id LIMIT $14 OFFSET $13
+    SELECT kind, id, name FROM matches ORDER BY kind DESC, lower(name), name, id LIMIT $13 OFFSET $12
 )
 SELECT totals.total, COALESCE(page.kind, '')::text AS kind,
-       (CASE WHEN page.kind = 'file' THEN to_jsonb(f) WHEN page.kind = 'folder' THEN to_jsonb(d) END)::jsonb AS data
+       COALESCE(page.id, '00000000-0000-0000-0000-000000000000')::uuid AS id
 FROM (SELECT COUNT(*) AS total FROM matches) totals LEFT JOIN page ON TRUE
-LEFT JOIN files f ON page.kind = 'file' AND f.id = page.id
-LEFT JOIN folders d ON page.kind = 'folder' AND d.id = page.id
 ORDER BY page.kind DESC, lower(page.name), page.name, page.id
 `
 
@@ -87,7 +164,6 @@ type SearchProjectEntriesParams struct {
 	ModifiedFrom   pgtype.Timestamptz `db:"modified_from" json:"modified_from"`
 	ModifiedBefore pgtype.Timestamptz `db:"modified_before" json:"modified_before"`
 	FolderPath     *string            `db:"folder_path" json:"folder_path"`
-	FolderPattern  string             `db:"folder_pattern" json:"folder_pattern"`
 	MimePattern    string             `db:"mime_pattern" json:"mime_pattern"`
 	Uploader       pgtype.UUID        `db:"uploader" json:"uploader"`
 	MinSize        *int64             `db:"min_size" json:"min_size"`
@@ -98,9 +174,9 @@ type SearchProjectEntriesParams struct {
 }
 
 type SearchProjectEntriesRow struct {
-	Total int64           `db:"total" json:"total"`
-	Kind  string          `db:"kind" json:"kind"`
-	Data  json.RawMessage `db:"data" json:"data"`
+	Total int64     `db:"total" json:"total"`
+	Kind  string    `db:"kind" json:"kind"`
+	ID    uuid.UUID `db:"id" json:"id"`
 }
 
 func (q *Queries) SearchProjectEntries(ctx context.Context, arg SearchProjectEntriesParams) ([]SearchProjectEntriesRow, error) {
@@ -111,7 +187,6 @@ func (q *Queries) SearchProjectEntries(ctx context.Context, arg SearchProjectEnt
 		arg.ModifiedFrom,
 		arg.ModifiedBefore,
 		arg.FolderPath,
-		arg.FolderPattern,
 		arg.MimePattern,
 		arg.Uploader,
 		arg.MinSize,
@@ -127,7 +202,7 @@ func (q *Queries) SearchProjectEntries(ctx context.Context, arg SearchProjectEnt
 	items := []SearchProjectEntriesRow{}
 	for rows.Next() {
 		var i SearchProjectEntriesRow
-		if err := rows.Scan(&i.Total, &i.Kind, &i.Data); err != nil {
+		if err := rows.Scan(&i.Total, &i.Kind, &i.ID); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

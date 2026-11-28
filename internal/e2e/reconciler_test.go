@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"context"
+	"github.com/mr-karan/filemonk/internal/repository"
 	"log/slog"
 	"os"
 	"testing"
@@ -26,7 +27,7 @@ func TestReconcilerDetectsDrift(t *testing.T) {
 	project := env.CreateProject(owner, "Reconcile", "reconcile")
 	root := env.GetRootFolder(project)
 
-	job := jobs.NewReconcilerJob(env.DB.Pool, env.StorageManager, logger)
+	job := jobs.NewReconcilerJob(repository.NewJobRepository(env.DB.Pool), env.StorageManager, logger)
 
 	t.Run("a healthy instance reports nothing", func(t *testing.T) {
 		env.CreateFile(root, owner, "intact.txt", []byte("all good"))
@@ -85,7 +86,7 @@ func TestReconcilerDetectsDrift(t *testing.T) {
 
 		// The row must still be there. An object can be restored from backup;
 		// a row the reconciler deleted cannot.
-		got, err := env.FileRepo.GetByID(ctx, file.ID)
+		got, err := env.Tree.GetFile(ctx, file.ID)
 		if err != nil {
 			t.Fatalf("failed to read file: %v", err)
 		}

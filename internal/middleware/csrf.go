@@ -4,6 +4,8 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+
+	"github.com/mr-karan/filemonk/internal/httpx"
 )
 
 // CSRF rejects cookie-authenticated state-changing requests that did not
@@ -48,12 +50,12 @@ func CSRF(baseURL string) func(http.Handler) http.Handler {
 			// configured had no CSRF protection at all and no sign of it.
 			// Config validation rejects that at startup; this is the backstop.
 			if expected == "" {
-				http.Error(w, `{"error":"server origin is not configured"}`, http.StatusForbidden)
+				httpx.Error(w, http.StatusForbidden, "server origin is not configured")
 				return
 			}
 
 			if source != expected {
-				http.Error(w, `{"error":"cross-origin request rejected"}`, http.StatusForbidden)
+				httpx.Error(w, http.StatusForbidden, "cross-origin request rejected")
 				return
 			}
 

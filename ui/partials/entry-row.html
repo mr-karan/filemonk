@@ -1,53 +1,47 @@
-{{/* One folder or file row in the browser table.
-     Params: Entry, Project, Perms. */}}
 {{ define "entry-row" }}
 {{- $e := .Entry -}}
-{{- $p := .Project -}}
-{{- $perms := .Perms -}}
-<tr data-cy="entry-row"
+{{- $project := eq .Surface "project" -}}
+{{- $public := eq .Surface "public" -}}
+{{- $index := .SharedIndex -}}
+{{- $menu := or $project $e.CanRename $e.CanDelete -}}
+<tr data-cy="{{ if $index }}shared-row{{ else }}entry-row{{ end }}"
 	data-name="{{ $e.Name }}"
-	data-file-id="{{ $e.ID }}" data-revision-id="{{ $e.RevisionID }}" data-folder-id="{{ $e.FolderID }}"
-	data-search="{{ $e.Name }}"
-	{{/* Folders sort above files whatever column is chosen. */}}
+	{{ if $project }}
+	data-file-id="{{ $e.ID }}" data-revision-id="{{ $e.RevisionID }}"
 	data-group="{{ if $e.IsFolder }}0{{ else }}1{{ end }}"
 	data-kind="{{ if $e.IsFolder }}folder{{ else }}file{{ end }}"
-	data-size="{{ if $e.IsFolder }}{{ else }}{{ $e.Size }}{{ end }}"
-	data-modified="{{ SortDate $e.Modified }}">
+	data-size="{{ if not $e.IsFolder }}{{ $e.Size }}{{ end }}"
+	data-modified="{{ SortDate $e.Modified }}"
+	{{ end }}>
+	{{ if $project }}
 	<td class="col-check">
-		{{ if or (and $e.IsFolder $perms.CanDeleteFolders) (and (not $e.IsFolder) $perms.CanDeleteFiles) }}
+		{{ if $e.CanDelete }}
 		<label class="check-hit">
-			<input
-				type="checkbox"
-				name="id"
-				value="{{ $e.ID }}"
-				data-kind="{{ if $e.IsFolder }}folder{{ else }}file{{ end }}"
-				aria-label="Select {{ $e.Name }}" />
+			<input type="checkbox" name="id" value="{{ $e.ID }}" aria-label="Select {{ $e.Name }}" />
 		</label>
 		{{ end }}
 	</td>
-
+	{{ end }}
 	<td>
 		<div class="entry">
-			<span class="entry-icon" data-type="{{ $e.Kind }}">
-				{{ Icon (FileKindIcon $e.Kind) }}
-			</span>
+			<span class="entry-icon" data-type="{{ if $public }}{{ FileKindIcon $e.Kind }}{{ else }}{{ $e.Kind }}{{ end }}">{{ Icon (FileKindIcon $e.Kind) }}</span>
 			<div>
-				{{/* Files open the preview dialog; the href stays as a no-JS
-				     fallback and for middle-click. */}}
-				<a href="{{ $e.URL }}" class="entry-name"
-					{{ if not $e.IsFolder }}
-					data-preview
-					data-id="{{ $e.ID }}"
-					data-name="{{ $e.Name }}"
-					data-size="{{ $e.Size }}"
-					data-mime="{{ $e.MimeType }}"
-					data-modified="{{ NiceDateTime $e.Modified }}"
-					@click.prevent="openPreview($event.currentTarget)"
-					{{ end }}
-					data-cy="{{ if $e.IsFolder }}folder-link{{ else }}file-link{{ end }}">{{ $e.Name }}</a>
-
-				{{/* A lifetime is worth surfacing in the list: it is the only
-				     hint that a file is going to disappear. */}}
+				{{ if $public }}
+					<button type="button" class="entry-name entry-action"
+						{{ if $e.IsFolder }}
+						@click="open({{ ToJSON $e.ID }}, {{ ToJSON $e.Name }})" data-cy="folder-link" aria-label="Open {{ $e.Name }}"
+						{{ else }}
+						@click="downloadEntry({{ ToJSON $e.URL }}, {{ ToJSON $e.Name }})" data-cy="file-link" aria-label="Download {{ $e.Name }}"
+						{{ end }}>{{ $e.Name }}</button>
+				{{ else }}
+					<a href="{{ $e.URL }}" class="entry-name"
+						{{ if not $e.IsFolder }}
+						data-preview data-id="{{ $e.ID }}" data-name="{{ $e.Name }}"
+						data-size="{{ $e.Size }}" data-preview-kind="{{ PreviewKind $e.Name $e.MimeType }}" data-preview-meta="{{ PreviewMeta $e }}"
+						@click.prevent="openPreview($event.currentTarget)"
+						{{ end }}
+						data-cy="{{ if $e.IsFolder }}folder-link{{ else }}file-link{{ end }}">{{ $e.Name }}</a>
+				{{ end }}
 				{{ with $e.ExpiresAt }}
 					<div class="entry-meta" role="note" title="Deleted {{ NiceDateTime . }}">
 						{{ Icon "clock" }} Expires {{ TimeUntil . }}
@@ -62,77 +56,97 @@
 		</div>
 	</td>
 
+	{{ if $index }}
+	<td class="hide-sm"><span class="badge outline">{{ Icon "folder" }} {{ $index.ProjectName }}</span></td>
+	<td class="hide-md mono entry-meta">{{ Default "/" $index.FolderPath }}</td>
+	{{ end }}
+
 	<td class="hide-sm align-right num">
 		{{ if $e.IsFolder }}—{{ else }}{{ FormatBytes $e.Size }}{{ end }}
 	</td>
 
+	{{ if $index }}
+	<td><span class="badge">{{ $index.RoleName }}</span></td>
+	{{ else if $public }}
+	<td class="hide-md num">{{ if not $e.IsFolder }}{{ NiceDate $e.Modified }}{{ end }}</td>
+	{{ else }}
 	<td class="hide-md num" title="{{ NiceDateTime $e.Modified }}">{{ TimeAgo $e.Modified }}</td>
+	{{ end }}
 
 	<td class="actions">
 		<div class="row-actions">
-			{{ if and (not $e.IsFolder) $perms.CanDownload }}
+			{{ if $public }}
+				{{ if $e.IsFolder }}
+					<button type="button" class="ghost small" aria-label="Open {{ $e.Name }}"
+						@click="open({{ ToJSON $e.ID }}, {{ ToJSON $e.Name }})">{{ Icon "folder-open" }} Open</button>
+				{{ else if $e.CanDownload }}
+					<button type="button" class="ghost small" data-cy="btn-download-file" aria-label="Download {{ $e.Name }}"
+						@click="downloadEntry({{ ToJSON $e.URL }}, {{ ToJSON $e.Name }})">{{ Icon "download" }} Download</button>
+				{{ end }}
+			{{ else if $e.IsFolder }}
+				{{ if not $project }}<a href="{{ $e.URL }}" class="button ghost small">{{ Icon "folder-open" }} Open</a>{{ end }}
+			{{ else if $e.CanDownload }}
 				<button type="button" class="ghost small" data-spinner="small"
 					:aria-busy="rowBusy[{{ ToJSON $e.ID }}] || null" :disabled="rowBusy[{{ ToJSON $e.ID }}] || null"
 					@click="downloadRow({{ ToJSON $e.ID }}, {{ ToJSON $e.URL }}, {{ ToJSON $e.Name }})"
 					aria-label="Download {{ $e.Name }}" data-cy="btn-download">
-					{{ Icon "download" }}
+					{{ Icon "download" }}{{ if $index }} Download{{ end }}
 				</button>
 			{{ end }}
+			{{ if $menu }}
 			<ot-dropdown>
 				<button popovertarget="entry-menu-{{ $e.ID }}" type="button" class="ghost small" aria-label="Actions for {{ $e.Name }}">
 					{{ Icon "more-vertical" }}
 				</button>
 				<menu popover id="entry-menu-{{ $e.ID }}">
 					{{ if $e.IsFolder }}
-						<a href="{{ $e.URL }}" role="menuitem" class="button ghost">{{ Icon "folder-open" }} Open</a>
+						{{ if $project }}<a href="{{ $e.URL }}" role="menuitem" class="button ghost">{{ Icon "folder-open" }} Open</a>{{ end }}
 					{{ else }}
-						<a href="/p/{{ $p.Slug }}/files/{{ $e.ID }}/versions" role="menuitem" class="button ghost" data-cy="btn-versions">{{ Icon "clock" }} Version history</a>
+						{{ if $e.VersionsURL }}
+							<a href="{{ $e.VersionsURL }}" role="menuitem" class="button ghost" data-cy="btn-versions">{{ Icon "clock" }} Version history</a>
+						{{ end }}
 						<button type="button" role="menuitem" class="ghost"
 							@click="openPreview({{ ToJSON $e.ID }})" data-cy="btn-preview">
 							{{ Icon "eye" }} Preview
 						</button>
-						{{ if $perms.CanDownload }}
+						{{ if $e.CanDownload }}
 							<button type="button" role="menuitem" class="ghost"
 								@click="downloadRow({{ ToJSON $e.ID }}, {{ ToJSON $e.URL }}, {{ ToJSON $e.Name }})"
-								data-cy="btn-menu-download">
-								{{ Icon "download" }} Download
-							</button>
+								data-cy="btn-menu-download">{{ Icon "download" }} Download</button>
 						{{ end }}
 					{{ end }}
 
-					{{ if or (and $e.IsFolder $perms.CanRenameFolders) (and (not $e.IsFolder) $perms.CanRenameFiles) }}
+					{{ if $e.CanRename }}
 						<button type="button" role="menuitem" class="ghost"
+							{{ if and $e.IsFolder (not $project) }}data-cy="btn-rename-folder"{{ end }}
 							@click="openRename({{ ToJSON $e.ID }}, {{ ToJSON $e.Name }}, {{ ToJSON $e.IsFolder }})">
 							{{ Icon "pencil" }} Rename
 						</button>
 					{{ end }}
 
-					{{ if or (and $e.IsFolder $perms.CanEditFolderRetention) (and (not $e.IsFolder) $perms.CanEditFileMetadata) }}
+					{{ if $e.CanEditTTL }}
 						<button type="button" role="menuitem" class="ghost"
 							@click="openExpiry({{ ToJSON $e.ID }}, {{ ToJSON $e.Name }}, {{ ToJSON $e.IsFolder }}, {{ ToJSON $e.TTLDays }}, {{ ToJSON $e.ExpiresAt }})"
-							data-cy="btn-expiry">
-							{{ Icon "clock" }} {{ if $e.IsFolder }}Set folder lifetime{{ else }}Set expiry{{ end }}
-						</button>
+							data-cy="btn-expiry">{{ Icon "clock" }} {{ if $e.IsFolder }}Set folder lifetime{{ else }}Set expiry{{ end }}</button>
 					{{ end }}
 
-					{{ if $perms.CanCreateShares }}
+					{{ if $e.CanShare }}
 						<button type="button" role="menuitem" class="ghost"
 							@click="openShare({{ ToJSON $e.ID }}, {{ ToJSON $e.Name }}, {{ ToJSON $e.IsFolder }})"
-							data-cy="btn-share">
-							{{ Icon "share-2" }} Share link
-						</button>
+							data-cy="btn-share">{{ Icon "share-2" }} Share link</button>
 					{{ end }}
 
-					{{ if or (and $e.IsFolder $perms.CanDeleteFolders) (and (not $e.IsFolder) $perms.CanDeleteFiles) }}
-						<hr />
+					{{ if $e.CanDelete }}
+						{{ if or $project (not $e.IsFolder) $e.CanRename }}<hr />{{ end }}
 						<button type="button" role="menuitem" class="ghost" data-variant="danger"
 							@click="remove({{ ToJSON $e.ID }}, {{ ToJSON $e.Name }}, {{ ToJSON $e.IsFolder }})"
-							data-cy="btn-delete">
+							data-cy="{{ if and $e.IsFolder (not $project) }}btn-delete-folder{{ else }}btn-delete{{ end }}">
 							{{ Icon "trash-2" }} Delete
 						</button>
 					{{ end }}
 				</menu>
 			</ot-dropdown>
+			{{ end }}
 		</div>
 	</td>
 </tr>

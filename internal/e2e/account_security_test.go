@@ -150,7 +150,7 @@ func TestRefreshRotationSurvivesInitiatingRequestCancellation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := env.TokenRepo.Create(t.Context(), user.ID, first, expiry); err != nil {
+	if _, err := env.TokenRepo.Create(t.Context(), user.ID, first, expiry, nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -337,7 +337,7 @@ func TestLoginCannotOutraceAReset(t *testing.T) {
 	if err != nil {
 		t.Fatalf("could not generate a refresh token: %v", err)
 	}
-	_, err = env.TokenRepo.CreateForPasswordLogin(ctx, user.ID, refresh, expiresAt, oldHash)
+	_, err = env.TokenRepo.Create(ctx, user.ID, refresh, expiresAt, &oldHash)
 	if !errors.Is(err, repository.ErrPasswordChanged) {
 		t.Fatalf("a login that read the old password still created a session: %v", err)
 	}
@@ -389,7 +389,7 @@ func TestLoginBlocksOnAnUncommittedReset(t *testing.T) {
 	// return while the reset holds the row.
 	result := make(chan error, 1)
 	go func() {
-		_, err := env.TokenRepo.CreateForPasswordLogin(ctx, user.ID, refresh, expiresAt, oldHash)
+		_, err := env.TokenRepo.Create(ctx, user.ID, refresh, expiresAt, &oldHash)
 		result <- err
 	}()
 

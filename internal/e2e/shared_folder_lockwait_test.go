@@ -11,8 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/mr-karan/filemonk/internal/authorization"
-	"github.com/mr-karan/filemonk/internal/handler"
-	"github.com/mr-karan/filemonk/internal/middleware"
+	"github.com/mr-karan/filemonk/internal/files"
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
 	"github.com/mr-karan/filemonk/internal/testutil"
@@ -45,8 +44,8 @@ func replacementKey(t *testing.T, env *testutil.TestEnv, project *model.Project)
 }
 
 // overwriteCheck is the pair an overwrite needs, as the handlers build it.
-func overwriteCheck(env *testutil.TestEnv, user *model.User) repository.FileMutationCheck {
-	principal := middleware.PrincipalFromUser(user)
+func overwriteCheck(env *testutil.TestEnv, user *model.User) authorization.FileMutationCheck {
+	principal := authorization.PrincipalFromUser(user)
 	return authorization.AllFileMutationChecks(
 		env.Authorizer.FileMutationCheck(principal, authorization.ActionFileUpload),
 		env.Authorizer.FileMutationCheck(principal, authorization.ActionFileDelete),
@@ -76,7 +75,7 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 
 	grantEditor := func(t *testing.T, userID, folderID uuid.UUID) {
 		t.Helper()
-		if err := env.ShareGrantRepo.Create(ctx, &model.ShareGrant{
+		if err := env.CreateShareGrant(ctx, &model.ShareGrant{
 			ProjectID:    project.ID,
 			ResourceType: model.ResourceTypeFolder,
 			ResourceID:   folderID,
@@ -98,8 +97,7 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 		if err != nil {
 			t.Fatalf("failed to begin the blocking transaction: %v", err)
 		}
-		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1, hashtext($2::text))",
-			repository.AdvisoryLockFolderMutation, project.ID.String()); err != nil {
+		if err := repository.LockProjectMutation(ctx, tx, project.ID); err != nil {
 			t.Fatalf("failed to take the advisory lock: %v", err)
 		}
 		return tx, backendPID(t, tx)
@@ -176,20 +174,22 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 				folder := env.CreateFolder(project, owner, "restore-"+kind, &root.ID)
 				file := env.CreateFile(folder, owner, "restore.txt", []byte("content"))
 				id := file.ID
-				trash, restore := env.TrashRepo.TrashFile, env.TrashRepo.RestoreFile
+				var trashErr error
 				if kind == "folder" {
 					id = folder.ID
-					trash, restore = env.TrashRepo.TrashFolder, env.TrashRepo.RestoreFolder
+					trashErr = env.Tree.TrashFolder(ctx, project.ID, id, owner.ID, nil)
+				} else {
+					trashErr = env.Tree.TrashFile(ctx, project.ID, id, owner.ID, nil)
 				}
-				if err := trash(ctx, project.ID, id, owner.ID); err != nil {
-					t.Fatal(err)
+				if trashErr != nil {
+					t.Fatal(trashErr)
 				}
 
 				tx, blockerPID := holdLock(t)
 				defer func() { _ = tx.Rollback(ctx) }()
 				done := make(chan error, 1)
 				go func() {
-					_, err := restore(ctx, project.ID, id)
+					_, err := env.Tree.RestoreTrashEntry(ctx, project.ID, id, model.ResourceType(kind), nil)
 					done <- err
 				}()
 				assertBlocked(t, done, blockerPID)
@@ -230,10 +230,10 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 		tx, blockerPID := holdLock(t)
 		defer func() { _ = tx.Rollback(ctx) }()
 
-		check := env.Authorizer.FolderMutationCheck(middleware.PrincipalFromUser(user), authorization.ActionFolderRename)
+		check := env.Authorizer.FolderMutationCheck(authorization.PrincipalFromUser(user), authorization.ActionFolderRename)
 		done := make(chan error, 1)
 		go func() {
-			_, _, err := env.FolderRepo.RenameWithin(ctx, project.ID, target.ID, "changed", check)
+			_, _, err := env.Tree.RenameFolder(ctx, project.ID, target.ID, "changed", check)
 			done <- err
 		}()
 
@@ -251,7 +251,7 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 			t.Fatalf("rename after the wait: got %v, want DeniedError", err)
 		}
 
-		after, err := env.FolderRepo.GetByID(ctx, target.ID)
+		after, err := env.Tree.GetFolder(ctx, target.ID)
 		if err != nil {
 			t.Fatalf("failed to reload target: %v", err)
 		}
@@ -274,10 +274,10 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 		tx, blockerPID := holdLock(t)
 		defer func() { _ = tx.Rollback(ctx) }()
 
-		check := env.Authorizer.FileMutationCheck(middleware.PrincipalFromUser(user), authorization.ActionFileRename)
+		check := env.Authorizer.FileMutationCheck(authorization.PrincipalFromUser(user), authorization.ActionFileRename)
 		done := make(chan error, 1)
 		go func() {
-			_, err := env.FileRepo.RenameWithin(ctx, project.ID, file.ID, "renamed.txt", check)
+			_, err := env.Tree.RenameFile(ctx, project.ID, file.ID, "renamed.txt", check)
 			done <- err
 		}()
 
@@ -294,7 +294,7 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 			t.Fatalf("file rename after the wait: got %v, want DeniedError", err)
 		}
 
-		after, err := env.FileRepo.GetByID(ctx, file.ID)
+		after, err := env.Tree.GetFile(ctx, file.ID)
 		if err != nil {
 			t.Fatalf("failed to reload file: %v", err)
 		}
@@ -314,10 +314,10 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 		tx, blockerPID := holdLock(t)
 		defer func() { _ = tx.Rollback(ctx) }()
 
-		check := env.Authorizer.FileMutationCheck(middleware.PrincipalFromUser(user), authorization.ActionFileDelete)
+		check := env.Authorizer.FileMutationCheck(authorization.PrincipalFromUser(user), authorization.ActionFileDelete)
 		done := make(chan error, 1)
 		go func() {
-			done <- env.TrashRepo.TrashFileChecked(ctx, project.ID, file.ID, user.ID, check)
+			done <- env.Tree.TrashFile(ctx, project.ID, file.ID, user.ID, check)
 		}()
 
 		assertBlocked(t, done, blockerPID)
@@ -333,7 +333,7 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 			t.Fatalf("file delete after the wait: got %v, want DeniedError", err)
 		}
 
-		still, err := env.FileRepo.GetByID(ctx, file.ID)
+		still, err := env.Tree.GetFile(ctx, file.ID)
 		if err != nil {
 			t.Fatalf("failed to reload file: %v", err)
 		}
@@ -359,10 +359,10 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 			SizeBytes: 5, MimeType: "text/plain",
 			StorageKey: "k/" + repository.NewUUID().String(), UploadedBy: user.ID,
 		}
-		check := env.Authorizer.FolderMutationCheck(middleware.PrincipalFromUser(user), authorization.ActionFileUpload)
+		check := env.Authorizer.FolderMutationCheck(authorization.PrincipalFromUser(user), authorization.ActionFileUpload)
 		done := make(chan error, 1)
 		go func() {
-			done <- env.ProjectRepo.CreateFileWithinQuotaChecked(ctx, project.ID, record, env.FileRepo, check)
+			done <- env.Tree.CreateFileWithinQuota(ctx, project.ID, record, check)
 		}()
 
 		assertBlocked(t, done, blockerPID)
@@ -378,7 +378,7 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 			t.Fatalf("upload after the wait: got %v, want DeniedError", err)
 		}
 
-		files, err := env.FileRepo.ListByFolder(ctx, dest.ID)
+		files, err := env.Tree.ListByFolder(ctx, dest.ID)
 		if err != nil {
 			t.Fatalf("failed to list destination: %v", err)
 		}
@@ -398,10 +398,10 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 		defer func() { _ = tx.Rollback(ctx) }()
 
 		child := &model.Folder{ProjectID: project.ID, ParentID: &parent.ID, Name: "child", CreatedBy: user.ID}
-		check := env.Authorizer.FolderMutationCheck(middleware.PrincipalFromUser(user), authorization.ActionFolderCreate)
+		check := env.Authorizer.FolderMutationCheck(authorization.PrincipalFromUser(user), authorization.ActionFolderCreate)
 		done := make(chan error, 1)
 		go func() {
-			done <- env.FolderRepo.CreateWithin(ctx, child, check)
+			done <- env.Tree.CreateFolder(ctx, child, check)
 		}()
 
 		assertBlocked(t, done, blockerPID)
@@ -417,7 +417,7 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 			t.Fatalf("create after the wait: got %v, want DeniedError", err)
 		}
 
-		kids, err := env.FolderRepo.ListByParent(ctx, project.ID, &parent.ID)
+		kids, err := env.Tree.ListByParent(ctx, project.ID, &parent.ID)
 		if err != nil {
 			t.Fatalf("failed to list parent: %v", err)
 		}
@@ -436,7 +436,7 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 		file := env.CreateFile(holder, owner, "target.txt", []byte("original"))
 		grantEditor(t, user.ID, shared.ID)
 
-		current, err := env.FileRepo.GetByID(ctx, file.ID)
+		current, err := env.Tree.GetFile(ctx, file.ID)
 		if err != nil || current == nil {
 			t.Fatalf("failed to reload file: %v", err)
 		}
@@ -448,7 +448,7 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 		check := overwriteCheck(env, user)
 		done := make(chan error, 1)
 		go func() {
-			done <- env.ProjectRepo.ReplaceFileContentWithinQuotaChecked(ctx, project.ID, file.ID, next, current.RevisionID, 3, check)
+			done <- env.Tree.ReplaceFileContentWithinQuota(ctx, project.ID, file.ID, next, current.RevisionID, 3, check)
 		}()
 
 		assertBlocked(t, done, blockerPID)
@@ -464,7 +464,7 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 			t.Fatalf("overwrite after the wait: got %v, want DeniedError", err)
 		}
 
-		after, err := env.FileRepo.GetByID(ctx, file.ID)
+		after, err := env.Tree.GetFile(ctx, file.ID)
 		if err != nil {
 			t.Fatalf("failed to reload file: %v", err)
 		}
@@ -497,10 +497,10 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 			t.Fatalf("failed to lock the file row: %v", err)
 		}
 
-		check := env.Authorizer.FileMutationCheck(middleware.PrincipalFromUser(user), authorization.ActionFileDelete)
+		check := env.Authorizer.FileMutationCheck(authorization.PrincipalFromUser(user), authorization.ActionFileDelete)
 		done := make(chan error, 1)
 		go func() {
-			done <- env.TrashRepo.TrashFileChecked(ctx, project.ID, file.ID, user.ID, check)
+			done <- env.Tree.TrashFile(ctx, project.ID, file.ID, user.ID, check)
 		}()
 
 		assertBlocked(t, done, blockerPID)
@@ -519,7 +519,7 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 			t.Fatalf("file delete after the row wait: got %v, want DeniedError", err)
 		}
 
-		still, err := env.FileRepo.GetByID(ctx, file.ID)
+		still, err := env.Tree.GetFile(ctx, file.ID)
 		if err != nil {
 			t.Fatalf("failed to reload file: %v", err)
 		}
@@ -560,8 +560,8 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 		}
 		done := make(chan error, 1)
 		go func() {
-			done <- env.ProjectRepo.CreateFileWithinQuotaChecked(ctx, project.ID, record, env.FileRepo,
-				handler.UploadLinkStillUsable(link, env.Settings))
+			done <- env.Tree.CreateFileWithinQuota(ctx, project.ID, record,
+				files.UploadLinkStillUsable(link, env.Settings))
 		}()
 
 		assertBlocked(t, done, blockerPID)
@@ -573,11 +573,11 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 			t.Fatalf("failed to commit the blocking transaction: %v", err)
 		}
 
-		if err := awaitResult(t, done); !errors.Is(err, handler.ErrShareLinkNoLongerUsable) {
+		if err := awaitResult(t, done); !errors.Is(err, files.ErrShareLinkNoLongerUsable) {
 			t.Fatalf("drop after the wait: got %v, want ErrShareLinkNoLongerUsable", err)
 		}
 
-		files, err := env.FileRepo.ListByFolder(ctx, dest.ID)
+		files, err := env.Tree.ListByFolder(ctx, dest.ID)
 		if err != nil {
 			t.Fatalf("failed to list the drop folder: %v", err)
 		}
@@ -598,11 +598,11 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 		destination := env.CreateFile(shared, owner, "dest.txt", []byte("dst"))
 		grantEditor(t, user.ID, shared.ID)
 
-		src, err := env.FileRepo.GetByID(ctx, source.ID)
+		src, err := env.Tree.GetFile(ctx, source.ID)
 		if err != nil || src == nil {
 			t.Fatalf("failed to reload source: %v", err)
 		}
-		dst, err := env.FileRepo.GetByID(ctx, destination.ID)
+		dst, err := env.Tree.GetFile(ctx, destination.ID)
 		if err != nil || dst == nil {
 			t.Fatalf("failed to reload destination: %v", err)
 		}
@@ -610,7 +610,7 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 		tx, blockerPID := holdLock(t)
 		defer func() { _ = tx.Rollback(ctx) }()
 
-		principal := middleware.PrincipalFromUser(user)
+		principal := authorization.PrincipalFromUser(user)
 		target := authorization.AllFileMutationChecks(
 			env.Authorizer.FileMutationCheck(principal, authorization.ActionFileUpload),
 			env.Authorizer.FileMutationCheck(principal, authorization.ActionFileDelete),
@@ -619,7 +619,7 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 
 		done := make(chan error, 1)
 		go func() {
-			done <- env.ProjectRepo.ReplaceFileByMoveChecked(ctx, project.ID, dst, src,
+			done <- env.Tree.ReplaceFileByMove(ctx, project.ID, dst, src,
 				replacementKey(t, env, project), user.ID, 3, target, sourceCheck)
 		}()
 
@@ -636,7 +636,7 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 			t.Fatalf("move after the wait: got %v, want DeniedError", err)
 		}
 
-		still, err := env.FileRepo.GetByID(ctx, source.ID)
+		still, err := env.Tree.GetFile(ctx, source.ID)
 		if err != nil {
 			t.Fatalf("failed to reload source: %v", err)
 		}
@@ -655,7 +655,7 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 		file := env.CreateFile(shared, owner, "target.txt", []byte("original"))
 		grantEditor(t, user.ID, shared.ID)
 
-		current, err := env.FileRepo.GetByID(ctx, file.ID)
+		current, err := env.Tree.GetFile(ctx, file.ID)
 		if err != nil || current == nil {
 			t.Fatalf("failed to reload file: %v", err)
 		}
@@ -666,7 +666,7 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 		next := &model.File{StorageKey: replacementKey(t, env, project), SizeBytes: 3, MimeType: "text/plain", UploadedBy: user.ID}
 		done := make(chan error, 1)
 		go func() {
-			done <- env.ProjectRepo.ReplaceFileContentWithinQuotaChecked(ctx, project.ID, file.ID, next, current.RevisionID, 3, overwriteCheck(env, user))
+			done <- env.Tree.ReplaceFileContentWithinQuota(ctx, project.ID, file.ID, next, current.RevisionID, 3, overwriteCheck(env, user))
 		}()
 
 		assertBlocked(t, done, blockerPID)
@@ -686,7 +686,7 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 			t.Fatalf("overwrite after the downgrade: got %v, want DeniedError", err)
 		}
 
-		after, err := env.FileRepo.GetByID(ctx, file.ID)
+		after, err := env.Tree.GetFile(ctx, file.ID)
 		if err != nil {
 			t.Fatalf("failed to reload file: %v", err)
 		}
@@ -736,7 +736,7 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 			t.Fatal("the request never returned after the lock was released")
 		}
 
-		after, err := env.FolderRepo.GetByID(ctx, target.ID)
+		after, err := env.Tree.GetFolder(ctx, target.ID)
 		if err != nil {
 			t.Fatalf("failed to reload target: %v", err)
 		}
@@ -762,7 +762,7 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 
 		done := make(chan error, 1)
 		go func() {
-			_, err := env.TrashRepo.TrashExpired(ctx, 10)
+			_, err := env.Tree.TrashExpired(ctx, 10)
 			done <- err
 		}()
 
@@ -806,8 +806,8 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 
 		done := make(chan error, 1)
 		go func() {
-			done <- env.TrashRepo.TrashFolderChecked(ctx, project.ID, container.ID, user.ID,
-				handler.FolderDeleteCheck(env.Authorizer, user))
+			done <- env.Tree.TrashFolder(ctx, project.ID, container.ID, user.ID,
+				env.Authorizer.FolderDeleteCheck(authorization.PrincipalFromUser(user)))
 		}()
 
 		assertBlocked(t, done, blockerPID)
@@ -819,12 +819,12 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 			t.Fatalf("failed to commit the blocking transaction: %v", err)
 		}
 
-		if err := awaitResult(t, done); !errors.Is(err, handler.ErrFolderIsGrantRoot) {
+		if err := awaitResult(t, done); !errors.Is(err, authorization.ErrFolderIsGrantRoot) {
 			t.Fatalf("delete after the wait: got %v, want ErrFolderIsGrantRoot", err)
 		}
 
 		for _, f := range []*model.Folder{container, protected} {
-			still, err := env.FolderRepo.GetByID(ctx, f.ID)
+			still, err := env.Tree.GetFolder(ctx, f.ID)
 			if err != nil {
 				t.Fatalf("failed to reload %s: %v", f.Name, err)
 			}

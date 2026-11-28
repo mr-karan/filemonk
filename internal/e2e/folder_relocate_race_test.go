@@ -74,13 +74,13 @@ func TestConcurrentRelocatesKeepTheTreeConsistent(t *testing.T) {
 					id = sibling.ID
 				}
 
-				current, err := env.FolderRepo.GetByID(ctx, id)
+				current, err := env.Tree.GetFolder(ctx, id)
 				if err != nil || current == nil {
 					return
 				}
 
 				current.Name = name + "-" + string(rune('a'+round))
-				if err := env.FolderRepo.Relocate(ctx, project.ID, current); err != nil {
+				if err := env.Tree.RelocateFolder(ctx, project.ID, current); err != nil {
 					// A relocate that loses a race may legitimately fail — but
 					// not with a deadlock. Renames serialize per project
 					// precisely so that a user never sees one.
@@ -152,7 +152,7 @@ func TestConcurrentRelocatesKeepTheTreeConsistent(t *testing.T) {
 
 	// Sanity: the assertions above are only meaningful if the renames actually
 	// happened.
-	final, err := env.FolderRepo.GetByID(ctx, leaf.ID)
+	final, err := env.Tree.GetFolder(ctx, leaf.ID)
 	if err != nil || final == nil {
 		t.Fatalf("failed to re-read leaf: %v", err)
 	}

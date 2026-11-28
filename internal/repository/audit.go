@@ -3,38 +3,21 @@ package repository
 import (
 	"context"
 	"fmt"
-	"sync"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/mr-karan/filemonk/internal/database"
 	"github.com/mr-karan/filemonk/internal/database/sqlc"
 	"github.com/mr-karan/filemonk/internal/model"
 )
 
-type AuditFilter struct {
-	Action       string
-	UserID       *uuid.UUID
-	ResourceType *string
-	ResourceID   *uuid.UUID
-	From         *time.Time
-	To           *time.Time
-	Limit        int
-	Offset       int
-}
-
 type AuditRepository struct {
-	db            *DB
-	labelsMu      sync.Mutex
-	labelsAt      time.Time
-	labelActors   []string
-	labelProjects []string
+	db *DB
 }
 
 func NewAuditRepository(db *DB) *AuditRepository { return &AuditRepository{db: db} }
 
 func (r *AuditRepository) Create(ctx context.Context, entry *model.AuditLog) error {
-	return r.createBatch(ctx, r.db.Queries, []*model.AuditLog{entry})
+	return createAuditBatch(ctx, r.db.Queries, []*model.AuditLog{entry})
 }
 
 // CreateBatch writes all entries in one transaction and one database round trip.
@@ -47,7 +30,7 @@ func (r *AuditRepository) CreateBatch(ctx context.Context, entries []*model.Audi
 		return fmt.Errorf("failed to begin audit batch: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if err := r.createBatch(ctx, queries, entries); err != nil {
+	if err := createAuditBatch(ctx, queries, entries); err != nil {
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -56,13 +39,17 @@ func (r *AuditRepository) CreateBatch(ctx context.Context, entries []*model.Audi
 	return nil
 }
 
-func (r *AuditRepository) createBatch(ctx context.Context, queries *sqlc.Queries, entries []*model.AuditLog) error {
+func createAuditBatch(ctx context.Context, queries *sqlc.Queries, entries []*model.AuditLog) error {
 	args := make([]sqlc.CreateAuditLogParams, 0, len(entries))
 	for _, entry := range entries {
 		if entry.ID == uuid.Nil {
-			entry.ID = uuid.New()
+			entry.ID = NewUUID()
 		}
-		args = append(args, auditCreateParams(entry))
+		params, err := auditCreateParams(entry)
+		if err != nil {
+			return err
+		}
+		args = append(args, params)
 	}
 	results := queries.CreateAuditLog(ctx, args)
 	var resultErr error
@@ -81,7 +68,11 @@ func (r *AuditRepository) createBatch(ctx context.Context, queries *sqlc.Queries
 	return nil
 }
 
-func auditCreateParams(entry *model.AuditLog) sqlc.CreateAuditLogParams {
+func auditCreateParams(entry *model.AuditLog) (sqlc.CreateAuditLogParams, error) {
+	metadata, err := encodeMetadata(entry.Metadata)
+	if err != nil {
+		return sqlc.CreateAuditLogParams{}, err
+	}
 	var ipAddress, userAgent *string
 	if entry.IPAddress != "" {
 		ipAddress = &entry.IPAddress
@@ -91,17 +82,17 @@ func auditCreateParams(entry *model.AuditLog) sqlc.CreateAuditLogParams {
 	}
 	return sqlc.CreateAuditLogParams{
 		ID:           entry.ID,
-		ProjectID:    database.UUIDToNullable(entry.ProjectID),
+		ProjectID:    UUIDToNullable(entry.ProjectID),
 		ProjectLabel: nullableString(entry.ProjectLabel),
-		UserID:       database.UUIDToNullable(entry.UserID),
+		UserID:       UUIDToNullable(entry.UserID),
 		ActorLabel:   nullableString(entry.ActorLabel),
 		Action:       entry.Action,
 		ResourceType: nullableString(entry.ResourceType),
-		ResourceID:   database.UUIDToNullable(entry.ResourceID),
+		ResourceID:   UUIDToNullable(entry.ResourceID),
 		IpAddress:    ipAddress,
 		UserAgent:    userAgent,
-		Metadata:     database.JSONBToBytes(entry.Metadata),
-	}
+		Metadata:     metadata,
+	}, nil
 }
 
 func nullableString(s string) *string {
@@ -109,10 +100,6 @@ func nullableString(s string) *string {
 		return nil
 	}
 	return &s
-}
-
-func (r *AuditRepository) List(ctx context.Context, projectID uuid.UUID, filter AuditFilter) ([]*model.AuditLog, int, error) {
-	return r.ListAll(ctx, AuditQuery{ProjectID: &projectID, Action: filter.Action, UserID: filter.UserID, ResourceType: filter.ResourceType, ResourceID: filter.ResourceID, From: filter.From, To: filter.To, Limit: filter.Limit, Offset: filter.Offset})
 }
 
 type AuditQuery struct {
@@ -133,7 +120,7 @@ type AuditQuery struct {
 
 const AuditMaxLimit = 50000
 
-func (r *AuditRepository) ListAll(ctx context.Context, query AuditQuery) ([]*model.AuditLog, int, error) {
+func (r *AuditRepository) List(ctx context.Context, query AuditQuery) ([]*model.AuditLog, int, error) {
 	params := auditListParams(query)
 	var total int64
 	var err error
@@ -156,7 +143,11 @@ func (r *AuditRepository) ListAll(ctx context.Context, query AuditQuery) ([]*mod
 	}
 	out := make([]*model.AuditLog, 0, len(rows))
 	for _, row := range rows {
-		out = append(out, auditLogFromRow(row))
+		entry, err := auditLogFromRow(row)
+		if err != nil {
+			return nil, 0, err
+		}
+		out = append(out, entry)
 	}
 	return out, int(total), nil
 }
@@ -177,25 +168,22 @@ func auditListParams(query AuditQuery) sqlc.ListAuditLogsParams {
 		value := "%" + escapeLike(query.Search) + "%"
 		search = &value
 	}
-	return sqlc.ListAuditLogsParams{ProjectID: database.UUIDToNullable(query.ProjectID), ActionPrefix: actionPrefix, UserID: database.UUIDToNullable(query.UserID), ResourceType: query.ResourceType, ResourceID: database.UUIDToNullable(query.ResourceID), FromAt: database.TimePtrToTimestamptz(query.From), ToAt: database.TimePtrToTimestamptz(query.To), ActorLabel: actorLabel, ProjectLabel: projectLabel, Search: search}
+	return sqlc.ListAuditLogsParams{ProjectID: UUIDToNullable(query.ProjectID), ActionPrefix: actionPrefix, UserID: UUIDToNullable(query.UserID), ResourceType: query.ResourceType, ResourceID: UUIDToNullable(query.ResourceID), FromAt: TimePtrToTimestamptz(query.From), ToAt: TimePtrToTimestamptz(query.To), ActorLabel: actorLabel, ProjectLabel: projectLabel, Search: search}
 }
 
 func auditCountParams(params sqlc.ListAuditLogsParams) sqlc.CountAuditLogsParams {
 	return sqlc.CountAuditLogsParams{ProjectID: params.ProjectID, ActionPrefix: params.ActionPrefix, UserID: params.UserID, ResourceType: params.ResourceType, ResourceID: params.ResourceID, FromAt: params.FromAt, ToAt: params.ToAt, ActorLabel: params.ActorLabel, ProjectLabel: params.ProjectLabel, Search: params.Search}
 }
 
-func auditLogFromRow(row sqlc.ListAuditLogsRow) *model.AuditLog {
-	return &model.AuditLog{ID: row.ID, ProjectID: database.NullableToUUIDPtr(row.ProjectID), ProjectLabel: row.ProjectLabel, UserID: database.NullableToUUIDPtr(row.UserID), ActorLabel: row.ActorLabel, Action: row.Action, ResourceType: row.ResourceType, ResourceID: database.NullableToUUIDPtr(row.ResourceID), IPAddress: row.IpAddress, UserAgent: row.UserAgent, Metadata: database.BytesToJSONB(row.Metadata), CreatedAt: row.CreatedAt.Time}
+func auditLogFromRow(row sqlc.ListAuditLogsRow) (*model.AuditLog, error) {
+	metadata, err := decodeMetadata(row.Metadata)
+	if err != nil {
+		return nil, fmt.Errorf("converting audit log %s: %w", row.ID, err)
+	}
+	return &model.AuditLog{ID: row.ID, ProjectID: NullableToUUIDPtr(row.ProjectID), ProjectLabel: row.ProjectLabel, UserID: NullableToUUIDPtr(row.UserID), ActorLabel: row.ActorLabel, Action: row.Action, ResourceType: row.ResourceType, ResourceID: NullableToUUIDPtr(row.ResourceID), IPAddress: row.IpAddress, UserAgent: row.UserAgent, Metadata: metadata, CreatedAt: row.CreatedAt.Time}, nil
 }
 
-const distinctLabelsTTL = time.Minute
-
 func (r *AuditRepository) DistinctLabels(ctx context.Context) (actors, projects []string, err error) {
-	r.labelsMu.Lock()
-	defer r.labelsMu.Unlock()
-	if !r.labelsAt.IsZero() && time.Since(r.labelsAt) < distinctLabelsTTL {
-		return r.labelActors, r.labelProjects, nil
-	}
 	rows, err := r.db.Queries.ListAuditLabels(ctx)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to list audit labels: %w", err)
@@ -210,6 +198,5 @@ func (r *AuditRepository) DistinctLabels(ctx context.Context) (actors, projects 
 			projects = append(projects, *row.Label)
 		}
 	}
-	r.labelActors, r.labelProjects, r.labelsAt = actors, projects, time.Now()
 	return actors, projects, nil
 }

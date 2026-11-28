@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"strings"
 
 	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/mr-karan/filemonk/internal/config"
@@ -21,20 +22,25 @@ type OIDCProvider struct {
 	IsOIDC       bool
 }
 
+const (
+	OIDCLoginPath    = "/login"
+	OIDCCallbackPath = "/callback"
+)
+
 // OIDCManager manages OIDC providers
 type OIDCManager struct {
 	providers map[string]*OIDCProvider
-	baseURL   string
+	authURL   string
 }
 
 // NewOIDCManager creates a new OIDCManager
-func NewOIDCManager(ctx context.Context, cfg *config.AuthConfig, baseURL string) (*OIDCManager, error) {
+func NewOIDCManager(ctx context.Context, providers map[string]config.OIDCProviderConfig, authURL string) (*OIDCManager, error) {
 	m := &OIDCManager{
 		providers: make(map[string]*OIDCProvider),
-		baseURL:   baseURL,
+		authURL:   strings.TrimRight(authURL, "/"),
 	}
 
-	for name, providerCfg := range cfg.OIDC {
+	for name, providerCfg := range providers {
 		provider, err := m.setupProvider(ctx, name, providerCfg)
 		if err != nil {
 			return nil, fmt.Errorf("failed to setup provider %s: %w", name, err)
@@ -45,9 +51,13 @@ func NewOIDCManager(ctx context.Context, cfg *config.AuthConfig, baseURL string)
 	return m, nil
 }
 
+func (m *OIDCManager) LoginURL(name string) string {
+	return m.authURL + OIDCLoginPath + "/" + name
+}
+
 // setupProvider sets up an OIDC provider
 func (m *OIDCManager) setupProvider(ctx context.Context, name string, cfg config.OIDCProviderConfig) (*OIDCProvider, error) {
-	redirectURL := fmt.Sprintf("%s/api/v1/auth/callback/%s", m.baseURL, name)
+	redirectURL := m.authURL + OIDCCallbackPath + "/" + name
 
 	switch name {
 	case "google":

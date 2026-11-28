@@ -1,8 +1,8 @@
 package web
 
 import (
+	"math"
 	"net/http"
-	"net/url"
 	"strconv"
 
 	"github.com/mr-karan/filemonk/internal/authorization"
@@ -12,37 +12,37 @@ import (
 const pageSize = 50
 
 type pageNav struct {
-	Page    int
-	Pages   int
-	Total   int
-	HasPrev bool
-	HasNext bool
-	PrevURL string
-	NextURL string
+	Page          int
+	Pages         int
+	Total         int
+	PrevURL       string
+	NextURL       string
+	PreviousLabel string
+	NextLabel     string
+	TestPrefix    string
+	Note          string
 }
 
 func pageNumber(r *http.Request) int {
 	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
-	if page < 1 {
-		return 1
-	}
-	return page
+	return min(max(1, page), math.MaxInt32/100)
 }
 
-func makePageNav(r *http.Request, page, total int) pageNav {
-	pages := (total + pageSize - 1) / pageSize
-	if pages < 1 {
-		pages = 1
-	}
-	if page > pages {
-		page = pages
-	}
+func makePageNav(r *http.Request, page, total, size int) pageNav {
+	pages := max(1, (total+size-1)/size)
 	makeURL := func(n int) string {
 		q := r.URL.Query()
 		q.Set("page", strconv.Itoa(n))
-		return r.URL.Path + "?" + url.Values(q).Encode()
+		return r.URL.Path + "?" + q.Encode()
 	}
-	return pageNav{Page: page, Pages: pages, Total: total, HasPrev: page > 1, HasNext: page < pages, PrevURL: makeURL(page - 1), NextURL: makeURL(page + 1)}
+	nav := pageNav{Page: page, Pages: pages, Total: total}
+	if page > 1 {
+		nav.PrevURL = makeURL(min(page-1, pages))
+	}
+	if page < pages {
+		nav.NextURL = makeURL(page + 1)
+	}
+	return nav
 }
 
 // View is embedded by every page's data struct. It carries what the shell
@@ -55,8 +55,8 @@ type View struct {
 	PageID string
 	// User is the authenticated user, nil on public pages.
 	User *model.User
-	// Projects populates the sidebar's project list.
-	Projects []model.Project
+	// SidebarProjects populates the sidebar's project list.
+	SidebarProjects []model.Project
 }
 
 // IsAdmin reports whether the viewer may see admin-only navigation.
@@ -70,18 +70,4 @@ type ProjectView struct {
 	View
 	Project model.Project
 	Perms   authorization.Capabilities
-}
-
-// NewProjectView builds the shell data for a project-scoped page.
-func NewProjectView(
-	title, pageID string,
-	user *model.User,
-	project model.Project,
-	capabilities authorization.Capabilities,
-) ProjectView {
-	return ProjectView{
-		View:    View{Title: title, PageID: pageID, User: user},
-		Project: project,
-		Perms:   capabilities,
-	}
 }

@@ -6,9 +6,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
-	"github.com/mr-karan/filemonk/internal/database"
 	"github.com/mr-karan/filemonk/internal/database/sqlc"
 	"github.com/mr-karan/filemonk/internal/model"
 )
@@ -37,67 +36,31 @@ func NewObjectDeletionRepository(db *DB) *ObjectDeletionRepository {
 	return &ObjectDeletionRepository{db: db}
 }
 
-// ObjectDeletionGrace is how long an unreferenced object is kept before its
-// bytes are actually removed.
-//
-// It exists to cover a backup. backup.sh dumps the database and then mirrors
-// the objects; an object deleted between those two steps was in the dump and is
-// missing from the copy, so a restore hands back a file that lists and will not
-// open. Holding the bytes for longer than a backup takes means a dump can
-// always find what it references.
-//
-// Two hours is generous for the scale this is built for and cheap: it delays
-// reclaiming space, it does not consume more of it. An instance whose backup
-// runs longer than this should raise it — the failure it prevents is silent,
-// and only shows up on the day someone needs the restore.
-const ObjectDeletionGrace = 2 * time.Hour
-
-// Enqueue records objects to delete once the grace period has passed.
-//
-// Duplicates are ignored rather than treated as an error: the same key can
-// arrive twice from a retried purge, and deleting an absent object is harmless.
-func (r *ObjectDeletionRepository) Enqueue(
-	ctx context.Context,
-	backend model.StorageBackend,
-	keys []string,
-) error {
-	return r.EnqueueAt(ctx, backend, keys, time.Now().Add(ObjectDeletionGrace))
+// Grace gives database-registered writers the time available between refreshes.
+func (r *ObjectDeletionRepository) Grace(ctx context.Context) (time.Duration, error) {
+	seconds, err := r.db.Queries.ObjectDeletionGraceSeconds(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("failed to read object deletion grace: %w", err)
+	}
+	return time.Duration(seconds) * time.Second, nil
 }
 
-// EnqueueAt is Enqueue with an explicit due time, for tests that cannot wait
-// out the grace period.
-func (r *ObjectDeletionRepository) EnqueueAt(
-	ctx context.Context,
-	backend model.StorageBackend,
-	keys []string,
-	after time.Time,
-) error {
+// Enqueue grants the objects time to survive a backup or finish publication.
+// Retries leave any existing deadline in place.
+func (r *ObjectDeletionRepository) Enqueue(ctx context.Context, backend model.StorageBackend, keys []string) error {
+	return enqueueObjectDeletions(ctx, r.db.Queries, backend, keys, pgtype.Timestamptz{})
+}
+
+// EnqueueAt queues objects at an explicit due time for tests.
+func (r *ObjectDeletionRepository) EnqueueAt(ctx context.Context, backend model.StorageBackend, keys []string, after time.Time) error {
+	return enqueueObjectDeletions(ctx, r.db.Queries, backend, keys, pgtype.Timestamptz{Time: after, Valid: true})
+}
+
+func enqueueObjectDeletions(ctx context.Context, q *sqlc.Queries, backend model.StorageBackend, keys []string, after pgtype.Timestamptz) error {
 	if len(keys) == 0 {
 		return nil
 	}
-
-	if err := r.db.Queries.EnqueueObjectDeletions(ctx, sqlc.EnqueueObjectDeletionsParams{Column1: keys, StorageBackend: string(backend), DeleteAfter: after}); err != nil {
-		return fmt.Errorf("failed to queue object deletions: %w", err)
-	}
-
-	return nil
-}
-
-// EnqueueAtTx adds deletion records to a caller-owned transaction. Project
-// deletion uses this so the queue cannot be lost between cascading the rows
-// and recording the keys.
-func (r *ObjectDeletionRepository) EnqueueAtTx(
-	ctx context.Context,
-	tx pgx.Tx,
-	backend model.StorageBackend,
-	keys []string,
-	after time.Time,
-) error {
-	if len(keys) == 0 {
-		return nil
-	}
-
-	if err := sqlc.New(tx).EnqueueObjectDeletions(ctx, sqlc.EnqueueObjectDeletionsParams{Column1: keys, StorageBackend: string(backend), DeleteAfter: after}); err != nil {
+	if err := q.EnqueueObjectDeletions(ctx, sqlc.EnqueueObjectDeletionsParams{StorageKeys: keys, StorageBackend: string(backend), DeleteAfter: after}); err != nil {
 		return fmt.Errorf("failed to queue object deletions: %w", err)
 	}
 	return nil
@@ -108,13 +71,13 @@ func (r *ObjectDeletionRepository) EnqueueAtTx(
 // publish. Only rows the reaper has never attempted are extended.
 func (r *ObjectDeletionRepository) Extend(ctx context.Context, backend model.StorageBackend, key string) error {
 	updated, err := r.db.Queries.ExtendObjectDeletion(ctx, sqlc.ExtendObjectDeletionParams{
-		StorageBackend: string(backend), StorageKey: key, DeleteAfter: time.Now().Add(ObjectDeletionGrace),
+		StorageBackend: string(backend), StorageKey: key,
 	})
 	if err != nil {
 		return fmt.Errorf("failed to extend an object deletion: %w", err)
 	}
 	if updated != 1 {
-		return fmt.Errorf("object %q is no longer eligible for publication", key)
+		return fmt.Errorf("%w: %q", errObjectNotPublishable, key)
 	}
 	return nil
 }
@@ -134,8 +97,8 @@ func claimObjectForPublication(ctx context.Context, queries *sqlc.Queries, proje
 func (r *ObjectDeletionRepository) Due(ctx context.Context, cutoff time.Time, after *PendingObjectDeletion, limit int) ([]PendingObjectDeletion, error) {
 	params := sqlc.ListDueObjectDeletionsParams{Cutoff: cutoff, BatchSize: int32(limit)}
 	if after != nil {
-		params.AfterDeleteAfter = database.TimeToTimestamptz(after.DeleteAfter)
-		params.AfterID = database.UUIDToNullable(&after.ID)
+		params.AfterDeleteAfter = TimeToTimestamptz(after.DeleteAfter)
+		params.AfterID = UUIDToNullable(&after.ID)
 	}
 	rows, err := r.db.Queries.ListDueObjectDeletions(ctx, params)
 	if err != nil {

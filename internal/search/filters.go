@@ -8,36 +8,31 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/mr-karan/filemonk/internal/model"
+	"github.com/mr-karan/filemonk/internal/repository"
 )
 
 const PageSize = 50
 const MaxOffset = 9999
 
 type Filters struct {
-	Query          string
-	Kind           string
-	MIME           string
-	Uploader       *uuid.UUID
-	FolderID       *uuid.UUID
-	ModifiedFrom   *time.Time
-	ModifiedBefore *time.Time
-	MinSize        *int64
-	MaxSize        *int64
-	Limit          int
-	Offset         int
-	Active         bool
+	repository.SearchQuery
+	Active bool
 }
 
-func (f Filters) FileOnly() bool {
-	return f.MIME != "" || f.Uploader != nil || f.MinSize != nil || f.MaxSize != nil
+func (f Filters) PageQuery() repository.SearchQuery {
+	query := f.SearchQuery
+	query.Limit = min(query.Limit, MaxOffset+1-query.Offset)
+	return query
 }
 
 func Parse(values url.Values) (Filters, error) {
-	f := Filters{Query: strings.TrimSpace(values.Get("q")), Kind: values.Get("type"), MIME: strings.ToLower(strings.TrimSpace(values.Get("mime"))), Limit: PageSize}
+	f := Filters{SearchQuery: repository.SearchQuery{Query: strings.TrimSpace(values.Get("q")), Kind: model.ResourceType(values.Get("type")), MIME: strings.ToLower(strings.TrimSpace(values.Get("mime"))), Limit: PageSize}}
 	if len(f.Query) > 200 {
 		return f, fmt.Errorf("name query must be at most 200 bytes")
 	}
-	if f.Kind != "" && f.Kind != "file" && f.Kind != "folder" {
+	if f.Kind != "" && !f.Kind.IsValid() {
 		return f, fmt.Errorf("type must be file or folder")
 	}
 	if f.MIME != "" {
@@ -93,7 +88,7 @@ func Parse(values url.Values) (Filters, error) {
 	if f.MinSize != nil && f.MaxSize != nil && *f.MinSize > *f.MaxSize {
 		return f, fmt.Errorf("minimum size must not exceed maximum size")
 	}
-	if f.Kind == "folder" && f.FileOnly() {
+	if f.Kind == model.ResourceTypeFolder && f.FileOnly() {
 		return f, fmt.Errorf("file type, uploader, and size filters cannot be combined with type=folder")
 	}
 	for name, target := range map[string]*int{"limit": &f.Limit, "offset": &f.Offset} {

@@ -38,11 +38,11 @@ func TestFolderRelocate(t *testing.T) {
 		// one, which is how this bug survived its first test.
 		parent.Name = "after"
 
-		if err := env.FolderRepo.Relocate(ctx, project.ID, parent); err != nil {
+		if err := env.Tree.RelocateFolder(ctx, project.ID, parent); err != nil {
 			t.Fatalf("relocate failed: %v", err)
 		}
 
-		gotChild, err := env.FolderRepo.GetByID(ctx, child.ID)
+		gotChild, err := env.Tree.GetFolder(ctx, child.ID)
 		if err != nil {
 			t.Fatalf("failed to read child: %v", err)
 		}
@@ -50,7 +50,7 @@ func TestFolderRelocate(t *testing.T) {
 			t.Errorf("child path = %q, want %q", gotChild.Path, "/after/child")
 		}
 
-		gotGrandchild, err := env.FolderRepo.GetByID(ctx, grandchild.ID)
+		gotGrandchild, err := env.Tree.GetFolder(ctx, grandchild.ID)
 		if err != nil {
 			t.Fatalf("failed to read grandchild: %v", err)
 		}
@@ -66,11 +66,11 @@ func TestFolderRelocate(t *testing.T) {
 
 		moving.ParentID = &target.ID
 
-		if err := env.FolderRepo.Relocate(ctx, project.ID, moving); err != nil {
+		if err := env.Tree.RelocateFolder(ctx, project.ID, moving); err != nil {
 			t.Fatalf("relocate failed: %v", err)
 		}
 
-		got, err := env.FolderRepo.GetByID(ctx, moving.ID)
+		got, err := env.Tree.GetFolder(ctx, moving.ID)
 		if err != nil {
 			t.Fatalf("failed to read moved folder: %v", err)
 		}
@@ -85,7 +85,7 @@ func TestFolderRelocate(t *testing.T) {
 			t.Errorf("parent = %v, want %v — a move must reparent, not just repath", got.ParentID, target.ID)
 		}
 
-		children, err := env.FolderRepo.ListByParent(ctx, project.ID, &target.ID)
+		children, err := env.Tree.ListByParent(ctx, project.ID, &target.ID)
 		if err != nil {
 			t.Fatalf("failed to list target children: %v", err)
 		}
@@ -101,13 +101,13 @@ func TestFolderRelocate(t *testing.T) {
 
 		wild.Name = "renamed"
 
-		if err := env.FolderRepo.Relocate(ctx, project.ID, wild); err != nil {
+		if err := env.Tree.RelocateFolder(ctx, project.ID, wild); err != nil {
 			t.Fatalf("relocate failed: %v", err)
 		}
 
 		// "_" is a LIKE wildcard: unescaped, renaming /note_1 rewrote the
 		// paths beneath /noteX1 too.
-		got, err := env.FolderRepo.GetByID(ctx, siblingChild.ID)
+		got, err := env.Tree.GetFolder(ctx, siblingChild.ID)
 		if err != nil {
 			t.Fatalf("failed to read sibling child: %v", err)
 		}

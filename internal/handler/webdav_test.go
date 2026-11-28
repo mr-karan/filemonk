@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/mr-karan/filemonk/internal/authorization"
+	"github.com/mr-karan/filemonk/internal/files"
 	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
@@ -45,6 +46,20 @@ func (b *stubBackend) Get(_ context.Context, key string) (io.ReadCloser, error) 
 	}
 	return io.NopCloser(strings.NewReader(string(data))), nil
 }
+
+func (b *stubBackend) GetRange(_ context.Context, key string, offset, length int64) (io.ReadCloser, error) {
+	data := b.objects[key]
+	if offset >= int64(len(data)) {
+		return io.NopCloser(strings.NewReader("")), nil
+	}
+	end := int64(len(data))
+	if length > 0 && length < end-offset {
+		end = offset + length
+	}
+	return io.NopCloser(strings.NewReader(string(data[offset:end]))), nil
+}
+
+func (b *stubBackend) PresignedURLsExpire() bool { return false }
 
 func (b *stubBackend) Delete(_ context.Context, key string) error {
 	delete(b.objects, key)
@@ -107,7 +122,7 @@ func TestWebDAVOptions(t *testing.T) {
 	mgr.RegisterBackend(model.StorageBackendLocal, backend)
 
 	// We can construct a handler with nil repos since OPTIONS doesn't use them.
-	h := NewWebDAVHandler(nil, nil, nil, nil, nil, mgr, nil, nil, nil, nil)
+	h := NewWebDAVHandler(files.New(files.Dependencies{Storage: mgr}), nil, nil)
 
 	project := testProject()
 	user := testAdminUser()
@@ -159,7 +174,7 @@ func TestWebDAVMetricMethodIsBounded(t *testing.T) {
 // TestWebDAVLockReturns501 verifies LOCK and UNLOCK return 501.
 func TestWebDAVLockReturns501(t *testing.T) {
 	mgr := storage.NewManager(model.StorageBackendLocal)
-	h := NewWebDAVHandler(nil, nil, nil, nil, nil, mgr, nil, nil, nil, nil)
+	h := NewWebDAVHandler(files.New(files.Dependencies{Storage: mgr}), nil, nil)
 
 	project := testProject()
 	user := testAdminUser()
@@ -177,7 +192,7 @@ func TestWebDAVLockReturns501(t *testing.T) {
 // TestWebDAVPropfindInfinityForbidden verifies that Depth: infinity → 403.
 func TestWebDAVPropfindInfinityForbidden(t *testing.T) {
 	mgr := storage.NewManager(model.StorageBackendLocal)
-	h := NewWebDAVHandler(nil, nil, nil, nil, nil, mgr, nil, nil, nil, nil)
+	h := NewWebDAVHandler(files.New(files.Dependencies{Storage: mgr}), nil, nil)
 
 	project := testProject()
 	user := testAdminUser()
@@ -321,7 +336,7 @@ func TestPropfindXMLWellFormed(t *testing.T) {
 // TestWebDAVNoProject verifies that missing project context → 404.
 func TestWebDAVNoProject(t *testing.T) {
 	mgr := storage.NewManager(model.StorageBackendLocal)
-	h := NewWebDAVHandler(nil, nil, nil, nil, nil, mgr, nil, nil, nil, nil)
+	h := NewWebDAVHandler(files.New(files.Dependencies{Storage: mgr}), nil, nil)
 
 	// Request with no project in context.
 	r := httptest.NewRequest("GET", "/dav/missing-project/", nil)
@@ -340,7 +355,7 @@ func TestWebDAVNoProject(t *testing.T) {
 // TestWebDAVNoUser verifies that missing user context → 401.
 func TestWebDAVNoUser(t *testing.T) {
 	mgr := storage.NewManager(model.StorageBackendLocal)
-	h := NewWebDAVHandler(nil, nil, nil, nil, nil, mgr, nil, nil, nil, nil)
+	h := NewWebDAVHandler(files.New(files.Dependencies{Storage: mgr}), nil, nil)
 
 	project := testProject()
 	r := httptest.NewRequest("GET", "/dav/test-project/file.txt", nil)
@@ -360,11 +375,15 @@ func TestWebDAVNoUser(t *testing.T) {
 
 func TestWebDAVAuthorizationFailsClosedWithoutPolicyStore(t *testing.T) {
 	projectID := uuid.New()
-	h := NewWebDAVHandler(nil, nil, nil, nil, nil, storage.NewManager(model.StorageBackendLocal), nil, nil, authorization.NewEvaluator(nil), nil)
+	authorizer := authorization.NewEvaluator(nil)
+	h := NewWebDAVHandler(files.New(files.Dependencies{
+		Storage:    storage.NewManager(model.StorageBackendLocal),
+		Authorizer: authorizer,
+	}), nil, authorizer)
 	request := httptest.NewRequest(http.MethodPut, "/dav/project/file.txt", nil)
 	response := httptest.NewRecorder()
 
-	if h.authorize(response, request, &model.User{ID: uuid.New()}, authorization.ActionFileUpload, authorization.FolderResource(projectID, uuid.New())) {
+	if !writeDAVAuthorizationError(response, h.authorizer.Require(request.Context(), authorization.Principal{ID: uuid.New()}, authorization.ActionFileUpload, authorization.FolderResource(projectID, uuid.New()))) {
 		t.Fatal("authorize() succeeded without a policy store")
 	}
 	if response.Code != http.StatusInternalServerError {
@@ -374,11 +393,15 @@ func TestWebDAVAuthorizationFailsClosedWithoutPolicyStore(t *testing.T) {
 
 func TestWebDAVAuthorizationAllowsInstanceAdminWithoutPolicyStore(t *testing.T) {
 	projectID := uuid.New()
-	h := NewWebDAVHandler(nil, nil, nil, nil, nil, storage.NewManager(model.StorageBackendLocal), nil, nil, authorization.NewEvaluator(nil), nil)
+	authorizer := authorization.NewEvaluator(nil)
+	h := NewWebDAVHandler(files.New(files.Dependencies{
+		Storage:    storage.NewManager(model.StorageBackendLocal),
+		Authorizer: authorizer,
+	}), nil, authorizer)
 	request := httptest.NewRequest(http.MethodPut, "/dav/project/file.txt", nil)
 	response := httptest.NewRecorder()
 
-	if !h.authorize(response, request, &model.User{ID: uuid.New(), IsAdmin: true}, authorization.ActionFileUpload, authorization.FolderResource(projectID, uuid.New())) {
+	if writeDAVAuthorizationError(response, h.authorizer.Require(request.Context(), authorization.Principal{ID: uuid.New(), IsInstanceAdmin: true}, authorization.ActionFileUpload, authorization.FolderResource(projectID, uuid.New()))) {
 		t.Fatal("instance admin was denied")
 	}
 }
@@ -392,8 +415,8 @@ func TestWebDAVDeleteRoot(t *testing.T) {
 	project := testProject()
 	user := testAdminUser()
 
-	// We need a real-enough path resolver. Build a minimal stub fileRepo
-	// and folderRepo via the in-memory DB stub used in other tests.
+	// We need a real-enough path resolver. Build a minimal stub tree
+	// and tree via the in-memory DB stub used in other tests.
 	// Since we can't instantiate a real DB here, we use the handler
 	// indirectly through a stub that routes "/" to ResourceRoot.
 	//
@@ -439,7 +462,7 @@ func TestWebDAVHashToken(t *testing.T) {
 
 // TestPathResolverNormalize exercises the normalise helper.
 func TestPathResolverNormalize(t *testing.T) {
-	pr := service.NewPathResolver(nil, nil)
+	pr := service.NewPathResolver(nil)
 	_ = pr // avoid unused warning; we test the package-level helper indirectly
 	// via the exported method on a nil-repo resolver.
 

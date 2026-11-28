@@ -8,8 +8,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/mr-karan/filemonk/internal/authorization"
-	"github.com/mr-karan/filemonk/internal/handler"
-	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/testutil"
 )
@@ -40,7 +38,7 @@ func TestSharedFolderMutations(t *testing.T) {
 		t.Helper()
 
 		user := env.CreateUser(email, "Grantee", false)
-		if err := env.ShareGrantRepo.Create(ctx, &model.ShareGrant{
+		if err := env.CreateShareGrant(ctx, &model.ShareGrant{
 			ProjectID:    project.ID,
 			ResourceType: model.ResourceTypeFolder,
 			ResourceID:   shared.ID,
@@ -61,7 +59,7 @@ func TestSharedFolderMutations(t *testing.T) {
 		env.AssertStatus(env.Request(http.MethodPatch, "/api/v1/shared/folders/"+sub.ID.String(),
 			map[string]any{"name": "renamed"}, token), http.StatusOK)
 
-		after, err := env.FolderRepo.GetByID(ctx, sub.ID)
+		after, err := env.Tree.GetFolder(ctx, sub.ID)
 		if err != nil {
 			t.Fatalf("failed to reload folder: %v", err)
 		}
@@ -81,7 +79,7 @@ func TestSharedFolderMutations(t *testing.T) {
 		env.AssertStatus(env.Request(http.MethodPatch, "/api/v1/shared/folders/"+parent.ID.String(),
 			map[string]any{"name": "parent-renamed"}, token), http.StatusOK)
 
-		after, err := env.FolderRepo.GetByID(ctx, child.ID)
+		after, err := env.Tree.GetFolder(ctx, child.ID)
 		if err != nil {
 			t.Fatalf("failed to reload child: %v", err)
 		}
@@ -99,7 +97,7 @@ func TestSharedFolderMutations(t *testing.T) {
 		env.AssertStatus(env.Request(http.MethodDelete, "/api/v1/shared/folders/"+sub.ID.String(),
 			nil, token), http.StatusNoContent)
 
-		gone, err := env.FolderRepo.GetByID(ctx, sub.ID)
+		gone, err := env.Tree.GetFolder(ctx, sub.ID)
 		if err != nil {
 			t.Fatalf("failed to reload folder: %v", err)
 		}
@@ -108,7 +106,7 @@ func TestSharedFolderMutations(t *testing.T) {
 		}
 
 		// The subtree goes with it, in one act, so it can come back as one.
-		file, err := env.FileRepo.GetByID(ctx, inside.ID)
+		file, err := env.Tree.GetFile(ctx, inside.ID)
 		if err != nil {
 			t.Fatalf("failed to reload file: %v", err)
 		}
@@ -122,7 +120,7 @@ func TestSharedFolderMutations(t *testing.T) {
 		// same token still reaches the folder afterwards.
 		target := env.CreateFolder(project, owner, "root-rename", &root.ID)
 		user := env.CreateUser("folder-mut-root-rename@test.com", "Grantee", false)
-		if err := env.ShareGrantRepo.Create(ctx, &model.ShareGrant{
+		if err := env.CreateShareGrant(ctx, &model.ShareGrant{
 			ProjectID:    project.ID,
 			ResourceType: model.ResourceTypeFolder,
 			ResourceID:   target.ID,
@@ -148,7 +146,7 @@ func TestSharedFolderMutations(t *testing.T) {
 		env.AssertStatus(env.Request(http.MethodDelete, "/api/v1/shared/folders/"+shared.ID.String(),
 			nil, token), http.StatusForbidden)
 
-		still, err := env.FolderRepo.GetByID(ctx, shared.ID)
+		still, err := env.Tree.GetFolder(ctx, shared.ID)
 		if err != nil {
 			t.Fatalf("failed to reload folder: %v", err)
 		}
@@ -169,7 +167,7 @@ func TestSharedFolderMutations(t *testing.T) {
 				env.AssertStatus(env.Request(http.MethodDelete, "/api/v1/shared/folders/"+sub.ID.String(),
 					nil, token), http.StatusForbidden)
 
-				after, err := env.FolderRepo.GetByID(ctx, sub.ID)
+				after, err := env.Tree.GetFolder(ctx, sub.ID)
 				if err != nil {
 					t.Fatalf("failed to reload folder: %v", err)
 				}
@@ -186,7 +184,7 @@ func TestSharedFolderMutations(t *testing.T) {
 		// Deleting the container would trash protected, which U is refused
 		// directly, so the guard has to look at the whole subtree.
 		user := env.CreateUser("folder-mut-nested@test.com", "Grantee", false)
-		if err := env.ShareGrantRepo.Create(ctx, &model.ShareGrant{
+		if err := env.CreateShareGrant(ctx, &model.ShareGrant{
 			ProjectID:    project.ID,
 			ResourceType: model.ResourceTypeFolder,
 			ResourceID:   shared.ID,
@@ -201,7 +199,7 @@ func TestSharedFolderMutations(t *testing.T) {
 		container := env.CreateFolder(project, owner, "container", &shared.ID)
 		protected := env.CreateFolder(project, owner, "protected", &container.ID)
 
-		if err := env.ShareGrantRepo.Create(ctx, &model.ShareGrant{
+		if err := env.CreateShareGrant(ctx, &model.ShareGrant{
 			ProjectID:    project.ID,
 			ResourceType: model.ResourceTypeFolder,
 			ResourceID:   protected.ID,
@@ -221,7 +219,7 @@ func TestSharedFolderMutations(t *testing.T) {
 			nil, token), http.StatusForbidden)
 
 		for _, f := range []*model.Folder{container, protected} {
-			still, err := env.FolderRepo.GetByID(ctx, f.ID)
+			still, err := env.Tree.GetFolder(ctx, f.ID)
 			if err != nil {
 				t.Fatalf("failed to reload %s: %v", f.Name, err)
 			}
@@ -247,14 +245,14 @@ func TestSharedFolderMutations(t *testing.T) {
 
 		ttl := 9
 		sub.DefaultTTLDays = &ttl
-		if err := env.FolderRepo.Relocate(ctx, project.ID, sub); err != nil {
+		if err := env.Tree.RelocateFolder(ctx, project.ID, sub); err != nil {
 			t.Fatalf("failed to set retention: %v", err)
 		}
 
 		env.AssertStatus(env.Request(http.MethodPatch, "/api/v1/shared/folders/"+sub.ID.String(),
 			map[string]any{"name": "preserved"}, token), http.StatusOK)
 
-		after, err := env.FolderRepo.GetByID(ctx, sub.ID)
+		after, err := env.Tree.GetFolder(ctx, sub.ID)
 		if err != nil {
 			t.Fatalf("failed to reload folder: %v", err)
 		}
@@ -278,12 +276,12 @@ func TestSharedFolderMutations(t *testing.T) {
 		token := grantee(t, "folder-mut-moved@test.com", model.RoleEditor)
 		sub := env.CreateFolder(project, owner, "will-move", &shared.ID)
 
-		moved, err := env.FolderRepo.GetByID(ctx, sub.ID)
+		moved, err := env.Tree.GetFolder(ctx, sub.ID)
 		if err != nil || moved == nil {
 			t.Fatalf("failed to reload folder: %v", err)
 		}
 		moved.ParentID = &other.ID
-		if err := env.FolderRepo.Relocate(ctx, project.ID, moved); err != nil {
+		if err := env.Tree.RelocateFolder(ctx, project.ID, moved); err != nil {
 			t.Fatalf("failed to move folder: %v", err)
 		}
 
@@ -292,7 +290,7 @@ func TestSharedFolderMutations(t *testing.T) {
 		env.AssertStatus(env.Request(http.MethodPatch, "/api/v1/shared/folders/"+sub.ID.String(),
 			map[string]any{"name": "dragged-back"}, token), http.StatusForbidden)
 
-		after, err := env.FolderRepo.GetByID(ctx, sub.ID)
+		after, err := env.Tree.GetFolder(ctx, sub.ID)
 		if err != nil {
 			t.Fatalf("failed to reload folder: %v", err)
 		}
@@ -315,7 +313,7 @@ func TestSharedFolderMutations(t *testing.T) {
 		env.AssertStatus(env.Request(http.MethodDelete, "/api/v1/shared/folders/"+root.ID.String(),
 			nil, token), http.StatusForbidden)
 
-		if still, err := env.FolderRepo.GetByID(ctx, outside.ID); err != nil {
+		if still, err := env.Tree.GetFolder(ctx, outside.ID); err != nil {
 			t.Fatalf("failed to reload folder: %v", err)
 		} else if still == nil {
 			t.Error("a grant on /share deleted a folder in /other")
@@ -346,7 +344,7 @@ func TestSharedFolderMutationChecks(t *testing.T) {
 
 	grant := func(t *testing.T, user *model.User, folderID uuid.UUID) {
 		t.Helper()
-		if err := env.ShareGrantRepo.Create(ctx, &model.ShareGrant{
+		if err := env.CreateShareGrant(ctx, &model.ShareGrant{
 			ProjectID:    project.ID,
 			ResourceType: model.ResourceTypeFolder,
 			ResourceID:   folderID,
@@ -361,24 +359,24 @@ func TestSharedFolderMutationChecks(t *testing.T) {
 
 	move := func(t *testing.T, folderID, newParentID uuid.UUID) {
 		t.Helper()
-		f, err := env.FolderRepo.GetByID(ctx, folderID)
+		f, err := env.Tree.GetFolder(ctx, folderID)
 		if err != nil || f == nil {
 			t.Fatalf("failed to reload folder: %v", err)
 		}
 		f.ParentID = &newParentID
-		if err := env.FolderRepo.Relocate(ctx, project.ID, f); err != nil {
+		if err := env.Tree.RelocateFolder(ctx, project.ID, f); err != nil {
 			t.Fatalf("failed to move folder: %v", err)
 		}
 	}
 
 	rename := func(t *testing.T, folderID uuid.UUID, name string) {
 		t.Helper()
-		f, err := env.FolderRepo.GetByID(ctx, folderID)
+		f, err := env.Tree.GetFolder(ctx, folderID)
 		if err != nil || f == nil {
 			t.Fatalf("failed to reload folder: %v", err)
 		}
 		f.Name = name
-		if err := env.FolderRepo.Relocate(ctx, project.ID, f); err != nil {
+		if err := env.Tree.RelocateFolder(ctx, project.ID, f); err != nil {
 			t.Fatalf("failed to rename folder: %v", err)
 		}
 	}
@@ -403,7 +401,7 @@ func TestSharedFolderMutationChecks(t *testing.T) {
 		reused := env.CreateFolder(project, owner, "share", &root.ID)
 		move(t, target.ID, reused.ID)
 
-		back, err := env.FolderRepo.GetByID(ctx, target.ID)
+		back, err := env.Tree.GetFolder(ctx, target.ID)
 		if err != nil || back == nil {
 			t.Fatalf("failed to reload target: %v", err)
 		}
@@ -411,15 +409,15 @@ func TestSharedFolderMutationChecks(t *testing.T) {
 			t.Fatalf("setup did not reuse the path: %q", back.Path)
 		}
 
-		check := env.Authorizer.FolderMutationCheck(middleware.PrincipalFromUser(user), authorization.ActionFolderRename)
-		_, _, err = env.FolderRepo.RenameWithin(ctx, project.ID, target.ID, "changed", check)
+		check := env.Authorizer.FolderMutationCheck(authorization.PrincipalFromUser(user), authorization.ActionFolderRename)
+		_, _, err = env.Tree.RenameFolder(ctx, project.ID, target.ID, "changed", check)
 
 		var denied *authorization.DeniedError
 		if !errors.As(err, &denied) {
 			t.Fatalf("rename on a reused path: got %v, want DeniedError", err)
 		}
 
-		after, err := env.FolderRepo.GetByID(ctx, target.ID)
+		after, err := env.Tree.GetFolder(ctx, target.ID)
 		if err != nil {
 			t.Fatalf("failed to reload target: %v", err)
 		}
@@ -438,15 +436,15 @@ func TestSharedFolderMutationChecks(t *testing.T) {
 		reused := env.CreateFolder(project, owner, "dshare", &root.ID)
 		move(t, target.ID, reused.ID)
 
-		err := env.TrashRepo.TrashFolderChecked(ctx, project.ID, target.ID, user.ID,
-			handler.FolderDeleteCheck(env.Authorizer, user))
+		err := env.Tree.TrashFolder(ctx, project.ID, target.ID, user.ID,
+			env.Authorizer.FolderDeleteCheck(authorization.PrincipalFromUser(user)))
 
 		var denied *authorization.DeniedError
 		if !errors.As(err, &denied) {
 			t.Fatalf("delete on a reused path: got %v, want DeniedError", err)
 		}
 
-		if still, err := env.FolderRepo.GetByID(ctx, target.ID); err != nil {
+		if still, err := env.Tree.GetFolder(ctx, target.ID); err != nil {
 			t.Fatalf("failed to reload target: %v", err)
 		} else if still == nil {
 			t.Error("refused delete still trashed the folder")
@@ -467,14 +465,14 @@ func TestSharedFolderMutationChecks(t *testing.T) {
 		// Not under the container when the request was authorized.
 		move(t, protected.ID, container.ID)
 
-		err := env.TrashRepo.TrashFolderChecked(ctx, project.ID, container.ID, user.ID,
-			handler.FolderDeleteCheck(env.Authorizer, user))
-		if !errors.Is(err, handler.ErrFolderIsGrantRoot) {
+		err := env.Tree.TrashFolder(ctx, project.ID, container.ID, user.ID,
+			env.Authorizer.FolderDeleteCheck(authorization.PrincipalFromUser(user)))
+		if !errors.Is(err, authorization.ErrFolderIsGrantRoot) {
 			t.Fatalf("delete over a relocated grant root: got %v, want ErrSharedFolderIsGrantRoot", err)
 		}
 
 		for _, f := range []*model.Folder{container, protected} {
-			still, err := env.FolderRepo.GetByID(ctx, f.ID)
+			still, err := env.Tree.GetFolder(ctx, f.ID)
 			if err != nil {
 				t.Fatalf("failed to reload %s: %v", f.Name, err)
 			}
@@ -494,17 +492,17 @@ func TestSharedFolderMutationChecks(t *testing.T) {
 		grant(t, user, shared.ID)
 
 		ttl := 11
-		concurrent, err := env.FolderRepo.GetByID(ctx, target.ID)
+		concurrent, err := env.Tree.GetFolder(ctx, target.ID)
 		if err != nil || concurrent == nil {
 			t.Fatalf("failed to reload target: %v", err)
 		}
 		concurrent.DefaultTTLDays = &ttl
-		if err := env.FolderRepo.Relocate(ctx, project.ID, concurrent); err != nil {
+		if err := env.Tree.RelocateFolder(ctx, project.ID, concurrent); err != nil {
 			t.Fatalf("failed to set retention: %v", err)
 		}
 
-		check := env.Authorizer.FolderMutationCheck(middleware.PrincipalFromUser(user), authorization.ActionFolderRename)
-		newPath, _, err := env.FolderRepo.RenameWithin(ctx, project.ID, target.ID, "ptarget-renamed", check)
+		check := env.Authorizer.FolderMutationCheck(authorization.PrincipalFromUser(user), authorization.ActionFolderRename)
+		newPath, _, err := env.Tree.RenameFolder(ctx, project.ID, target.ID, "ptarget-renamed", check)
 		if err != nil {
 			t.Fatalf("rename inside the grant failed: %v", err)
 		}
@@ -512,7 +510,7 @@ func TestSharedFolderMutationChecks(t *testing.T) {
 			t.Errorf("new path %q, want %q", newPath, shared.Path+"/ptarget-renamed")
 		}
 
-		after, err := env.FolderRepo.GetByID(ctx, target.ID)
+		after, err := env.Tree.GetFolder(ctx, target.ID)
 		if err != nil {
 			t.Fatalf("failed to reload target: %v", err)
 		}

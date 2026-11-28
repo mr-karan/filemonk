@@ -1,0 +1,285 @@
+package repository
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/mr-karan/filemonk/internal/database/sqlc"
+	"github.com/mr-karan/filemonk/internal/model"
+)
+
+func (r *TreeStore) GetFile(ctx context.Context, id uuid.UUID) (*model.File, error) {
+	result, err := r.db.Queries.GetFileByID(ctx, id)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("failed to get file: %w", err)
+	}
+	return fileToModel(result)
+}
+
+func (r *TreeStore) GetProjectFile(ctx context.Context, id uuid.UUID, projectID uuid.UUID) (*model.File, error) {
+	result, err := r.db.Queries.GetFileByIDForProject(ctx, sqlc.GetFileByIDForProjectParams{ID: id, ProjectID: projectID})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("failed to get file for project: %w", err)
+	}
+	return fileToModel(result)
+}
+
+type FileWithProject struct {
+	File    *model.File
+	Project *model.Project
+}
+
+func (r *TreeStore) GetFileWithProject(ctx context.Context, fileID uuid.UUID) (*FileWithProject, error) {
+	result, err := r.db.Queries.GetFileWithProject(ctx, fileID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("failed to get file with project: %w", err)
+	}
+	file, err := fileToModel(result.File)
+	if err != nil {
+		return nil, err
+	}
+	return &FileWithProject{File: file, Project: projectToModel(result.Project)}, nil
+}
+
+func (r *TreeStore) ListByFolder(ctx context.Context, folderID uuid.UUID) ([]*model.File, error) {
+	results, err := r.db.Queries.ListFilesByFolder(ctx, folderID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list files: %w", err)
+	}
+	return filesToModels(results)
+}
+
+type FileWithPath struct {
+	*model.File
+	FolderPath string
+}
+
+func (r *TreeStore) ListByFolderPath(ctx context.Context, projectID uuid.UUID, folderPath string) ([]*FileWithPath, error) {
+	results, err := r.db.Queries.ListFilesByFolderPath(ctx, sqlc.ListFilesByFolderPathParams{
+		ProjectID: projectID,
+		Path:      folderPath,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to list files by path: %w", err)
+	}
+
+	files := make([]*FileWithPath, len(results))
+	for i, row := range results {
+		file, err := fileToModel(row.File)
+		if err != nil {
+			return nil, err
+		}
+		files[i] = &FileWithPath{File: file, FolderPath: row.FolderPath}
+	}
+	return files, nil
+}
+
+func (r *TreeStore) GetByNameInFolder(ctx context.Context, folderID uuid.UUID, name string) (*model.File, error) {
+	result, err := r.db.Queries.GetFileByNameInFolder(ctx, sqlc.GetFileByNameInFolderParams{
+		FolderID: folderID,
+		Name:     name,
+	})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("failed to get file by name: %w", err)
+	}
+	return fileToModel(result)
+}
+
+func (r *TreeStore) GetProjectIDForFile(ctx context.Context, fileID uuid.UUID) (uuid.UUID, error) {
+	projectID, err := r.db.Queries.GetProjectIDForFile(ctx, fileID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return uuid.Nil, nil
+		}
+		return uuid.Nil, fmt.Errorf("failed to get project ID: %w", err)
+	}
+	return projectID, nil
+}
+
+func (r *TreeStore) GetFolder(ctx context.Context, id uuid.UUID) (*model.Folder, error) {
+	result, err := r.db.Queries.GetFolderByID(ctx, id)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("failed to get folder: %w", err)
+	}
+	return folderToModel(result), nil
+}
+
+func (r *TreeStore) GetRootFolder(ctx context.Context, projectID, createdBy uuid.UUID) (*model.Folder, error) {
+	root, err := getRootFolder(ctx, r.db.Queries, projectID)
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return root, err
+	}
+
+	// Projects created before atomic owner setup may lack a root.
+	return mutateProject(ctx, r.db, projectID, false, func(m *projectMutation) (*model.Folder, error) {
+		root, err := getRootFolder(ctx, m.q, projectID)
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return root, err
+		}
+		return createRootFolder(ctx, m.q, projectID, createdBy)
+	})
+}
+
+func getRootFolder(ctx context.Context, q *sqlc.Queries, projectID uuid.UUID) (*model.Folder, error) {
+	row, err := q.GetRootFolder(ctx, projectID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get root folder: %w", err)
+	}
+	return folderToModel(row), nil
+}
+
+func createRootFolder(ctx context.Context, q *sqlc.Queries, projectID, createdBy uuid.UUID) (*model.Folder, error) {
+	row, err := q.CreateFolder(ctx, sqlc.CreateFolderParams{
+		ID:        NewUUID(),
+		ProjectID: projectID,
+		Path:      rootPath,
+		CreatedBy: createdBy,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to create project root folder: %w", err)
+	}
+	return folderToModel(row), nil
+}
+
+func (r *TreeStore) ListByParent(ctx context.Context, projectID uuid.UUID, parentID *uuid.UUID) ([]*model.Folder, error) {
+	if parentID == nil {
+		results, err := r.db.Queries.ListRootFolders(ctx, projectID)
+		if err != nil {
+			return nil, fmt.Errorf("failed to list folders: %w", err)
+		}
+		return foldersToModels(results), nil
+	}
+
+	results, err := r.db.Queries.ListFoldersByParent(ctx, sqlc.ListFoldersByParentParams{
+		ProjectID: projectID,
+		ParentID:  UUIDToNullable(parentID),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to list folders: %w", err)
+	}
+	return foldersToModels(results), nil
+}
+
+func (r *TreeStore) GetFolderByPath(ctx context.Context, projectID uuid.UUID, folderPath string) (*model.Folder, error) {
+	result, err := r.db.Queries.GetFolderByPath(ctx, sqlc.GetFolderByPathParams{
+		ProjectID: projectID,
+		Path:      folderPath,
+	})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("failed to get folder by path: %w", err)
+	}
+	return folderToModel(result), nil
+}
+
+func (r *TreeStore) GetInheritedTTL(ctx context.Context, folderID uuid.UUID) (*int, error) {
+	result, err := r.db.Queries.GetInheritedTTL(ctx, folderID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("failed to get inherited TTL: %w", err)
+	}
+	return Int32PtrToInt(result), nil
+}
+
+type FolderTreeNode struct {
+	*model.Folder
+	Children []*FolderTreeNode `json:"children,omitempty"`
+}
+
+func (r *TreeStore) GetFolderTree(ctx context.Context, projectID uuid.UUID, rootID *uuid.UUID, maxDepth int) ([]*FolderTreeNode, error) {
+	if maxDepth <= 0 {
+		return nil, nil
+	}
+
+	results, err := r.db.Queries.GetFolderTree(ctx, sqlc.GetFolderTreeParams{RootID: UUIDToNullable(rootID), ProjectID: projectID, MaxDepth: int32(maxDepth)})
+	if err != nil {
+		return nil, fmt.Errorf("failed to get folder tree: %w", err)
+	}
+
+	foldersByID := make(map[uuid.UUID]*FolderTreeNode)
+	var allFolders []*FolderTreeNode
+
+	for _, row := range results {
+		f := folderToModel(row)
+		node := &FolderTreeNode{Folder: f}
+		foldersByID[f.ID] = node
+		allFolders = append(allFolders, node)
+	}
+
+	var roots []*FolderTreeNode
+	for _, node := range allFolders {
+		if node.ParentID == nil || (rootID != nil && *node.ParentID == *rootID) {
+			roots = append(roots, node)
+		} else if parent, ok := foldersByID[*node.ParentID]; ok {
+			parent.Children = append(parent.Children, node)
+		}
+	}
+
+	return roots, nil
+}
+
+// GetAncestorIDs returns folder IDs for all ancestor paths of the given folder.
+// The returned slice is ordered from root to the folder's parent (not including the folder itself).
+func (r *TreeStore) GetAncestorIDs(ctx context.Context, projectID uuid.UUID, folderPath string) ([]uuid.UUID, error) {
+	paths := ancestorPaths(folderPath)
+	if len(paths) == 0 {
+		return nil, nil
+	}
+	results, err := r.db.Queries.GetAncestorFolders(ctx, sqlc.GetAncestorFoldersParams{ProjectID: projectID, Paths: paths})
+	if err != nil {
+		return nil, fmt.Errorf("failed to get ancestor IDs: %w", err)
+	}
+
+	// Build a map of path -> id
+	pathToID := make(map[string]uuid.UUID)
+	for _, row := range results {
+		pathToID[row.Path] = row.ID
+	}
+
+	// Return IDs in path order
+	result := make([]uuid.UUID, 0, len(paths))
+	for _, p := range paths {
+		if id, ok := pathToID[p]; ok {
+			result = append(result, id)
+		}
+	}
+
+	return result, nil
+}
+
+// GetAncestorDetails returns the live ancestor folders in root-to-parent
+// order, including their names, so page breadcrumbs need one query rather
+// than fetching every ancestor separately.
+func (r *TreeStore) GetAncestorDetails(ctx context.Context, projectID uuid.UUID, folderPath string) ([]*model.Folder, error) {
+	paths := ancestorPaths(folderPath)
+	if len(paths) == 0 {
+		return nil, nil
+	}
+	rows, err := r.db.Queries.GetAncestorFolderDetails(ctx, sqlc.GetAncestorFolderDetailsParams{ProjectID: projectID, Paths: paths})
+	if err != nil {
+		return nil, fmt.Errorf("failed to get ancestor folders: %w", err)
+	}
+	return foldersToModels(rows), nil
+}

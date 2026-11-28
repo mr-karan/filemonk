@@ -60,13 +60,7 @@ func (h *RoleHandler) ListPermissions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	definitions := make([]authorization.PermissionDefinition, 0)
-	for _, definition := range authorization.Catalogue() {
-		if authorization.Permission(definition.Code).ValidForScope(scope) {
-			definitions = append(definitions, definition)
-		}
-	}
-	Success(w, definitions)
+	Success(w, authorization.Catalogue(scope))
 }
 
 type roleRequest struct {
@@ -98,7 +92,7 @@ func (h *RoleHandler) Create(w http.ResponseWriter, r *http.Request) {
 		InternalError(w, "failed to create role")
 		return
 	}
-	h.log(r, "role.create", created)
+	h.log(r, model.AuditRoleCreate, created)
 	Created(w, created)
 }
 
@@ -151,7 +145,7 @@ func (h *RoleHandler) Update(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	h.log(r, "role.update", updated)
+	h.log(r, model.AuditRoleUpdate, updated)
 	Success(w, updated)
 }
 
@@ -183,7 +177,7 @@ func (h *RoleHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	h.log(r, "role.delete", role)
+	h.log(r, model.AuditRoleDelete, role)
 	NoContent(w)
 }
 
@@ -212,7 +206,7 @@ func roleFromRequest(req roleRequest) (repository.RoleDefinition, error) {
 		if _, duplicate := seen[code]; duplicate {
 			continue
 		}
-		permission := authorization.Permission(code)
+		permission := authorization.Action(code)
 		if !permission.ValidForScope(scope) {
 			return repository.RoleDefinition{}, errors.New("permission is not valid for the role scope")
 		}
@@ -220,7 +214,7 @@ func roleFromRequest(req roleRequest) (repository.RoleDefinition, error) {
 		permissions = append(permissions, code)
 	}
 	if scope == authorization.ScopeProject {
-		if _, ok := seen[string(authorization.PermissionFor(authorization.ActionProjectRead))]; !ok {
+		if _, ok := seen[string(authorization.ActionProjectRead)]; !ok {
 			return repository.RoleDefinition{}, errors.New("project roles must include project.read")
 		}
 	}
@@ -242,7 +236,7 @@ func roleScope(value string, allowEmpty bool) (authorization.Scope, bool) {
 	return scope, scope == authorization.ScopeProject || scope == authorization.ScopeShare
 }
 
-func (h *RoleHandler) log(r *http.Request, action string, role *repository.RoleDefinition) {
+func (h *RoleHandler) log(r *http.Request, action model.AuditAction, role *repository.RoleDefinition) {
 	if h.audit == nil || role == nil {
 		return
 	}
@@ -250,7 +244,7 @@ func (h *RoleHandler) log(r *http.Request, action string, role *repository.RoleD
 	if user == nil {
 		return
 	}
-	h.audit.LogWithRequest(r, &service.AuditEntry{
+	h.audit.Log(middleware.RequestFacts(r.Context()), service.AuditEntry{
 		UserID:       &user.ID,
 		Action:       action,
 		ResourceType: "role",
@@ -270,9 +264,6 @@ func resolveRoleSelection(
 	legacy model.Role,
 	defaultSlug string,
 ) (*repository.RoleDefinition, error) {
-	if roles == nil {
-		return nil, errors.New("role repository is unavailable")
-	}
 	if roleID != nil && *roleID != uuid.Nil {
 		role, err := roles.GetRole(ctx, *roleID)
 		if err != nil {
@@ -295,33 +286,4 @@ func resolveRoleSelection(
 		return nil, repository.ErrRoleNotFound
 	}
 	return role, nil
-}
-
-func canAssignRole(
-	ctx context.Context,
-	roles *repository.AuthorizationRepository,
-	user *model.User,
-	projectID uuid.UUID,
-	role *repository.RoleDefinition,
-) (bool, error) {
-	if user == nil || role == nil {
-		return false, nil
-	}
-	if user.IsAdmin {
-		return true, nil
-	}
-	access, err := roles.ResolveEffectiveAccess(ctx, user.ID, projectID, string(authorization.ResourceProject), nil)
-	if err != nil {
-		return false, err
-	}
-	granted := make(map[string]struct{}, len(access.PermissionCodes))
-	for _, code := range access.PermissionCodes {
-		granted[code] = struct{}{}
-	}
-	for _, code := range role.Permissions {
-		if _, ok := granted[code]; !ok {
-			return false, nil
-		}
-	}
-	return true, nil
 }

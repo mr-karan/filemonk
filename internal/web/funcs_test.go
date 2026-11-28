@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mr-karan/filemonk/internal/listing"
 	"github.com/mr-karan/filemonk/internal/service"
 )
 
@@ -17,7 +18,7 @@ func TestFuncsIncludeUploadPolicy(t *testing.T) {
 func TestFileKindRecognizesCommonImageExtensions(t *testing.T) {
 	for _, name := range []string{"icon.ico", "photo.heic", "scan.tif", "scan.tiff"} {
 		t.Run(name, func(t *testing.T) {
-			if got := FileKind("application/octet-stream", name); got != "image" {
+			if got := listing.FileKind("application/octet-stream", name); got != "image" {
 				t.Fatalf("FileKind(%q): got %q, want image", name, got)
 			}
 		})

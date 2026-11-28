@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -22,6 +23,7 @@ import (
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
 	"github.com/mr-karan/filemonk/internal/service"
+	"github.com/mr-karan/filemonk/internal/storage"
 	"github.com/mr-karan/filemonk/internal/testutil"
 )
 
@@ -33,11 +35,7 @@ const (
 	probeSecretKey = "s3cr3t-find-me-if-this-ever-leaks"
 )
 
-// storageFixture wires the settings routes on their own router.
-//
-// TestEnv does not mount them, and this deliberately does not change TestEnv to
-// suit one test: the handler under test needs a config and a storage service
-// that nothing else here has an opinion about.
+// storageFixture supplies a local stand-in for S3 and its own encryption keys.
 type storageFixture struct {
 	env    *testutil.TestEnv
 	svc    *service.StorageConfigService
@@ -49,7 +47,7 @@ type storageFixture struct {
 	// current key is new and whose previous key is this one.
 	currentKey string
 	logger     *slog.Logger
-	probe      service.StorageProbe
+	open       service.OpenStorageBackend
 }
 
 func newStorageFixture(t *testing.T, cfg *config.Config) *storageFixture {
@@ -57,13 +55,6 @@ func newStorageFixture(t *testing.T, cfg *config.Config) *storageFixture {
 
 	env := testutil.NewTestEnv(t)
 	t.Cleanup(env.Close)
-
-	// Locations survive TestEnv's reset, which truncates the tables it knows
-	// about. Two tests each creating an active S3 location would otherwise
-	// collide on the one-active-location-per-type index.
-	if _, err := env.DB.Pool.Exec(context.Background(), `DELETE FROM storage_locations`); err != nil {
-		t.Fatalf("failed to clear storage locations: %v", err)
-	}
 
 	repo := repository.NewStorageLocationRepository(env.DB)
 
@@ -75,17 +66,26 @@ func newStorageFixture(t *testing.T, cfg *config.Config) *storageFixture {
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 
-	// A probe that always passes. The live one talks to a real bucket, which is
-	// not what any of this is testing; what matters here is that a probe runs
-	// before anything is written, and the service calls it either way.
-	svc := service.NewStorageConfigService(repo, keyring,
-		func(context.Context, repository.StorageLocation, service.StorageCredentials) error { return nil },
-		logger)
+	// There is no external bucket in the fixture. The real probe reads and writes
+	// through a new local backend for each open.
+	s3Path := t.TempDir()
+	open := func(_ context.Context, loc repository.StorageLocation, _ service.StorageCredentials) (storage.Backend, error) {
+		if loc.Type == model.StorageBackendS3 {
+			return storage.NewLocalBackend(s3Path)
+		}
+		return storage.NewLocalBackend(loc.Root)
+	}
+	storageCfg := cfg.Storage
+	storageCfg.Local.RootDir = env.StoragePath
+	svc, err := service.NewStorageConfigService(t.Context(), repo, keyring, storageCfg, open, logger)
+	if err != nil {
+		t.Fatalf("failed to initialize storage locations: %v", err)
+	}
 
 	admin := env.CreateUser("storage-admin@example.com", "Storage Admin", true)
 
-	authMW := middleware.NewAuthMiddleware(env.JWTManager, env.UserRepo, env.PATRepo)
-	h := handler.NewSettingsHandler(env.Settings, service.NewAuditService(env.AuditRepo, logger), cfg.SystemInfo(), svc)
+	authMW := middleware.NewAuthenticator(env.JWTManager, env.UserRepo, env.PATRepo)
+	h := handler.NewSettingsHandler(env.Settings, env.AuditService, cfg.SystemInfo(), svc)
 
 	r := chi.NewRouter()
 	r.Use(middleware.RequestInfo)
@@ -95,13 +95,10 @@ func newStorageFixture(t *testing.T, cfg *config.Config) *storageFixture {
 		h.RegisterRoutes(r)
 	})
 
-	probe := service.StorageProbe(
-		func(context.Context, repository.StorageLocation, service.StorageCredentials) error { return nil })
-
 	return &storageFixture{
 		env: env, svc: svc, repo: repo, router: r,
 		admin: admin, token: env.GetToken(admin),
-		currentKey: key, logger: logger, probe: probe,
+		currentKey: key, logger: logger, open: open,
 	}
 }
 
@@ -126,32 +123,45 @@ func (f *storageFixture) request(t *testing.T, method, path string, body any) *h
 	return rr
 }
 
-func (f *storageFixture) actor() service.Actor {
+func (f *storageFixture) actor() model.RequestFacts {
 	id := f.admin.ID
-	return service.Actor{UserID: &id, Label: f.admin.Email}
+	return model.RequestFacts{UserID: &id, ActorLabel: f.admin.Email}
 }
 
-func TestStorageCreateNotifiesWithResolvedCredentials(t *testing.T) {
+func TestStorageChangesPublishActiveBackend(t *testing.T) {
 	f := newStorageFixture(t, &config.Config{})
+	backends := f.svc.Backends()
 
-	var resolved *service.ResolvedLocation
-	var resolveErr error
-	f.svc.OnChange(func() {
-		resolved, resolveErr = f.svc.Resolve(t.Context(), model.StorageBackendS3)
-	})
+	view := f.createS3Location(t, "New S3", "new-bucket")
+	created := backends.GetBackend(model.StorageBackendS3)
+	if created == nil || !backends.IsConfigured(model.StorageBackendS3) {
+		t.Fatal("creating a location did not register its backend")
+	}
+	if view.Bucket != "new-bucket" {
+		t.Errorf("created location bucket = %q, want new-bucket", view.Bucket)
+	}
+	creds, err := f.svc.Credentials(t.Context(), view.StorageLocation)
+	if err != nil || creds.AccessKeyID != probeAccessKey || creds.SecretAccessKey != probeSecretKey {
+		t.Fatalf("created location could not resolve its stored credentials: %v", err)
+	}
 
-	f.createS3Location(t, "New S3", "new-bucket")
-	if resolveErr != nil {
-		t.Fatalf("resolve location during storage reload: %v", resolveErr)
+	updated := inputFrom(view, view.Bucket)
+	updated.Name = "Renamed S3"
+	if _, err := f.svc.Update(t.Context(), view.ID, updated); err != nil {
+		t.Fatal(err)
 	}
-	if resolved == nil {
-		t.Fatal("storage reload did not run after creating the location")
+	reloaded := backends.GetBackend(model.StorageBackendS3)
+	if reloaded == nil || reloaded == created {
+		t.Fatal("updating a location did not replace its backend")
 	}
-	if resolved.Location.Bucket != "new-bucket" {
-		t.Errorf("reloaded bucket = %q, want new-bucket", resolved.Location.Bucket)
+
+	if _, err := f.svc.SetCredentials(t.Context(), view.ID, service.StorageLocationInput{
+		CredentialMode: repository.CredentialModeExternal,
+	}, f.actor()); err != nil {
+		t.Fatal(err)
 	}
-	if resolved.Credentials.AccessKeyID != probeAccessKey || resolved.Credentials.SecretAccessKey != probeSecretKey {
-		t.Error("reloaded location did not have its stored credentials")
+	if rotated := backends.GetBackend(model.StorageBackendS3); rotated == nil || rotated == reloaded {
+		t.Fatal("changing credentials did not replace the backend")
 	}
 }
 
@@ -363,7 +373,7 @@ func TestStorageLocation_IdentityFrozenOnceUsed(t *testing.T) {
 
 	// Nothing stored yet, so the bucket may still change — except that a stored
 	// credential is sealed against the identity it was issued for.
-	_, err := f.svc.Update(ctx, view.ID, inputFrom(view, "filemonk-secondary"), f.actor())
+	_, err := f.svc.Update(ctx, view.ID, inputFrom(view, "filemonk-secondary"))
 	if err == nil || !strings.Contains(err.Error(), "external credentials") {
 		t.Fatalf("expected a stored credential to block an identity change, got %v", err)
 	}
@@ -506,7 +516,7 @@ func TestCredentialRotationCompletesItself(t *testing.T) {
 		t.Fatalf("credential opened but came back wrong: %q", creds.AccessKeyID)
 	}
 
-	// Reading it should have re-sealed it under the new key.
+	// Starting with the rotated keyring should have re-sealed it under the new key.
 	sealed, err = f.repo.GetCredential(ctx, view.ID)
 	if err != nil {
 		t.Fatalf("failed to re-read the envelope: %v", err)
@@ -529,5 +539,44 @@ func (f *storageFixture) withKeyring(t *testing.T, current, previous string) *se
 		t.Fatalf("failed to build the rotated keyring: %v", err)
 	}
 
-	return service.NewStorageConfigService(f.repo, keyring, f.probe, f.logger)
+	svc, err := service.NewStorageConfigService(t.Context(), f.repo, keyring, config.StorageConfig{
+		Local: config.LocalStorageConfig{RootDir: f.env.StoragePath},
+	}, f.open, f.logger)
+	if err != nil {
+		t.Fatalf("failed to initialize storage locations with rotated key: %v", err)
+	}
+	return svc
+}
+
+func TestFailedCredentialCreationLeavesNoStorageLocation(t *testing.T) {
+	f := newStorageFixture(t, testConfig())
+	withoutKey := f.withKeyring(t, "", "")
+	_, err := withoutKey.Create(t.Context(), service.StorageLocationInput{
+		Name: "S3 with missing encryption key", Type: model.StorageBackendS3, Bucket: "storage",
+		CredentialMode: repository.CredentialModeStored, AccessKeyID: probeAccessKey,
+		SecretAccessKey: probeSecretKey,
+	}, f.actor())
+	if err == nil {
+		t.Fatal("expected creating a stored credential without an encryption key to fail")
+	}
+	if _, err := f.repo.GetActiveByType(t.Context(), model.StorageBackendS3); !errors.Is(err, repository.ErrStorageLocationNotFound) {
+		t.Fatalf("failed create occupied the active backend slot: %v", err)
+	}
+}
+
+func TestStorageLocationCannotRetypeABackendUsedByAnEmptyProject(t *testing.T) {
+	f := newStorageFixture(t, &config.Config{})
+	loc, err := f.repo.GetActiveByType(t.Context(), model.StorageBackendLocal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.env.CreateProject(f.admin, "Empty local project", "empty-local")
+	if _, err := f.svc.Update(t.Context(), loc.ID, service.StorageLocationInput{
+		Name: loc.Name, Type: model.StorageBackendS3, Bucket: "storage",
+	}); err == nil {
+		t.Fatal("a project lost the active backend it references")
+	}
+	if !f.svc.Backends().IsConfigured(model.StorageBackendLocal) {
+		t.Fatal("the local backend was removed")
+	}
 }

@@ -9,19 +9,17 @@ import (
 	"context"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const countSharedFiles = `-- name: CountSharedFiles :one
 SELECT COUNT(*) FROM (
     SELECT sg.resource_id
-    FROM share_grants sg
+    FROM user_grant_bindings sg
     JOIN files f ON f.id = sg.resource_id AND f.deleted_at IS NULL
     JOIN folders fo ON fo.id = f.folder_id AND fo.deleted_at IS NULL
-    LEFT JOIN group_members gm ON sg.subject_type = 'group' AND sg.subject_id = gm.group_id
     WHERE sg.resource_type = 'file'
       AND (f.expires_at IS NULL OR f.expires_at > NOW())
-      AND ((sg.subject_type = 'user' AND sg.subject_id = $1) OR (sg.subject_type = 'group' AND gm.user_id = $1))
+      AND sg.user_id = $1
     GROUP BY sg.resource_id
 ) AS shared_files
 `
@@ -36,11 +34,10 @@ func (q *Queries) CountSharedFiles(ctx context.Context, subjectID uuid.UUID) (in
 const countSharedFolders = `-- name: CountSharedFolders :one
 SELECT COUNT(*) FROM (
     SELECT sg.resource_id
-    FROM share_grants sg
+    FROM user_grant_bindings sg
     JOIN folders fo ON fo.id = sg.resource_id AND fo.deleted_at IS NULL
-    LEFT JOIN group_members gm ON sg.subject_type = 'group' AND sg.subject_id = gm.group_id
     WHERE sg.resource_type = 'folder'
-      AND ((sg.subject_type = 'user' AND sg.subject_id = $1) OR (sg.subject_type = 'group' AND gm.user_id = $1))
+      AND sg.user_id = $1
     GROUP BY sg.resource_id
 ) AS shared_folders
 `
@@ -63,139 +60,39 @@ func (q *Queries) DeleteShareGrant(ctx context.Context, id uuid.UUID) (uuid.UUID
 	return id_2, err
 }
 
-const getMaxShareGrantRoleForFile = `-- name: GetMaxShareGrantRoleForFile :one
-SELECT rr.slug
-FROM share_grants sg
-JOIN rbac_roles rr ON rr.id = sg.role_id
-LEFT JOIN group_members gm ON sg.subject_type = 'group' AND sg.subject_id = gm.group_id
-WHERE sg.resource_type = 'file' AND sg.resource_id = $2
-  AND sg.project_id = $3
-  AND ((sg.subject_type = 'user' AND sg.subject_id = $1) OR (sg.subject_type = 'group' AND gm.user_id = $1))
-ORDER BY rr.rank DESC, rr.display_name, rr.id
-LIMIT 1
-`
-
-type GetMaxShareGrantRoleForFileParams struct {
-	SubjectID  uuid.UUID `db:"subject_id" json:"subject_id"`
-	ResourceID uuid.UUID `db:"resource_id" json:"resource_id"`
-	ProjectID  uuid.UUID `db:"project_id" json:"project_id"`
-}
-
-func (q *Queries) GetMaxShareGrantRoleForFile(ctx context.Context, arg GetMaxShareGrantRoleForFileParams) (string, error) {
-	row := q.db.QueryRow(ctx, getMaxShareGrantRoleForFile, arg.SubjectID, arg.ResourceID, arg.ProjectID)
-	var slug string
-	err := row.Scan(&slug)
-	return slug, err
-}
-
-const getMaxShareGrantRoleForFolderPath = `-- name: GetMaxShareGrantRoleForFolderPath :one
-SELECT rr.slug
-FROM share_grants sg
-JOIN rbac_roles rr ON rr.id = sg.role_id
-JOIN folders fo
-  ON sg.resource_type = 'folder' AND sg.resource_id = fo.id
-  AND fo.project_id = sg.project_id
-  AND fo.deleted_at IS NULL
-LEFT JOIN group_members gm ON sg.subject_type = 'group' AND sg.subject_id = gm.group_id
-WHERE ((sg.subject_type = 'user' AND sg.subject_id = $1) OR (sg.subject_type = 'group' AND gm.user_id = $1))
-  AND sg.project_id = $2
-  AND (
-      fo.path = '/'
-      OR $3 = fo.path
-      OR $3 LIKE replace(replace(replace(fo.path, '\', '\\'), '%', '\%'), '_', '\_') || '/%' ESCAPE '\'
-  )
-ORDER BY rr.rank DESC, rr.display_name, rr.id
-LIMIT 1
-`
-
-type GetMaxShareGrantRoleForFolderPathParams struct {
-	SubjectID uuid.UUID `db:"subject_id" json:"subject_id"`
-	ProjectID uuid.UUID `db:"project_id" json:"project_id"`
-	Path      string    `db:"path" json:"path"`
-}
-
-func (q *Queries) GetMaxShareGrantRoleForFolderPath(ctx context.Context, arg GetMaxShareGrantRoleForFolderPathParams) (string, error) {
-	row := q.db.QueryRow(ctx, getMaxShareGrantRoleForFolderPath, arg.SubjectID, arg.ProjectID, arg.Path)
-	var slug string
-	err := row.Scan(&slug)
-	return slug, err
-}
-
-const getMaxShareGrantRolesForFolderPaths = `-- name: GetMaxShareGrantRolesForFolderPaths :many
-WITH requested(path) AS (SELECT unnest($3::text[]))
-SELECT requested.path::text AS path, roles.slug
-FROM requested
-JOIN LATERAL (
-         SELECT rr.slug
-         FROM share_grants sg
-         JOIN rbac_roles rr ON rr.id = sg.role_id
-         JOIN folders fo
-           ON sg.resource_type = 'folder' AND sg.resource_id = fo.id
-           AND fo.project_id = sg.project_id AND fo.deleted_at IS NULL
-         LEFT JOIN group_members gm ON sg.subject_type = 'group' AND sg.subject_id = gm.group_id
-           WHERE ((sg.subject_type = 'user' AND sg.subject_id = $1) OR (sg.subject_type = 'group' AND gm.user_id = $1))
-           AND sg.project_id = $2
-           AND (fo.path = '/' OR requested.path = fo.path OR requested.path LIKE replace(replace(replace(fo.path, '\', '\\'), '%', '\%'), '_', '\_') || '/%' ESCAPE '\')
-         ORDER BY rr.rank DESC, rr.display_name, rr.id
-         LIMIT 1
-) roles ON TRUE
-`
-
-type GetMaxShareGrantRolesForFolderPathsParams struct {
-	SubjectID uuid.UUID `db:"subject_id" json:"subject_id"`
-	ProjectID uuid.UUID `db:"project_id" json:"project_id"`
-	Paths     []string  `db:"paths" json:"paths"`
-}
-
-type GetMaxShareGrantRolesForFolderPathsRow struct {
-	Path string `db:"path" json:"path"`
-	Slug string `db:"slug" json:"slug"`
-}
-
-func (q *Queries) GetMaxShareGrantRolesForFolderPaths(ctx context.Context, arg GetMaxShareGrantRolesForFolderPathsParams) ([]GetMaxShareGrantRolesForFolderPathsRow, error) {
-	rows, err := q.db.Query(ctx, getMaxShareGrantRolesForFolderPaths, arg.SubjectID, arg.ProjectID, arg.Paths)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []GetMaxShareGrantRolesForFolderPathsRow{}
-	for rows.Next() {
-		var i GetMaxShareGrantRolesForFolderPathsRow
-		if err := rows.Scan(&i.Path, &i.Slug); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const getShareGrantByID = `-- name: GetShareGrantByID :one
-SELECT id, project_id, resource_type, resource_id, subject_type, subject_id, role, created_by, created_at, role_id FROM share_grants WHERE id = $1
+SELECT sg.id, sg.project_id, sg.resource_type, sg.resource_id, sg.subject_type, sg.subject_id, sg.created_by, sg.created_at, sg.role_id, rr.slug AS role_slug, rr.display_name AS role_name
+FROM share_grants sg JOIN rbac_roles rr ON rr.id = sg.role_id
+WHERE sg.id = $1
 `
 
-func (q *Queries) GetShareGrantByID(ctx context.Context, id uuid.UUID) (ShareGrant, error) {
+type GetShareGrantByIDRow struct {
+	ShareGrant ShareGrant `db:"share_grant" json:"share_grant"`
+	RoleSlug   string     `db:"role_slug" json:"role_slug"`
+	RoleName   string     `db:"role_name" json:"role_name"`
+}
+
+func (q *Queries) GetShareGrantByID(ctx context.Context, id uuid.UUID) (GetShareGrantByIDRow, error) {
 	row := q.db.QueryRow(ctx, getShareGrantByID, id)
-	var i ShareGrant
+	var i GetShareGrantByIDRow
 	err := row.Scan(
-		&i.ID,
-		&i.ProjectID,
-		&i.ResourceType,
-		&i.ResourceID,
-		&i.SubjectType,
-		&i.SubjectID,
-		&i.Role,
-		&i.CreatedBy,
-		&i.CreatedAt,
-		&i.RoleID,
+		&i.ShareGrant.ID,
+		&i.ShareGrant.ProjectID,
+		&i.ShareGrant.ResourceType,
+		&i.ShareGrant.ResourceID,
+		&i.ShareGrant.SubjectType,
+		&i.ShareGrant.SubjectID,
+		&i.ShareGrant.CreatedBy,
+		&i.ShareGrant.CreatedAt,
+		&i.ShareGrant.RoleID,
+		&i.RoleSlug,
+		&i.RoleName,
 	)
 	return i, err
 }
 
 const listShareGrantsByResourceWithRole = `-- name: ListShareGrantsByResourceWithRole :many
-SELECT sg.id, sg.project_id, sg.resource_type, sg.resource_id, sg.subject_type, sg.subject_id, sg.role, sg.created_by, sg.created_at, sg.role_id, rr.slug AS role_slug, rr.display_name AS role_name
+SELECT sg.id, sg.project_id, sg.resource_type, sg.resource_id, sg.subject_type, sg.subject_id, sg.created_by, sg.created_at, sg.role_id, rr.slug AS role_slug, rr.display_name AS role_name
 FROM share_grants sg
 JOIN rbac_roles rr ON rr.id = sg.role_id
 WHERE sg.resource_type = $1 AND sg.resource_id = $2
@@ -229,7 +126,6 @@ func (q *Queries) ListShareGrantsByResourceWithRole(ctx context.Context, arg Lis
 			&i.ShareGrant.ResourceID,
 			&i.ShareGrant.SubjectType,
 			&i.ShareGrant.SubjectID,
-			&i.ShareGrant.Role,
 			&i.ShareGrant.CreatedBy,
 			&i.ShareGrant.CreatedAt,
 			&i.ShareGrant.RoleID,
@@ -249,53 +145,42 @@ func (q *Queries) ListShareGrantsByResourceWithRole(ctx context.Context, arg Lis
 const listSharedFiles = `-- name: ListSharedFiles :many
 WITH grants AS (
     SELECT DISTINCT ON (sg.resource_id) sg.resource_id, rr.slug AS role, rr.display_name AS role_name
-    FROM share_grants sg
+    FROM user_grant_bindings sg
     JOIN rbac_roles rr ON rr.id = sg.role_id
-    LEFT JOIN group_members gm ON sg.subject_type = 'group' AND sg.subject_id = gm.group_id
     WHERE sg.resource_type = 'file'
-      AND ((sg.subject_type = 'user' AND sg.subject_id = $1) OR (sg.subject_type = 'group' AND gm.user_id = $1))
+      AND sg.user_id = $3
     ORDER BY sg.resource_id, rr.rank DESC, rr.display_name, rr.id
 )
 SELECT g.resource_id, g.role, g.role_name,
-       f.id, f.folder_id, f.name, f.size_bytes, f.mime_type, f.storage_key, f.checksum_sha256, f.metadata, f.uploaded_by, f.created_at, f.updated_at,
+       f.id, f.folder_id, f.name, f.size_bytes, f.mime_type, f.storage_key, f.checksum_sha256, f.metadata, f.expires_at, f.uploaded_by, f.created_at, f.updated_at, f.deleted_at, f.deleted_by, f.revision_id, f.revision_number, f.content_created_at,
        fo.path AS folder_path, fo.project_id, p.slug AS project_slug, p.name AS project_name
 FROM grants g
 JOIN files f ON f.id = g.resource_id AND f.deleted_at IS NULL AND (f.expires_at IS NULL OR f.expires_at > NOW())
 JOIN folders fo ON f.folder_id = fo.id AND fo.deleted_at IS NULL
 JOIN projects p ON fo.project_id = p.id
 ORDER BY f.updated_at DESC
-LIMIT $2 OFFSET $3
+LIMIT $2 OFFSET $1
 `
 
 type ListSharedFilesParams struct {
-	SubjectID uuid.UUID `db:"subject_id" json:"subject_id"`
-	Limit     int32     `db:"limit" json:"limit"`
 	Offset    int32     `db:"offset" json:"offset"`
+	Limit     int32     `db:"limit" json:"limit"`
+	SubjectID uuid.UUID `db:"subject_id" json:"subject_id"`
 }
 
 type ListSharedFilesRow struct {
-	ResourceID     uuid.UUID          `db:"resource_id" json:"resource_id"`
-	Role           string             `db:"role" json:"role"`
-	RoleName       string             `db:"role_name" json:"role_name"`
-	ID             uuid.UUID          `db:"id" json:"id"`
-	FolderID       uuid.UUID          `db:"folder_id" json:"folder_id"`
-	Name           string             `db:"name" json:"name"`
-	SizeBytes      int64              `db:"size_bytes" json:"size_bytes"`
-	MimeType       string             `db:"mime_type" json:"mime_type"`
-	StorageKey     string             `db:"storage_key" json:"storage_key"`
-	ChecksumSha256 string             `db:"checksum_sha256" json:"checksum_sha256"`
-	Metadata       []byte             `db:"metadata" json:"metadata"`
-	UploadedBy     uuid.UUID          `db:"uploaded_by" json:"uploaded_by"`
-	CreatedAt      pgtype.Timestamptz `db:"created_at" json:"created_at"`
-	UpdatedAt      pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
-	FolderPath     string             `db:"folder_path" json:"folder_path"`
-	ProjectID      uuid.UUID          `db:"project_id" json:"project_id"`
-	ProjectSlug    string             `db:"project_slug" json:"project_slug"`
-	ProjectName    string             `db:"project_name" json:"project_name"`
+	ResourceID  uuid.UUID `db:"resource_id" json:"resource_id"`
+	Role        string    `db:"role" json:"role"`
+	RoleName    string    `db:"role_name" json:"role_name"`
+	File        File      `db:"file" json:"file"`
+	FolderPath  string    `db:"folder_path" json:"folder_path"`
+	ProjectID   uuid.UUID `db:"project_id" json:"project_id"`
+	ProjectSlug string    `db:"project_slug" json:"project_slug"`
+	ProjectName string    `db:"project_name" json:"project_name"`
 }
 
 func (q *Queries) ListSharedFiles(ctx context.Context, arg ListSharedFilesParams) ([]ListSharedFilesRow, error) {
-	rows, err := q.db.Query(ctx, listSharedFiles, arg.SubjectID, arg.Limit, arg.Offset)
+	rows, err := q.db.Query(ctx, listSharedFiles, arg.Offset, arg.Limit, arg.SubjectID)
 	if err != nil {
 		return nil, err
 	}
@@ -307,17 +192,23 @@ func (q *Queries) ListSharedFiles(ctx context.Context, arg ListSharedFilesParams
 			&i.ResourceID,
 			&i.Role,
 			&i.RoleName,
-			&i.ID,
-			&i.FolderID,
-			&i.Name,
-			&i.SizeBytes,
-			&i.MimeType,
-			&i.StorageKey,
-			&i.ChecksumSha256,
-			&i.Metadata,
-			&i.UploadedBy,
-			&i.CreatedAt,
-			&i.UpdatedAt,
+			&i.File.ID,
+			&i.File.FolderID,
+			&i.File.Name,
+			&i.File.SizeBytes,
+			&i.File.MimeType,
+			&i.File.StorageKey,
+			&i.File.ChecksumSha256,
+			&i.File.Metadata,
+			&i.File.ExpiresAt,
+			&i.File.UploadedBy,
+			&i.File.CreatedAt,
+			&i.File.UpdatedAt,
+			&i.File.DeletedAt,
+			&i.File.DeletedBy,
+			&i.File.RevisionID,
+			&i.File.RevisionNumber,
+			&i.File.ContentCreatedAt,
 			&i.FolderPath,
 			&i.ProjectID,
 			&i.ProjectSlug,
@@ -336,47 +227,39 @@ func (q *Queries) ListSharedFiles(ctx context.Context, arg ListSharedFilesParams
 const listSharedFolders = `-- name: ListSharedFolders :many
 WITH grants AS (
     SELECT DISTINCT ON (sg.resource_id) sg.resource_id, rr.slug AS role, rr.display_name AS role_name
-    FROM share_grants sg
+    FROM user_grant_bindings sg
     JOIN rbac_roles rr ON rr.id = sg.role_id
-    LEFT JOIN group_members gm ON sg.subject_type = 'group' AND sg.subject_id = gm.group_id
     WHERE sg.resource_type = 'folder'
-      AND ((sg.subject_type = 'user' AND sg.subject_id = $1) OR (sg.subject_type = 'group' AND gm.user_id = $1))
+      AND sg.user_id = $3
     ORDER BY sg.resource_id, rr.rank DESC, rr.display_name, rr.id
 )
 SELECT g.resource_id, g.role, g.role_name,
-       fo.id, fo.project_id, fo.parent_id, fo.name, fo.path, fo.created_by, fo.created_at, fo.updated_at,
+       fo.id, fo.project_id, fo.parent_id, fo.name, fo.path, fo.default_ttl_days, fo.created_by, fo.created_at, fo.updated_at, fo.deleted_at, fo.deleted_by,
        p.slug AS project_slug, p.name AS project_name
 FROM grants g
 JOIN folders fo ON fo.id = g.resource_id AND fo.deleted_at IS NULL
 JOIN projects p ON fo.project_id = p.id
 ORDER BY fo.updated_at DESC
-LIMIT $2 OFFSET $3
+LIMIT $2 OFFSET $1
 `
 
 type ListSharedFoldersParams struct {
-	SubjectID uuid.UUID `db:"subject_id" json:"subject_id"`
-	Limit     int32     `db:"limit" json:"limit"`
 	Offset    int32     `db:"offset" json:"offset"`
+	Limit     int32     `db:"limit" json:"limit"`
+	SubjectID uuid.UUID `db:"subject_id" json:"subject_id"`
 }
 
 type ListSharedFoldersRow struct {
-	ResourceID  uuid.UUID          `db:"resource_id" json:"resource_id"`
-	Role        string             `db:"role" json:"role"`
-	RoleName    string             `db:"role_name" json:"role_name"`
-	ID          uuid.UUID          `db:"id" json:"id"`
-	ProjectID   uuid.UUID          `db:"project_id" json:"project_id"`
-	ParentID    pgtype.UUID        `db:"parent_id" json:"parent_id"`
-	Name        string             `db:"name" json:"name"`
-	Path        string             `db:"path" json:"path"`
-	CreatedBy   uuid.UUID          `db:"created_by" json:"created_by"`
-	CreatedAt   pgtype.Timestamptz `db:"created_at" json:"created_at"`
-	UpdatedAt   pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
-	ProjectSlug string             `db:"project_slug" json:"project_slug"`
-	ProjectName string             `db:"project_name" json:"project_name"`
+	ResourceID  uuid.UUID `db:"resource_id" json:"resource_id"`
+	Role        string    `db:"role" json:"role"`
+	RoleName    string    `db:"role_name" json:"role_name"`
+	Folder      Folder    `db:"folder" json:"folder"`
+	ProjectSlug string    `db:"project_slug" json:"project_slug"`
+	ProjectName string    `db:"project_name" json:"project_name"`
 }
 
 func (q *Queries) ListSharedFolders(ctx context.Context, arg ListSharedFoldersParams) ([]ListSharedFoldersRow, error) {
-	rows, err := q.db.Query(ctx, listSharedFolders, arg.SubjectID, arg.Limit, arg.Offset)
+	rows, err := q.db.Query(ctx, listSharedFolders, arg.Offset, arg.Limit, arg.SubjectID)
 	if err != nil {
 		return nil, err
 	}
@@ -388,14 +271,17 @@ func (q *Queries) ListSharedFolders(ctx context.Context, arg ListSharedFoldersPa
 			&i.ResourceID,
 			&i.Role,
 			&i.RoleName,
-			&i.ID,
-			&i.ProjectID,
-			&i.ParentID,
-			&i.Name,
-			&i.Path,
-			&i.CreatedBy,
-			&i.CreatedAt,
-			&i.UpdatedAt,
+			&i.Folder.ID,
+			&i.Folder.ProjectID,
+			&i.Folder.ParentID,
+			&i.Folder.Name,
+			&i.Folder.Path,
+			&i.Folder.DefaultTtlDays,
+			&i.Folder.CreatedBy,
+			&i.Folder.CreatedAt,
+			&i.Folder.UpdatedAt,
+			&i.Folder.DeletedAt,
+			&i.Folder.DeletedBy,
 			&i.ProjectSlug,
 			&i.ProjectName,
 		); err != nil {
@@ -412,19 +298,15 @@ func (q *Queries) ListSharedFolders(ctx context.Context, arg ListSharedFoldersPa
 const subtreeHasShareGrantRootForSubject = `-- name: SubtreeHasShareGrantRootForSubject :one
 SELECT EXISTS (
     SELECT 1
-    FROM share_grants sg
+    FROM user_grant_bindings sg
     JOIN folders fo
       ON fo.id = sg.resource_id
       AND fo.project_id = sg.project_id
       AND fo.deleted_at IS NULL
-    LEFT JOIN group_members gm ON sg.subject_type = 'group' AND sg.subject_id = gm.group_id
     WHERE sg.resource_type = 'folder'
       AND sg.project_id = $1
-      AND ((sg.subject_type = 'user' AND sg.subject_id = $2) OR (sg.subject_type = 'group' AND gm.user_id = $2))
-      AND (
-          fo.path = $3::text
-          OR fo.path LIKE replace(replace(replace($3::text, '\', '\\'), '%', '\%'), '_', '\_') || '/%' ESCAPE '\'
-      )
+      AND sg.user_id = $2
+      AND path_within(fo.path, $3::text)
 )
 `
 
@@ -451,7 +333,7 @@ INSERT INTO share_grants (id, project_id, resource_type, resource_id, subject_ty
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 ON CONFLICT (resource_type, resource_id, subject_type, subject_id)
 DO UPDATE SET role_id = EXCLUDED.role_id
-RETURNING id, project_id, resource_type, resource_id, subject_type, subject_id, role, created_by, created_at, role_id
+RETURNING id, project_id, resource_type, resource_id, subject_type, subject_id, created_by, created_at, role_id
 `
 
 type UpsertShareGrantWithRoleIDParams struct {
@@ -484,7 +366,6 @@ func (q *Queries) UpsertShareGrantWithRoleID(ctx context.Context, arg UpsertShar
 		&i.ResourceID,
 		&i.SubjectType,
 		&i.SubjectID,
-		&i.Role,
 		&i.CreatedBy,
 		&i.CreatedAt,
 		&i.RoleID,

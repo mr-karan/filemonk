@@ -55,33 +55,33 @@ func TestResourceStructuralInvariants(t *testing.T) {
 }
 
 func TestCatalogueIsDefensiveAndScopeAware(t *testing.T) {
-	catalogue := Catalogue()
+	catalogue := Catalogue("")
 	if len(catalogue) == 0 {
-		t.Fatal("Catalogue() returned no permissions")
+		t.Fatal("Catalogue returned no permissions")
 	}
 
-	permission := PermissionFor(ActionFileUpload)
+	permission := ActionFileUpload
 	if !permission.ValidForScope(ScopeProject) || !permission.ValidForScope(ScopeShare) {
 		t.Errorf("%q must be valid for project and share scopes", permission)
 	}
 	if permission.ValidForScope(ScopeInstance) {
 		t.Errorf("%q must not be valid for instance scope", permission)
 	}
-	if Permission("not.real").ValidForScope(ScopeProject) {
+	if Action("not.real").ValidForScope(ScopeProject) {
 		t.Error("unknown permission must not be valid in any scope")
 	}
 
 	catalogue[0].Name = "changed"
 	catalogue[0].Scopes[0] = ScopeShare
-	fresh := Catalogue()
+	fresh := Catalogue("")
 	if fresh[0].Name == "changed" || fresh[0].Scopes[0] == ScopeShare {
-		t.Error("Catalogue() exposed mutable package state")
+		t.Error("Catalogue exposed mutable package state")
 	}
 }
 
 func TestEveryActionHasExactlyOneCataloguePermission(t *testing.T) {
-	definitions := Catalogue()
-	seen := make(map[Permission]int, len(definitions))
+	definitions := Catalogue("")
+	seen := make(map[Action]int, len(definitions))
 	for _, definition := range definitions {
 		seen[definition.Code]++
 		if len(definition.Scopes) == 0 {
@@ -89,10 +89,10 @@ func TestEveryActionHasExactlyOneCataloguePermission(t *testing.T) {
 		}
 	}
 
-	for action := range actionCatalogue {
-		permission := PermissionFor(action)
+	for _, entry := range permissionCatalogue {
+		permission := entry.Code
 		if seen[permission] != 1 {
-			t.Errorf("%q has %d catalogue entries, want 1", action, seen[permission])
+			t.Errorf("%q has %d catalogue entries, want 1", permission, seen[permission])
 		}
 		delete(seen, permission)
 	}
@@ -118,14 +118,14 @@ func TestMigrationSeedsEveryCataloguePermission(t *testing.T) {
 		t.Fatal("RBAC permission seed statement is incomplete")
 	}
 
-	seeded := make(map[Permission]struct{})
+	seeded := make(map[Action]struct{})
 	for _, match := range regexp.MustCompile(`\('([a-z_.]+)'`).FindAllStringSubmatch(section[:end], -1) {
-		seeded[Permission(match[1])] = struct{}{}
+		seeded[Action(match[1])] = struct{}{}
 	}
-	for action := range actionCatalogue {
-		permission := PermissionFor(action)
+	for _, entry := range permissionCatalogue {
+		permission := entry.Code
 		if _, ok := seeded[permission]; !ok {
-			t.Errorf("migration does not seed permission %q for action %q", permission, action)
+			t.Errorf("migration does not seed permission %q", permission)
 		}
 		delete(seeded, permission)
 	}
@@ -138,23 +138,16 @@ func TestInstanceAdminDecisionIsExplicitAndStoreIndependent(t *testing.T) {
 	evaluator := NewEvaluator(nil)
 	principal := Principal{ID: uuid.New(), IsInstanceAdmin: true}
 
-	decision, err := evaluator.Authorize(context.Background(), principal, ActionProjectDelete, ProjectResource(uuid.New()))
-	if err != nil {
-		t.Fatalf("Authorize() error = %v", err)
-	}
-	if !decision.Allow || decision.Reason != DenialNone {
-		t.Errorf("decision = %+v, want explicit instance-admin allow", decision)
+	if err := evaluator.Require(context.Background(), principal, ActionProjectDelete, ProjectResource(uuid.New())); err != nil {
+		t.Fatalf("instance admin denied without policy store: %v", err)
 	}
 }
 
 func TestEvaluatorFailsClosedWithoutPolicyStore(t *testing.T) {
 	evaluator := NewEvaluator(nil)
-	decision, err := evaluator.Authorize(context.Background(), Principal{ID: uuid.New()}, ActionProjectRead, ProjectResource(uuid.New()))
-	if err == nil {
-		t.Fatal("Authorize() error = nil, want policy-store failure")
-	}
-	if decision.Allow || decision.Reason != DenialPolicyUnavailable {
-		t.Errorf("decision = %+v, want policy unavailable denial", decision)
+	err := evaluator.Require(context.Background(), Principal{ID: uuid.New()}, ActionProjectRead, ProjectResource(uuid.New()))
+	if err == nil || IsDenied(err) {
+		t.Fatalf("Require() error = %v, want policy-store failure", err)
 	}
 }
 
@@ -164,7 +157,7 @@ func TestBuiltInRolePermissionsRemainMigrationReference(t *testing.T) {
 	}
 
 	uploader := BuiltInRolePermissions(ScopeShare, "uploader")
-	if !contains(uploader, PermissionFor(ActionFileUpload)) || contains(uploader, PermissionFor(ActionFileDelete)) {
+	if !contains(uploader, ActionFileUpload) || contains(uploader, ActionFileDelete) {
 		t.Errorf("uploader permissions = %v, want upload without delete", uploader)
 	}
 	if got := BuiltInRolePermissions(ScopeProject, "uploader"); got != nil {
@@ -172,7 +165,7 @@ func TestBuiltInRolePermissionsRemainMigrationReference(t *testing.T) {
 	}
 }
 
-func contains(permissions []Permission, want Permission) bool {
+func contains(permissions []Action, want Action) bool {
 	for _, permission := range permissions {
 		if permission == want {
 			return true

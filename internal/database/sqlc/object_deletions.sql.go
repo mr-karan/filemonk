@@ -62,41 +62,42 @@ func (q *Queries) DeletePendingObjectDeletion(ctx context.Context, id uuid.UUID)
 
 const enqueueObjectDeletions = `-- name: EnqueueObjectDeletions :exec
 INSERT INTO pending_object_deletions (storage_key, storage_backend, delete_after)
-SELECT k, $2, $3 FROM unnest($1::text[]) AS k
+SELECT k, $1,
+       COALESCE($2::timestamptz, clock_timestamp() + object_deletion_grace())
+FROM unnest($3::text[]) AS k
 ON CONFLICT (storage_backend, storage_key) DO NOTHING
 `
 
 type EnqueueObjectDeletionsParams struct {
-	Column1        []string  `db:"column_1" json:"column_1"`
-	StorageBackend string    `db:"storage_backend" json:"storage_backend"`
-	DeleteAfter    time.Time `db:"delete_after" json:"delete_after"`
+	StorageBackend string             `db:"storage_backend" json:"storage_backend"`
+	DeleteAfter    pgtype.Timestamptz `db:"delete_after" json:"delete_after"`
+	StorageKeys    []string           `db:"storage_keys" json:"storage_keys"`
 }
 
 func (q *Queries) EnqueueObjectDeletions(ctx context.Context, arg EnqueueObjectDeletionsParams) error {
-	_, err := q.db.Exec(ctx, enqueueObjectDeletions, arg.Column1, arg.StorageBackend, arg.DeleteAfter)
+	_, err := q.db.Exec(ctx, enqueueObjectDeletions, arg.StorageBackend, arg.DeleteAfter, arg.StorageKeys)
 	return err
 }
 
 const extendObjectDeletion = `-- name: ExtendObjectDeletion :execrows
 WITH locked AS MATERIALIZED (
     SELECT pending.id, pending.delete_after, pending.attempts FROM pending_object_deletions AS pending
-    WHERE pending.storage_backend = $2 AND pending.storage_key = $3
+    WHERE pending.storage_backend = $1 AND pending.storage_key = $2
     FOR UPDATE
 )
 UPDATE pending_object_deletions AS d
-SET delete_after = $1
+SET delete_after = clock_timestamp() + object_deletion_grace()
 FROM locked
 WHERE d.id = locked.id AND locked.attempts = 0 AND locked.delete_after > clock_timestamp()
 `
 
 type ExtendObjectDeletionParams struct {
-	DeleteAfter    time.Time `db:"delete_after" json:"delete_after"`
-	StorageBackend string    `db:"storage_backend" json:"storage_backend"`
-	StorageKey     string    `db:"storage_key" json:"storage_key"`
+	StorageBackend string `db:"storage_backend" json:"storage_backend"`
+	StorageKey     string `db:"storage_key" json:"storage_key"`
 }
 
 func (q *Queries) ExtendObjectDeletion(ctx context.Context, arg ExtendObjectDeletionParams) (int64, error) {
-	result, err := q.db.Exec(ctx, extendObjectDeletion, arg.DeleteAfter, arg.StorageBackend, arg.StorageKey)
+	result, err := q.db.Exec(ctx, extendObjectDeletion, arg.StorageBackend, arg.StorageKey)
 	if err != nil {
 		return 0, err
 	}
@@ -177,4 +178,15 @@ func (q *Queries) ListDueObjectDeletions(ctx context.Context, arg ListDueObjectD
 		return nil, err
 	}
 	return items, nil
+}
+
+const objectDeletionGraceSeconds = `-- name: ObjectDeletionGraceSeconds :one
+SELECT extract(epoch FROM object_deletion_grace())::bigint AS seconds
+`
+
+func (q *Queries) ObjectDeletionGraceSeconds(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, objectDeletionGraceSeconds)
+	var seconds int64
+	err := row.Scan(&seconds)
+	return seconds, err
 }

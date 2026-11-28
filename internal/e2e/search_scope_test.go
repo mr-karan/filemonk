@@ -7,7 +7,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
-	"github.com/mr-karan/filemonk/internal/search"
 	"github.com/mr-karan/filemonk/internal/testutil"
 )
 
@@ -21,7 +20,7 @@ func TestScopedSearchUsesPathBoundariesAndEscapes(t *testing.T) {
 	root := env.GetRootFolder(project)
 	scopedSearch := func(query, kind string, folderID uuid.UUID) *repository.ProjectSearchResult {
 		t.Helper()
-		result, err := env.FileRepo.SearchProject(ctx, project.ID, search.Filters{Query: query, Kind: kind, FolderID: &folderID, Limit: 50})
+		result, err := env.Tree.SearchProject(ctx, project.ID, repository.SearchQuery{Query: query, Kind: model.ResourceType(kind), FolderID: &folderID, Limit: 50})
 		if err != nil {
 			t.Fatalf("scoped %s search for %q failed: %v", kind, query, err)
 		}

@@ -12,49 +12,34 @@ import (
 )
 
 const lockProjectQuota = `-- name: LockProjectQuota :one
-
-SELECT CASE WHEN COALESCE(p.storage_quota_bytes, t.storage_quota_bytes) IS NULL
-            THEN NULL::bigint
-            ELSE COALESCE(p.storage_quota_bytes, t.storage_quota_bytes)
-       END AS storage_quota_bytes
+SELECT COALESCE(l.storage_quota_bytes, 0)::bigint AS storage_quota_bytes,
+       (l.storage_quota_bytes IS NOT NULL)::boolean AS has_storage_quota_bytes
 FROM projects p
-LEFT JOIN LATERAL (
-    SELECT MIN(g.storage_quota_bytes) AS storage_quota_bytes
-    FROM groups g
-    WHERE g.id = p.owner_group_id
-       OR g.id IN (
-           SELECT tpa.group_id FROM team_project_access tpa
-           WHERE tpa.project_id = p.id
-       )
-) t ON TRUE
+CROSS JOIN LATERAL project_limits(p.id) l
 WHERE p.id = $1
 FOR UPDATE OF p
 `
 
-// Quota reads used by writes must lock the project row before calculating usage.
-// The team lateral join is intentionally repeated here rather than assembled
-// in Go, so sqlc owns the complete statement and its transaction semantics.
-func (q *Queries) LockProjectQuota(ctx context.Context, id uuid.UUID) (interface{}, error) {
-	row := q.db.QueryRow(ctx, lockProjectQuota, id)
-	var storage_quota_bytes interface{}
-	err := row.Scan(&storage_quota_bytes)
-	return storage_quota_bytes, err
+type LockProjectQuotaRow struct {
+	StorageQuotaBytes    int64 `db:"storage_quota_bytes" json:"storage_quota_bytes"`
+	HasStorageQuotaBytes bool  `db:"has_storage_quota_bytes" json:"has_storage_quota_bytes"`
+}
+
+func (q *Queries) LockProjectQuota(ctx context.Context, projectID uuid.UUID) (LockProjectQuotaRow, error) {
+	row := q.db.QueryRow(ctx, lockProjectQuota, projectID)
+	var i LockProjectQuotaRow
+	err := row.Scan(&i.StorageQuotaBytes, &i.HasStorageQuotaBytes)
+	return i, err
 }
 
 const storageUsedForProject = `-- name: StorageUsedForProject :one
-SELECT (
-    (SELECT COALESCE(SUM(f.size_bytes), 0) FROM files f JOIN folders fo ON f.folder_id = fo.id
-     WHERE fo.project_id = $1 AND f.deleted_at IS NULL)
-  + (SELECT COALESCE(SUM(v.size_bytes), 0) FROM file_revisions v JOIN files f ON f.id = v.file_id
-     WHERE v.project_id = $1 AND f.deleted_at IS NULL)
-)::bigint
+SELECT project_storage_used($1::uuid)::bigint AS storage_used
 `
 
-// Retained versions of live files count toward quota. Two covering-index sums
-// keep this off the heap; it runs under the project lock on every publication.
+// Retained versions of live files count toward quota.
 func (q *Queries) StorageUsedForProject(ctx context.Context, projectID uuid.UUID) (int64, error) {
 	row := q.db.QueryRow(ctx, storageUsedForProject, projectID)
-	var column_1 int64
-	err := row.Scan(&column_1)
-	return column_1, err
+	var storage_used int64
+	err := row.Scan(&storage_used)
+	return storage_used, err
 }

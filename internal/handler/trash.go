@@ -6,6 +6,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+
+	"github.com/mr-karan/filemonk/internal/files"
 	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
@@ -15,22 +17,20 @@ import (
 // TrashHandler serves a project's trash: what was deleted, putting it back,
 // and destroying it early.
 type TrashHandler struct {
-	trashRepo    *repository.TrashRepository
+	operations   *files.Operations
+	tree         *repository.TreeStore
 	auditService *service.AuditService
-	// deletions retires the objects a purge unreferences. Nothing here removes
-	// bytes directly; see repository.ObjectDeletionGrace.
-	deletions *repository.ObjectDeletionRepository
 }
 
 func NewTrashHandler(
-	trashRepo *repository.TrashRepository,
+	operations *files.Operations,
+	tree *repository.TreeStore,
 	auditService *service.AuditService,
-	deletions *repository.ObjectDeletionRepository,
 ) *TrashHandler {
 	return &TrashHandler{
-		trashRepo:    trashRepo,
+		operations:   operations,
+		tree:         tree,
 		auditService: auditService,
-		deletions:    deletions,
 	}
 }
 
@@ -42,7 +42,7 @@ func (h *TrashHandler) List(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	entries, err := h.trashRepo.List(r.Context(), project.ID, repository.TrashListLimit)
+	entries, err := h.tree.ListTrash(r.Context(), project.ID, repository.TrashListLimit)
 	if err != nil {
 		InternalError(w, "failed to list trash")
 		return
@@ -54,42 +54,17 @@ func (h *TrashHandler) List(w http.ResponseWriter, r *http.Request) {
 // Restore puts one entry back where it came from, or as close to it as the
 // live tree still allows.
 func (h *TrashHandler) Restore(w http.ResponseWriter, r *http.Request) {
-	project, user, entry, ok := h.resolve(w, r)
+	project, _, entry, ok := h.resolve(w, r)
 	if !ok {
 		return
 	}
 	id := entry.ID
 
-	name, err := h.trashRepo.Restore(r.Context(), project.ID, id, entry.Kind)
+	name, err := h.operations.Restore(r.Context(), requestActor(r, files.ProjectAccess), project.ID, entry)
 	if err != nil {
-		if errors.Is(err, repository.ErrTrashEntryNotFound) {
-			NotFound(w, "trash entry not found")
-			return
-		}
-		// Trashed rows do not count toward the quota, so restoring re-admits
-		// bytes the project is not currently being charged for. Saying why
-		// matters here: the fix is to free space, and a generic failure would
-		// send someone looking at the wrong thing.
-		if errors.Is(err, repository.ErrQuotaExceeded) {
-			Error(w, http.StatusInsufficientStorage,
-				"restoring this would exceed the project's storage quota; free space first")
-			return
-		}
-		InternalError(w, "failed to restore")
+		writeJSONFileError(w, err, restoreErrors)
 		return
 	}
-
-	h.auditService.Log(r.Context(), &service.AuditEntry{
-		UserID:       &user.ID,
-		Action:       entry.Kind + ".restore",
-		ResourceType: entry.Kind,
-		ResourceID:   id,
-		ProjectID:    project.ID,
-		Metadata: model.JSONB{
-			"original_path": entry.OriginalPath,
-			"restored_as":   name,
-		},
-	})
 
 	// The name is worth returning: a collision with something live means it
 	// came back under a different one, and the user should be told which.
@@ -105,8 +80,8 @@ func (h *TrashHandler) Purge(w http.ResponseWriter, r *http.Request) {
 	}
 	id := entry.ID
 
-	keys, err := h.trashRepo.PurgeWithCleanup(
-		r.Context(), project.ID, id, entry.Kind, project.StorageBackend, h.deletions,
+	keys, err := h.tree.Purge(
+		r.Context(), project.ID, id, entry.Kind,
 	)
 	if err != nil {
 		if errors.Is(err, repository.ErrTrashEntryNotFound) {
@@ -117,10 +92,14 @@ func (h *TrashHandler) Purge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.auditService.Log(r.Context(), &service.AuditEntry{
+	action := model.AuditFilePurge
+	if entry.Kind == model.ResourceTypeFolder {
+		action = model.AuditFolderPurge
+	}
+	h.auditService.Log(middleware.RequestFacts(r.Context()), service.AuditEntry{
 		UserID:       &user.ID,
-		Action:       entry.Kind + ".purge",
-		ResourceType: entry.Kind,
+		Action:       action,
+		ResourceType: string(entry.Kind),
 		ResourceID:   id,
 		ProjectID:    project.ID,
 		Metadata: model.JSONB{
@@ -155,7 +134,7 @@ func (h *TrashHandler) resolve(w http.ResponseWriter, r *http.Request) (*model.P
 		return nil, nil, nil, false
 	}
 
-	entry, err := h.trashRepo.Get(r.Context(), project.ID, id)
+	entry, err := h.tree.GetTrashEntry(r.Context(), project.ID, id)
 	if err != nil {
 		if errors.Is(err, repository.ErrTrashEntryNotFound) {
 			NotFound(w, "trash entry not found")

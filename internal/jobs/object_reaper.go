@@ -11,8 +11,6 @@ import (
 )
 
 const (
-	ObjectReaperJobID     = "object_reaper"
-	ObjectReaperSchedule  = "0 */5 * * * *"
 	ObjectReaperBatchSize = 500
 	reaperRunBudget       = time.Minute
 )
@@ -22,14 +20,14 @@ const (
 // transient failure clears within an hour.
 const objectRetryBackoff = 15 * time.Minute
 
-// ObjectReaperJob deletes objects whose grace period has passed.
+// objectReaper deletes objects whose grace period has passed.
 //
 // This is the only thing in the system that removes bytes from storage. Purging
 // a file writes a queue row instead of calling the store, so the deletion is
 // committed with the transaction that unreferenced it — a process that stops
 // mid-flight loses neither the work nor the record of what it was doing, which
 // is what the fire-and-forget goroutines it replaced used to do.
-type ObjectReaperJob struct {
+type objectReaper struct {
 	deletions      *repository.ObjectDeletionRepository
 	storageManager *storage.Manager
 	logger         *slog.Logger
@@ -39,23 +37,22 @@ func NewObjectReaperJob(
 	deletions *repository.ObjectDeletionRepository,
 	storageManager *storage.Manager,
 	logger *slog.Logger,
-) *ObjectReaperJob {
-	return &ObjectReaperJob{
+) Job {
+	const id = "object_reaper"
+	worker := objectReaper{
 		deletions:      deletions,
 		storageManager: storageManager,
-		logger:         logger.With("job", ObjectReaperJobID),
+		logger:         logger.With("job", id),
+	}
+	return Job{
+		ID:          id,
+		Description: "Removes storage objects whose deletion grace period has passed",
+		Schedule:    "0 */5 * * * *",
+		Run:         worker.run,
 	}
 }
 
-func (j *ObjectReaperJob) ID() string { return ObjectReaperJobID }
-
-func (j *ObjectReaperJob) Description() string {
-	return "Removes storage objects whose deletion grace period has passed"
-}
-
-func (j *ObjectReaperJob) Schedule() string { return ObjectReaperSchedule }
-
-func (j *ObjectReaperJob) Run(ctx context.Context) (int, error) {
+func (j *objectReaper) run(ctx context.Context) (int, error) {
 	cutoff := time.Now()
 	// Stop taking new work at the budget. An in-flight deletion still has to
 	// record its result before the pass exits.
@@ -92,7 +89,7 @@ drain:
 	return deleted, ctx.Err()
 }
 
-func (j *ObjectReaperJob) deleteObject(ctx context.Context, item repository.PendingObjectDeletion) bool {
+func (j *objectReaper) deleteObject(ctx context.Context, item repository.PendingObjectDeletion) bool {
 	backend := j.storageManager.GetBackend(item.Backend)
 	if backend == nil {
 		// Deliberately not falling back to the default backend: deleting
@@ -129,7 +126,7 @@ func (j *ObjectReaperJob) deleteObject(ctx context.Context, item repository.Pend
 	return true
 }
 
-func (j *ObjectReaperJob) retryObject(ctx context.Context, item repository.PendingObjectDeletion, reason string) {
+func (j *objectReaper) retryObject(ctx context.Context, item repository.PendingObjectDeletion, reason string) {
 	if err := j.deletions.Failed(ctx, item.ID, reason, time.Now().Add(objectRetryBackoff)); err != nil {
 		j.logger.Warn("failed to schedule object deletion retry", "storage_key", item.StorageKey, "error", err)
 	}

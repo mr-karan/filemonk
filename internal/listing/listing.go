@@ -1,0 +1,155 @@
+package listing
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/mr-karan/filemonk/internal/authorization"
+	"github.com/mr-karan/filemonk/internal/model"
+	"github.com/mr-karan/filemonk/internal/repository"
+)
+
+type Surface string
+
+const (
+	Project Surface = "project"
+	Shared  Surface = "shared"
+	Public  Surface = "public"
+)
+
+// Viewer carries the route and capabilities resolved by the calling surface.
+type Viewer struct {
+	Surface      Surface
+	Slug         string
+	Token        string
+	Capabilities authorization.Capabilities
+}
+
+func (v Viewer) APIPath() string {
+	switch v.Surface {
+	case Project:
+		return "/projects/" + v.Slug
+	case Shared:
+		return "/shared"
+	case Public:
+		return "/s/" + v.Token
+	default:
+		return ""
+	}
+}
+
+func (v Viewer) FolderURL(id uuid.UUID) string {
+	switch v.Surface {
+	case Project:
+		return "/p/" + v.Slug + "/folders/" + id.String()
+	case Shared:
+		return "/shared/folders/" + id.String()
+	case Public:
+		return "/s/" + v.Token + "?folder_id=" + id.String()
+	default:
+		return ""
+	}
+}
+
+// Contents keeps the repository's file and folder shapes for the JSON
+// endpoints. Entries projects the same records for HTML.
+type Contents struct {
+	Folders []*model.Folder
+	Files   []*model.File
+}
+
+func Read(ctx context.Context, tree *repository.TreeStore, folder *model.Folder) (Contents, error) {
+	folders, err := tree.ListByParent(ctx, folder.ProjectID, &folder.ID)
+	if err != nil {
+		return Contents{}, fmt.Errorf("list child folders: %w", err)
+	}
+	files, err := tree.ListByFolder(ctx, folder.ID)
+	if err != nil {
+		return Contents{}, fmt.Errorf("list folder files: %w", err)
+	}
+	return Contents{Folders: folders, Files: files}, nil
+}
+
+type Entry struct {
+	ID          uuid.UUID
+	RevisionID  uuid.UUID
+	FolderID    uuid.UUID
+	Name        string
+	IsFolder    bool
+	Kind        string
+	Size        int64
+	MimeType    string
+	URL         string
+	VersionsURL string
+	Modified    time.Time
+	ExpiresAt   *time.Time
+	TTLDays     *int
+	CanRename   bool
+	CanDelete   bool
+	CanEditTTL  bool
+	CanShare    bool
+	CanDownload bool
+}
+
+func (v Viewer) Folder(f *model.Folder) Entry {
+	entry := Entry{
+		ID: f.ID, Name: f.Name, IsFolder: true, Kind: "folder", URL: v.FolderURL(f.ID),
+		Modified: f.UpdatedAt, CanRename: v.Capabilities.CanRenameFolders, CanDelete: v.Capabilities.CanDeleteFolders,
+	}
+	if v.Surface == Project {
+		entry.TTLDays = f.DefaultTTLDays
+		entry.CanEditTTL = v.Capabilities.CanEditFolderRetention
+		entry.CanShare = v.Capabilities.CanCreateShares
+	}
+	return entry
+}
+
+func (v Viewer) File(f *model.File) Entry {
+	entry := Entry{
+		ID: f.ID, RevisionID: f.RevisionID, FolderID: f.FolderID, Name: f.Name,
+		Kind: FileKind(f.MimeType, f.Name), Size: f.SizeBytes, MimeType: f.MimeType,
+		URL:      "/api/v1" + v.APIPath() + "/files/" + f.ID.String() + "/download",
+		Modified: f.UpdatedAt, CanRename: v.Capabilities.CanRenameFiles, CanDelete: v.Capabilities.CanDeleteFiles,
+		CanDownload: v.Surface == Public || v.Capabilities.CanDownload,
+	}
+	if v.Surface == Project {
+		entry.VersionsURL = "/p/" + v.Slug + "/files/" + f.ID.String() + "/versions"
+		entry.ExpiresAt = f.ExpiresAt
+		entry.CanEditTTL = v.Capabilities.CanEditFileMetadata
+		entry.CanShare = v.Capabilities.CanCreateShares
+	}
+	return entry
+}
+
+func (c Contents) Entries(v Viewer, alphabetical bool) []Entry {
+	entries := make([]Entry, 0, len(c.Folders)+len(c.Files))
+	for _, folder := range c.Folders {
+		entries = append(entries, v.Folder(folder))
+	}
+	for _, file := range c.Files {
+		entries = append(entries, v.File(file))
+	}
+	if alphabetical {
+		slices.SortStableFunc(entries, Compare)
+	}
+	return entries
+}
+
+func Compare(a, b Entry) int {
+	if a.IsFolder != b.IsFolder {
+		if a.IsFolder {
+			return -1
+		}
+		return 1
+	}
+	if order := cmp.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)); order != 0 {
+		return order
+	}
+	return cmp.Compare(a.Name, b.Name)
+}

@@ -15,58 +15,22 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
-	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/mr-karan/filemonk/internal/auth"
+	"github.com/mr-karan/filemonk/internal/app"
 	"github.com/mr-karan/filemonk/internal/authorization"
-	"github.com/mr-karan/filemonk/internal/database"
-	"github.com/mr-karan/filemonk/internal/handler"
+	"github.com/mr-karan/filemonk/internal/config"
 	"github.com/mr-karan/filemonk/internal/jobs"
-	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/model"
-	"github.com/mr-karan/filemonk/internal/ratelimit"
 	"github.com/mr-karan/filemonk/internal/repository"
-	"github.com/mr-karan/filemonk/internal/service"
-	"github.com/mr-karan/filemonk/internal/storage"
 	"golang.org/x/crypto/bcrypt"
 )
 
 type TestEnv struct {
-	T              *testing.T
-	DB             *repository.DB
-	Router         *chi.Mux
-	JWTManager     *auth.JWTManager
-	StorageManager *storage.Manager
-	Settings       *service.SettingsService
-	AuditService   *service.AuditService
-	JobRunner      *jobs.Runner
-	StoragePath    string
-	// UploadHandler is exposed so tests can shorten how long requests wait on
-	// a background publication.
-	UploadHandler *handler.UploadHandler
-	authHandler   *handler.AuthHandler
-	mailService   *service.MailService
-
-	UserRepo           *repository.UserRepository
-	ProjectRepo        *repository.ProjectRepository
-	MemberRepo         *repository.MemberRepository
-	FolderRepo         *repository.FolderRepository
-	FileRepo           *repository.FileRepository
-	TrashRepo          *repository.TrashRepository
-	ObjectDeletionRepo *repository.ObjectDeletionRepository
-	GroupRepo          *repository.GroupRepository
-	TeamRepo           *repository.TeamRepository
-	ShareGrantRepo     *repository.ShareGrantRepository
-	ShareLinkRepo      *repository.ShareRepository
-	AuditRepo          *repository.AuditRepository
-	AuthorizationRepo  *repository.AuthorizationRepository
-	Authorizer         *authorization.Evaluator
-	UploadRepo         *repository.IncompleteUploadRepository
-	PATRepo            *repository.PersonalAccessTokenRepository
-	TokenRepo          *repository.TokenRepository
+	*app.Application
+	T           *testing.T
+	StoragePath string
 }
 
 // testBaseURL is the origin the test router considers its own, so CSRF
@@ -83,10 +47,6 @@ func NewTestEnv(t *testing.T) *TestEnv {
 
 	ensureTestDatabase(t, connStr)
 
-	if err := database.RunMigrations(slog.New(slog.DiscardHandler), connStr); err != nil {
-		t.Fatalf("Failed to run migrations: %v", err)
-	}
-
 	// Only one test process may use this database at a time. Every TestEnv
 	// truncates every table, so two concurrent `go test` runs delete each
 	// other's rows mid-test: the symptom is a foreign-key violation or a
@@ -100,340 +60,34 @@ func NewTestEnv(t *testing.T) *TestEnv {
 	lockTestDatabase(t, connStr)
 
 	ctx := context.Background()
-	db, err := repository.NewDB(ctx, connStr, 5)
-	if err != nil {
-		t.Fatalf("Failed to connect to test database: %v", err)
-	}
-
-	cleanDatabase(ctx, db)
-
 	storagePath := t.TempDir()
-	storageManager := storage.NewManager(model.StorageBackendLocal)
-	localBackend, err := storage.NewLocalBackend(storagePath)
+	cfg, err := config.Defaults()
 	if err != nil {
-		t.Fatalf("Failed to create local storage: %v", err)
+		t.Fatalf("Failed to load default config: %v", err)
 	}
-	storageManager.RegisterBackend(model.StorageBackendLocal, localBackend)
+	cfg.Database.URL = connStr
+	cfg.Database.MaxConns = 5
+	cfg.Database.AutoMigrate = true
+	cfg.Server.BaseURL = testBaseURL
+	cfg.Auth.JWTSecret = "test-secret-key-for-testing-only"
+	cfg.Storage.Local.RootDir = storagePath
 
-	userRepo := repository.NewUserRepository(db)
-	projectRepo := repository.NewProjectRepository(db)
-	memberRepo := repository.NewMemberRepository(db)
-	folderRepo := repository.NewFolderRepository(db)
-	fileRepo := repository.NewFileRepository(db)
-	trashRepo := repository.NewTrashRepository(db)
-	objectDeletionRepo := repository.NewObjectDeletionRepository(db)
-	groupRepo := repository.NewGroupRepository(db)
-	teamRepo := repository.NewTeamRepository(db)
-	shareGrantRepo := repository.NewShareGrantRepository(db)
-	auditRepo := repository.NewAuditRepository(db)
-	patRepo := repository.NewPersonalAccessTokenRepository(db)
-	tokenRepo := repository.NewTokenRepository(db)
-	uploadRepo := repository.NewIncompleteUploadRepository(db)
-	authorizationRepo := repository.NewAuthorizationRepository(db)
-	authorizer := authorization.NewEvaluator(authorizationRepo)
-
-	// One bucket shared by the JSON login endpoint and the HTML form.
-	loginAttempts := ratelimit.New(10, 5*time.Minute)
-	resetAttempts := ratelimit.New(10, 5*time.Minute)
-	resetCooldown := ratelimit.New(3, 15*time.Minute)
-	dropLimiter := ratelimit.New(30, 10*time.Minute)
-
-	jwtManager := auth.NewJWTManager("test-secret-key-for-testing", 15*time.Minute, 24*time.Hour)
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	auditService := service.NewAuditService(auditRepo, logger)
-
-	// No relay is configured in tests, so mail is never sent; the service
-	// exists so the reset endpoints have something to ask "can you deliver?".
-	testKeyring, _ := service.NewEncryptionKeyring("", "")
-	mailService := service.NewMailService(repository.NewSMTPRepository(db), testKeyring, testBaseURL, logger)
-
-	authMiddleware := middleware.NewAuthMiddleware(jwtManager, userRepo, patRepo)
-	projectMiddleware := middleware.NewProjectMiddleware(projectRepo, authorizer)
-
-	healthHandler := handler.NewHealthHandler(db, storageManager, "test")
-	authHandler := handler.NewAuthHandler(nil, jwtManager, userRepo, tokenRepo, auditService, "http://localhost:8080", loginAttempts, resetAttempts, resetCooldown, mailService, logger)
-	userHandler := handler.NewUserHandler(userRepo, testBaseURL, mailService)
-	groupHandler := handler.NewGroupHandler(groupRepo, userRepo, teamRepo, projectRepo).WithRoles(authorizationRepo)
-	roleHandler := handler.NewRoleHandler(authorizationRepo, auditService)
-	projectHandler := handler.NewProjectHandler(projectRepo, userRepo, groupRepo, auditService, storageManager, objectDeletionRepo)
-	memberHandler := handler.NewMemberHandler(memberRepo, userRepo, auditService).WithRoles(authorizationRepo)
-	folderHandler := handler.NewFolderHandler(folderRepo, fileRepo, trashRepo, auditService)
-	trashHandler := handler.NewTrashHandler(trashRepo, auditService, objectDeletionRepo)
-	shareGrantHandler := handler.NewShareGrantHandler(shareGrantRepo, fileRepo, folderRepo, userRepo, groupRepo, auditService).WithRoles(authorizationRepo)
-	shareLinkRepo := repository.NewShareRepository(db)
-	searchHandler := handler.NewSearchHandler(fileRepo)
-	auditHandler := handler.NewAuditHandler(auditRepo)
-	settingsService, err := service.NewSettingsService(context.Background(), repository.NewSettingsRepository(db))
+	logger := slog.New(slog.DiscardHandler)
+	db, err := app.OpenDatabase(ctx, cfg.Database, logger)
 	if err != nil {
-		panic(fmt.Sprintf("failed to init settings service: %v", err))
+		t.Fatalf("Failed to prepare test database: %v", err)
 	}
-	userRepo.WithEmailPolicy(settingsService.EmailPolicy())
-	fileHandler := handler.NewFileHandler(fileRepo, projectRepo, auditRepo, trashRepo, storageManager, auditService, settingsService, objectDeletionRepo)
-	limitsService := service.NewLimitsService(projectRepo, folderRepo, settingsService, logger)
-	webdavHandler := handler.NewWebDAVHandler(folderRepo, fileRepo, projectRepo, limitsService, trashRepo, storageManager, auditService, settingsService, authorizer, objectDeletionRepo)
-	shareHandler := handler.NewShareHandler(shareLinkRepo, fileRepo, folderRepo, projectRepo, storageManager, auditService, settingsService, limitsService, objectDeletionRepo, dropLimiter, logger)
-	sharedHandler := handler.NewSharedHandler(shareGrantRepo, fileRepo, folderRepo, projectRepo, storageManager, auditService, trashRepo, limitsService, settingsService, authorizer, objectDeletionRepo)
-	uploadHandler := handler.NewUploadHandler(fileRepo, folderRepo, projectRepo, uploadRepo, storageManager, auditService, settingsService, authorizer, limitsService, 24*time.Hour, logger)
-	patHandler := handler.NewPersonalAccessTokenHandler(patRepo)
-	serviceAccountHandler := handler.NewServiceAccountHandler(userRepo, patRepo)
-
-	jobRunner := jobs.NewRunner(db.Queries, logger)
-	jobHandler := handler.NewJobHandler(jobRunner)
-	smtpHandler := handler.NewSMTPHandler(repository.NewSMTPRepository(db), userRepo, mailService, auditService)
-
-	r := chi.NewRouter()
-	r.Use(middleware.SecurityHeaders)
-	r.Use(middleware.RequestBodyLimit(1<<20, 30*time.Second))
-	r.Use(middleware.RequestInfo)
-	// Mounted as main.go mounts it. Without this the test router proved nothing
-	// about CSRF, which is how a fail-open bug in it went unnoticed.
-	r.Use(middleware.CSRF(testBaseURL))
-
-	r.Get("/health", healthHandler.Health)
-	r.Get("/health/ready", healthHandler.Readiness)
-
-	// WebDAV, mounted as main.go mounts it. Without this the test router
-	// proved nothing about it, which is how a missing quota check on the PUT
-	// path went unnoticed.
-	r.Route("/dav/{slug}", func(r chi.Router) {
-		r.Use(middleware.WebDAVAuth(userRepo, patRepo))
-		r.Use(projectMiddleware.LoadProject)
-		r.HandleFunc("/*", webdavHandler.ServeHTTP)
-		r.HandleFunc("/", webdavHandler.ServeHTTP)
-	})
-
-	r.Route("/api/v1", func(r chi.Router) {
-		// Public share-link endpoints, unauthenticated, exactly as main.go
-		// mounts them.
-		r.Route("/s", func(r chi.Router) {
-			shareHandler.RegisterPublicRoutes(r)
-		})
-
-		r.Route("/auth", func(r chi.Router) {
-			authHandler.RegisterRoutes(r)
-		})
-
-		r.Group(func(r chi.Router) {
-			r.Use(authMiddleware.Authenticate)
-
-			r.Route("/users", func(r chi.Router) {
-				r.Get("/me", userHandler.GetMe)
-				r.Get("/search", userHandler.Search)
-				r.Group(func(r chi.Router) {
-					r.Use(authMiddleware.RequireAdmin)
-					userHandler.RegisterRoutes(r)
-				})
-			})
-
-			r.Route("/tokens", func(r chi.Router) {
-				patHandler.RegisterRoutes(r)
-			})
-
-			r.Route("/groups", func(r chi.Router) {
-				r.Get("/", groupHandler.List)
-				r.Get("/{id}", groupHandler.Get)
-				r.Get("/{id}/members", groupHandler.ListMembers)
-				r.Group(func(r chi.Router) {
-					r.Use(authMiddleware.RequireAdmin)
-					r.Post("/", groupHandler.Create)
-					r.Patch("/{id}", groupHandler.Update)
-					r.Delete("/{id}", groupHandler.Delete)
-					r.Post("/{id}/members", groupHandler.AddMember)
-					r.Delete("/{id}/members/{user_id}", groupHandler.RemoveMember)
-					r.Put("/{id}/limits", groupHandler.SetLimits)
-					r.Post("/{id}/projects", groupHandler.GrantProject)
-					r.Delete("/{id}/projects/{project_id}", groupHandler.RevokeProject)
-				})
-			})
-
-			r.Route("/service-accounts", func(r chi.Router) {
-				r.Use(authMiddleware.RequireAdmin)
-				serviceAccountHandler.RegisterRoutes(r)
-			})
-
-			r.Route("/admin/jobs", func(r chi.Router) {
-				r.Use(authMiddleware.RequireAdmin)
-				jobHandler.RegisterRoutes(r)
-			})
-
-			r.Route("/admin/roles", func(r chi.Router) {
-				r.Use(authMiddleware.RequireAdmin)
-				roleHandler.RegisterRoutes(r)
-			})
-
-			r.Route("/admin/settings/smtp", func(r chi.Router) {
-				r.Use(authMiddleware.RequireAdmin)
-				smtpHandler.RegisterRoutes(r)
-			})
-
-			r.Route("/shared", func(r chi.Router) {
-				sharedHandler.RegisterRoutes(r)
-			})
-
-			r.Route("/projects", func(r chi.Router) {
-				r.Get("/", projectHandler.List)
-				r.Post("/", projectHandler.Create)
-
-				r.Route("/{slug}", func(r chi.Router) {
-					r.Use(projectMiddleware.LoadProject)
-					r.Get("/", projectHandler.Get)
-
-					r.Group(func(r chi.Router) {
-						r.Use(projectMiddleware.RequireAction(authorization.ActionProjectUpdate))
-						r.Patch("/", projectHandler.Update)
-					})
-
-					r.Group(func(r chi.Router) {
-						r.Use(projectMiddleware.RequireAction(authorization.ActionProjectDelete))
-						r.Delete("/", projectHandler.Delete)
-					})
-
-					r.Route("/members", func(r chi.Router) {
-						r.With(projectMiddleware.RequireAction(authorization.ActionMemberRead)).Get("/", memberHandler.List)
-						r.Group(func(r chi.Router) {
-							r.Use(projectMiddleware.RequireAction(authorization.ActionMemberManage))
-							r.Post("/", memberHandler.Add)
-							r.Patch("/{user_id}", memberHandler.UpdateRole)
-							r.Delete("/{user_id}", memberHandler.Remove)
-						})
-					})
-
-					r.Route("/folders", func(r chi.Router) {
-						r.With(projectMiddleware.RequireAction(authorization.ActionFolderRead)).Get("/", folderHandler.ListRoot)
-						r.With(projectMiddleware.RequireAction(authorization.ActionFolderRead)).Get("/tree", folderHandler.GetTree)
-						r.With(projectMiddleware.RequireAction(authorization.ActionFolderRead)).Get("/{id}", folderHandler.Get)
-						r.Group(func(r chi.Router) {
-							r.Use(projectMiddleware.RequireAction(authorization.ActionFolderCreate))
-							r.Post("/", folderHandler.Create)
-						})
-						r.With(projectMiddleware.RequireAction(authorization.ActionFolderRename)).Patch("/{id}/name", folderHandler.Rename)
-						r.With(projectMiddleware.RequireAction(authorization.ActionFolderMove)).Patch("/{id}/move", folderHandler.Move)
-						r.With(projectMiddleware.RequireAction(authorization.ActionFolderRetentionEdit)).Patch("/{id}/retention", folderHandler.UpdateRetention)
-						r.With(
-							projectMiddleware.RequireAction(authorization.ActionFolderRename),
-							projectMiddleware.RequireAction(authorization.ActionFolderMove),
-							projectMiddleware.RequireAction(authorization.ActionFolderRetentionEdit),
-						).Patch("/{id}", folderHandler.Update)
-						r.Group(func(r chi.Router) {
-							r.Use(projectMiddleware.RequireAction(authorization.ActionFolderDelete))
-							r.Delete("/{id}", folderHandler.Delete)
-						})
-					})
-
-					r.Route("/files", func(r chi.Router) {
-						r.With(projectMiddleware.RequireAction(authorization.ActionFileRead)).Get("/{id}", fileHandler.Get)
-						r.With(projectMiddleware.RequireAction(authorization.ActionFileRead)).Get("/{id}/revisions", fileHandler.Revisions)
-						r.With(projectMiddleware.RequireAction(authorization.ActionFileDownload)).Get("/{id}/revisions/{revisionID}/download", fileHandler.DownloadRevision)
-						r.With(projectMiddleware.RequireAction(authorization.ActionFileUpload), projectMiddleware.RequireAction(authorization.ActionFileDelete)).Post("/{id}/revisions/{revisionID}/restore", fileHandler.RestoreRevision)
-						r.Group(func(r chi.Router) {
-							r.Use(projectMiddleware.RequireAction(authorization.ActionAuditRead))
-							r.Get("/{id}/activity", fileHandler.Activity)
-						})
-						r.Group(func(r chi.Router) {
-							r.Use(projectMiddleware.RequireAction(authorization.ActionFileDownload))
-							r.Get("/{id}/download", fileHandler.Download)
-						})
-						r.With(projectMiddleware.RequireAction(authorization.ActionFileRename)).Patch("/{id}/name", fileHandler.Rename)
-						r.With(projectMiddleware.RequireAction(authorization.ActionFileMove)).Patch("/{id}/move", fileHandler.Move)
-						r.With(projectMiddleware.RequireAction(authorization.ActionFileMetadataEdit)).Patch("/{id}/metadata", fileHandler.UpdateMetadata)
-						r.With(
-							projectMiddleware.RequireAction(authorization.ActionFileRename),
-							projectMiddleware.RequireAction(authorization.ActionFileMove),
-							projectMiddleware.RequireAction(authorization.ActionFileMetadataEdit),
-						).Patch("/{id}", fileHandler.Update)
-						r.Group(func(r chi.Router) {
-							r.Use(projectMiddleware.RequireAction(authorization.ActionFileDelete))
-							r.Delete("/{id}", fileHandler.Delete)
-						})
-					})
-
-					r.Route("/upload", func(r chi.Router) {
-						r.Use(projectMiddleware.RequireAction(authorization.ActionFileUpload))
-						uploadHandler.RegisterRoutes(r)
-					})
-
-					r.Route("/share-links", func(r chi.Router) {
-						r.Use(projectMiddleware.RequireAction(authorization.ActionShareManage))
-						shareHandler.RegisterProjectRoutes(r)
-					})
-
-					r.Route("/shares", func(r chi.Router) {
-						r.Use(projectMiddleware.RequireAction(authorization.ActionShareManage))
-						r.Get("/", shareGrantHandler.List)
-						r.Post("/", shareGrantHandler.Create)
-						r.Delete("/{id}", shareGrantHandler.Delete)
-					})
-
-					// Trash, gated as main.go gates it: viewing is a read,
-					// restoring is a delete-level act, purging is admin-only.
-					r.Route("/trash", func(r chi.Router) {
-						r.Group(func(r chi.Router) {
-							r.Use(projectMiddleware.RequireAction(authorization.ActionTrashRead))
-							r.Get("/", trashHandler.List)
-						})
-						r.Group(func(r chi.Router) {
-							r.Use(projectMiddleware.RequireAction(authorization.ActionTrashRestore))
-							r.Post("/{id}/restore", trashHandler.Restore)
-						})
-						r.Group(func(r chi.Router) {
-							r.Use(projectMiddleware.RequireAction(authorization.ActionTrashPurge))
-							r.Delete("/{id}", trashHandler.Purge)
-						})
-					})
-
-					r.With(
-						projectMiddleware.RequireAction(authorization.ActionFolderRead),
-						projectMiddleware.RequireAction(authorization.ActionFileRead),
-					).Get("/search", searchHandler.Search)
-
-					r.Route("/audit", func(r chi.Router) {
-						r.Use(projectMiddleware.RequireAction(authorization.ActionAuditRead))
-						auditHandler.RegisterRoutes(r)
-					})
-				})
-			})
-		})
-	})
-
-	return &TestEnv{
-		T:                  t,
-		DB:                 db,
-		Router:             r,
-		JWTManager:         jwtManager,
-		StorageManager:     storageManager,
-		Settings:           settingsService,
-		AuditService:       auditService,
-		UploadHandler:      uploadHandler,
-		authHandler:        authHandler,
-		mailService:        mailService,
-		JobRunner:          jobRunner,
-		StoragePath:        storagePath,
-		UserRepo:           userRepo,
-		ProjectRepo:        projectRepo,
-		MemberRepo:         memberRepo,
-		FolderRepo:         folderRepo,
-		FileRepo:           fileRepo,
-		TrashRepo:          trashRepo,
-		ObjectDeletionRepo: objectDeletionRepo,
-		GroupRepo:          groupRepo,
-		TeamRepo:           teamRepo,
-		ShareGrantRepo:     shareGrantRepo,
-		ShareLinkRepo:      shareLinkRepo,
-		AuditRepo:          auditRepo,
-		AuthorizationRepo:  authorizationRepo,
-		Authorizer:         authorizer,
-		UploadRepo:         uploadRepo,
-		PATRepo:            patRepo,
-		TokenRepo:          tokenRepo,
+	if err := cleanDatabase(ctx, db); err != nil {
+		db.Close()
+		t.Fatalf("Failed to reset test database: %v", err)
 	}
-}
 
-func (e *TestEnv) Close() {
-	e.authHandler.Close()
-	e.mailService.Close()
-	if e.DB != nil {
-		e.DB.Close()
+	application, err := app.New(ctx, cfg, db, app.Options{Logger: logger, Version: "test", ManualJobs: true})
+	if err != nil {
+		t.Fatalf("Failed to initialize application: %v", err)
 	}
+	t.Cleanup(application.Close)
+	return &TestEnv{Application: application, T: t, StoragePath: storagePath}
 }
 
 // cleanDatabase resets every table a test can touch.
@@ -443,15 +97,20 @@ func (e *TestEnv) Close() {
 // for the lease duration, and the next test — or the next invocation of the
 // whole binary — silently cannot run that job. A test that cannot run the code
 // it is testing passes for the wrong reason.
-func cleanDatabase(ctx context.Context, db *repository.DB) {
-	_, _ = db.Pool.Exec(ctx, `TRUNCATE TABLE 
+func cleanDatabase(ctx context.Context, db *repository.DB) error {
+	if _, err := db.Pool.Exec(ctx, `TRUNCATE TABLE
 		incomplete_uploads, share_grants, share_links,
 		files, folders, project_members, projects,
 		group_members, groups, personal_access_tokens,
 		refresh_tokens, audit_logs, users,
 		job_runs, background_jobs, reconciliation_cursors, pending_object_deletions
-		RESTART IDENTITY CASCADE`)
-	_, _ = db.Pool.Exec(ctx, `DELETE FROM rbac_roles WHERE is_builtin = FALSE`)
+		RESTART IDENTITY CASCADE`); err != nil {
+		return fmt.Errorf("truncate mutable tables: %w", err)
+	}
+	if _, err := db.Pool.Exec(ctx, `DELETE FROM rbac_roles WHERE is_builtin = FALSE`); err != nil {
+		return fmt.Errorf("remove custom roles: %w", err)
+	}
+	return nil
 }
 
 func (e *TestEnv) CreateUser(email, name string, isAdmin bool) *model.User {
@@ -496,6 +155,19 @@ func (e *TestEnv) CreateProject(owner *model.User, name, slug string) *model.Pro
 	return project
 }
 
+// CreateShareGrant resolves the fixture's role before using the production write.
+func (e *TestEnv) CreateShareGrant(ctx context.Context, grant *model.ShareGrant) error {
+	role, err := e.AuthorizationRepo.GetRoleByScopeAndSlug(ctx, "share", string(grant.Role))
+	if err != nil {
+		return err
+	}
+	if role == nil {
+		return repository.ErrRoleNotFound
+	}
+	grant.RoleID, grant.Role, grant.RoleName = role.ID, model.Role(role.Slug), role.DisplayName
+	return e.ShareGrantRepo.CreateBatch(ctx, []*model.ShareGrant{grant})
+}
+
 func (e *TestEnv) AddMember(projectID, userID uuid.UUID, role model.Role) {
 	e.T.Helper()
 	ctx := context.Background()
@@ -535,7 +207,7 @@ func (e *TestEnv) CreateFolder(project *model.Project, createdBy *model.User, na
 
 	path := "/" + name
 	if parentID != nil {
-		parent, _ := e.FolderRepo.GetByID(ctx, *parentID)
+		parent, _ := e.Tree.GetFolder(ctx, *parentID)
 		if parent != nil {
 			if parent.Path == "/" {
 				path = "/" + name
@@ -554,7 +226,7 @@ func (e *TestEnv) CreateFolder(project *model.Project, createdBy *model.User, na
 		CreatedBy: createdBy.ID,
 	}
 
-	err := e.FolderRepo.Create(ctx, folder)
+	err := e.Tree.CreateFolder(ctx, folder, nil)
 	if err != nil {
 		e.T.Fatalf("Failed to create folder: %v", err)
 	}
@@ -612,7 +284,7 @@ func (e *TestEnv) PublishFile(ctx context.Context, project *model.Project, file 
 	if err := backend.Put(ctx, file.StorageKey, content, file.SizeBytes, file.MimeType); err != nil {
 		return fmt.Errorf("store test file: %w", err)
 	}
-	return e.ProjectRepo.CreateFileWithinQuotaChecked(ctx, project.ID, file, e.FileRepo, nil)
+	return e.Tree.CreateFileWithinQuota(ctx, project.ID, file, nil)
 }
 
 func (e *TestEnv) CreateGroup(createdBy *model.User, name string) *model.Group {
@@ -700,7 +372,7 @@ func (e *TestEnv) GetRootFolder(project *model.Project) *model.Folder {
 	e.T.Helper()
 	ctx := context.Background()
 
-	folder, err := e.FolderRepo.GetRootFolder(ctx, project.ID, project.OwnerID)
+	folder, err := e.Tree.GetRootFolder(ctx, project.ID, project.OwnerID)
 	if err != nil {
 		e.T.Fatalf("Failed to get root folder: %v", err)
 	}
@@ -797,7 +469,7 @@ func ensureTestDatabase(t *testing.T, connStr string) {
 // waiting out the grace period.
 //
 // Purging no longer deletes bytes; it queues them, and the object reaper
-// removes them once repository.ObjectDeletionGrace has passed — which is what
+// removes them once the deletion grace has passed — which is what
 // keeps a backup's object copy consistent with a dump taken before the purge.
 // A test that wants to assert the bytes are gone has to stand in for the two
 // hours in between, so this backdates the queue and runs the job.

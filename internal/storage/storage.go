@@ -15,6 +15,11 @@ import (
 
 // Backend represents a storage backend
 type Backend interface {
+	RangeReader
+
+	// PresignedURLsExpire reports whether the backend supports expiring URLs.
+	PresignedURLsExpire() bool
+
 	// Put stores a file
 	Put(ctx context.Context, key string, reader io.Reader, size int64, contentType string) error
 
@@ -191,26 +196,10 @@ func (s *RangeSeeker) Close() error {
 	return err
 }
 
-// ExpiringPresigner is implemented by backends whose presigned URLs genuinely
-// stop working once the requested lifetime elapses.
-//
-// Callers must check this capability before sending a redirect. Otherwise a
-// static URL can outlive the share's expiry, revocation, or kill switch.
-type ExpiringPresigner interface {
-	PresignedURLsExpire() bool
-}
-
 // CanExpirePresignedURLs reports whether redirecting to this backend's
 // presigned URLs is safe for content that must stop being reachable.
 func CanExpirePresignedURLs(b Backend) bool {
-	e, ok := b.(ExpiringPresigner)
-	return ok && e.PresignedURLsExpire()
-}
-
-// completedPart is one uploaded part of a multipart object write.
-type completedPart struct {
-	PartNumber int32
-	ETag       string
+	return b != nil && b.PresignedURLsExpire()
 }
 
 // Manager manages storage backends
@@ -235,6 +224,15 @@ func (m *Manager) RegisterBackend(backendType model.StorageBackend, backend Back
 	m.backends[backendType] = backend
 }
 
+// ReplaceActiveBackend replaces a location's client and clears its previous
+// slot if its type changed. A backend type has at most one active client.
+func (m *Manager) ReplaceActiveBackend(previous, current model.StorageBackend, backend Backend) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.backends, previous)
+	m.backends[current] = backend
+}
+
 // GetBackend returns a storage backend by type
 func (m *Manager) GetBackend(backendType model.StorageBackend) Backend {
 	m.mu.RLock()
@@ -249,7 +247,6 @@ func (m *Manager) GetDefaultBackend() Backend {
 	return m.backends[m.defaultBackend]
 }
 
-// GetBackendForProject returns the appropriate backend for a project
 // GetBackendForProject returns the backend a project's files live on.
 //
 // The fallback to the default is a safety net, not a feature, and it is only

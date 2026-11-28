@@ -53,6 +53,42 @@ func TestSearchFilters(t *testing.T) {
 		}
 		return response.Data
 	}
+	t.Run("search returns public file and folder fields", func(t *testing.T) {
+		rr := env.Request(http.MethodGet, endpoint+"q=report", nil, token)
+		env.AssertStatus(rr, http.StatusOK)
+		var response struct {
+			Data struct {
+				Files   []map[string]json.RawMessage
+				Folders []map[string]json.RawMessage
+				Total   int
+			}
+		}
+		if err := json.Unmarshal(rr.Body.Bytes(), &response); err != nil {
+			t.Fatal(err)
+		}
+		if response.Data.Total != 5 || len(response.Data.Files) != 4 || len(response.Data.Folders) != 1 {
+			t.Fatalf("unexpected search response: %s", rr.Body.String())
+		}
+		assertFields := func(item map[string]json.RawMessage, fields []string) {
+			t.Helper()
+			if len(item) != len(fields) {
+				t.Fatalf("expected fields %v, got %v", fields, item)
+			}
+			for _, field := range fields {
+				if _, ok := item[field]; !ok {
+					t.Errorf("missing field %q", field)
+				}
+			}
+		}
+		assertFields(response.Data.Files[0], []string{
+			"revision_id", "revision_number", "content_created_at", "id", "folder_id",
+			"name", "size_bytes", "mime_type", "uploaded_by", "created_at", "updated_at",
+		})
+		assertFields(response.Data.Folders[0], []string{
+			"id", "project_id", "parent_id", "name", "path", "created_by", "created_at", "updated_at",
+		})
+	})
+
 	t.Run("combined filters include both ends of a UTC date", func(t *testing.T) {
 		result := search(t, url.Values{"q": {"report"}, "mime": {"text/*"}, "uploader": {owner.ID.String()},
 			"modified_from": {"2026-01-01"}, "modified_to": {"2026-01-01"}, "min_size": {"5"}, "max_size": {"10"}})
@@ -126,7 +162,7 @@ func TestSearchFilters(t *testing.T) {
 	t.Run("resource grants do not expand project search access", func(t *testing.T) {
 		grant := &model.ShareGrant{ProjectID: project.ID, ResourceType: model.ResourceTypeFolder, ResourceID: folder.ID,
 			SubjectType: model.ShareSubjectUser, SubjectID: other.ID, Role: model.RoleViewer, CreatedBy: owner.ID}
-		if err := env.ShareGrantRepo.Create(t.Context(), grant); err != nil {
+		if err := env.CreateShareGrant(t.Context(), grant); err != nil {
 			t.Fatal(err)
 		}
 		env.AssertStatus(env.Request(http.MethodGet, endpoint+"min_size=0", nil, env.GetToken(other)), http.StatusForbidden)
@@ -175,7 +211,7 @@ func TestSearchFilterQueryPlan(t *testing.T) {
 	if err := conn.QueryRow(t.Context(), `SELECT statement FROM pg_prepared_statements WHERE statement LIKE '-- name: SearchProjectEntries%' LIMIT 1`).Scan(&statement); err != nil {
 		t.Fatal(err)
 	}
-	rows, err := conn.Query(t.Context(), "EXPLAIN (ANALYZE, BUFFERS) "+statement, project.ID, "", "%", nil, nil, nil, "", "text/%", nil, int64(9000), int64(10000), true, 0, 50)
+	rows, err := conn.Query(t.Context(), "EXPLAIN (ANALYZE, BUFFERS) "+statement, project.ID, "", "%", nil, nil, nil, "text/%", nil, int64(9000), int64(10000), true, 0, 50)
 	if err != nil {
 		t.Fatal(err)
 	}

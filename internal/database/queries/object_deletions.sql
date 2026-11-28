@@ -1,6 +1,11 @@
+-- name: ObjectDeletionGraceSeconds :one
+SELECT extract(epoch FROM object_deletion_grace())::bigint AS seconds;
+
 -- name: EnqueueObjectDeletions :exec
 INSERT INTO pending_object_deletions (storage_key, storage_backend, delete_after)
-SELECT k, $2, $3 FROM unnest($1::text[]) AS k
+SELECT k, sqlc.arg(storage_backend),
+       COALESCE(sqlc.narg(delete_after)::timestamptz, clock_timestamp() + object_deletion_grace())
+FROM unnest(sqlc.arg(storage_keys)::text[]) AS k
 ON CONFLICT (storage_backend, storage_key) DO NOTHING;
 
 -- name: ListDueObjectDeletions :many
@@ -33,7 +38,7 @@ WITH locked AS MATERIALIZED (
     FOR UPDATE
 )
 UPDATE pending_object_deletions AS d
-SET delete_after = sqlc.arg(delete_after)
+SET delete_after = clock_timestamp() + object_deletion_grace()
 FROM locked
 WHERE d.id = locked.id AND locked.attempts = 0 AND locked.delete_after > clock_timestamp();
 

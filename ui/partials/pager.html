@@ -1,0 +1,14 @@
+{{ define "pager" }}
+	{{ if or .PrevURL .NextURL .Note }}
+		<nav class="pagination" aria-label="Pages">
+			{{ if .PrevURL }}<a class="button outline" href="{{ .PrevURL }}" data-cy="{{ .TestPrefix }}previous">{{ Default "Previous" .PreviousLabel }}</a>{{ end }}
+			<span>Page {{ .Page }} of {{ .Pages }}</span>
+			{{ if .NextURL }}<a class="button outline" href="{{ .NextURL }}" data-cy="{{ .TestPrefix }}next">{{ Default "Next" .NextLabel }}</a>{{ end }}
+			{{ with .Note }}<span>{{ . }}</span>{{ end }}
+		</nav>
+	{{ end }}
+{{ end }}
+
+{{ define "sort-label" }}
+	{{ if eq .Page.Pages 1 }}<button type="button" data-sort="{{ .Key }}" @click="sortBy({{ ToJSON .Key }})">{{ .Label }}</button>{{ else }}{{ .Label }}{{ end }}
+{{ end }}

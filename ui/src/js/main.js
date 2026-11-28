@@ -39,31 +39,17 @@ export async function api(name, uri, method = 'GET', data = null, options = {}) 
   store.loading[name] = (store.loading[name] || 0) + 1;
 
   try {
-    let resp;
-    try {
-      resp = await fetch(`${API_PREFIX}${uri}`, {
-        method,
-        body: data ? JSON.stringify(data) : null,
-        headers: {
-          Accept: 'application/json',
-          ...(data ? { 'Content-Type': 'application/json; charset=utf-8' } : {}),
-        },
-      });
-    } catch {
-      // fetch only rejects when the server was never reached; status 0 marks
-      // it so the toast talks about the connection, not the request.
-      const err = new Error('Could not reach the server');
-      err.status = 0;
-      throw err;
-    }
-
+    const resp = await u.request(`${API_PREFIX}${uri}`, {
+      method,
+      body: data ? JSON.stringify(data) : null,
+      headers: {
+        Accept: 'application/json',
+        ...(data ? { 'Content-Type': 'application/json; charset=utf-8' } : {}),
+        ...options.headers,
+      },
+    });
+    if (options.raw) return resp;
     const out = await resp.json().catch(() => ({}));
-    if (!resp.ok) {
-      const err = new Error(out.error || out.message || '');
-      err.status = resp.status;
-      throw err;
-    }
-
     return out.data !== undefined ? out.data : out;
   } catch (err) {
     if (!options.silent) {

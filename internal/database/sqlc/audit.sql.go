@@ -14,23 +14,18 @@ import (
 
 const countAuditLogs = `-- name: CountAuditLogs :one
 SELECT COUNT(*)
-FROM audit_logs a
-WHERE ($1::uuid IS NULL OR a.project_id = $1::uuid)
-  AND ($2::text IS NULL OR a.action LIKE $2::text)
-  AND ($3::uuid IS NULL OR a.user_id = $3::uuid)
-  AND ($4::text IS NULL OR a.resource_type = $4::text)
-  AND ($5::uuid IS NULL OR a.resource_id = $5::uuid)
-  AND ($6::timestamptz IS NULL OR a.created_at >= $6::timestamptz)
-  AND ($7::timestamptz IS NULL OR a.created_at < $7::timestamptz)
-  AND ($8::text IS NULL OR a.actor_label = $8::text)
-  AND ($9::text IS NULL OR a.project_label = $9::text)
-  AND ($10::text IS NULL OR (
-      a.actor_label ILIKE $10::text
-      OR a.project_label ILIKE $10::text
-      OR a.resource_type ILIKE $10::text
-      OR a.ip_address ILIKE $10::text
-      OR a.action ILIKE $10::text
-  ))
+FROM filtered_audit_logs(
+    $1::uuid,
+    $2::text,
+    $3::uuid,
+    $4::text,
+    $5::uuid,
+    $6::timestamptz,
+    $7::timestamptz,
+    $8::text,
+    $9::text,
+    $10::text
+)
 `
 
 type CountAuditLogsParams struct {
@@ -62,36 +57,6 @@ func (q *Queries) CountAuditLogs(ctx context.Context, arg CountAuditLogsParams) 
 	var count int64
 	err := row.Scan(&count)
 	return count, err
-}
-
-const createStorageCredentialAuditLog = `-- name: CreateStorageCredentialAuditLog :exec
-INSERT INTO audit_logs (
-    id, user_id, actor_label, action, resource_type, ip_address, user_agent, metadata
-)
-VALUES ($1, $2, $3, $4, 'storage_location', $5, $6, $7)
-`
-
-type CreateStorageCredentialAuditLogParams struct {
-	ID         uuid.UUID   `db:"id" json:"id"`
-	UserID     pgtype.UUID `db:"user_id" json:"user_id"`
-	ActorLabel *string     `db:"actor_label" json:"actor_label"`
-	Action     string      `db:"action" json:"action"`
-	IpAddress  *string     `db:"ip_address" json:"ip_address"`
-	UserAgent  *string     `db:"user_agent" json:"user_agent"`
-	Metadata   []byte      `db:"metadata" json:"metadata"`
-}
-
-func (q *Queries) CreateStorageCredentialAuditLog(ctx context.Context, arg CreateStorageCredentialAuditLogParams) error {
-	_, err := q.db.Exec(ctx, createStorageCredentialAuditLog,
-		arg.ID,
-		arg.UserID,
-		arg.ActorLabel,
-		arg.Action,
-		arg.IpAddress,
-		arg.UserAgent,
-		arg.Metadata,
-	)
-	return err
 }
 
 const listAuditLabels = `-- name: ListAuditLabels :many
@@ -134,25 +99,20 @@ SELECT a.id, a.project_id, COALESCE(a.project_label, p.name, '') AS project_labe
        a.action, COALESCE(a.resource_type, '') AS resource_type, a.resource_id,
        COALESCE(a.ip_address, '') AS ip_address, COALESCE(a.user_agent, '') AS user_agent,
        a.metadata, a.created_at
-FROM audit_logs a
+FROM filtered_audit_logs(
+    $1::uuid,
+    $2::text,
+    $3::uuid,
+    $4::text,
+    $5::uuid,
+    $6::timestamptz,
+    $7::timestamptz,
+    $8::text,
+    $9::text,
+    $10::text
+) a
 LEFT JOIN projects p ON p.id = a.project_id
 LEFT JOIN users u ON u.id = a.user_id
-WHERE ($1::uuid IS NULL OR a.project_id = $1::uuid)
-  AND ($2::text IS NULL OR a.action LIKE $2::text)
-  AND ($3::uuid IS NULL OR a.user_id = $3::uuid)
-  AND ($4::text IS NULL OR a.resource_type = $4::text)
-  AND ($5::uuid IS NULL OR a.resource_id = $5::uuid)
-  AND ($6::timestamptz IS NULL OR a.created_at >= $6::timestamptz)
-  AND ($7::timestamptz IS NULL OR a.created_at < $7::timestamptz)
-  AND ($8::text IS NULL OR a.actor_label = $8::text)
-  AND ($9::text IS NULL OR a.project_label = $9::text)
-  AND ($10::text IS NULL OR (
-      a.actor_label ILIKE $10::text
-      OR a.project_label ILIKE $10::text
-      OR a.resource_type ILIKE $10::text
-      OR a.ip_address ILIKE $10::text
-      OR a.action ILIKE $10::text
-  ))
 ORDER BY a.created_at DESC
 LIMIT $12 OFFSET $11
 `

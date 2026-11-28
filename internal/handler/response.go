@@ -1,9 +1,9 @@
 package handler
 
 import (
-	"encoding/json"
 	"net/http"
 
+	"github.com/mr-karan/filemonk/internal/httpx"
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/service"
 )
@@ -23,12 +23,8 @@ type PaginatedResponse struct {
 	Offset int         `json:"offset"`
 }
 
-// JSON writes a JSON response. An Encode failure means the connection is
-// broken mid-write; there is no second chance to report anything to it.
-func JSON(w http.ResponseWriter, status int, data interface{}) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(data)
+func JSON(w http.ResponseWriter, status int, data any) {
+	httpx.JSON(w, status, data)
 }
 
 // Success writes a success response
@@ -48,7 +44,7 @@ func NoContent(w http.ResponseWriter) {
 
 // Error writes an error response
 func Error(w http.ResponseWriter, status int, message string) {
-	JSON(w, status, Response{Error: message})
+	httpx.Error(w, status, message)
 }
 
 // BadRequest writes a bad request error
@@ -82,10 +78,7 @@ func UploadNameConflict(w http.ResponseWriter, policy model.UploadConflictPolicy
 		code = "upload_skipped"
 	}
 	w.Header().Set("Upload-Conflict", code)
-	JSON(w, http.StatusConflict, struct {
-		Code  string `json:"code"`
-		Error string `json:"error"`
-	}{Code: code, Error: "A file or folder with that name already exists"})
+	JSON(w, http.StatusConflict, httpx.Failure{Code: code, Error: "A file or folder with that name already exists"})
 }
 
 // TooManyRequests writes a rate limit error

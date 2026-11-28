@@ -2,15 +2,12 @@ package repository
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/mr-karan/filemonk/internal/database"
 	"github.com/mr-karan/filemonk/internal/database/sqlc"
 	"github.com/mr-karan/filemonk/internal/model"
 )
@@ -25,8 +22,8 @@ type UserRepository struct {
 }
 
 // NewUserRepository creates a new UserRepository.
-func NewUserRepository(db *DB) *UserRepository {
-	return &UserRepository{db: db}
+func NewUserRepository(db *DB, emailPolicy EmailPolicy) *UserRepository {
+	return &UserRepository{db: db, emailPolicy: emailPolicy}
 }
 
 // EmailPolicy decides whether an address may hold an account. A nil error
@@ -38,20 +35,7 @@ type EmailPolicy func(email string, isServiceAccount bool) error
 var ErrEmailNotAllowed = errors.New("email domain is not allowed on this instance")
 
 // ErrUserNotFound means an active account with the requested ID does not exist.
-var ErrUserNotFound = errors.New("user not found")
-
-// WithEmailPolicy installs the domain rule.
-//
-// It hangs off the repository rather than the handlers on purpose. Four
-// separate paths create accounts — the admin API, OIDC first sign-in, service
-// accounts, and the -create-admin command — and every one of them ends at
-// Create below. A check in the admin handler would be a rule that holds on one
-// path out of four, which is the defect this codebase keeps producing. Here
-// there is nowhere to insert a fifth path that misses it.
-func (r *UserRepository) WithEmailPolicy(p EmailPolicy) *UserRepository {
-	r.emailPolicy = p
-	return r
-}
+var ErrUserNotFound = notFoundError("user not found")
 
 // CreateBootstrap creates an account without consulting the policy.
 //
@@ -98,7 +82,7 @@ func (r *UserRepository) ListUsers(ctx context.Context, search string, limit, of
 		err   error
 	)
 	if search != "" {
-		pattern := "%" + search + "%"
+		pattern := "%" + escapeLike(search) + "%"
 		total, err = r.db.Queries.CountActiveUsersBySearch(ctx, pattern)
 		if err == nil {
 			rows, err = r.db.Queries.ListActiveUsersBySearch(ctx, sqlc.ListActiveUsersBySearchParams{Email: pattern, Limit: int32(limit), Offset: int32(offset)})
@@ -150,17 +134,9 @@ func (r *UserRepository) MailableAdmins(ctx context.Context) ([]*model.User, err
 	}
 	admins := make([]*model.User, len(rows))
 	for i, row := range rows {
-		admins[i] = &model.User{ID: row.ID, Email: row.Email, Name: row.Name, IsAdmin: true}
+		admins[i] = modelUser(row)
 	}
 	return admins, nil
-}
-
-func (r *UserRepository) List(ctx context.Context, limit, offset int) ([]*model.User, int, error) {
-	return r.ListUsers(ctx, "", limit, offset)
-}
-
-func (r *UserRepository) Search(ctx context.Context, query string, limit, offset int) ([]*model.User, int, error) {
-	return r.ListUsers(ctx, query, limit, offset)
 }
 
 // SetPassword replaces a user's password hash.
@@ -198,7 +174,7 @@ func (r *UserRepository) LinkOIDC(ctx context.Context, userID uuid.UUID, provide
 		return fmt.Errorf("failed to link oidc identity: %w", err)
 	}
 	if updated == 0 {
-		return fmt.Errorf("account already has a linked identity")
+		return errIdentityLinked
 	}
 	return nil
 }
@@ -252,23 +228,6 @@ func (r *UserRepository) Update(ctx context.Context, user *model.User) error {
 	return nil
 }
 
-func modelUser(row sqlc.User) *model.User {
-	return &model.User{
-		ID:               row.ID,
-		Email:            row.Email,
-		Name:             row.Name,
-		AvatarURL:        row.AvatarUrl,
-		PasswordHash:     row.PasswordHash,
-		OIDCProvider:     row.OidcProvider,
-		OIDCSubject:      row.OidcSubject,
-		IsAdmin:          row.IsAdmin,
-		IsServiceAccount: row.IsServiceAccount,
-		LastSignInAt:     database.TimestamptzToTimePtr(row.LastSignInAt),
-		CreatedAt:        database.TimestamptzToTime(row.CreatedAt),
-		UpdatedAt:        database.TimestamptzToTime(row.UpdatedAt),
-	}
-}
-
 // Delete tombstones a user.
 //
 // Entry attribution is cleared first, one project per transaction, and only
@@ -317,7 +276,7 @@ func (r *UserRepository) Delete(ctx context.Context, id uuid.UUID) error {
 	//
 	// Tree entries are not here: they were cleared above, under the lock that
 	// every other entry write takes.
-	if err := queries.ClearDeletedUserAttribution(ctx, database.UUIDToNullable(&id)); err != nil {
+	if err := queries.ClearDeletedUserAttribution(ctx, UUIDToNullable(&id)); err != nil {
 		return fmt.Errorf("failed to clear user attribution: %w", err)
 	}
 
@@ -344,7 +303,7 @@ func (r *UserRepository) Delete(ctx context.Context, id uuid.UUID) error {
 // lock, so nothing here ever holds two of them, and nothing here holds a lock
 // any other path would want while waiting for one it holds.
 func (r *UserRepository) clearEntryAttribution(ctx context.Context, id uuid.UUID) error {
-	projects, err := r.db.Queries.ProjectsWithUserEntryAttribution(ctx, database.UUIDToNullable(&id))
+	projects, err := r.db.Queries.ProjectsWithUserEntryAttribution(ctx, UUIDToNullable(&id))
 	if err != nil {
 		return fmt.Errorf("failed to find projects with user attribution: %w", err)
 	}
@@ -358,24 +317,13 @@ func (r *UserRepository) clearEntryAttribution(ctx context.Context, id uuid.UUID
 }
 
 func (r *UserRepository) clearEntryAttributionForProject(ctx context.Context, id, projectID uuid.UUID) error {
-	tx, err := r.db.Pool.Begin(ctx)
-	if err != nil {
-		return fmt.Errorf("failed to begin attribution cleanup: %w", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	return r.db.mutateProject(ctx, projectID, false, func(m *projectMutation) error {
+		if err := m.q.ClearUserEntryAttributionForProject(ctx, sqlc.ClearUserEntryAttributionForProjectParams{DeletedBy: UUIDToNullable(&id), ProjectID: projectID}); err != nil {
+			return fmt.Errorf("failed to clear entry attribution: %w", err)
+		}
 
-	queries := r.db.Queries.WithTx(tx)
-	if err := queries.LockProjectForFolderMutation(ctx, sqlc.LockProjectForFolderMutationParams{PgAdvisoryXactLock: AdvisoryLockFolderMutation, Column2: projectID.String()}); err != nil {
-		return fmt.Errorf("failed to lock project for attribution cleanup: %w", err)
-	}
-	if err := queries.ClearUserEntryAttributionForProject(ctx, sqlc.ClearUserEntryAttributionForProjectParams{DeletedBy: database.UUIDToNullable(&id), ProjectID: projectID}); err != nil {
-		return fmt.Errorf("failed to clear entry attribution: %w", err)
-	}
-
-	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("failed to commit attribution cleanup: %w", err)
-	}
-	return nil
+		return nil
+	})
 }
 
 // InvitePrefix marks an invitation token so a leaked one is recognisable in a
@@ -409,28 +357,14 @@ type Invite struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
-func generateInviteToken(purpose TokenPurpose) (string, string, error) {
-	b := make([]byte, 32)
-	if _, err := rand.Read(b); err != nil {
-		return "", "", fmt.Errorf("failed to generate token: %w", err)
-	}
-
-	// A distinct prefix per purpose, for the same reason the invite prefix
-	// exists: a token that turns up in a log or a paste is recognisable for
-	// what it is, and the page redeeming it can label itself correctly.
+// CreateInvite issues an invitation for userID and returns it together with
+// the raw token, which is the only time that token is available.
+func (r *UserRepository) CreateInvite(ctx context.Context, userID uuid.UUID, createdBy *uuid.UUID, ttl time.Duration, purpose TokenPurpose) (*Invite, string, error) {
 	prefix := InvitePrefix
 	if purpose == PurposePasswordReset {
 		prefix = ResetPrefix
 	}
-
-	raw := prefix + base64.RawURLEncoding.EncodeToString(b)
-	return raw, HashToken(raw), nil
-}
-
-// CreateInvite issues an invitation for userID and returns it together with
-// the raw token, which is the only time that token is available.
-func (r *UserRepository) CreateInvite(ctx context.Context, userID uuid.UUID, createdBy *uuid.UUID, ttl time.Duration, purpose TokenPurpose) (*Invite, string, error) {
-	raw, hash, err := generateInviteToken(purpose)
+	raw, hash, err := generateToken(prefix)
 	if err != nil {
 		return nil, "", err
 	}
@@ -447,7 +381,7 @@ func (r *UserRepository) CreateInvite(ctx context.Context, userID uuid.UUID, cre
 	// nothing and each add a row, leaving two working links where the second
 	// was meant to cancel the first. Locking the account first serializes them.
 	//
-	// This is also the lock CreateForPasswordLogin waits on, so issuing a token
+	// This is also the lock password sign-in waits on, so issuing a token
 	// cannot interleave with a login either.
 	queries := r.db.Queries.WithTx(tx)
 	if _, err := queries.LockActiveUser(ctx, userID); err != nil {
@@ -470,7 +404,7 @@ func (r *UserRepository) CreateInvite(ctx context.Context, userID uuid.UUID, cre
 		return nil, "", fmt.Errorf("failed to retire outstanding tokens: %w", err)
 	}
 
-	invite, err := queries.CreateUserInvite(ctx, sqlc.CreateUserInviteParams{UserID: userID, TokenHash: hash, CreatedBy: database.UUIDToNullable(createdBy), ExpiresAt: time.Now().Add(ttl), Purpose: sqlc.UserTokenPurpose(purpose)})
+	invite, err := queries.CreateUserInvite(ctx, sqlc.CreateUserInviteParams{UserID: userID, TokenHash: hash, CreatedBy: UUIDToNullable(createdBy), ExpiresAt: time.Now().Add(ttl), Purpose: sqlc.UserTokenPurpose(purpose)})
 	if err != nil {
 		return nil, "", fmt.Errorf("failed to create token: %w", err)
 	}
@@ -503,9 +437,12 @@ const (
 // re-checks the same conditions inside its transaction, so a token that goes
 // stale between the two calls is still refused. Treating this as the
 // authorisation decision would be a time-of-check bug; it is a cost filter.
-func (r *UserRepository) TokenRedeemable(ctx context.Context, rawToken string) bool {
+func (r *UserRepository) TokenRedeemable(ctx context.Context, rawToken string) (bool, error) {
 	ok, err := r.db.Queries.IsUserInviteRedeemable(ctx, HashToken(rawToken))
-	return err == nil && ok
+	if err != nil {
+		return false, fmt.Errorf("checking invitation: %w", err)
+	}
+	return ok, nil
 }
 
 // RedeemInvite spends a token, sets the account's password and ends every live

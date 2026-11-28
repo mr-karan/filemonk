@@ -18,6 +18,7 @@ WHERE f.id = sqlc.arg(id) AND fo.project_id = sqlc.arg(project_id)
 FOR UPDATE OF f;
 
 -- name: RetainCurrentFileRevision :exec
+-- trash-exempt: The caller has locked the live file and keeps that lock through archival.
 INSERT INTO file_revisions (id, file_id, project_id, revision_number, name, storage_key, storage_backend, size_bytes, mime_type, checksum_sha256, uploaded_by, created_at)
 SELECT f.revision_id, f.id, p.id, f.revision_number, f.name, f.storage_key, p.storage_backend,
        f.size_bytes, f.mime_type, f.checksum_sha256, f.uploaded_by, f.content_created_at
@@ -25,6 +26,7 @@ FROM files f JOIN folders fo ON fo.id = f.folder_id JOIN projects p ON p.id = fo
 WHERE f.id = sqlc.arg(id);
 
 -- name: PublishFileRevision :one
+-- trash-exempt: The caller updates the live file it already locked.
 UPDATE files SET storage_key = sqlc.arg(storage_key), size_bytes = sqlc.arg(size_bytes),
     mime_type = sqlc.arg(mime_type), checksum_sha256 = sqlc.arg(checksum_sha256), uploaded_by = sqlc.arg(uploaded_by),
     revision_id = sqlc.arg(revision_id), revision_number = revision_number + 1,
@@ -39,15 +41,16 @@ DELETE FROM file_revisions WHERE id IN (
 );
 
 -- name: TrashRevisionMoveSource :execrows
-UPDATE files f SET deleted_at = NOW(), deleted_by = sqlc.arg(deleted_by), updated_at = NOW()
+UPDATE files f SET deleted_at = statement_timestamp(), deleted_by = sqlc.arg(deleted_by), updated_at = statement_timestamp()
 FROM folders fo
 WHERE f.id = sqlc.arg(id) AND f.revision_id = sqlc.arg(revision_id) AND f.folder_id = sqlc.arg(folder_id)
   AND f.name = sqlc.arg(name) AND fo.id = f.folder_id AND fo.project_id = sqlc.arg(project_id)
-  AND f.deleted_at IS NULL AND fo.deleted_at IS NULL AND (f.expires_at IS NULL OR f.expires_at > NOW());
+  AND f.deleted_at IS NULL AND fo.deleted_at IS NULL AND (f.expires_at IS NULL OR f.expires_at > statement_timestamp());
 
 -- name: RecordFileRevisionCreation :exec
+-- trash-exempt: The caller logs the file it published in the same transaction.
 INSERT INTO audit_logs (id, project_id, project_label, user_id, actor_label, action, resource_type, resource_id, metadata)
-SELECT sqlc.arg(id), p.id, p.name, u.id, u.email, 'file.revision.create', 'file', f.id,
+SELECT sqlc.arg(id), p.id, p.name, u.id, u.email, sqlc.arg(action), 'file', f.id,
        jsonb_build_object('revision_id', f.revision_id, 'revision_number', f.revision_number)
 FROM files f JOIN folders fo ON fo.id = f.folder_id JOIN projects p ON p.id = fo.project_id JOIN users u ON u.id = f.uploaded_by
 WHERE f.id = sqlc.arg(file_id);

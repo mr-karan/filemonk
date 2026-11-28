@@ -2,12 +2,15 @@ package e2e
 
 import (
 	"context"
+	"log/slog"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/mr-karan/filemonk/internal/jobs"
+	"github.com/mr-karan/filemonk/internal/repository"
 	"github.com/mr-karan/filemonk/internal/testutil"
 )
 
@@ -21,9 +24,9 @@ type leaseSensitiveJob struct {
 	cancelled atomic.Bool
 }
 
-func (j *leaseSensitiveJob) ID() string          { return j.id }
-func (j *leaseSensitiveJob) Description() string { return "a job that watches its context" }
-func (j *leaseSensitiveJob) Schedule() string    { return "0 0 * * * *" }
+func (j *leaseSensitiveJob) definition() jobs.Job {
+	return jobs.Job{ID: j.id, Description: "a job that watches its context", Schedule: "0 0 * * * *", Run: j.Run}
+}
 
 func (j *leaseSensitiveJob) Run(ctx context.Context) (int, error) {
 	j.once.Do(func() { close(j.started) })
@@ -54,14 +57,17 @@ func TestARunThatLosesItsLeaseStopsAndCannotOverwriteTheWinner(t *testing.T) {
 	ctx := context.Background()
 
 	// A lease clock short enough to watch. The production TTL is two minutes.
-	env.JobRunner.SetLeaseTimingForTest(2*time.Second, 100*time.Millisecond)
+	runner := jobs.NewRunner(repository.NewJobRepository(env.DB.Pool), slog.New(slog.DiscardHandler), jobs.RunnerOptions{
+		LeaseTTL: 2 * time.Second, LeaseRenewInterval: 100 * time.Millisecond,
+	})
+	defer runner.Stop()
 
 	job := &leaseSensitiveJob{id: "lease_loss_job", started: make(chan struct{})}
-	if err := env.JobRunner.Register(job); err != nil {
+	if err := runner.Register(job.definition()); err != nil {
 		t.Fatalf("failed to register job: %v", err)
 	}
 
-	if err := env.JobRunner.RunNow(ctx, job.id); err != nil {
+	if err := runner.RunNow(ctx, job.id); err != nil {
 		t.Fatalf("RunNow failed: %v", err)
 	}
 

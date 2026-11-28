@@ -36,3 +36,31 @@ test('upload, download and restore versions retain the logical file', async ({ p
     await expect(page.locator('[data-cy="version-row"]')).toHaveCount(4)
   } finally { await deleteProject(page, slug) }
 })
+
+for (const filename of ['report.txt', '__proto__']) {
+  test(`replace targets the current folder when search hides ${filename}`, async ({ page }) => {
+    await login(page)
+    const slug = await createProject(page, 'Replace while searching')
+    try {
+      await page.goto(`/p/${slug}`)
+      await uploadFile(page, filename, 'original bytes')
+      const fileID = await page.locator(`tr[data-name="${filename}"]`).getAttribute('data-file-id')
+
+      await page.goto(`/p/${slug}?q=unmatched`)
+      await expect(page.locator(`tr[data-name="${filename}"]`)).toHaveCount(0)
+      const files = await page.evaluateHandle((name) => {
+        const transfer = new DataTransfer()
+        transfer.items.add(new File(['replacement bytes'], name, { type: 'text/plain' }))
+        return transfer
+      }, filename)
+      await page.locator('main').dispatchEvent('drop', { dataTransfer: files })
+
+      await expect.poll(async () => {
+        const response = await page.request.get(`/api/v1/projects/${slug}/files/${fileID}/download?preview=1`)
+        return response.text()
+      }).toBe('replacement bytes')
+    } finally {
+      await deleteProject(page, slug)
+    }
+  })
+}

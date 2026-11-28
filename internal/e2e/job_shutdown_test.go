@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"context"
+	"github.com/mr-karan/filemonk/internal/repository"
 	"log/slog"
 	"strings"
 	"sync"
@@ -20,9 +21,10 @@ type shutdownJob struct {
 	run     func(context.Context) (int, error)
 }
 
-func (j shutdownJob) ID() string          { return "shutdown_test_job" }
-func (j shutdownJob) Description() string { return "test job cleanup" }
-func (j shutdownJob) Schedule() string    { return "0 0 * * * *" }
+func (j shutdownJob) definition() jobs.Job {
+	return jobs.Job{ID: "shutdown_test_job", Description: "test job cleanup", Schedule: "0 0 * * * *", Run: j.Run}
+}
+
 func (j shutdownJob) Run(ctx context.Context) (int, error) {
 	close(j.started)
 	return j.run(ctx)
@@ -42,10 +44,10 @@ func TestJobRunnerStopWaitsForManualRun(t *testing.T) {
 		<-finish
 		return 0, ctx.Err()
 	}}
-	if err := env.JobRunner.Register(job); err != nil {
+	if err := env.JobRunner.Register(job.definition()); err != nil {
 		t.Fatal(err)
 	}
-	if err := env.JobRunner.RunNow(ctx, job.ID()); err != nil {
+	if err := env.JobRunner.RunNow(ctx, job.definition().ID); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -79,7 +81,7 @@ func TestJobRunnerStopWaitsForManualRun(t *testing.T) {
 	}
 	var released bool
 	if err := env.DB.Pool.QueryRow(ctx,
-		"SELECT lease_owner IS NULL FROM background_jobs WHERE id = $1", job.ID(),
+		"SELECT lease_owner IS NULL FROM background_jobs WHERE id = $1", job.definition().ID,
 	).Scan(&released); err != nil {
 		t.Fatal(err)
 	}
@@ -127,9 +129,10 @@ func TestJobRunnerStopsRenewalBeforeReleasingLease(t *testing.T) {
 	db := &leaseReleaseObserver{
 		DBTX: env.DB.Pool, started: make(chan struct{}), renewed: make(chan struct{}), released: make(chan bool, 1),
 	}
-	runner := jobs.NewRunner(sqlc.New(db), slog.New(slog.DiscardHandler))
+	runner := jobs.NewRunner(repository.NewJobRepository(db), slog.New(slog.DiscardHandler), jobs.RunnerOptions{
+		LeaseTTL: time.Minute, LeaseRenewInterval: 10 * time.Millisecond,
+	})
 	defer runner.Stop()
-	runner.SetLeaseTimingForTest(time.Minute, 10*time.Millisecond)
 	job := shutdownJob{started: make(chan struct{}), run: func(context.Context) (int, error) {
 		select {
 		case <-db.started:
@@ -137,10 +140,10 @@ func TestJobRunnerStopsRenewalBeforeReleasingLease(t *testing.T) {
 		}
 		return 0, ctx.Err()
 	}}
-	if err := runner.Register(job); err != nil {
+	if err := runner.Register(job.definition()); err != nil {
 		t.Fatal(err)
 	}
-	if err := runner.RunNow(ctx, job.ID()); err != nil {
+	if err := runner.RunNow(ctx, job.definition().ID); err != nil {
 		t.Fatal(err)
 	}
 

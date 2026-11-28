@@ -8,7 +8,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/mr-karan/filemonk/internal/database"
 	"github.com/mr-karan/filemonk/internal/database/sqlc"
 )
 
@@ -47,7 +46,7 @@ func (r *SMTPRepository) Get(ctx context.Context) (*SMTPConfig, error) {
 	}
 	c := &SMTPConfig{
 		Host: row.Host, Port: int(row.Port), Username: row.Username, FromAddress: row.FromAddress,
-		FromName: row.FromName, TLSMode: row.TlsMode, UpdatedBy: database.NullableToUUIDPtr(row.UpdatedBy), UpdatedAt: row.UpdatedAt,
+		FromName: row.FromName, TLSMode: row.TlsMode, UpdatedBy: NullableToUUIDPtr(row.UpdatedBy), UpdatedAt: row.UpdatedAt,
 	}
 	if row.FormatVersion != nil && row.KeyID != nil {
 		c.Password = &SealedSecret{FormatVersion: int(*row.FormatVersion), KeyID: *row.KeyID, Nonce: row.Nonce, Ciphertext: row.Ciphertext}
@@ -67,7 +66,7 @@ func (r *SMTPRepository) Save(ctx context.Context, c *SMTPConfig) error {
 	}
 	err := r.db.Queries.UpsertSMTPConfig(ctx, sqlc.UpsertSMTPConfigParams{
 		Host: c.Host, Port: int32(c.Port), Username: c.Username, FromAddress: c.FromAddress, FromName: c.FromName,
-		TlsMode: c.TLSMode, FormatVersion: version, KeyID: keyID, Nonce: nonce, Ciphertext: cipher, UpdatedBy: database.UUIDToNullable(c.UpdatedBy),
+		TlsMode: c.TLSMode, FormatVersion: version, KeyID: keyID, Nonce: nonce, Ciphertext: cipher, UpdatedBy: UUIDToNullable(c.UpdatedBy),
 	})
 	if err != nil {
 		return fmt.Errorf("failed to save the smtp configuration: %w", err)

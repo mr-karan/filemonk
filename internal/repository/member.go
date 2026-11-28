@@ -50,7 +50,7 @@ func (r *MemberRepository) ListByProject(ctx context.Context, projectID uuid.UUI
 	out := make([]*model.ProjectMemberWithUser, 0, len(rows))
 	for _, row := range rows {
 		member := model.ProjectMember{ProjectID: row.ProjectID, UserID: row.UserID, RoleID: row.RoleID, Role: model.Role(row.RoleSlug), RoleName: row.RoleName, CreatedAt: row.CreatedAt.Time}
-		out = append(out, &model.ProjectMemberWithUser{ProjectMember: member, User: &model.User{ID: row.UserID, Email: row.Email, Name: row.UserName, AvatarURL: row.AvatarUrl, IsAdmin: row.IsAdmin}})
+		out = append(out, &model.ProjectMemberWithUser{ProjectMember: member, User: modelUser(row.User)})
 	}
 	return out, nil
 }
@@ -77,7 +77,6 @@ func (r *MemberRepository) AddWithRoleID(ctx context.Context, member *model.Proj
 		return fmt.Errorf("failed to add project member: %w", err)
 	}
 	member.RoleID = row.RoleID
-	member.Role = model.Role(row.Role)
 	member.CreatedAt = row.CreatedAt.Time
 	return nil
 }
@@ -99,5 +98,8 @@ func (r *MemberRepository) UpdateRoleID(ctx context.Context, projectID, userID, 
 }
 
 func (r *MemberRepository) Remove(ctx context.Context, projectID, userID uuid.UUID) error {
-	return r.db.Queries.RemoveProjectMember(ctx, sqlc.RemoveProjectMemberParams{ProjectID: projectID, UserID: userID})
+	if err := r.db.Queries.RemoveProjectMember(ctx, sqlc.RemoveProjectMemberParams{ProjectID: projectID, UserID: userID}); err != nil {
+		return fmt.Errorf("failed to remove project member: %w", err)
+	}
+	return nil
 }

@@ -2,7 +2,6 @@ package repository
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -11,11 +10,29 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/mr-karan/filemonk/internal/database"
 	"github.com/mr-karan/filemonk/internal/database/sqlc"
 	"github.com/mr-karan/filemonk/internal/model"
-	"github.com/mr-karan/filemonk/internal/search"
 )
+
+const searchTimeout = 5 * time.Second
+
+type SearchQuery struct {
+	Query          string
+	Kind           model.ResourceType
+	MIME           string
+	Uploader       *uuid.UUID
+	FolderID       *uuid.UUID
+	ModifiedFrom   *time.Time
+	ModifiedBefore *time.Time
+	MinSize        *int64
+	MaxSize        *int64
+	Limit          int
+	Offset         int
+}
+
+func (q SearchQuery) FileOnly() bool {
+	return q.MIME != "" || q.Uploader != nil || q.MinSize != nil || q.MaxSize != nil
+}
 
 type ProjectSearchResult struct {
 	Files   []*model.File   `json:"files"`
@@ -23,13 +40,22 @@ type ProjectSearchResult struct {
 	Total   int             `json:"total"`
 }
 
-func (r *FileRepository) SearchProject(ctx context.Context, projectID uuid.UUID, filters search.Filters) (*ProjectSearchResult, error) {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+func (r *TreeStore) SearchProject(ctx context.Context, projectID uuid.UUID, filters SearchQuery) (*ProjectSearchResult, error) {
+	ctx, cancel := context.WithTimeout(ctx, searchTimeout)
 	defer cancel()
+	// The page and the entity loads describe the same tree even when a
+	// file moves or is deleted while search is running.
+	tx, err := r.db.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, fmt.Errorf("starting search snapshot: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	q := r.db.Queries.WithTx(tx)
+
 	result := &ProjectSearchResult{Files: []*model.File{}, Folders: []*model.Folder{}}
 	var scope *string
 	if filters.FolderID != nil {
-		value, err := r.db.Queries.GetFolderPathForFileSearch(ctx, sqlc.GetFolderPathForFileSearchParams{ID: *filters.FolderID, ProjectID: projectID})
+		value, err := q.GetFolderPathForFileSearch(ctx, sqlc.GetFolderPathForFileSearchParams{ID: *filters.FolderID, ProjectID: projectID})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return result, nil
 		}
@@ -38,40 +64,65 @@ func (r *FileRepository) SearchProject(ctx context.Context, projectID uuid.UUID,
 		}
 		scope = &value
 	}
-	prefix := ""
-	if scope != nil {
-		prefix = escapeLike(strings.TrimSuffix(*scope, "/")) + "/%"
-	}
 	mimePattern := escapeLike(filters.MIME)
 	if strings.HasSuffix(filters.MIME, "/*") {
 		mimePattern = escapeLike(strings.TrimSuffix(filters.MIME, "*")) + "%"
 	}
-	rows, err := r.db.Queries.SearchProjectEntries(ctx, sqlc.SearchProjectEntriesParams{
-		ProjectID: projectID, Kind: filters.Kind, NamePattern: "%" + escapeLike(filters.Query) + "%",
-		ModifiedFrom: database.TimePtrToTimestamptz(filters.ModifiedFrom), ModifiedBefore: database.TimePtrToTimestamptz(filters.ModifiedBefore),
-		FolderPath: scope, FolderPattern: prefix, MimePattern: mimePattern, Uploader: database.UUIDToNullable(filters.Uploader),
+	rows, err := q.SearchProjectEntries(ctx, sqlc.SearchProjectEntriesParams{
+		ProjectID: projectID, Kind: string(filters.Kind), NamePattern: "%" + escapeLike(filters.Query) + "%",
+		ModifiedFrom: TimePtrToTimestamptz(filters.ModifiedFrom), ModifiedBefore: TimePtrToTimestamptz(filters.ModifiedBefore),
+		FolderPath: scope, MimePattern: mimePattern, Uploader: UUIDToNullable(filters.Uploader),
 		MinSize: filters.MinSize, MaxSize: filters.MaxSize, FileOnly: filters.FileOnly(),
-		PageLimit: int32(min(filters.Limit, search.MaxOffset+1-filters.Offset)), PageOffset: int32(filters.Offset),
+		PageLimit: int32(filters.Limit), PageOffset: int32(filters.Offset),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("searching project: %w", err)
 	}
+	var fileIDs, folderIDs []uuid.UUID
 	for _, row := range rows {
 		result.Total = int(row.Total)
-		switch row.Kind {
-		case "file":
-			var file model.File
-			if err := json.Unmarshal(row.Data, &file); err != nil {
-				return nil, fmt.Errorf("decoding search file: %w", err)
-			}
-			result.Files = append(result.Files, &file)
-		case "folder":
-			var folder model.Folder
-			if err := json.Unmarshal(row.Data, &folder); err != nil {
-				return nil, fmt.Errorf("decoding search folder: %w", err)
-			}
-			result.Folders = append(result.Folders, &folder)
+		switch model.ResourceType(row.Kind) {
+		case model.ResourceTypeFile:
+			fileIDs = append(fileIDs, row.ID)
+		case model.ResourceTypeFolder:
+			folderIDs = append(folderIDs, row.ID)
 		}
 	}
+	if len(fileIDs) > 0 {
+		files, err := q.GetSearchFiles(ctx, fileIDs)
+		if err != nil {
+			return nil, fmt.Errorf("loading search files: %w", err)
+		}
+		result.Files, err = filesToModels(files)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if len(folderIDs) > 0 {
+		folders, err := q.GetSearchFolders(ctx, folderIDs)
+		if err != nil {
+			return nil, fmt.Errorf("loading search folders: %w", err)
+		}
+		result.Folders = foldersToModels(folders)
+	}
 	return result, nil
+}
+
+type SearchUploader struct {
+	ID   uuid.UUID `json:"id"`
+	Name string    `json:"name"`
+}
+
+func (r *TreeStore) SearchUploaders(ctx context.Context, projectID uuid.UUID) ([]SearchUploader, error) {
+	ctx, cancel := context.WithTimeout(ctx, searchTimeout)
+	defer cancel()
+	rows, err := r.db.Queries.ListSearchUploaders(ctx, projectID)
+	if err != nil {
+		return nil, fmt.Errorf("listing project uploaders: %w", err)
+	}
+	uploaders := make([]SearchUploader, 0, len(rows))
+	for _, row := range rows {
+		uploaders = append(uploaders, SearchUploader{ID: row.ID, Name: row.Name})
+	}
+	return uploaders, nil
 }

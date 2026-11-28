@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/mr-karan/filemonk/internal/repository"
+	"github.com/mr-karan/filemonk/internal/storage"
 )
 
 // Settings holds every administrator-editable runtime value.
@@ -87,7 +88,7 @@ type Settings struct {
 func DefaultSettings() Settings {
 	return Settings{
 		MaxFileSizeBytes:        10 << 30, // 10 GiB
-		ChunkSizeBytes:          5 << 20,  // 5 MiB, the S3 multipart minimum
+		ChunkSizeBytes:          storage.MultipartMinPartSize,
 		AllowedFileExtensions:   nil,
 		AllowExtensionlessFiles: false,
 		ShareLinksEnabled:       true,
@@ -102,17 +103,13 @@ func DefaultSettings() Settings {
 	}
 }
 
-// minChunkSize is the S3 multipart part minimum. A smaller chunk would make
-// multipart uploads to S3 fail, so values below it are clamped.
-const minChunkSize = int64(5 << 20)
-
 // Validate clamps values into ranges the rest of the system can honour.
 func (s *Settings) Validate() error {
 	if s.FileVersionLimit < 1 || s.FileVersionLimit > 100 {
 		return fmt.Errorf("file version limit must be between 1 and 100, including the current version")
 	}
-	if s.ChunkSizeBytes < minChunkSize {
-		s.ChunkSizeBytes = minChunkSize
+	if s.ChunkSizeBytes < storage.MultipartMinPartSize {
+		s.ChunkSizeBytes = storage.MultipartMinPartSize
 	}
 	if s.MaxFileSizeBytes < 0 {
 		return fmt.Errorf("max file size cannot be negative")
@@ -255,6 +252,10 @@ func (s *SettingsService) Get() Settings {
 	return s.current
 }
 
+func (s *SettingsService) TrashRetentionDays() int {
+	return s.Get().TrashRetentionDays
+}
+
 // Reload re-reads settings from the database, overlaying stored keys onto
 // the defaults so a key added in a later release still has a sane value.
 func (s *SettingsService) Reload(ctx context.Context) error {
@@ -346,7 +347,7 @@ func (s *SettingsService) ShareExpiry(requested *time.Time) *time.Time {
 // fresh on each call so an administrator's change applies without a restart.
 //
 // Installed on the user repository, which every account-creating path goes
-// through. See repository.WithEmailPolicy for why it lives there.
+// through the policy supplied to NewUserRepository.
 func (s *SettingsService) EmailPolicy() repository.EmailPolicy {
 	return func(email string, isServiceAccount bool) error {
 		at := strings.LastIndex(email, "@")

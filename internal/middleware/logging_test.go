@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	vm "github.com/VictoriaMetrics/metrics"
 	"github.com/go-chi/chi/v5"
@@ -81,5 +82,24 @@ func TestLoggingBoundsUnknownMethodMetricLabels(t *testing.T) {
 	}
 	if strings.Contains(buf.String(), "ATTACKER-METHOD") {
 		t.Fatal("raw unknown request method was emitted as a metric label")
+	}
+}
+
+func TestLoggingPreservesStreamingAndReadDeadlines(t *testing.T) {
+	recorder := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
+	handler := Logging(slog.New(slog.DiscardHandler))(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		flusher, ok := w.(http.Flusher)
+		if !ok {
+			t.Error("logging writer hid http.Flusher")
+		} else {
+			flusher.Flush()
+		}
+		if err := http.NewResponseController(w).SetReadDeadline(time.Now()); err != nil {
+			t.Errorf("logging writer hid read deadlines: %v", err)
+		}
+	}))
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/", nil))
+	if !recorder.Flushed {
+		t.Error("flush did not reach the underlying writer")
 	}
 }

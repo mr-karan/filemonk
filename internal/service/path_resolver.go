@@ -34,13 +34,12 @@ type ResolveResult struct {
 
 // PathResolver resolves WebDAV URL paths to model objects within a project.
 type PathResolver struct {
-	folderRepo *repository.FolderRepository
-	fileRepo   *repository.FileRepository
+	tree *repository.TreeStore
 }
 
 // NewPathResolver creates a new PathResolver.
-func NewPathResolver(folderRepo *repository.FolderRepository, fileRepo *repository.FileRepository) *PathResolver {
-	return &PathResolver{folderRepo: folderRepo, fileRepo: fileRepo}
+func NewPathResolver(tree *repository.TreeStore) *PathResolver {
+	return &PathResolver{tree: tree}
 }
 
 // normalizePath cleans a WebDAV request path and ensures it starts with "/".
@@ -66,7 +65,7 @@ func (r *PathResolver) Resolve(ctx context.Context, project *model.Project, rawP
 
 	// Root
 	if p == "/" {
-		root, err := r.folderRepo.GetRootFolder(ctx, project.ID, createdBy)
+		root, err := r.tree.GetRootFolder(ctx, project.ID, createdBy)
 		if err != nil {
 			return nil, err
 		}
@@ -74,7 +73,7 @@ func (r *PathResolver) Resolve(ctx context.Context, project *model.Project, rawP
 	}
 
 	// Try as a folder first.
-	folder, err := r.folderRepo.GetByPath(ctx, project.ID, p)
+	folder, err := r.tree.GetFolderByPath(ctx, project.ID, p)
 	if err != nil {
 		return nil, err
 	}
@@ -88,9 +87,9 @@ func (r *PathResolver) Resolve(ctx context.Context, project *model.Project, rawP
 
 	var parentFolder *model.Folder
 	if parentPath == "/" || parentPath == "." || parentPath == "" {
-		parentFolder, err = r.folderRepo.GetRootFolder(ctx, project.ID, createdBy)
+		parentFolder, err = r.tree.GetRootFolder(ctx, project.ID, createdBy)
 	} else {
-		parentFolder, err = r.folderRepo.GetByPath(ctx, project.ID, parentPath)
+		parentFolder, err = r.tree.GetFolderByPath(ctx, project.ID, parentPath)
 	}
 	if err != nil {
 		return nil, err
@@ -99,7 +98,7 @@ func (r *PathResolver) Resolve(ctx context.Context, project *model.Project, rawP
 		return &ResolveResult{Kind: ResourceNotFound}, nil
 	}
 
-	file, err := r.fileRepo.GetByNameInFolder(ctx, parentFolder.ID, name)
+	file, err := r.tree.GetByNameInFolder(ctx, parentFolder.ID, name)
 	if err != nil {
 		return nil, err
 	}
@@ -124,9 +123,9 @@ func (r *PathResolver) ResolveParent(ctx context.Context, project *model.Project
 	)
 
 	if parentPath == "/" || parentPath == "." || parentPath == "" || strings.TrimLeft(parentPath, "/") == "" {
-		folder, err = r.folderRepo.GetRootFolder(ctx, project.ID, createdBy)
+		folder, err = r.tree.GetRootFolder(ctx, project.ID, createdBy)
 	} else {
-		folder, err = r.folderRepo.GetByPath(ctx, project.ID, parentPath)
+		folder, err = r.tree.GetFolderByPath(ctx, project.ID, parentPath)
 	}
 	if err != nil {
 		return nil, "", err

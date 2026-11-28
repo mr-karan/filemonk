@@ -41,13 +41,6 @@ RETURNING *;
 DELETE FROM rbac_roles
 WHERE id = $1 AND is_builtin = FALSE;
 
--- name: ListRBACPermissionsForScope :many
-SELECT rp.*
-FROM rbac_permissions rp
-JOIN rbac_permission_scopes rps ON rps.permission_id = rp.id
-WHERE rps.scope = $1
-ORDER BY rp.slug;
-
 -- name: GetRBACPermissionBySlug :one
 SELECT * FROM rbac_permissions WHERE slug = $1;
 
@@ -74,50 +67,25 @@ VALUES ($1, $2)
 ON CONFLICT DO NOTHING;
 
 -- name: ResolveEffectiveAccess :one
+-- trash-exempt: The requested folder is resolved by the caller; this query checks whether a binding applies.
 -- Returns the union of permissions from every applicable binding. For built-in
 -- roles this is equivalent to the strongest role, while preserving support for
 -- custom roles with deliberately non-hierarchical permissions.
 WITH candidate_roles AS (
-    -- Project owners are implicit admins, matching existing authorization.
-    SELECT rr.id AS role_id
-    FROM projects p
-    JOIN rbac_roles rr ON rr.scope = 'project' AND rr.slug = 'admin'
-    WHERE p.id = sqlc.arg('project_id')
-      AND p.owner_id = sqlc.arg('user_id')
-
-    UNION
-
-    SELECT pm.role_id
-    FROM project_members pm
-    WHERE pm.project_id = sqlc.arg('project_id')
-      AND pm.user_id = sqlc.arg('user_id')
-
-    UNION
-
-    SELECT tpa.role_id
-    FROM team_project_access tpa
-    JOIN group_members gm ON gm.group_id = tpa.group_id
-    WHERE tpa.project_id = sqlc.arg('project_id')
-      AND gm.user_id = sqlc.arg('user_id')
+    SELECT b.role_id, NULL::text AS share_kind, NULL::text AS share_path
+    FROM user_project_bindings b
+    WHERE b.project_id = sqlc.arg('project_id') AND b.user_id = sqlc.arg('user_id')
 
     UNION
 
     -- Exact grants apply to the requested resource.
-    SELECT sg.role_id
-    FROM share_grants sg
+    SELECT sg.role_id, sg.resource_type::text, NULL
+    FROM user_grant_bindings sg
     WHERE sqlc.narg('resource_id')::uuid IS NOT NULL
       AND sg.project_id = sqlc.arg('project_id')
       AND sg.resource_type::text = sqlc.arg('resource_type')::text
       AND sg.resource_id = sqlc.narg('resource_id')::uuid
-      AND (
-          (sg.subject_type = 'user' AND sg.subject_id = sqlc.arg('user_id'))
-          OR EXISTS (
-              SELECT 1 FROM group_members gm
-              WHERE sg.subject_type = 'group'
-                AND gm.group_id = sg.subject_id
-                AND gm.user_id = sqlc.arg('user_id')
-          )
-      )
+      AND sg.user_id = sqlc.arg('user_id')
 
     UNION
 
@@ -128,8 +96,8 @@ WITH candidate_roles AS (
     -- path can be taken by a new one. Without this filter a grant on a trashed
     -- folder kept matching whatever later occupied its path, handing the grantee
     -- authority over a subtree nobody had shared with them.
-    SELECT sg.role_id
-    FROM share_grants sg
+    SELECT sg.role_id, 'folder', granted.path
+    FROM user_grant_bindings sg
     JOIN folders granted ON granted.id = sg.resource_id
                         AND granted.project_id = sg.project_id
                         AND granted.deleted_at IS NULL
@@ -152,22 +120,25 @@ WITH candidate_roles AS (
     WHERE sqlc.narg('resource_id')::uuid IS NOT NULL
       AND sg.project_id = sqlc.arg('project_id')
       AND sg.resource_type = 'folder'
-      AND (
-          granted.path = '/'
-          OR requested.path = granted.path
-          OR requested.path LIKE replace(replace(replace(granted.path, '\', '\\'), '%', '\%'), '_', '\_') || '/%' ESCAPE '\'
-      )
-      AND (
-          (sg.subject_type = 'user' AND sg.subject_id = sqlc.arg('user_id'))
-          OR EXISTS (
-              SELECT 1 FROM group_members gm
-              WHERE sg.subject_type = 'group'
-                AND gm.group_id = sg.subject_id
-                AND gm.user_id = sqlc.arg('user_id')
-          )
-      )
+      AND path_within(requested.path, granted.path)
+      AND sg.user_id = sqlc.arg('user_id')
 )
 SELECT COUNT(DISTINCT cr.role_id) > 0 AS has_binding,
+       COALESCE((
+           SELECT rr.slug
+           FROM candidate_roles shared
+           JOIN rbac_roles rr ON rr.id = shared.role_id
+           WHERE shared.share_kind IS NOT NULL
+           ORDER BY (shared.share_kind = 'folder') DESC, rr.rank DESC, rr.display_name, rr.id
+           LIMIT 1
+       ), '')::text AS share_role,
+       COALESCE((
+           SELECT shared.share_path
+           FROM candidate_roles shared
+           WHERE shared.share_path IS NOT NULL
+           ORDER BY length(shared.share_path)
+           LIMIT 1
+       ), '')::text AS shared_root_path,
        COALESCE(
            ARRAY_AGG(DISTINCT rp.slug ORDER BY rp.slug)
                FILTER (WHERE rp.slug IS NOT NULL),
@@ -183,26 +154,10 @@ LEFT JOIN rbac_permissions rp ON rp.id = rrp.permission_id;
 WITH requested_projects AS (
     SELECT UNNEST(sqlc.arg('project_ids')::uuid[]) AS project_id
 ), candidate_roles AS (
-    SELECT requested.project_id, rr.id AS role_id
+    SELECT b.project_id, b.role_id
     FROM requested_projects requested
-    JOIN projects p ON p.id = requested.project_id
-    JOIN rbac_roles rr ON rr.scope = 'project' AND rr.slug = 'admin'
-    WHERE p.owner_id = sqlc.arg('user_id')
-
-    UNION
-
-    SELECT requested.project_id, pm.role_id
-    FROM requested_projects requested
-    JOIN project_members pm ON pm.project_id = requested.project_id
-    WHERE pm.user_id = sqlc.arg('user_id')
-
-    UNION
-
-    SELECT requested.project_id, tpa.role_id
-    FROM requested_projects requested
-    JOIN team_project_access tpa ON tpa.project_id = requested.project_id
-    JOIN group_members gm ON gm.group_id = tpa.group_id
-    WHERE gm.user_id = sqlc.arg('user_id')
+    JOIN user_project_bindings b ON b.project_id = requested.project_id
+    WHERE b.user_id = sqlc.arg('user_id')
 )
 SELECT project.id AS project_id,
        COUNT(DISTINCT candidate.role_id) > 0 AS has_binding,

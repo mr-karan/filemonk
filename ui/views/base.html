@@ -15,7 +15,7 @@
 		} catch (e) {}
 	</script>
 
-	<script>window._FM_CONFIG = {{ ToJSON (dict "baseURL" BaseURL "limits" Limits "share" SharePolicy "uploadPolicy" UploadPolicy) }};</script>
+	<script>window._FM_CONFIG = {{ ToJSON (dict "baseURL" BaseURL "limits" Limits "uploadPolicy" UploadPolicy "uploadHint" (UploadHint UploadPolicy)) }};</script>
 	<style>
 		.skip-link { position: absolute; inset-inline-start: -9999px; z-index: 1000; padding: var(--space-2) var(--space-4); background: var(--background); color: var(--foreground); }
 		.skip-link:focus { inset-inline-start: var(--space-4); inset-block-start: var(--space-4); }

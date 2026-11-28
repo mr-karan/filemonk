@@ -59,7 +59,7 @@ func TestRestoreRefusedWhenItWouldExceedQuota(t *testing.T) {
 
 	// Freeing space makes the same restore work, so the refusal is about room
 	// and nothing else.
-	live, err := env.FileRepo.ListByFolder(ctx, root.ID)
+	live, err := env.Tree.ListByFolder(ctx, root.ID)
 	if err != nil || len(live) != 1 {
 		t.Fatalf("expected one live file, got %d (%v)", len(live), err)
 	}

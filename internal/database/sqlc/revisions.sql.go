@@ -214,6 +214,7 @@ type PublishFileRevisionRow struct {
 	ContentCreatedAt time.Time `db:"content_created_at" json:"content_created_at"`
 }
 
+// trash-exempt: The caller updates the live file it already locked.
 func (q *Queries) PublishFileRevision(ctx context.Context, arg PublishFileRevisionParams) (PublishFileRevisionRow, error) {
 	row := q.db.QueryRow(ctx, publishFileRevision,
 		arg.StorageKey,
@@ -231,19 +232,21 @@ func (q *Queries) PublishFileRevision(ctx context.Context, arg PublishFileRevisi
 
 const recordFileRevisionCreation = `-- name: RecordFileRevisionCreation :exec
 INSERT INTO audit_logs (id, project_id, project_label, user_id, actor_label, action, resource_type, resource_id, metadata)
-SELECT $1, p.id, p.name, u.id, u.email, 'file.revision.create', 'file', f.id,
+SELECT $1, p.id, p.name, u.id, u.email, $2, 'file', f.id,
        jsonb_build_object('revision_id', f.revision_id, 'revision_number', f.revision_number)
 FROM files f JOIN folders fo ON fo.id = f.folder_id JOIN projects p ON p.id = fo.project_id JOIN users u ON u.id = f.uploaded_by
-WHERE f.id = $2
+WHERE f.id = $3
 `
 
 type RecordFileRevisionCreationParams struct {
 	ID     uuid.UUID `db:"id" json:"id"`
+	Action string    `db:"action" json:"action"`
 	FileID uuid.UUID `db:"file_id" json:"file_id"`
 }
 
+// trash-exempt: The caller logs the file it published in the same transaction.
 func (q *Queries) RecordFileRevisionCreation(ctx context.Context, arg RecordFileRevisionCreationParams) error {
-	_, err := q.db.Exec(ctx, recordFileRevisionCreation, arg.ID, arg.FileID)
+	_, err := q.db.Exec(ctx, recordFileRevisionCreation, arg.ID, arg.Action, arg.FileID)
 	return err
 }
 
@@ -281,17 +284,18 @@ FROM files f JOIN folders fo ON fo.id = f.folder_id JOIN projects p ON p.id = fo
 WHERE f.id = $1
 `
 
+// trash-exempt: The caller has locked the live file and keeps that lock through archival.
 func (q *Queries) RetainCurrentFileRevision(ctx context.Context, id uuid.UUID) error {
 	_, err := q.db.Exec(ctx, retainCurrentFileRevision, id)
 	return err
 }
 
 const trashRevisionMoveSource = `-- name: TrashRevisionMoveSource :execrows
-UPDATE files f SET deleted_at = NOW(), deleted_by = $1, updated_at = NOW()
+UPDATE files f SET deleted_at = statement_timestamp(), deleted_by = $1, updated_at = statement_timestamp()
 FROM folders fo
 WHERE f.id = $2 AND f.revision_id = $3 AND f.folder_id = $4
   AND f.name = $5 AND fo.id = f.folder_id AND fo.project_id = $6
-  AND f.deleted_at IS NULL AND fo.deleted_at IS NULL AND (f.expires_at IS NULL OR f.expires_at > NOW())
+  AND f.deleted_at IS NULL AND fo.deleted_at IS NULL AND (f.expires_at IS NULL OR f.expires_at > statement_timestamp())
 `
 
 type TrashRevisionMoveSourceParams struct {

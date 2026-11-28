@@ -8,7 +8,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
-	"github.com/mr-karan/filemonk/internal/database"
 	"github.com/mr-karan/filemonk/internal/database/sqlc"
 	"github.com/mr-karan/filemonk/internal/model"
 )
@@ -23,7 +22,7 @@ func NewShareRepository(db *DB) *ShareRepository { return &ShareRepository{db: d
 // preventing a link from being listed under a project that does not own it.
 func (r *ShareRepository) Create(ctx context.Context, share *model.ShareLink) error {
 	if share.ID == uuid.Nil {
-		share.ID = uuid.New()
+		share.ID = NewUUID()
 	}
 	var expiresAt pgtype.Timestamptz
 	if share.ExpiresAt != nil {
@@ -36,15 +35,14 @@ func (r *ShareRepository) Create(ctx context.Context, share *model.ShareLink) er
 		ResourceID:   share.ResourceID,
 		PasswordHash: share.PasswordHash,
 		ExpiresAt:    expiresAt,
-		MaxDownloads: database.IntPtrToInt32(share.MaxDownloads),
+		MaxDownloads: IntPtrToInt32(share.MaxDownloads),
 		CreatedBy:    share.CreatedBy,
 		AllowUpload:  share.AllowUpload,
 	})
 	if err != nil {
 		return fmt.Errorf("failed to create share link: %w", err)
 	}
-	*share = *database.ShareLinkToModel(row)
-	share.AllowUpload = row.AllowUpload
+	*share = *shareLinkToModel(row)
 	return nil
 }
 
@@ -61,8 +59,7 @@ func shareLinkByToken(ctx context.Context, queries *sqlc.Queries, token string) 
 	if err != nil {
 		return nil, fmt.Errorf("failed to get share link: %w", err)
 	}
-	link := database.ShareLinkToModel(row)
-	link.AllowUpload = row.AllowUpload
+	link := shareLinkToModel(row)
 	return link, nil
 }
 
@@ -74,8 +71,7 @@ func (r *ShareRepository) ListByProject(ctx context.Context, projectID uuid.UUID
 	}
 	links := make([]*model.ShareLink, 0, len(rows))
 	for _, row := range rows {
-		link := database.ShareLinkToModel(row)
-		link.AllowUpload = row.AllowUpload
+		link := shareLinkToModel(row)
 		links = append(links, link)
 	}
 	return links, nil
@@ -84,7 +80,7 @@ func (r *ShareRepository) ListByProject(ctx context.Context, projectID uuid.UUID
 // Revoke marks a share link as inactive by its token.
 func (r *ShareRepository) Revoke(ctx context.Context, token string) error {
 	if _, err := r.db.Queries.RevokeShareLink(ctx, token); errors.Is(err, pgx.ErrNoRows) {
-		return fmt.Errorf("share link not found")
+		return ErrShareLinkNotFound
 	} else if err != nil {
 		return fmt.Errorf("failed to revoke share link: %w", err)
 	}

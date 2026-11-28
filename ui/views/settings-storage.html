@@ -1,42 +1,43 @@
 {{ define "page-settings-storage" }}
 {{ template "header" . }}
 
-<section x-data="settingsStorage">
+<section>
 	{{ template "settings-header" . }}
 
 	<div class="settings">
-	<template x-for="loc in locations" :key="loc.id">
-		<article class="card settings-section" data-cy="storage-location">
+	{{ range .Locations }}
+		<article class="card settings-section" data-cy="storage-location" x-data="settingsStorage({{ ToJSON . }})">
 			<header>
-				<h2 class="card-title">{{ Icon "hard-drive" }} <span x-text="loc.name"></span></h2>
+				<h2 class="card-title">{{ Icon "hard-drive" }} <span x-text="loc.name">{{ .Name }}</span></h2>
 				<p class="section-hint">
-					<span class="mono" x-text="loc.type"></span> —
-					<span x-show="!loc.holds_data">nothing stored here yet, so it can still be repointed.</span>
-					<span x-show="loc.holds_data" x-cloak>
+					<span class="mono">{{ .Type }}</span> —
+					{{ if .HoldsData }}
+					<span>
 						already holds data, so where it points is fixed. Copying files between locations is
 						machinery that does not exist yet, and repointing a live bucket strands in-flight
 						uploads and presigned links. Credentials can still be rotated.
 					</span>
+					{{ else }}nothing stored here yet, so it can still be repointed.{{ end }}
 				</p>
 			</header>
 
 			<label data-field>
 				Name
-				<input type="text" x-model="loc.name" data-cy="loc-name" />
+				<input type="text" x-model="loc.name" value="{{ .Name }}" data-cy="loc-name" />
 			</label>
 
-			<template x-if="loc.type === 's3'">
+			{{ if eq .Type "s3" }}
 				<div>
 					<div class="form-row">
 						<label data-field>
 							Endpoint
-							<input type="text" x-model="loc.endpoint" :disabled="loc.holds_data"
+							<input type="text" x-model="loc.endpoint" value="{{ .Endpoint }}" {{ if .HoldsData }}disabled{{ end }}
 								placeholder="https://s3.eu-central-1.amazonaws.com" data-cy="loc-endpoint" />
 							<small data-hint>Empty for AWS, where the region resolves its own.</small>
 						</label>
 						<label data-field>
 							Public endpoint
-							<input type="text" x-model="loc.public_endpoint" />
+							<input type="text" x-model="loc.public_endpoint" value="{{ .PublicEndpoint }}" />
 							<small data-hint>Where a browser reaches the store, when that differs. Presigned URLs are signed against it.</small>
 						</label>
 					</div>
@@ -44,29 +45,29 @@
 					<div class="form-row">
 						<label data-field>
 							Bucket
-							<input type="text" x-model="loc.bucket" :disabled="loc.holds_data" data-cy="loc-bucket" />
+							<input type="text" x-model="loc.bucket" value="{{ .Bucket }}" {{ if .HoldsData }}disabled{{ end }} data-cy="loc-bucket" />
 						</label>
 						<label data-field>
 							Region
-							<input type="text" x-model="loc.region" />
+							<input type="text" x-model="loc.region" value="{{ .Region }}" />
 						</label>
 						<label data-field>
 							Addressing
-							<select x-model="loc.addressing" :disabled="loc.holds_data">
-								<option value="virtual">Virtual-hosted (AWS)</option>
-								<option value="path">Path-style (MinIO and most others)</option>
+							<select x-model="loc.addressing" {{ if .HoldsData }}disabled{{ end }}>
+								<option value="virtual" {{ if eq .Addressing "virtual" }}selected{{ end }}>Virtual-hosted (AWS)</option>
+								<option value="path" {{ if eq .Addressing "path" }}selected{{ end }}>Path-style (MinIO and most others)</option>
 							</select>
 						</label>
 					</div>
 				</div>
-			</template>
+			{{ end }}
 
-			<template x-if="loc.type === 'local'">
+			{{ if eq .Type "local" }}
 				<label data-field>
 					Root directory
-					<input type="text" x-model="loc.root" :disabled="loc.holds_data" data-cy="loc-root" />
+					<input type="text" x-model="loc.root" value="{{ .Root }}" {{ if .HoldsData }}disabled{{ end }} data-cy="loc-root" />
 				</label>
-			</template>
+			{{ end }}
 
 			<div class="hstack gap-2">
 				<button type="button" @click="saveLocation(loc)" data-spinner="small"
@@ -75,30 +76,33 @@
 				</button>
 			</div>
 
-			<template x-if="loc.type === 's3'">
+			{{ if eq .Type "s3" }}
 				<div>
 					<h3 class="card-title">{{ Icon "key-round" }} Credentials</h3>
 					<p class="section-hint">
-						<span x-show="loc.credential_mode === 'stored'" x-cloak>
+						{{ if eq .CredentialMode "stored" }}
+						<span>
 							Stored here, encrypted at rest. The value is never shown again — not here, not
 							through the API, not in a log.
 						</span>
-						<span x-show="loc.credential_mode === 'external'" x-cloak>
+						{{ else }}
+						<span>
 							Coming from outside the database: this deployment's configuration, or the AWS
 							default chain — environment, IRSA, instance profile.
 						</span>
+						{{ end }}
 					</p>
 
 					<div class="form-row">
 						<label data-field>
 							Access key ID
-							<input type="text" autocomplete="off" x-model="creds[loc.id].access_key_id"
+							<input type="text" autocomplete="off" x-model="creds.access_key_id"
 								data-cy="loc-access-key" />
 						</label>
 						<label data-field>
 							Secret access key
 							<input type="password" autocomplete="new-password"
-								x-model="creds[loc.id].secret_access_key" data-cy="loc-secret-key" />
+								x-model="creds.secret_access_key" data-cy="loc-secret-key" />
 							<small data-hint>Checked against the bucket before it is saved.</small>
 						</label>
 					</div>
@@ -114,9 +118,9 @@
 						</button>
 					</div>
 				</div>
-			</template>
+			{{ end }}
 		</article>
-	</template>
+	{{ end }}
 	</div>
 </section>
 

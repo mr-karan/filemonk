@@ -2,25 +2,12 @@ package repository
 
 import (
 	"context"
-	"errors"
 	"fmt"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/mr-karan/filemonk/internal/database"
 	"github.com/mr-karan/filemonk/internal/database/sqlc"
 	"github.com/mr-karan/filemonk/internal/model"
 )
-
-// ErrGroupOwnsProjects means a group cannot be deleted because projects still
-// name it as their owner.
-//
-// The database refuses this (owner_group_id is ON DELETE RESTRICT); the point
-// of a named error is that the refusal reaches the caller as "transfer these
-// first" rather than as a constraint name. Ownership is where a project's
-// policy and accounting come from, so a deletion that quietly cleared it would
-// leave projects nobody is accountable for.
-var ErrGroupOwnsProjects = errors.New("group still owns projects")
 
 // TeamProject is a project a team can reach, and how.
 type TeamProject struct {
@@ -58,24 +45,12 @@ func (r *TeamRepository) ListProjectsForGroup(ctx context.Context, groupID uuid.
 	out := make([]TeamProject, 0, len(rows))
 	for _, row := range rows {
 		item := TeamProject{
-			Project: model.Project{
-				ID:                row.ID,
-				Name:              row.Name,
-				Slug:              row.Slug,
-				Description:       row.Description,
-				OwnerID:           row.OwnerID,
-				StorageBackend:    model.StorageBackend(row.StorageBackend),
-				StorageQuotaBytes: row.StorageQuotaBytes,
-				OwnerGroupID:      database.NullableToUUIDPtr(row.OwnerGroupID),
-				CreatedByUserID:   database.NullableToUUIDPtr(row.CreatedByUserID),
-				CreatedAt:         database.TimestamptzToTime(row.CreatedAt),
-				UpdatedAt:         database.TimestamptzToTime(row.UpdatedAt),
-			},
-			Owned: row.Owned,
+			Project: *projectToModel(row.Project),
+			Owned:   row.Owned,
 		}
 		if row.RoleSlug != nil {
 			item.Role = model.Role(*row.RoleSlug)
-			item.RoleID = database.NullableToUUIDPtr(row.RoleID)
+			item.RoleID = NullableToUUIDPtr(row.RoleID)
 			item.RoleName = *row.RoleName
 		}
 		out = append(out, item)
@@ -103,10 +78,4 @@ func (r *TeamRepository) RevokeAccess(ctx context.Context, groupID, projectID uu
 		return fmt.Errorf("failed to revoke team access: %w", err)
 	}
 	return nil
-}
-
-// isForeignKeyViolation reports whether err is PostgreSQL's 23503.
-func isForeignKeyViolation(err error) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == "23503"
 }

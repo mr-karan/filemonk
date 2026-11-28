@@ -15,17 +15,13 @@ import (
 const countAccessibleProjects = `-- name: CountAccessibleProjects :one
 SELECT COUNT(*)
 FROM projects p
-WHERE p.owner_id = $1
-   OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = p.id AND pm.user_id = $1)
-   OR EXISTS (
-     SELECT 1 FROM team_project_access tpa
-     JOIN group_members gm ON gm.group_id = tpa.group_id
-     WHERE tpa.project_id = p.id AND gm.user_id = $1
-   )
+WHERE EXISTS (
+    SELECT 1 FROM user_project_bindings b WHERE b.project_id = p.id AND b.user_id = $1
+)
 `
 
-func (q *Queries) CountAccessibleProjects(ctx context.Context, ownerID uuid.UUID) (int64, error) {
-	row := q.db.QueryRow(ctx, countAccessibleProjects, ownerID)
+func (q *Queries) CountAccessibleProjects(ctx context.Context, userID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countAccessibleProjects, userID)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -145,10 +141,9 @@ func (q *Queries) GetProjectBySlug(ctx context.Context, slug string) (Project, e
 }
 
 const getProjectStats = `-- name: GetProjectStats :one
-SELECT COUNT(f.id) AS file_count, COALESCE(SUM(usage.size_bytes), 0)::bigint AS storage_used
+SELECT COUNT(f.id) AS file_count, project_storage_used($1::uuid)::bigint AS storage_used
 FROM folders fo
 LEFT JOIN files f ON f.folder_id = fo.id AND f.deleted_at IS NULL
-LEFT JOIN file_storage_usage usage ON usage.id = f.id
 WHERE fo.project_id = $1 AND fo.deleted_at IS NULL
 `
 
@@ -164,43 +159,35 @@ func (q *Queries) GetProjectStats(ctx context.Context, projectID uuid.UUID) (Get
 	return i, err
 }
 
-const getProjectStorageUsed = `-- name: GetProjectStorageUsed :one
-SELECT COALESCE(SUM(usage.size_bytes), 0)::bigint AS storage_used
-FROM files f
-JOIN file_storage_usage usage ON usage.id = f.id
-JOIN folders fo ON f.folder_id = fo.id
-WHERE fo.project_id = $1 AND f.deleted_at IS NULL
+const getProjectStorageBackend = `-- name: GetProjectStorageBackend :one
+SELECT storage_backend FROM projects WHERE id = $1
 `
 
-func (q *Queries) GetProjectStorageUsed(ctx context.Context, projectID uuid.UUID) (int64, error) {
-	row := q.db.QueryRow(ctx, getProjectStorageUsed, projectID)
-	var storage_used int64
-	err := row.Scan(&storage_used)
-	return storage_used, err
+func (q *Queries) GetProjectStorageBackend(ctx context.Context, id uuid.UUID) (StorageBackend, error) {
+	row := q.db.QueryRow(ctx, getProjectStorageBackend, id)
+	var storage_backend StorageBackend
+	err := row.Scan(&storage_backend)
+	return storage_backend, err
 }
 
 const listAccessibleProjects = `-- name: ListAccessibleProjects :many
 SELECT p.id, p.name, p.slug, p.description, p.owner_id, p.storage_backend, p.storage_quota_bytes, p.created_at, p.updated_at, p.owner_group_id, p.created_by_user_id
 FROM projects p
-WHERE p.owner_id = $1
-   OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = p.id AND pm.user_id = $1)
-   OR EXISTS (
-     SELECT 1 FROM team_project_access tpa
-     JOIN group_members gm ON gm.group_id = tpa.group_id
-     WHERE tpa.project_id = p.id AND gm.user_id = $1
-   )
+WHERE EXISTS (
+    SELECT 1 FROM user_project_bindings b WHERE b.project_id = p.id AND b.user_id = $1
+)
 ORDER BY p.name ASC, p.id ASC
-LIMIT $2 OFFSET $3
+LIMIT $3 OFFSET $2
 `
 
 type ListAccessibleProjectsParams struct {
-	OwnerID uuid.UUID `db:"owner_id" json:"owner_id"`
-	Limit   int32     `db:"limit" json:"limit"`
-	Offset  int32     `db:"offset" json:"offset"`
+	UserID uuid.UUID `db:"user_id" json:"user_id"`
+	Offset int32     `db:"offset" json:"offset"`
+	Limit  int32     `db:"limit" json:"limit"`
 }
 
 func (q *Queries) ListAccessibleProjects(ctx context.Context, arg ListAccessibleProjectsParams) ([]Project, error) {
-	rows, err := q.db.Query(ctx, listAccessibleProjects, arg.OwnerID, arg.Limit, arg.Offset)
+	rows, err := q.db.Query(ctx, listAccessibleProjects, arg.UserID, arg.Offset, arg.Limit)
 	if err != nil {
 		return nil, err
 	}
@@ -235,37 +222,21 @@ const listAccessibleProjectsWithRoles = `-- name: ListAccessibleProjectsWithRole
 SELECT p.id, p.name, p.slug, p.description, p.owner_id, p.storage_backend, p.storage_quota_bytes, p.created_at, p.updated_at, p.owner_group_id, p.created_by_user_id, selected.slug AS role, selected.display_name AS role_name
 FROM projects p
 JOIN LATERAL (
-  SELECT role_id, rr.slug, rr.display_name
-  FROM (
-    SELECT rr.id AS role_id
-    FROM rbac_roles rr
-    WHERE p.owner_id = $1 AND rr.scope = 'project' AND rr.slug = 'admin'
-    UNION ALL
-    SELECT pm.role_id FROM project_members pm WHERE pm.project_id = p.id AND pm.user_id = $1
-    UNION ALL
-    SELECT tpa.role_id FROM team_project_access tpa
-    JOIN group_members gm ON gm.group_id = tpa.group_id
-    WHERE tpa.project_id = p.id AND gm.user_id = $1
-  ) AS bindings
-  JOIN rbac_roles rr ON rr.id = bindings.role_id
-  ORDER BY rr.rank DESC, rr.display_name, rr.id
-  LIMIT 1
+    SELECT rr.slug, rr.display_name
+    FROM user_project_bindings b
+    JOIN rbac_roles rr ON rr.id = b.role_id
+    WHERE b.project_id = p.id AND b.user_id = $1
+    ORDER BY rr.rank DESC, rr.display_name, rr.id
+    LIMIT 1
 ) selected ON TRUE
-WHERE p.owner_id = $1
-   OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = p.id AND pm.user_id = $1)
-   OR EXISTS (
-     SELECT 1 FROM team_project_access tpa
-     JOIN group_members gm ON gm.group_id = tpa.group_id
-     WHERE tpa.project_id = p.id AND gm.user_id = $1
-   )
 ORDER BY p.name ASC, p.id ASC
-LIMIT $2 OFFSET $3
+LIMIT $3 OFFSET $2
 `
 
 type ListAccessibleProjectsWithRolesParams struct {
-	OwnerID uuid.UUID `db:"owner_id" json:"owner_id"`
-	Limit   int32     `db:"limit" json:"limit"`
-	Offset  int32     `db:"offset" json:"offset"`
+	UserID uuid.UUID `db:"user_id" json:"user_id"`
+	Offset int32     `db:"offset" json:"offset"`
+	Limit  int32     `db:"limit" json:"limit"`
 }
 
 type ListAccessibleProjectsWithRolesRow struct {
@@ -275,7 +246,7 @@ type ListAccessibleProjectsWithRolesRow struct {
 }
 
 func (q *Queries) ListAccessibleProjectsWithRoles(ctx context.Context, arg ListAccessibleProjectsWithRolesParams) ([]ListAccessibleProjectsWithRolesRow, error) {
-	rows, err := q.db.Query(ctx, listAccessibleProjectsWithRoles, arg.OwnerID, arg.Limit, arg.Offset)
+	rows, err := q.db.Query(ctx, listAccessibleProjectsWithRoles, arg.UserID, arg.Offset, arg.Limit)
 	if err != nil {
 		return nil, err
 	}
@@ -315,6 +286,7 @@ JOIN folders fo ON fo.id = f.folder_id
 WHERE fo.project_id = $1
 `
 
+// trash-exempt: Project deletion collects the objects from live files and trash before cascading.
 func (q *Queries) ListProjectFileStorageKeys(ctx context.Context, projectID uuid.UUID) ([]string, error) {
 	rows, err := q.db.Query(ctx, listProjectFileStorageKeys, projectID)
 	if err != nil {
@@ -336,10 +308,9 @@ func (q *Queries) ListProjectFileStorageKeys(ctx context.Context, projectID uuid
 }
 
 const listProjectStats = `-- name: ListProjectStats :many
-SELECT fo.project_id, COUNT(f.id), COALESCE(SUM(usage.size_bytes), 0)::bigint AS storage_used
+SELECT fo.project_id, COUNT(f.id), project_storage_used(fo.project_id)::bigint AS storage_used
 FROM folders fo
 LEFT JOIN files f ON f.folder_id = fo.id AND f.deleted_at IS NULL
-LEFT JOIN file_storage_usage usage ON usage.id = f.id
 WHERE fo.project_id = ANY($1::uuid[]) AND fo.deleted_at IS NULL
 GROUP BY fo.project_id
 `
@@ -350,8 +321,8 @@ type ListProjectStatsRow struct {
 	StorageUsed int64     `db:"storage_used" json:"storage_used"`
 }
 
-func (q *Queries) ListProjectStats(ctx context.Context, dollar_1 []uuid.UUID) ([]ListProjectStatsRow, error) {
-	rows, err := q.db.Query(ctx, listProjectStats, dollar_1)
+func (q *Queries) ListProjectStats(ctx context.Context, projectIds []uuid.UUID) ([]ListProjectStatsRow, error) {
+	rows, err := q.db.Query(ctx, listProjectStats, projectIds)
 	if err != nil {
 		return nil, err
 	}
@@ -456,24 +427,14 @@ func (q *Queries) LockProjectStorageBackend(ctx context.Context, id uuid.UUID) (
 
 const resolveProjectLimits = `-- name: ResolveProjectLimits :many
 SELECT p.id,
-       COALESCE(p.storage_quota_bytes, t.storage_quota_bytes, 0)::bigint AS storage_quota_bytes,
-       COALESCE((p.storage_quota_bytes IS NOT NULL OR t.storage_quota_bytes IS NOT NULL), FALSE)::boolean AS has_storage_quota_bytes,
-       COALESCE(t.max_file_size_bytes, 0)::bigint AS max_file_size_bytes,
-       COALESCE(t.max_file_size_bytes IS NOT NULL, FALSE)::boolean AS has_max_file_size_bytes,
-       COALESCE(t.default_ttl_days, 0)::integer AS default_ttl_days,
-       COALESCE(t.default_ttl_days IS NOT NULL, FALSE)::boolean AS has_default_ttl_days
+       COALESCE(l.storage_quota_bytes, 0)::bigint AS storage_quota_bytes,
+       (l.storage_quota_bytes IS NOT NULL)::boolean AS has_storage_quota_bytes,
+       COALESCE(l.max_file_size_bytes, 0)::bigint AS max_file_size_bytes,
+       (l.max_file_size_bytes IS NOT NULL)::boolean AS has_max_file_size_bytes,
+       COALESCE(l.default_ttl_days, 0)::integer AS default_ttl_days,
+       (l.default_ttl_days IS NOT NULL)::boolean AS has_default_ttl_days
 FROM projects p
-LEFT JOIN LATERAL (
-    SELECT MIN(g.storage_quota_bytes) AS storage_quota_bytes,
-           MIN(g.max_file_size_bytes) AS max_file_size_bytes,
-           MIN(g.default_ttl_days) AS default_ttl_days
-    FROM groups g
-    WHERE g.id = p.owner_group_id
-       OR g.id IN (
-           SELECT tpa.group_id FROM team_project_access tpa
-           WHERE tpa.project_id = p.id
-       )
-) t ON TRUE
+CROSS JOIN LATERAL project_limits(p.id) l
 WHERE p.id = ANY($1::uuid[])
 `
 
@@ -487,8 +448,8 @@ type ResolveProjectLimitsRow struct {
 	HasDefaultTtlDays    bool      `db:"has_default_ttl_days" json:"has_default_ttl_days"`
 }
 
-func (q *Queries) ResolveProjectLimits(ctx context.Context, dollar_1 []uuid.UUID) ([]ResolveProjectLimitsRow, error) {
-	rows, err := q.db.Query(ctx, resolveProjectLimits, dollar_1)
+func (q *Queries) ResolveProjectLimits(ctx context.Context, projectIds []uuid.UUID) ([]ResolveProjectLimitsRow, error) {
+	rows, err := q.db.Query(ctx, resolveProjectLimits, projectIds)
 	if err != nil {
 		return nil, err
 	}

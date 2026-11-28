@@ -133,7 +133,7 @@ func TestShareGrantConfersNoProjectRole(t *testing.T) {
 		Role:         model.RoleEditor,
 		CreatedBy:    owner.ID,
 	}
-	if err := env.ShareGrantRepo.Create(ctx, grant); err != nil {
+	if err := env.CreateShareGrant(ctx, grant); err != nil {
 		t.Fatalf("failed to create grant: %v", err)
 	}
 
@@ -230,7 +230,7 @@ func TestGroupSharesStillWorkWithoutTeamAccess(t *testing.T) {
 		Role:         model.RoleEditor,
 		CreatedBy:    owner.ID,
 	}
-	if err := env.ShareGrantRepo.Create(ctx, grant); err != nil {
+	if err := env.CreateShareGrant(ctx, grant); err != nil {
 		t.Fatalf("failed to create grant: %v", err)
 	}
 

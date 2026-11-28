@@ -13,45 +13,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const getLiveFolderPathForProjectForUpdate = `-- name: GetLiveFolderPathForProjectForUpdate :one
-SELECT path FROM folders
-WHERE id = $1 AND project_id = $2 AND deleted_at IS NULL FOR UPDATE
-`
-
-type GetLiveFolderPathForProjectForUpdateParams struct {
-	ID        uuid.UUID `db:"id" json:"id"`
-	ProjectID uuid.UUID `db:"project_id" json:"project_id"`
-}
-
-func (q *Queries) GetLiveFolderPathForProjectForUpdate(ctx context.Context, arg GetLiveFolderPathForProjectForUpdateParams) (string, error) {
-	row := q.db.QueryRow(ctx, getLiveFolderPathForProjectForUpdate, arg.ID, arg.ProjectID)
-	var path string
-	err := row.Scan(&path)
-	return path, err
-}
-
-const getLiveFolderPathForUpdate = `-- name: GetLiveFolderPathForUpdate :one
-SELECT path FROM folders WHERE id = $1 AND deleted_at IS NULL FOR UPDATE
-`
-
-func (q *Queries) GetLiveFolderPathForUpdate(ctx context.Context, id uuid.UUID) (string, error) {
-	row := q.db.QueryRow(ctx, getLiveFolderPathForUpdate, id)
-	var path string
-	err := row.Scan(&path)
-	return path, err
-}
-
-const getRootFolderID = `-- name: GetRootFolderID :one
-SELECT id FROM folders WHERE project_id = $1 AND path = '/' AND deleted_at IS NULL
-`
-
-func (q *Queries) GetRootFolderID(ctx context.Context, projectID uuid.UUID) (uuid.UUID, error) {
-	row := q.db.QueryRow(ctx, getRootFolderID, projectID)
-	var id uuid.UUID
-	err := row.Scan(&id)
-	return id, err
-}
-
 const getTrashEntry = `-- name: GetTrashEntry :one
 SELECT 'folder' AS kind, fo.id, fo.name, fo.path AS original_path,
        0::bigint AS size_bytes, u.name AS deleted_by_name, fo.deleted_at
@@ -83,6 +44,7 @@ type GetTrashEntryRow struct {
 	DeletedAt     pgtype.Timestamptz `db:"deleted_at" json:"deleted_at"`
 }
 
+// trash-exempt: Restore and purge look up an entry in the trash.
 func (q *Queries) GetTrashEntry(ctx context.Context, arg GetTrashEntryParams) (GetTrashEntryRow, error) {
 	row := q.db.QueryRow(ctx, getTrashEntry, arg.ProjectID, arg.ID)
 	var i GetTrashEntryRow
@@ -119,6 +81,7 @@ type GetTrashedFileForRestoreRow struct {
 	SizeBytes     int64     `db:"size_bytes" json:"size_bytes"`
 }
 
+// trash-exempt: Restore needs the trashed file and the current state of its original folder.
 func (q *Queries) GetTrashedFileForRestore(ctx context.Context, arg GetTrashedFileForRestoreParams) (GetTrashedFileForRestoreRow, error) {
 	row := q.db.QueryRow(ctx, getTrashedFileForRestore, arg.ID, arg.ProjectID)
 	var i GetTrashedFileForRestoreRow
@@ -142,6 +105,7 @@ type GetTrashedFolderForPurgeParams struct {
 	ProjectID uuid.UUID `db:"project_id" json:"project_id"`
 }
 
+// trash-exempt: Purge locks the trashed folder before collecting its keys.
 func (q *Queries) GetTrashedFolderForPurge(ctx context.Context, arg GetTrashedFolderForPurgeParams) (bool, error) {
 	row := q.db.QueryRow(ctx, getTrashedFolderForPurge, arg.ID, arg.ProjectID)
 	var column_1 bool
@@ -171,6 +135,7 @@ type GetTrashedFolderForRestoreRow struct {
 	ParentDeleted bool               `db:"parent_deleted" json:"parent_deleted"`
 }
 
+// trash-exempt: Restore needs the trashed folder and the current state of its original parent.
 func (q *Queries) GetTrashedFolderForRestore(ctx context.Context, arg GetTrashedFolderForRestoreParams) (GetTrashedFolderForRestoreRow, error) {
 	row := q.db.QueryRow(ctx, getTrashedFolderForRestore, arg.ID, arg.ProjectID)
 	var i GetTrashedFolderForRestoreRow
@@ -185,11 +150,8 @@ func (q *Queries) GetTrashedFolderForRestore(ctx context.Context, arg GetTrashed
 }
 
 const listExpiredTrash = `-- name: ListExpiredTrash :many
-SELECT 'folder' AS kind, fo.id, fo.name, fo.path AS original_path,
-       0::bigint AS size_bytes, fo.deleted_at,
-       p.id AS project_id, p.storage_backend AS backend
+SELECT 'folder' AS kind, fo.id, fo.deleted_at, fo.project_id, fo.path AS original_path
 FROM folders fo
-JOIN projects p ON p.id = fo.project_id
 WHERE fo.deleted_at IS NOT NULL AND fo.deleted_at <= $2
   AND (fo.deleted_at, fo.id, 'folder'::text) > (
       COALESCE($3::timestamptz, '-infinity'),
@@ -201,12 +163,10 @@ WHERE fo.deleted_at IS NOT NULL AND fo.deleted_at <= $2
       WHERE pa.id = fo.parent_id AND pa.deleted_at = fo.deleted_at
   )
 UNION ALL
-SELECT 'file', f.id, f.name,
-       CASE WHEN fo.path = '/' THEN '/' || f.name ELSE fo.path || '/' || f.name END,
-       f.size_bytes, f.deleted_at, p.id, p.storage_backend
+SELECT 'file', f.id, f.deleted_at, fo.project_id,
+       rtrim(fo.path, '/') || '/' || f.name
 FROM files f
 JOIN folders fo ON fo.id = f.folder_id
-JOIN projects p ON p.id = fo.project_id
 WHERE f.deleted_at IS NOT NULL AND f.deleted_at <= $2
   AND (f.deleted_at, f.id, 'file'::text) > (
       COALESCE($3::timestamptz, '-infinity'),
@@ -232,14 +192,12 @@ type ListExpiredTrashParams struct {
 type ListExpiredTrashRow struct {
 	Kind         string             `db:"kind" json:"kind"`
 	ID           uuid.UUID          `db:"id" json:"id"`
-	Name         string             `db:"name" json:"name"`
-	OriginalPath string             `db:"original_path" json:"original_path"`
-	SizeBytes    int64              `db:"size_bytes" json:"size_bytes"`
 	DeletedAt    pgtype.Timestamptz `db:"deleted_at" json:"deleted_at"`
 	ProjectID    uuid.UUID          `db:"project_id" json:"project_id"`
-	Backend      StorageBackend     `db:"backend" json:"backend"`
+	OriginalPath string             `db:"original_path" json:"original_path"`
 }
 
+// trash-exempt: The reaper scans expired trash roots.
 func (q *Queries) ListExpiredTrash(ctx context.Context, arg ListExpiredTrashParams) ([]ListExpiredTrashRow, error) {
 	rows, err := q.db.Query(ctx, listExpiredTrash,
 		arg.BatchSize,
@@ -258,12 +216,9 @@ func (q *Queries) ListExpiredTrash(ctx context.Context, arg ListExpiredTrashPara
 		if err := rows.Scan(
 			&i.Kind,
 			&i.ID,
-			&i.Name,
-			&i.OriginalPath,
-			&i.SizeBytes,
 			&i.DeletedAt,
 			&i.ProjectID,
-			&i.Backend,
+			&i.OriginalPath,
 		); err != nil {
 			return nil, err
 		}
@@ -284,6 +239,7 @@ WITH RECURSIVE subtree AS (
 SELECT files.storage_key FROM files WHERE files.folder_id IN (SELECT id FROM subtree)
 `
 
+// trash-exempt: Cascading purge needs every key in the subtree.
 func (q *Queries) ListFolderStorageKeys(ctx context.Context, id uuid.UUID) ([]string, error) {
 	rows, err := q.db.Query(ctx, listFolderStorageKeys, id)
 	if err != nil {
@@ -349,6 +305,7 @@ type ListTrashRootsRow struct {
 
 // Trash queries deliberately include deleted rows. They return only root
 // entries, because purging a folder handles its descendants as one operation.
+// trash-exempt: The trash view lists only deleted entries.
 func (q *Queries) ListTrashRoots(ctx context.Context, arg ListTrashRootsParams) ([]ListTrashRootsRow, error) {
 	rows, err := q.db.Query(ctx, listTrashRoots, arg.ProjectID, arg.Limit)
 	if err != nil {
@@ -377,60 +334,26 @@ func (q *Queries) ListTrashRoots(ctx context.Context, arg ListTrashRootsParams) 
 	return items, nil
 }
 
-const lockFileForTrash = `-- name: LockFileForTrash :one
-SELECT folder_id FROM files
-WHERE id = $1 AND deleted_at IS NULL
-FOR UPDATE
-`
-
-// Locks the file row inside the trash transaction so a concurrent move cannot
-// land between the authorization check and the delete.
-//
-// No join. FOR UPDATE over one goes through EvalPlanQual when the row was
-// updated by a transaction this one waited for, and the re-check can drop the
-// row even though it still matches, which surfaced as "not found" for a file
-// that had merely moved. The project is established by the caller and enforced
-// again by the delete itself.
-func (q *Queries) LockFileForTrash(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {
-	row := q.db.QueryRow(ctx, lockFileForTrash, id)
-	var folder_id uuid.UUID
-	err := row.Scan(&folder_id)
-	return folder_id, err
-}
-
-const lockProjectForTrashMutation = `-- name: LockProjectForTrashMutation :exec
-SELECT pg_advisory_xact_lock($1, hashtext($2::text))
-`
-
-type LockProjectForTrashMutationParams struct {
-	PgAdvisoryXactLock int32  `db:"pg_advisory_xact_lock" json:"pg_advisory_xact_lock"`
-	Column2            string `db:"column_2" json:"column_2"`
-}
-
-func (q *Queries) LockProjectForTrashMutation(ctx context.Context, arg LockProjectForTrashMutationParams) error {
-	_, err := q.db.Exec(ctx, lockProjectForTrashMutation, arg.PgAdvisoryXactLock, arg.Column2)
-	return err
-}
-
 const moveRestoredFolderDescendants = `-- name: MoveRestoredFolderDescendants :execrows
 WITH RECURSIVE subtree AS (
-    SELECT folders.id FROM folders WHERE folders.id = $1
+    SELECT folders.id FROM folders WHERE folders.id = $3
     UNION ALL
     SELECT f.id FROM folders f JOIN subtree s ON f.parent_id = s.id
 )
 UPDATE folders
-SET path = $2::text || SUBSTRING(folders.path FROM LENGTH($3::text) + 1), updated_at = NOW()
-WHERE folders.id IN (SELECT id FROM subtree) AND folders.id <> $1
+SET path = $1::text || SUBSTRING(folders.path FROM LENGTH($2::text) + 1), updated_at = NOW()
+WHERE folders.id IN (SELECT id FROM subtree) AND folders.id <> $3
 `
 
 type MoveRestoredFolderDescendantsParams struct {
+	NewPath string    `db:"new_path" json:"new_path"`
+	OldPath string    `db:"old_path" json:"old_path"`
 	ID      uuid.UUID `db:"id" json:"id"`
-	Column2 string    `db:"column_2" json:"column_2"`
-	Column3 string    `db:"column_3" json:"column_3"`
 }
 
+// trash-exempt: All descendants move with their parent even if they remain in the trash.
 func (q *Queries) MoveRestoredFolderDescendants(ctx context.Context, arg MoveRestoredFolderDescendantsParams) (int64, error) {
-	result, err := q.db.Exec(ctx, moveRestoredFolderDescendants, arg.ID, arg.Column2, arg.Column3)
+	result, err := q.db.Exec(ctx, moveRestoredFolderDescendants, arg.NewPath, arg.OldPath, arg.ID)
 	if err != nil {
 		return 0, err
 	}
@@ -487,6 +410,7 @@ type PurgeFileParams struct {
 	ProjectID uuid.UUID `db:"project_id" json:"project_id"`
 }
 
+// trash-exempt: Purge removes trashed files and returns their object keys.
 func (q *Queries) PurgeFile(ctx context.Context, arg PurgeFileParams) (string, error) {
 	row := q.db.QueryRow(ctx, purgeFile, arg.ID, arg.ProjectID)
 	var storage_key string
@@ -498,6 +422,7 @@ const purgeFolder = `-- name: PurgeFolder :exec
 DELETE FROM folders WHERE id = $1
 `
 
+// trash-exempt: Purge deletes the trashed folder already locked by the caller.
 func (q *Queries) PurgeFolder(ctx context.Context, id uuid.UUID) error {
 	_, err := q.db.Exec(ctx, purgeFolder, id)
 	return err
@@ -517,6 +442,7 @@ type RestoreFileParams struct {
 	Name     string    `db:"name" json:"name"`
 }
 
+// trash-exempt: The caller has locked the trashed file it is restoring.
 func (q *Queries) RestoreFile(ctx context.Context, arg RestoreFileParams) error {
 	_, err := q.db.Exec(ctx, restoreFile, arg.ID, arg.FolderID, arg.Name)
 	return err
@@ -536,6 +462,7 @@ type RestoreFolderParams struct {
 	Path     string      `db:"path" json:"path"`
 }
 
+// trash-exempt: The caller has locked the trashed folder it is restoring.
 func (q *Queries) RestoreFolder(ctx context.Context, arg RestoreFolderParams) error {
 	_, err := q.db.Exec(ctx, restoreFolder,
 		arg.ID,
@@ -564,6 +491,7 @@ type RestoreFolderFilesParams struct {
 	DeletedAt pgtype.Timestamptz `db:"deleted_at" json:"deleted_at"`
 }
 
+// trash-exempt: Only files with the root deletion stamp come back.
 func (q *Queries) RestoreFolderFiles(ctx context.Context, arg RestoreFolderFilesParams) (int64, error) {
 	result, err := q.db.Exec(ctx, restoreFolderFiles, arg.ID, arg.DeletedAt)
 	if err != nil {
@@ -589,6 +517,7 @@ type RestoreFolderIncomingSizeParams struct {
 	DeletedAt pgtype.Timestamptz `db:"deleted_at" json:"deleted_at"`
 }
 
+// trash-exempt: Quota must account for trashed files whose deletion stamp matches this restore.
 func (q *Queries) RestoreFolderIncomingSize(ctx context.Context, arg RestoreFolderIncomingSizeParams) (int64, error) {
 	row := q.db.QueryRow(ctx, restoreFolderIncomingSize, arg.ID, arg.DeletedAt)
 	var column_1 int64
@@ -612,6 +541,7 @@ type RestoreFolderSubtreeParams struct {
 	DeletedAt pgtype.Timestamptz `db:"deleted_at" json:"deleted_at"`
 }
 
+// trash-exempt: Only folders with the root deletion stamp come back.
 func (q *Queries) RestoreFolderSubtree(ctx context.Context, arg RestoreFolderSubtreeParams) (int64, error) {
 	result, err := q.db.Exec(ctx, restoreFolderSubtree, arg.ID, arg.DeletedAt)
 	if err != nil {
@@ -653,6 +583,7 @@ type TrashExpiredFilesForProjectParams struct {
 	Limit     int32     `db:"limit" json:"limit"`
 }
 
+// trash-exempt: The update is limited to live file IDs locked by the candidate query.
 // statement_timestamp() throughout, not NOW().
 //
 // NOW() is the transaction's start time, and this transaction starts before it
@@ -675,7 +606,7 @@ func (q *Queries) TrashExpiredFilesForProject(ctx context.Context, arg TrashExpi
 
 const trashFile = `-- name: TrashFile :execrows
 UPDATE files f
-SET deleted_at = NOW(), deleted_by = $3, updated_at = NOW()
+SET deleted_at = statement_timestamp(), deleted_by = $3, updated_at = statement_timestamp()
 FROM folders fo
 WHERE f.id = $1 AND fo.id = f.folder_id AND fo.project_id = $2
   AND f.deleted_at IS NULL
@@ -687,6 +618,7 @@ type TrashFileParams struct {
 	DeletedBy pgtype.UUID `db:"deleted_by" json:"deleted_by"`
 }
 
+// trash-exempt: The folder join supplies project ownership; the update filters the live file.
 func (q *Queries) TrashFile(ctx context.Context, arg TrashFileParams) (int64, error) {
 	result, err := q.db.Exec(ctx, trashFile, arg.ID, arg.ProjectID, arg.DeletedBy)
 	if err != nil {
@@ -712,6 +644,7 @@ type TrashFolderFilesParams struct {
 	DeletedAt pgtype.Timestamptz `db:"deleted_at" json:"deleted_at"`
 }
 
+// trash-exempt: Walk through all descendants and keep the earlier stamp on already trashed files.
 func (q *Queries) TrashFolderFiles(ctx context.Context, arg TrashFolderFilesParams) (int64, error) {
 	result, err := q.db.Exec(ctx, trashFolderFiles, arg.ID, arg.DeletedBy, arg.DeletedAt)
 	if err != nil {
@@ -737,6 +670,7 @@ type TrashFolderSubtreeParams struct {
 	DeletedAt pgtype.Timestamptz `db:"deleted_at" json:"deleted_at"`
 }
 
+// trash-exempt: Walk through all descendants. Only currently live folders get the new deletion stamp.
 // deleted_at comes in as a parameter rather than being read here. The caller
 // takes it after acquiring the project lock, so a long wait cannot backdate the
 // retention window, and passes the same value to TrashFolderFiles, because

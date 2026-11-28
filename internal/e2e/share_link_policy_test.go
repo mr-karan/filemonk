@@ -13,7 +13,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/mr-karan/filemonk/internal/database/sqlc"
+	"github.com/mr-karan/filemonk/internal/files"
 	"github.com/mr-karan/filemonk/internal/handler"
+	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
 	"github.com/mr-karan/filemonk/internal/service"
 	"github.com/mr-karan/filemonk/internal/testutil"
@@ -54,10 +56,9 @@ func TestShareDropPageIsWriteOnly(t *testing.T) {
 	read := createFolderLink(t, env, path, token, folder.ID, false)
 
 	server, err := web.NewServer(web.Deps{
-		Settings:   env.Settings,
-		LinkRepo:   env.ShareLinkRepo,
-		FolderRepo: env.FolderRepo,
-		FileRepo:   env.FileRepo,
+		Settings: env.Settings,
+		LinkRepo: env.ShareLinkRepo,
+		Tree:     env.Tree,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -105,7 +106,7 @@ func TestShareLinkCanBeRevokedWhileFolderIsTrashed(t *testing.T) {
 	path := "/api/v1/projects/" + project.Slug + "/share-links"
 	link := createFolderLink(t, env, path, token, folder.ID, false)
 
-	if err := env.TrashRepo.TrashFolder(ctx, project.ID, folder.ID, owner.ID); err != nil {
+	if err := env.Tree.TrashFolder(ctx, project.ID, folder.ID, owner.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -116,7 +117,7 @@ func TestShareLinkCanBeRevokedWhileFolderIsTrashed(t *testing.T) {
 		t.Errorf("revoking trashed folder link returned %d, want 204", res.Code)
 	}
 
-	if _, err := env.TrashRepo.RestoreFolder(ctx, project.ID, folder.ID); err != nil {
+	if _, err := env.Tree.RestoreTrashEntry(ctx, project.ID, folder.ID, model.ResourceTypeFolder, nil); err != nil {
 		t.Fatal(err)
 	}
 	res = env.Request(http.MethodGet, "/api/v1/s/"+link, nil, "")
@@ -191,10 +192,17 @@ func TestShareFolderContentsResolvesTokenOnce(t *testing.T) {
 
 	counter := &shareLinkLookupCounter{DBTX: env.DB.Pool}
 	links := repository.NewShareRepository(&repository.DB{Pool: env.DB.Pool, Queries: sqlc.New(counter)})
-	shares := handler.NewShareHandler(links, env.FileRepo, env.FolderRepo, env.ProjectRepo,
+	operations := files.New(files.Dependencies{
+		Tree:       env.Tree,
+		Projects:   env.ProjectRepo,
+		Settings:   env.Settings,
+		Storage:    env.StorageManager,
+		ShareLinks: links,
+	})
+	shares := handler.NewShareHandler(operations, links, env.Tree, env.ProjectRepo,
 		env.StorageManager, nil, env.Settings, nil, nil, nil, slog.New(slog.DiscardHandler))
 	router := chi.NewRouter()
-	shares.RegisterPublicRoutes(router)
+	shares.RegisterPublicRoutes(router, router)
 
 	res := httptest.NewRecorder()
 	router.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/"+link+"/contents", nil))
@@ -252,7 +260,7 @@ func TestDropLinkUploadRechecksInstancePolicy(t *testing.T) {
 			if response.Code != http.StatusNotFound {
 				t.Errorf("upload after policy change returned %d, want 404: %s", response.Code, response.Body)
 			}
-			file, err := env.FileRepo.GetByNameInFolder(ctx, root.ID, name)
+			file, err := env.Tree.GetByNameInFolder(ctx, root.ID, name)
 			if err != nil || file != nil {
 				t.Fatalf("upload after policy change published a file: present=%v, err=%v", file != nil, err)
 			}

@@ -6,7 +6,6 @@ import (
 	"fmt"
 
 	"github.com/google/uuid"
-	"github.com/mr-karan/filemonk/internal/database"
 	"github.com/mr-karan/filemonk/internal/database/sqlc"
 )
 
@@ -36,7 +35,7 @@ func (r *SettingsRepository) SetMany(ctx context.Context, values map[string]json
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	for key, value := range values {
-		if err := queries.UpsertSetting(ctx, sqlc.UpsertSettingParams{Key: key, Value: value, UpdatedBy: database.UUIDToNullable(&updatedBy)}); err != nil {
+		if err := queries.UpsertSetting(ctx, sqlc.UpsertSettingParams{Key: key, Value: value, UpdatedBy: UUIDToNullable(&updatedBy)}); err != nil {
 			return fmt.Errorf("failed to save setting %s: %w", key, err)
 		}
 	}

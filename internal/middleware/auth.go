@@ -2,100 +2,115 @@ package middleware
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
+
 	"github.com/mr-karan/filemonk/internal/auth"
+	"github.com/mr-karan/filemonk/internal/httpx"
+	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
 )
 
-type AuthMiddleware struct {
-	JWTManager *auth.JWTManager
-	UserRepo   *repository.UserRepository
-	PATRepo    *repository.PersonalAccessTokenRepository
+// Authenticator validates credentials and loads the current active account.
+type Authenticator struct {
+	jwtManager *auth.JWTManager
+	userRepo   *repository.UserRepository
+	patRepo    *repository.PersonalAccessTokenRepository
 	patUsage   *patUsageTracker
 }
 
-func NewAuthMiddleware(jwtMgr *auth.JWTManager, userRepo *repository.UserRepository, patRepo *repository.PersonalAccessTokenRepository) *AuthMiddleware {
-	return &AuthMiddleware{
-		JWTManager: jwtMgr,
-		UserRepo:   userRepo,
-		PATRepo:    patRepo,
-		patUsage:   newPATUsageTracker(),
-	}
+func NewAuthenticator(jwtManager *auth.JWTManager, users *repository.UserRepository, pats *repository.PersonalAccessTokenRepository) *Authenticator {
+	return &Authenticator{jwtManager: jwtManager, userRepo: users, patRepo: pats, patUsage: newPATUsageTracker()}
 }
 
-func (m *AuthMiddleware) Authenticate(next http.Handler) http.Handler {
-	return bearerAuth(m.JWTManager, m.UserRepo, m.PATRepo, m.patUsage)(next)
+func (a *Authenticator) Authenticate(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		token := extractBearerToken(r)
+		var user *model.User
+		if strings.HasPrefix(token, repository.PersonalAccessTokenPrefix) {
+			// Bearer PAT failures all produce the same challenge.
+			user, _ = a.patUser(r.Context(), token, "")
+		} else if token != "" {
+			var err error
+			user, err = a.accessUser(r.Context(), token)
+			if err != nil && !errors.Is(err, auth.ErrInvalidToken) {
+				httpx.Error(w, http.StatusInternalServerError, "internal server error")
+				return
+			}
+		}
+		if user == nil {
+			httpx.Error(w, http.StatusUnauthorized, "unauthorized")
+			return
+		}
+		next.ServeHTTP(w, r.WithContext(WithUser(r.Context(), user)))
+	})
 }
 
-func (m *AuthMiddleware) RequireAdmin(next http.Handler) http.Handler {
+func (a *Authenticator) RequireAdmin(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		user := GetUserFromContext(r.Context())
 		if user == nil || !user.IsAdmin {
-			writeJSONError(w, http.StatusForbidden, "forbidden")
+			httpx.Error(w, http.StatusForbidden, "forbidden")
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
 }
 
-func bearerAuth(jwtMgr *auth.JWTManager, userRepo *repository.UserRepository, patRepo *repository.PersonalAccessTokenRepository, usage *patUsageTracker) func(http.Handler) http.Handler {
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			token := extractBearerToken(r)
-			if token == "" {
-				writeJSONError(w, http.StatusUnauthorized, "unauthorized")
-				return
-			}
-
-			if strings.HasPrefix(token, repository.PersonalAccessTokenPrefix) {
-				if patRepo != nil {
-					pat, patErr := patRepo.GetByToken(r.Context(), token)
-					if patErr == nil && pat != nil && pat.RevokedAt == nil && (pat.ExpiresAt == nil || pat.ExpiresAt.After(time.Now())) {
-						user, userErr := userRepo.GetByID(r.Context(), pat.UserID)
-						if userErr == nil && user != nil {
-							touchPATLastUsed(r.Context(), patRepo, usage, pat.ID)
-							ctx := context.WithValue(r.Context(), UserContextKey, user)
-							next.ServeHTTP(w, r.WithContext(ctx))
-							return
-						}
-					}
-				}
-				writeJSONError(w, http.StatusUnauthorized, "unauthorized")
-				return
-			}
-
-			claims, err := jwtMgr.ValidateAccessToken(token)
-			if err != nil {
-				writeJSONError(w, http.StatusUnauthorized, "unauthorized")
-				return
-			}
-
-			user, err := userRepo.GetByID(r.Context(), claims.UserID)
-			if err != nil {
-				writeJSONError(w, http.StatusInternalServerError, "internal server error")
-				return
-			}
-			if user == nil {
-				writeJSONError(w, http.StatusUnauthorized, "unauthorized")
-				return
-			}
-
-			ctx := context.WithValue(r.Context(), UserContextKey, user)
-			next.ServeHTTP(w, r.WithContext(ctx))
-		})
+func (a *Authenticator) accessUser(ctx context.Context, token string) (*model.User, error) {
+	claims, err := a.jwtManager.ValidateAccessToken(token)
+	if err != nil {
+		return nil, err
 	}
+	return a.activeUser(ctx, claims.UserID)
 }
 
-func writeJSONError(w http.ResponseWriter, status int, message string) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]string{"error": message})
+func (a *Authenticator) activeUser(ctx context.Context, id uuid.UUID) (*model.User, error) {
+	user, err := a.userRepo.GetByID(ctx, id)
+	if err != nil {
+		return nil, fmt.Errorf("load active account: %w", err)
+	}
+	return user, nil
+}
+
+var (
+	errPATRevoked = errors.New("token has been revoked")
+	errPATExpired = errors.New("token has expired")
+)
+
+func (a *Authenticator) patUser(ctx context.Context, token, email string) (*model.User, error) {
+	if a.patRepo == nil || !strings.HasPrefix(token, repository.PersonalAccessTokenPrefix) {
+		return nil, auth.ErrInvalidToken
+	}
+	pat, err := a.patRepo.GetByToken(ctx, token)
+	if err != nil {
+		return nil, fmt.Errorf("load personal access token: %w", err)
+	}
+	switch {
+	case pat == nil:
+		return nil, auth.ErrInvalidToken
+	case pat.RevokedAt != nil:
+		return nil, errPATRevoked
+	case pat.ExpiresAt != nil && !pat.ExpiresAt.After(time.Now()):
+		return nil, errPATExpired
+	}
+
+	user, err := a.activeUser(ctx, pat.UserID)
+	if err != nil {
+		return nil, err
+	}
+	if user == nil || (email != "" && !strings.EqualFold(user.Email, email)) {
+		return nil, auth.ErrInvalidToken
+	}
+
+	a.touchPATLastUsed(ctx, pat.ID)
+	return user, nil
 }
 
 const (
@@ -142,13 +157,13 @@ func (t *patUsageTracker) shouldTouch(id uuid.UUID, now time.Time) bool {
 	return true
 }
 
-func touchPATLastUsed(ctx context.Context, repo *repository.PersonalAccessTokenRepository, usage *patUsageTracker, id uuid.UUID) {
-	if !usage.shouldTouch(id, time.Now()) {
+func (a *Authenticator) touchPATLastUsed(ctx context.Context, id uuid.UUID) {
+	if !a.patUsage.shouldTouch(id, time.Now()) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
-	_ = repo.TouchLastUsed(ctx, id)
+	_ = a.patRepo.TouchLastUsed(ctx, id)
 }
 
 // extractBearerToken returns the caller's access token.

@@ -1,13 +1,12 @@
 package middleware
 
 import (
-	"context"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
 
 	"github.com/mr-karan/filemonk/internal/authorization"
-	"github.com/mr-karan/filemonk/internal/model"
+	"github.com/mr-karan/filemonk/internal/httpx"
 	"github.com/mr-karan/filemonk/internal/repository"
 )
 
@@ -30,39 +29,39 @@ func (m *ProjectMiddleware) LoadProject(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		slug := chi.URLParam(r, "slug")
 		if slug == "" {
-			http.Error(w, `{"error": "project slug required"}`, http.StatusBadRequest)
+			httpx.Error(w, http.StatusBadRequest, "project slug required")
 			return
 		}
 
 		project, err := m.projectRepo.GetBySlug(r.Context(), slug)
 		if err != nil {
-			http.Error(w, `{"error": "internal server error"}`, http.StatusInternalServerError)
+			httpx.Error(w, http.StatusInternalServerError, "internal server error")
 			return
 		}
 		if project == nil {
-			http.Error(w, `{"error": "project not found"}`, http.StatusNotFound)
+			httpx.Error(w, http.StatusNotFound, "project not found")
 			return
 		}
 
 		user := GetUserFromContext(r.Context())
 		if user == nil {
-			http.Error(w, `{"error": "unauthorized"}`, http.StatusUnauthorized)
+			httpx.Error(w, http.StatusUnauthorized, "unauthorized")
 			return
 		}
 
-		decision, err := m.authorizer.Authorize(
-			r.Context(), PrincipalFromUser(user), authorization.ActionProjectRead, authorization.ProjectResource(project.ID),
+		err = m.authorizer.Require(
+			r.Context(), authorization.PrincipalFromUser(user), authorization.ActionProjectRead, authorization.ProjectResource(project.ID),
 		)
-		if err != nil {
-			http.Error(w, `{"error": "internal server error"}`, http.StatusInternalServerError)
+		if authorization.IsDenied(err) {
+			httpx.Error(w, http.StatusForbidden, "access denied")
 			return
 		}
-		if !decision.Allow {
-			http.Error(w, `{"error": "access denied"}`, http.StatusForbidden)
+		if err != nil {
+			httpx.Error(w, http.StatusInternalServerError, "internal server error")
 			return
 		}
 
-		ctx := context.WithValue(r.Context(), ProjectContextKey, project)
+		ctx := WithProject(r.Context(), project)
 
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
@@ -77,36 +76,22 @@ func (m *ProjectMiddleware) RequireAction(action authorization.Action) func(http
 			user := GetUserFromContext(r.Context())
 			project := GetProjectFromContext(r.Context())
 			if user == nil || project == nil {
-				http.Error(w, `{"error": "access denied"}`, http.StatusForbidden)
+				httpx.Error(w, http.StatusForbidden, "access denied")
 				return
 			}
-			decision, err := m.authorizer.Authorize(
-				r.Context(), PrincipalFromUser(user), action, authorization.ProjectResource(project.ID),
+			err := m.authorizer.Require(
+				r.Context(), authorization.PrincipalFromUser(user), action, authorization.ProjectResource(project.ID),
 			)
-			if err != nil {
-				http.Error(w, `{"error": "internal server error"}`, http.StatusInternalServerError)
+			if authorization.IsDenied(err) {
+				httpx.Error(w, http.StatusForbidden, "insufficient permissions")
 				return
 			}
-			if !decision.Allow {
-				http.Error(w, `{"error": "insufficient permissions"}`, http.StatusForbidden)
+			if err != nil {
+				httpx.Error(w, http.StatusInternalServerError, "internal server error")
 				return
 			}
 
 			next.ServeHTTP(w, r)
 		})
-	}
-}
-
-// PrincipalFromUser converts a database-backed authenticated user into the
-// trusted authorization identity. Request fields and JWT claims never decide
-// an authorization flag here.
-func PrincipalFromUser(user *model.User) authorization.Principal {
-	if user == nil {
-		return authorization.Principal{}
-	}
-	return authorization.Principal{
-		ID:               user.ID,
-		IsInstanceAdmin:  user.IsAdmin,
-		IsServiceAccount: user.IsServiceAccount,
 	}
 }

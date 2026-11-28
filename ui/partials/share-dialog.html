@@ -41,9 +41,7 @@
 					<label data-field>
 						Access
 						<select x-model="grantForm.roleValue" data-cy="grant-role">
-							<template x-for="role in shareRoles" :key="role.id || role.slug">
-								<option :value="roleValue(role)" x-text="role.display_name"></option>
-							</template>
+							{{ template "role-options" .Roles }}
 						</select>
 						<small data-hint>
 							This role applies only to the selected file or folder, not the rest of the project.
@@ -87,34 +85,32 @@
 
 		{{/* ── Public links ──────────────────────────────────────────── */}}
 		<div role="tabpanel">
-			<template x-if="!linksEnabled">
+			{{ if not .Policy.LinksEnabled }}
 				<div role="alert" data-variant="warning">
 					Public links are disabled for this instance.
 				</div>
-			</template>
+			{{ else }}
 
-			<div x-show="linksEnabled">
+			<div>
 				<form @submit.prevent="createLink" class="mb-4">
 					<div class="form-row">
 						<label data-field>
-							Password <small data-hint x-show="!requirePassword">Optional</small>
+							Password {{ if not .Policy.RequirePassword }}<small data-hint>Optional</small>{{ end }}
 							<input type="password" x-model="linkForm.password" autocomplete="new-password"
-								:required="requirePassword"
-								:placeholder="requirePassword ? 'Required by your administrator' : 'No password'"
+								{{ if .Policy.RequirePassword }}required placeholder="Required by your administrator"{{ else }}placeholder="No password"{{ end }}
 								data-cy="link-password" />
 						</label>
 
 						<label data-field>
 							Expires
 							<select x-model="linkForm.expiry" data-cy="link-expiry">
-								<template x-for="opt in expiryOptions" :key="opt.value">
-									<option :value="opt.value" x-text="opt.label"></option>
-								</template>
+								{{ range .Policy.ExpiryOptions }}<option value="{{ .Value }}">{{ .Label }}</option>{{ end }}
 							</select>
 						</label>
 					</div>
 
-					<template x-if="shareTarget.isFolder && uploadLinksAllowed">
+					{{ if .Policy.AllowUploadLinks }}
+					<template x-if="shareTarget.isFolder">
 						<label data-field>
 							<input type="checkbox" role="switch" x-model="linkForm.allowUpload" data-cy="link-allow-upload" />
 							Accept uploads (file drop)
@@ -124,6 +120,7 @@
 							</small>
 						</label>
 					</template>
+					{{ end }}
 
 					<label data-field>
 						Download limit <small data-hint>Optional</small>
@@ -161,6 +158,7 @@
 					</template>
 				</ul>
 			</div>
+			{{ end }}
 		</div>
 	</ot-tabs>
 

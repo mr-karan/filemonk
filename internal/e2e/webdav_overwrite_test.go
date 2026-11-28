@@ -77,7 +77,7 @@ func TestWebDAVOverwriteKeepsThePreviousVersion(t *testing.T) {
 
 	// The live file is the new content.
 	root := env.GetRootFolder(project)
-	live, err := env.FileRepo.ListByFolder(ctx, root.ID)
+	live, err := env.Tree.ListByFolder(ctx, root.ID)
 	if err != nil {
 		t.Fatalf("failed to list files: %v", err)
 	}
@@ -88,11 +88,11 @@ func TestWebDAVOverwriteKeepsThePreviousVersion(t *testing.T) {
 		t.Errorf("live size = %d, want %d", live[0].SizeBytes, len(replacement))
 	}
 
-	entries, err := env.FileRepo.Revisions(ctx, project.ID, live[0].ID)
+	entries, err := env.Tree.Revisions(ctx, project.ID, live[0].ID)
 	if err != nil || len(entries) != 2 {
 		t.Fatalf("versions: %v %v", entries, err)
 	}
-	archived, err := env.FileRepo.RevisionObject(ctx, project.ID, live[0].ID, entries[1].ID)
+	archived, err := env.Tree.RevisionObject(ctx, project.ID, live[0].ID, entries[1].ID)
 	if err != nil || archived == nil {
 		t.Fatalf("old version: %v", err)
 	}
@@ -120,7 +120,7 @@ func TestWebDAVOverwriteKeepsThePreviousVersion(t *testing.T) {
 		fmt.Sprintf("/api/v1/projects/%s/files/%s/revisions/%s/restore", project.Slug, live[0].ID, entries[1].ID), map[string]string{"expected_revision_id": live[0].RevisionID.String()}, token)
 	env.AssertStatus(rr, http.StatusOK)
 
-	after, err := env.FileRepo.ListByFolder(ctx, root.ID)
+	after, err := env.Tree.ListByFolder(ctx, root.ID)
 	if err != nil {
 		t.Fatalf("failed to list files after the restore: %v", err)
 	}

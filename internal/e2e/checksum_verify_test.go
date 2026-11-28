@@ -3,6 +3,7 @@ package e2e
 import (
 	"bytes"
 	"context"
+	"github.com/mr-karan/filemonk/internal/repository"
 	"io"
 	"log/slog"
 	"strings"
@@ -58,7 +59,7 @@ func TestReconcilerFindsCorruptedBytes(t *testing.T) {
 
 	logs := &lockedBuffer{}
 	logger := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelError}))
-	reconciler := jobs.NewReconcilerJob(env.DB.Pool, env.StorageManager, logger)
+	reconciler := jobs.NewReconcilerJob(repository.NewJobRepository(env.DB.Pool), env.StorageManager, logger)
 
 	// The sample is small and random, so one pass may not reach the corrupt
 	// file. Run until it has had a fair chance rather than asserting on a

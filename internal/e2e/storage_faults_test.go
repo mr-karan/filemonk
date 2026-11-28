@@ -6,7 +6,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/mr-karan/filemonk/internal/storage"
+	"github.com/mr-karan/filemonk/internal/storage/storagetest"
 	"github.com/mr-karan/filemonk/internal/testutil"
 )
 
@@ -31,13 +31,13 @@ func TestStorageFaultsLeaveNoDebris(t *testing.T) {
 	root := env.GetRootFolder(project)
 
 	inner := env.StorageManager.GetDefaultBackend()
-	faulty := storage.NewFaultyBackend(inner)
+	faulty := storagetest.NewFaultyBackend(inner)
 
 	t.Run("a failed write stores nothing and reports the failure", func(t *testing.T) {
 		faulty.FailNext("Put", 1)
 
 		err := faulty.Put(ctx, "faults/lost.txt", bytes.NewBufferString("never lands"), 11, "text/plain")
-		if !errors.Is(err, storage.ErrInjected) {
+		if !errors.Is(err, storagetest.ErrInjected) {
 			t.Fatalf("Put should have failed, got %v", err)
 		}
 
@@ -68,7 +68,7 @@ func TestStorageFaultsLeaveNoDebris(t *testing.T) {
 
 		// The row is still there: this is exactly the state a reconciliation
 		// job needs to find, and why one is still outstanding.
-		got, err := env.FileRepo.GetByID(ctx, file.ID)
+		got, err := env.Tree.GetFile(ctx, file.ID)
 		if err != nil || got == nil {
 			t.Fatalf("row should still exist: %v", err)
 		}
@@ -79,7 +79,7 @@ func TestStorageFaultsLeaveNoDebris(t *testing.T) {
 		file := env.CreateFile(folder, owner, "stays.txt", []byte("still here"))
 
 		faulty.FailNext("Delete", 1)
-		if err := faulty.Delete(ctx, file.StorageKey); !errors.Is(err, storage.ErrInjected) {
+		if err := faulty.Delete(ctx, file.StorageKey); !errors.Is(err, storagetest.ErrInjected) {
 			t.Fatalf("Delete should have failed, got %v", err)
 		}
 

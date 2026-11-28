@@ -16,6 +16,7 @@ import (
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
 	"github.com/mr-karan/filemonk/internal/storage"
+	"github.com/mr-karan/filemonk/internal/storage/storagetest"
 	"github.com/mr-karan/filemonk/internal/testutil"
 )
 
@@ -34,7 +35,7 @@ func TestPublicationOutlivesTheRequest(t *testing.T) {
 	defer env.Close()
 	env.UploadHandler.WithPublishWait(50 * time.Millisecond)
 
-	slow := storage.NewFaultyBackend(env.StorageManager.GetDefaultBackend())
+	slow := storagetest.NewFaultyBackend(env.StorageManager.GetDefaultBackend())
 	slow.Delay("Put", 300*time.Millisecond)
 	env.StorageManager.RegisterBackend(model.StorageBackendLocal, slow)
 
@@ -99,7 +100,7 @@ func TestPublicationOutlivesTheRequest(t *testing.T) {
 		env.AssertStatus(done, http.StatusOK)
 	}
 
-	files, err := env.FileRepo.ListByFolder(t.Context(), root.ID)
+	files, err := env.Tree.ListByFolder(t.Context(), root.ID)
 	if err != nil || len(files) != 1 || files[0].ID.String() != done.Header().Get("X-File-Id") {
 		t.Fatalf("published file: %v %v", files, err)
 	}
@@ -108,10 +109,10 @@ func TestPublicationOutlivesTheRequest(t *testing.T) {
 	}
 	// Let publication enqueue the event, then drain the audit queue to disk.
 	env.UploadHandler.Wait()
-	env.AuditService.Start(t.Context())
 	env.AuditService.Stop()
-	logs, _, err := env.AuditRepo.List(t.Context(), project.ID, repository.AuditFilter{
-		Action: "file.upload", ResourceID: &files[0].ID, Limit: 10,
+	logs, _, err := env.AuditRepo.List(t.Context(), repository.AuditQuery{
+		ProjectID: &project.ID,
+		Action:    "file.upload", ResourceID: &files[0].ID, Limit: 10,
 	})
 	if err != nil || len(logs) != 1 {
 		t.Fatalf("upload audit entries = %d, want 1: %v", len(logs), err)

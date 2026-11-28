@@ -122,17 +122,7 @@
 				</tbody>
 			</table>
 
-			{{ if or (gt .Page 1) .HasMore }}
-				<nav class="pagination" aria-label="Pagination">
-					{{ if gt .Page 1 }}
-						<a class="button outline small" href="?{{ .Query }}&page={{ Sub .Page 1 }}">{{ Icon "chevron-left" }} Newer</a>
-					{{ end }}
-					<span class="entry-meta">Page {{ .Page }}</span>
-					{{ if .HasMore }}
-						<a class="button outline small" href="?{{ .Query }}&page={{ Add .Page 1 }}">Older {{ Icon "chevron-right" }}</a>
-					{{ end }}
-				</nav>
-			{{ end }}
+
 		</div>
 	{{ else }}
 		<div class="card">
@@ -149,6 +139,7 @@
 			</div>
 		</div>
 	{{ end }}
+	{{ template "pager" .Page }}
 </section>
 
 {{ template "footer" . }}

@@ -9,7 +9,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/mr-karan/filemonk/internal/database"
 	"github.com/mr-karan/filemonk/internal/database/sqlc"
 	"github.com/mr-karan/filemonk/internal/model"
 )
@@ -43,17 +42,17 @@ func (r *IncompleteUploadRepository) Create(ctx context.Context, upload *model.I
 		MimeType:           upload.MimeType,
 		StorageKey:         upload.StorageKey,
 		ChecksumState:      upload.ChecksumState,
-		TtlDays:            database.IntPtrToInt32(upload.TTLDays),
+		TtlDays:            IntPtrToInt32(upload.TTLDays),
 		UploadedBy:         upload.UploadedBy,
 		ConflictPolicy:     string(upload.ConflictPolicy),
-		ReplaceFileID:      database.UUIDToNullable(upload.ReplaceFileID),
-		ExpectedRevisionID: database.UUIDToNullable(upload.ExpectedRevisionID),
+		ReplaceFileID:      UUIDToNullable(upload.ReplaceFileID),
+		ExpectedRevisionID: UUIDToNullable(upload.ExpectedRevisionID),
 	})
 	if err != nil {
 		return fmt.Errorf("failed to create incomplete upload: %w", err)
 	}
-	upload.CreatedAt = database.TimestamptzToTime(result.CreatedAt)
-	upload.UpdatedAt = database.TimestamptzToTime(result.UpdatedAt)
+	upload.CreatedAt = TimestamptzToTime(result.CreatedAt)
+	upload.UpdatedAt = TimestamptzToTime(result.UpdatedAt)
 
 	return nil
 }
@@ -73,8 +72,8 @@ func (r *IncompleteUploadRepository) GetByID(ctx context.Context, id uuid.UUID) 
 
 func incompleteUploadToModel(upload sqlc.IncompleteUpload) *model.IncompleteUpload {
 	return &model.IncompleteUpload{
-		ReplaceFileID:      database.NullableToUUIDPtr(upload.ReplaceFileID),
-		ExpectedRevisionID: database.NullableToUUIDPtr(upload.ExpectedRevisionID),
+		ReplaceFileID:      NullableToUUIDPtr(upload.ReplaceFileID),
+		ExpectedRevisionID: NullableToUUIDPtr(upload.ExpectedRevisionID),
 		ConflictPolicy:     model.UploadConflictPolicy(upload.ConflictPolicy),
 		ID:                 upload.ID,
 		ProjectID:          upload.ProjectID,
@@ -85,10 +84,10 @@ func incompleteUploadToModel(upload sqlc.IncompleteUpload) *model.IncompleteUplo
 		MimeType:           upload.MimeType,
 		StorageKey:         upload.StorageKey,
 		ChecksumState:      upload.ChecksumState,
-		TTLDays:            database.Int32PtrToInt(upload.TtlDays),
+		TTLDays:            Int32PtrToInt(upload.TtlDays),
 		UploadedBy:         upload.UploadedBy,
-		CreatedAt:          database.TimestamptzToTime(upload.CreatedAt),
-		UpdatedAt:          database.TimestamptzToTime(upload.UpdatedAt),
+		CreatedAt:          TimestamptzToTime(upload.CreatedAt),
+		UpdatedAt:          TimestamptzToTime(upload.UpdatedAt),
 	}
 }
 
@@ -117,7 +116,7 @@ func (r *IncompleteUploadRepository) AcquireLease(ctx context.Context, id uuid.U
 
 	n, err := r.db.Queries.AcquireIncompleteUploadLease(ctx, sqlc.AcquireIncompleteUploadLeaseParams{
 		ID:         id,
-		LeaseToken: database.UUIDToNullable(&token),
+		LeaseToken: UUIDToNullable(&token),
 		LeaseTtl:   interval(ttl),
 	})
 	if err != nil {
@@ -145,7 +144,7 @@ func (r *IncompleteUploadRepository) AcquireLease(ctx context.Context, id uuid.U
 func (r *IncompleteUploadRepository) ReleaseLease(ctx context.Context, id, token uuid.UUID) error {
 	if err := r.db.Queries.ReleaseIncompleteUploadLease(ctx, sqlc.ReleaseIncompleteUploadLeaseParams{
 		ID:         id,
-		LeaseToken: database.UUIDToNullable(&token),
+		LeaseToken: UUIDToNullable(&token),
 	}); err != nil {
 		return fmt.Errorf("failed to release upload lease: %w", err)
 	}
@@ -160,7 +159,7 @@ func (r *IncompleteUploadRepository) Delete(ctx context.Context, id uuid.UUID) e
 		return fmt.Errorf("failed to delete incomplete upload: %w", err)
 	}
 	if n == 0 {
-		return fmt.Errorf("upload not found")
+		return ErrUploadNotFound
 	}
 	return nil
 }
@@ -172,7 +171,7 @@ func (r *IncompleteUploadRepository) DeleteExpired(ctx context.Context, cutoff t
 	if limit <= 0 {
 		return nil, nil
 	}
-	ids, err := r.db.Queries.DeleteExpiredUploads(ctx, sqlc.DeleteExpiredUploadsParams{Cutoff: database.TimeToTimestamptz(cutoff), BatchLimit: int32(limit)})
+	ids, err := r.db.Queries.DeleteExpiredUploads(ctx, sqlc.DeleteExpiredUploadsParams{Cutoff: TimeToTimestamptz(cutoff), BatchLimit: int32(limit)})
 	if err != nil {
 		return nil, fmt.Errorf("failed to delete expired uploads: %w", err)
 	}

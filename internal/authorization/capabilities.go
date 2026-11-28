@@ -1,5 +1,7 @@
 package authorization
 
+import "slices"
+
 // Capabilities is the template-facing projection of a permission set. It is
 // derived from persisted permission codes, never from a role name, so custom
 // and combined roles render the same controls the API will authorize.
@@ -31,50 +33,22 @@ type Capabilities struct {
 
 // FromPermissionCodes projects persisted permissions into UI capabilities.
 func FromPermissionCodes(codes []string) Capabilities {
-	set := make(map[Permission]struct{}, len(codes))
-	for _, code := range codes {
-		set[Permission(code)] = struct{}{}
+	var capabilities Capabilities
+	for _, definition := range permissionCatalogue {
+		if definition.capability != nil && slices.Contains(codes, string(definition.Code)) {
+			*definition.capability(&capabilities) = true
+		}
 	}
-	has := func(action Action) bool {
-		_, ok := set[PermissionFor(action)]
-		return ok
-	}
-
-	return Capabilities{
-		CanReadProject:         has(ActionProjectRead),
-		CanReadFolders:         has(ActionFolderRead),
-		CanReadFiles:           has(ActionFileRead),
-		CanDownload:            has(ActionFileDownload),
-		CanUpload:              has(ActionFileUpload),
-		CanCreateFolders:       has(ActionFolderCreate),
-		CanRenameFiles:         has(ActionFileRename),
-		CanRenameFolders:       has(ActionFolderRename),
-		CanDeleteFiles:         has(ActionFileDelete),
-		CanDeleteFolders:       has(ActionFolderDelete),
-		CanEditFileMetadata:    has(ActionFileMetadataEdit),
-		CanEditFolderRetention: has(ActionFolderRetentionEdit),
-		CanMoveFiles:           has(ActionFileMove),
-		CanMoveFolders:         has(ActionFolderMove),
-		CanCreateShares:        has(ActionShareManage),
-		CanViewMembers:         has(ActionMemberRead),
-		CanManageMembers:       has(ActionMemberManage),
-		CanUpdateProject:       has(ActionProjectUpdate),
-		CanDeleteProject:       has(ActionProjectDelete),
-		CanViewAuditLogs:       has(ActionAuditRead),
-		CanViewTrash:           has(ActionTrashRead),
-		CanRestoreTrash:        has(ActionTrashRestore),
-		CanPurgeTrash:          has(ActionTrashPurge),
-	}
+	return capabilities
 }
 
-// ProjectAdminCapabilities returns the explicit bypass projection used by an
-// instance administrator. Keeping this in the authorization package prevents
-// templates from growing their own version of the bypass rule.
+// ProjectAdminCapabilities projects the instance admin bypass for projects.
 func ProjectAdminCapabilities() Capabilities {
-	permissions := BuiltInRolePermissions(ScopeProject, "admin")
-	codes := make([]string, len(permissions))
-	for i, permission := range permissions {
-		codes[i] = string(permission)
+	var capabilities Capabilities
+	for _, definition := range permissionCatalogue {
+		if definition.capability != nil && slices.Contains(definition.Scopes, ScopeProject) {
+			*definition.capability(&capabilities) = true
+		}
 	}
-	return FromPermissionCodes(codes)
+	return capabilities
 }

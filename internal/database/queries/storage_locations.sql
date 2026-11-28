@@ -27,6 +27,7 @@ WHERE id = $1
 RETURNING *;
 
 -- name: StorageLocationHoldsData :one
+-- trash-exempt: Trashed files still have objects on their configured storage backend.
 SELECT EXISTS (
     SELECT 1 FROM files f
     JOIN folders fo ON fo.id = f.folder_id
@@ -36,7 +37,13 @@ SELECT EXISTS (
     SELECT 1 FROM incomplete_uploads iu
     JOIN projects p ON p.id = iu.project_id
     WHERE p.storage_backend = $1
+) OR EXISTS (
+    SELECT 1 FROM pending_object_deletions
+    WHERE storage_backend = ($1::storage_backend)::text
 );
+
+-- name: StorageBackendHasProjects :one
+SELECT EXISTS (SELECT 1 FROM projects WHERE storage_backend = $1);
 
 -- name: GetStorageCredential :one
 SELECT * FROM storage_credentials WHERE location_id = $1;

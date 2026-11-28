@@ -1,3 +1,46 @@
+const MAX_ERROR_MESSAGE_LENGTH = 240;
+const HTML_RESPONSE = /<(?:!doctype|html|head|body|script|style)\b/i;
+
+export function requestError(body, status, fallback = '', contentType = '') {
+  const type = contentType.toLowerCase();
+  let message = '';
+  let details = {};
+  if (type.includes('json') || !type) {
+    try {
+      details = JSON.parse(body) || {};
+      message = typeof details === 'string' ? details : details.error || details.message || '';
+    } catch {
+      if (!type) message = body;
+    }
+  } else if (type.startsWith('text/plain')) {
+    message = body;
+  }
+  message = typeof message === 'string' ? message.replace(/\s+/g, ' ').trim() : '';
+  if (message.length > MAX_ERROR_MESSAGE_LENGTH || HTML_RESPONSE.test(message)) message = '';
+  const error = new Error(message || fallback);
+  error.status = status;
+  error.code = typeof details.code === 'string' ? details.code : undefined;
+  error.details = details;
+  return error;
+}
+
+export async function request(url, init, { parseError = requestError, fallback, acceptStatus, errorFromResponse } = {}) {
+  let response;
+  try {
+    response = await fetch(url, init);
+  } catch (error) {
+    if (init?.signal?.aborted) throw error;
+    throw parseError('', 0, 'Could not reach the server');
+  }
+  if (!response.ok && !acceptStatus?.includes(response.status)) {
+    const specialized = errorFromResponse?.(response);
+    if (specialized) throw specialized;
+    const body = await response.text().catch(() => '');
+    throw parseError(body, response.status, fallback, response.headers.get('Content-Type') || '');
+  }
+  return response;
+}
+
 // Small DOM/format helpers shared by every view module.
 
 // Show a toast. Falls back to alert() if Oat hasn't booted yet.
@@ -187,23 +230,7 @@ export async function fetchAndSave(url, filename, headers = {}) {
     return;
   }
 
-  let resp;
-  try {
-    resp = await fetch(url, { headers });
-  } catch {
-    const err = new Error('Could not reach the server');
-    err.status = 0;
-    throw err;
-  }
-  if (!resp.ok) {
-    // Download endpoints stream bytes on success, so a failure body is the
-    // JSON error envelope (or storage-backend noise, which parses to {}).
-    const out = await resp.json().catch(() => ({}));
-    const err = new Error(out.error || 'The download could not be completed');
-    err.status = resp.status;
-    throw err;
-  }
-
+  const resp = await request(url, { headers }, { fallback: 'The download could not be completed' });
   const blob = await resp.blob();
   const href = URL.createObjectURL(blob);
   const a = document.createElement('a');

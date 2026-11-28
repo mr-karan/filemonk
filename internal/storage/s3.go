@@ -23,6 +23,9 @@ import (
 	"github.com/mr-karan/filemonk/internal/metrics"
 )
 
+// MultipartMinPartSize is the minimum size of a non-final S3 multipart part.
+const MultipartMinPartSize int64 = 5 << 20
+
 const (
 	// s3BackendLabel is the value used for the "backend" metric label.
 	s3BackendLabel = "s3"
@@ -58,6 +61,12 @@ const (
 	// abortTimeout bounds the cleanup of a multipart upload that failed.
 	abortTimeout = 30 * time.Second
 )
+
+// completedPart is one uploaded part of a multipart object write.
+type completedPart struct {
+	PartNumber int32
+	ETag       string
+}
 
 // S3Backend implements Backend using an S3-compatible object store.
 type S3Backend struct {
@@ -105,9 +114,6 @@ func NewS3Backend(ctx context.Context, cfg S3Config) (*S3Backend, error) {
 	if cfg.Bucket == "" {
 		return nil, fmt.Errorf("s3 bucket is required")
 	}
-	if cfg.Region == "" {
-		cfg.Region = "us-east-1"
-	}
 
 	opts := []func(*awsconfig.LoadOptions) error{
 		awsconfig.WithRegion(cfg.Region),
@@ -140,11 +146,6 @@ func NewS3Backend(ctx context.Context, cfg S3Config) (*S3Backend, error) {
 		// WhenRequired leaves the checksum on for the operations that genuinely
 		// need one and off everywhere else. The upload handlers hash every byte
 		// themselves and store the digest on the file row.
-		//
-		// Note that nothing currently re-reads an object to compare it against
-		// that digest — the reconciler only checks existence. The stored
-		// checksum is a record of what was received, not a periodic integrity
-		// check, and this comment used to claim otherwise.
 		awsconfig.WithRequestChecksumCalculation(aws.RequestChecksumCalculationWhenRequired),
 		awsconfig.WithResponseChecksumValidation(aws.ResponseChecksumValidationWhenRequired),
 	}
@@ -163,7 +164,7 @@ func NewS3Backend(ctx context.Context, cfg S3Config) (*S3Backend, error) {
 	}
 
 	var s3Opts []func(*s3.Options)
-	if endpoint := normalizeEndpoint(cfg.Endpoint, cfg.DisableSSL); endpoint != "" {
+	if endpoint := NormalizeEndpoint(cfg.Endpoint, cfg.DisableSSL); endpoint != "" {
 		s3Opts = append(s3Opts, func(o *s3.Options) {
 			o.BaseEndpoint = aws.String(endpoint)
 		})
@@ -179,7 +180,7 @@ func NewS3Backend(ctx context.Context, cfg S3Config) (*S3Backend, error) {
 	// Presigning uses the public endpoint when one is configured, so the
 	// signature covers the host the browser will send.
 	presignSource := client
-	if public := normalizeEndpoint(cfg.PublicEndpoint, cfg.DisableSSL); public != "" {
+	if public := NormalizeEndpoint(cfg.PublicEndpoint, cfg.DisableSSL); public != "" {
 		publicOpts := append([]func(*s3.Options){}, s3Opts...)
 		publicOpts = append(publicOpts, func(o *s3.Options) {
 			o.BaseEndpoint = aws.String(public)
@@ -267,12 +268,13 @@ func newS3HTTPClient() *http.Client {
 	}
 }
 
-// normalizeEndpoint turns a configured endpoint into the absolute URL the SDK
+// NormalizeEndpoint turns a configured endpoint into the absolute URL the SDK
 // needs. A bare host such as "s3.amazonaws.com" parses as a path with no
 // scheme and no host, and endpoint resolution fails on it. This is also the
 // only place disable_ssl has ever had an effect: the field was read from the
 // config and then dropped on the floor.
-func normalizeEndpoint(endpoint string, disableSSL bool) string {
+func NormalizeEndpoint(endpoint string, disableSSL bool) string {
+	endpoint = strings.TrimSpace(endpoint)
 	if endpoint == "" {
 		return ""
 	}

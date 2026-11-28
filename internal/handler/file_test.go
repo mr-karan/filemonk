@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/mr-karan/filemonk/internal/files"
 	"github.com/mr-karan/filemonk/internal/model"
 )
 
@@ -39,9 +40,9 @@ func TestIsValidFileName(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := isValidFileName(tt.filename)
+			got := files.ValidName(tt.filename)
 			if got != tt.want {
-				t.Errorf("isValidFileName(%q) = %v, want %v", tt.filename, got, tt.want)
+				t.Errorf("files.ValidName(%q) = %v, want %v", tt.filename, got, tt.want)
 			}
 		})
 	}
@@ -99,7 +100,7 @@ func TestServeFileDownloadPreservesRangesAndHeaders(t *testing.T) {
 	r.Header.Set("Range", "bytes=1-3")
 	w := httptest.NewRecorder()
 
-	serveFileDownload(w, r, file, readSeekCloser{bytes.NewReader([]byte("abcdef"))})
+	serveFileDownload(w, r, file.Content(), readSeekCloser{bytes.NewReader([]byte("abcdef"))})
 
 	if w.Code != http.StatusPartialContent {
 		t.Fatalf("status = %d, want %d", w.Code, http.StatusPartialContent)
@@ -123,7 +124,7 @@ func TestServeFileDownloadRejectsNonSeekableReader(t *testing.T) {
 	r := httptest.NewRequest(http.MethodGet, "/download", nil)
 	w := httptest.NewRecorder()
 
-	serveFileDownload(w, r, file, io.NopCloser(strings.NewReader("content")))
+	serveFileDownload(w, r, file.Content(), io.NopCloser(strings.NewReader("content")))
 
 	if w.Code != http.StatusInternalServerError {
 		t.Fatalf("status = %d, want %d", w.Code, http.StatusInternalServerError)

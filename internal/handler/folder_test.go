@@ -4,6 +4,8 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+
+	"github.com/mr-karan/filemonk/internal/files"
 )
 
 func TestIsValidFolderName(t *testing.T) {
@@ -30,9 +32,9 @@ func TestIsValidFolderName(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := isValidFolderName(tt.folderName)
+			got := files.ValidName(tt.folderName)
 			if got != tt.want {
-				t.Errorf("isValidFolderName(%q) = %v, want %v", tt.folderName, got, tt.want)
+				t.Errorf("files.ValidName(%q) = %v, want %v", tt.folderName, got, tt.want)
 			}
 		})
 	}

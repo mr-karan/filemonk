@@ -2,6 +2,8 @@ package metrics
 
 import (
 	"bytes"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -93,10 +95,6 @@ func TestResultLabelVocabularyIsConsistent(t *testing.T) {
 func registeredNames(t *testing.T) map[string]bool {
 	t.Helper()
 
-	// The pool gauges are declared when they are registered, which production
-	// does at startup.
-	RegisterDBPool(func() DBPoolStats { return DBPoolStats{} })
-
 	names := map[string]bool{}
 	for _, name := range Declared() {
 		names[base(name)] = true
@@ -104,9 +102,9 @@ func registeredNames(t *testing.T) map[string]bool {
 
 	// Plus whatever the library exposes on its own — Go runtime and process
 	// metrics, which a dashboard may legitimately chart.
-	var buf bytes.Buffer
-	vm.WritePrometheus(&buf, true)
-	for _, line := range strings.Split(buf.String(), "\n") {
+	rec := httptest.NewRecorder()
+	Handler(func() DBPoolStats { return DBPoolStats{} }).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	for _, line := range strings.Split(rec.Body.String(), "\n") {
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}

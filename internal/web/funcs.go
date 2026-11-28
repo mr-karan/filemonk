@@ -7,6 +7,9 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/mr-karan/filemonk/internal/listing"
+	"github.com/mr-karan/filemonk/internal/service"
 )
 
 // funcs returns the function map available to every template.
@@ -31,6 +34,10 @@ func (r *Renderer) funcs() template.FuncMap {
 			}
 		},
 		"UploadPolicy": r.settings.UploadPolicy,
+		"UploadAccept": func(p service.UploadPolicy) string { return strings.Join(p.AllowedExtensions, ",") },
+		"UploadHint":   uploadHint,
+		"RoleValue":    roleValue,
+		"DefaultRole":  defaultRole,
 
 		// Icon renders a reference into the sprite at /static/icons.svg.
 		"Icon": func(name string) template.HTML {
@@ -77,13 +84,13 @@ func (r *Renderer) funcs() template.FuncMap {
 		"SortDate":     SortDate,
 		"TimeAgo":      TimeAgo,
 		"TimeUntil":    TimeUntil,
-		"FileKind":     FileKind,
-		"FileKindIcon": FileKindIcon,
+		"FileKind":     listing.FileKind,
+		"FileKindIcon": listing.FileKindIcon,
+		"PreviewKind":  listing.PreviewKind,
+		"PreviewMeta":  previewMeta,
 		"Initials":     Initials,
 		"Pluralize":    Pluralize,
 		"Title":        TitleCase,
-		"Add":          func(a, b int) int { return a + b },
-		"Sub":          func(a, b int) int { return a - b },
 		"Default":      Default,
 
 		// Dict builds a map so a partial can take named parameters:
@@ -243,103 +250,6 @@ func asTime(v any) (time.Time, bool) {
 	}
 }
 
-// codeExts are extensions that read as source rather than plain text, so they
-// get the code icon and accent instead of the generic document one.
-var codeExts = map[string]bool{
-	".go": true, ".js": true, ".ts": true, ".jsx": true, ".tsx": true,
-	".py": true, ".rb": true, ".rs": true, ".java": true, ".c": true,
-	".h": true, ".cpp": true, ".cs": true, ".php": true, ".sh": true,
-	".sql": true, ".html": true, ".css": true, ".json": true, ".yaml": true,
-	".yml": true, ".toml": true, ".xml": true, ".huml": true,
-}
-
-var archiveExts = map[string]bool{
-	".zip": true, ".tar": true, ".gz": true, ".bz2": true, ".xz": true,
-	".7z": true, ".rar": true, ".tgz": true,
-}
-
-// extKinds classifies by file extension. This is the fallback for the many
-// files stored with a generic MIME type — uploads that arrive without a
-// usable Content-Type all land as application/octet-stream.
-var extKinds = map[string]string{
-	".png": "image", ".jpg": "image", ".jpeg": "image", ".gif": "image",
-	".webp": "image", ".svg": "image", ".avif": "image", ".bmp": "image",
-	".ico": "image", ".heic": "image", ".tif": "image", ".tiff": "image",
-
-	".mp4": "video", ".mov": "video", ".mkv": "video", ".webm": "video",
-	".avi": "video", ".m4v": "video",
-
-	".mp3": "audio", ".wav": "audio", ".flac": "audio", ".ogg": "audio",
-	".m4a": "audio", ".aac": "audio",
-
-	".pdf": "document", ".doc": "document", ".docx": "document",
-	".xls": "document", ".xlsx": "document", ".ppt": "document",
-	".pptx": "document", ".txt": "document", ".md": "document",
-	".rtf": "document", ".odt": "document", ".csv": "document",
-}
-
-// FileKind classifies a file for iconography and colour.
-//
-// Extension is checked first: it is present and meaningful far more often
-// than the stored MIME type, which is whatever the uploading client claimed.
-// MIME is the fallback for extensionless or unusual names.
-func FileKind(mimeType, name string) string {
-	ext := strings.ToLower(filepath.Ext(name))
-
-	switch {
-	case archiveExts[ext]:
-		return "archive"
-	case codeExts[ext]:
-		return "code"
-	}
-
-	if kind, ok := extKinds[ext]; ok {
-		return kind
-	}
-
-	switch {
-	case strings.HasPrefix(mimeType, "image/"):
-		return "image"
-	case strings.HasPrefix(mimeType, "video/"):
-		return "video"
-	case strings.HasPrefix(mimeType, "audio/"):
-		return "audio"
-	case strings.HasPrefix(mimeType, "text/"),
-		strings.Contains(mimeType, "pdf"),
-		strings.Contains(mimeType, "document"),
-		strings.Contains(mimeType, "spreadsheet"),
-		strings.Contains(mimeType, "presentation"):
-		return "document"
-	case strings.Contains(mimeType, "zip"), strings.Contains(mimeType, "compressed"),
-		strings.Contains(mimeType, "tar"):
-		return "archive"
-	default:
-		return "generic"
-	}
-}
-
-// FileKindIcon maps a kind from FileKind to a sprite icon name.
-func FileKindIcon(kind string) string {
-	switch kind {
-	case "image":
-		return "image"
-	case "video":
-		return "video"
-	case "audio":
-		return "music"
-	case "document":
-		return "file-text"
-	case "archive":
-		return "file-archive"
-	case "code":
-		return "file-code"
-	case "folder":
-		return "folder"
-	default:
-		return "file"
-	}
-}
-
 // TitleCase uppercases the first letter of each word. Used for the ASCII
 // role and status enums ("editor" -> "Editor"), not for user-supplied text.
 func TitleCase(s string) string {
@@ -364,4 +274,35 @@ func Initials(name string) string {
 	}
 
 	return strings.ToUpper(out)
+}
+
+func uploadHint(p service.UploadPolicy) string {
+	if len(p.AllowedExtensions) == 0 {
+		return ""
+	}
+	visible := p.AllowedExtensions[:min(len(p.AllowedExtensions), 8)]
+	names := make([]string, 0, len(visible))
+	for _, ext := range visible {
+		names = append(names, strings.ToUpper(strings.TrimPrefix(ext, ".")))
+	}
+	message := "Allowed file types: " + strings.Join(names, ", ")
+	if remaining := len(p.AllowedExtensions) - len(visible); remaining > 0 {
+		message += fmt.Sprintf(" and %d more", remaining)
+	}
+	return message
+}
+
+func previewMeta(entry listing.Entry) string {
+	fileType := entry.MimeType
+	if fileType == "" {
+		fileType = strings.ToLower(filepath.Ext(entry.Name))
+		if fileType == "" {
+			fileType = "unknown type"
+		}
+	}
+	parts := []string{FormatBytes(entry.Size), fileType}
+	if modified := NiceDateTime(entry.Modified); modified != "" {
+		parts = append(parts, modified)
+	}
+	return strings.Join(parts, " · ")
 }

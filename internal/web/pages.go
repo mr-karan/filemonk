@@ -1,16 +1,17 @@
 package web
 
 import (
+	"context"
 	"net/http"
 	"net/url"
-	"sort"
-	"strings"
+	"slices"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
 	"github.com/mr-karan/filemonk/internal/authorization"
+	"github.com/mr-karan/filemonk/internal/listing"
 	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
@@ -34,7 +35,7 @@ type projectCard struct {
 type projectsView struct {
 	View
 	Projects []projectCard
-	Total    int
+	Page     pageNav
 }
 
 // ProjectsPage lists the projects the viewer can open.
@@ -46,8 +47,10 @@ func (s *Server) ProjectsPage(w http.ResponseWriter, r *http.Request) {
 		total    int
 		err      error
 	)
+	page := pageNumber(r)
+	offset := (page - 1) * pageSize
 	if user.IsAdmin {
-		all, count, listErr := s.projectRepo.ListAll(r.Context(), 200, 0)
+		all, count, listErr := s.deps.ProjectRepo.ListAll(r.Context(), pageSize, offset)
 		err = listErr
 		total = count
 		projects = make([]repository.AccessibleProject, 0, len(all))
@@ -59,7 +62,7 @@ func (s *Server) ProjectsPage(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 	} else {
-		projects, total, err = s.projectRepo.ListAccessibleWithRoles(r.Context(), user.ID, 200, 0)
+		projects, total, err = s.deps.ProjectRepo.ListAccessibleWithRoles(r.Context(), user.ID, pageSize, offset)
 	}
 	if err != nil {
 		s.handleError(w, r, err)
@@ -72,33 +75,26 @@ func (s *Server) ProjectsPage(w http.ResponseWriter, r *http.Request) {
 		ids = append(ids, project.Project.ID)
 	}
 
-	stats, err := s.projectRepo.GetProjectsStats(r.Context(), ids)
+	stats, err := s.deps.ProjectRepo.GetProjectsStats(r.Context(), ids)
 	if err != nil {
 		// Usage figures are decoration; the list is still worth showing.
-		s.logger.Warn("failed to load project stats", "error", err)
+		s.deps.Logger.Warn("failed to load project stats", "error", err)
 		stats = map[uuid.UUID]repository.ProjectStats{}
 	}
 
-	accessByProject := make(map[uuid.UUID]repository.EffectiveAccess, len(ids))
-	if !user.IsAdmin {
-		accessByProject, err = s.authorizationRepo.ResolveEffectiveProjectAccessFor(r.Context(), user.ID, ids)
-		if err != nil {
-			s.handleError(w, r, err)
-			return
-		}
+	capabilitiesByProject, err := s.deps.Authorizer.ProjectListCapabilities(r.Context(), authorization.PrincipalFromUser(user), ids)
+	if err != nil {
+		s.handleError(w, r, err)
+		return
 	}
 
 	cards := make([]projectCard, 0, len(projects))
 	for _, project := range projects {
-		capabilities := authorization.ProjectAdminCapabilities()
-		if !user.IsAdmin {
-			capabilities = authorization.FromPermissionCodes(accessByProject[project.Project.ID].PermissionCodes)
-		}
 		card := projectCard{
 			Project:  *project.Project,
 			Role:     project.Role,
 			RoleName: project.RoleName,
-			Perms:    capabilities,
+			Perms:    capabilitiesByProject[project.Project.ID],
 		}
 		if st, ok := stats[project.Project.ID]; ok {
 			card.FileCount = st.FileCount
@@ -109,9 +105,9 @@ func (s *Server) ProjectsPage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	data := projectsView{
-		View:     s.view(w, r, "Projects", "projects"),
+		View:     s.page(r, "Projects", "projects"),
 		Projects: cards,
-		Total:    total,
+		Page:     makePageNav(r, page, total, pageSize),
 	}
 
 	s.render(w, r, "page-projects", data)
@@ -128,41 +124,31 @@ type crumb struct {
 	Last bool
 }
 
-// entry is a folder or file row, normalised so the template renders both
-// through one partial.
-type entry struct {
-	RevisionID uuid.UUID
-	FolderID   uuid.UUID
-	ID         uuid.UUID
-	Name       string
-	IsFolder   bool
-	Size       int64
-	MimeType   string
-	Kind       string
-	URL        string
-	Modified   any
-	// ExpiresAt is when a file will be reaped; nil means it is kept
-	// indefinitely. For a folder this is its default for new uploads,
-	// expressed as a day count in TTLDays instead.
-	ExpiresAt *time.Time
-	TTLDays   *int
+type replaceTarget struct {
+	Name       string    `json:"name"`
+	FileID     uuid.UUID `json:"fileID"`
+	RevisionID uuid.UUID `json:"revisionID"`
 }
 
-type browserView struct {
+type folderView struct {
 	ProjectView
-	Folder   *model.Folder
-	Crumbs   []crumb
-	Entries  []entry
-	NumFiles int
-	NumDirs  int
+	Viewer         listing.Viewer
+	Role           model.Role
+	ProjectName    string
+	Public         *publicShareView
+	Folder         *model.Folder
+	Crumbs         []crumb
+	Entries        []listing.Entry
+	NumFiles       int
+	NumDirs        int
+	ReplaceTargets []replaceTarget
 	// Query echoes the search box.
-	Query          string
-	SearchActive   bool
-	SearchValues   url.Values
-	SearchTotal    int
-	SearchPrevious string
-	SearchNext     string
-	SearchFilters  []searchFilterLink
+	Query         string
+	SearchActive  bool
+	SearchValues  url.Values
+	SearchTotal   int
+	SearchPage    pageNav
+	SearchFilters []searchFilterLink
 	// ShareGroups populates the share dialog's group picker. Groups are
 	// few and already visible to members, so they ship with the page.
 	// People are searched on demand instead — embedding the directory would
@@ -173,6 +159,23 @@ type browserView struct {
 	// soon as an administrator creates it.
 	ProjectRoles []repository.RoleDefinition
 	ShareRoles   []repository.RoleDefinition
+}
+
+func (v folderView) FolderIDs() []uuid.UUID {
+	ids := make([]uuid.UUID, 0, v.NumDirs)
+	for _, entry := range v.Entries {
+		if entry.IsFolder {
+			ids = append(ids, entry.ID)
+		}
+	}
+	return ids
+}
+
+func (v folderView) CurrentURL() string {
+	if v.Folder.ParentID == nil {
+		return "/p/" + v.Project.Slug
+	}
+	return v.Viewer.FolderURL(v.Folder.ID)
 }
 
 // BrowserPage renders a folder's contents.
@@ -207,103 +210,66 @@ func (s *Server) BrowserPage(w http.ResponseWriter, r *http.Request) {
 	query := filters.Query
 	total := 0
 
-	var (
-		folders []*model.Folder
-		files   []*model.File
-	)
+	var contents listing.Contents
 
 	if filters.Active {
-		result, searchErr := s.fileRepo.SearchProject(r.Context(), project.ID, filters)
+		result, searchErr := s.deps.Tree.SearchProject(r.Context(), project.ID, filters.PageQuery())
 		err = searchErr
 		if err != nil {
 			s.handleError(w, r, err)
 			return
 		}
-		files, folders, total = result.Files, result.Folders, result.Total
+		contents, total = listing.Contents{Files: result.Files, Folders: result.Folders}, result.Total
 	} else {
-		folders, err = s.folderRepo.ListByParent(r.Context(), project.ID, &folder.ID)
-		if err != nil {
-			s.handleError(w, r, err)
-			return
-		}
-
-		files, err = s.fileRepo.ListByFolder(r.Context(), folder.ID)
+		contents, err = listing.Read(r.Context(), s.deps.Tree, folder)
 		if err != nil {
 			s.handleError(w, r, err)
 			return
 		}
 	}
 
-	entries := make([]entry, 0, len(folders)+len(files))
-	for _, f := range folders {
-		entries = append(entries, entry{
-			ID:       f.ID,
-			Name:     f.Name,
-			IsFolder: true,
-			Kind:     "folder",
-			URL:      "/p/" + project.Slug + "/folders/" + f.ID.String(),
-			Modified: f.UpdatedAt,
-			TTLDays:  f.DefaultTTLDays,
-		})
-	}
-	for _, f := range files {
-		entries = append(entries, entry{
-			ID:         f.ID,
-			Name:       f.Name,
-			Size:       f.SizeBytes,
-			MimeType:   f.MimeType,
-			RevisionID: f.RevisionID,
-			FolderID:   f.FolderID,
-			Kind:       FileKind(f.MimeType, f.Name),
-			URL:        "/api/v1/projects/" + project.Slug + "/files/" + f.ID.String() + "/download",
-			Modified:   f.UpdatedAt,
-			ExpiresAt:  f.ExpiresAt,
-		})
+	var replaceTargets []replaceTarget
+	if capabilities.CanUpload && capabilities.CanDeleteFiles {
+		currentFiles := contents.Files
+		if filters.Active {
+			currentFiles, err = s.deps.Tree.ListByFolder(r.Context(), folder.ID)
+			if err != nil {
+				s.handleError(w, r, err)
+				return
+			}
+		}
+		replaceTargets = make([]replaceTarget, 0, len(currentFiles))
+		for _, file := range currentFiles {
+			replaceTargets = append(replaceTargets, replaceTarget{Name: file.Name, FileID: file.ID, RevisionID: file.RevisionID})
+		}
 	}
 
-	// Folders first, then files, each alphabetical — the convention every
-	// file manager uses, so it needs no explanation in the UI.
-	if !filters.Active {
-		sort.SliceStable(entries, func(i, j int) bool {
-			if entries[i].IsFolder != entries[j].IsFolder {
-				return entries[i].IsFolder
-			}
-			left, right := strings.ToLower(entries[i].Name), strings.ToLower(entries[j].Name)
-			if left != right {
-				return left < right
-			}
-			return entries[i].Name < entries[j].Name
-		})
-	}
+	viewer := listing.Viewer{Surface: listing.Project, Slug: project.Slug, Capabilities: capabilities}
 
-	crumbs, err := s.breadcrumbs(r, project, folder)
+	crumbs, err := s.breadcrumbs(r, viewer, project, folder)
 	if err != nil {
 		s.handleError(w, r, err)
 		return
 	}
 
-	data := browserView{
-		ProjectView:   NewProjectView(project.Name, "project."+project.Slug, user, *project, capabilities),
-		Folder:        folder,
-		Crumbs:        crumbs,
-		Entries:       entries,
-		NumFiles:      len(files),
-		NumDirs:       len(folders),
-		Query:         query,
-		SearchActive:  filters.Active,
-		SearchValues:  r.URL.Query(),
-		SearchTotal:   total,
-		SearchFilters: searchFilterLinks(r.URL.Path, r.URL.Query()),
+	data := folderView{
+		Viewer:         viewer,
+		ProjectView:    s.projectPage(r, project.Name, "project."+project.Slug, project, capabilities),
+		Folder:         folder,
+		Crumbs:         crumbs,
+		Entries:        contents.Entries(viewer, !filters.Active),
+		NumFiles:       len(contents.Files),
+		NumDirs:        len(contents.Folders),
+		ReplaceTargets: replaceTargets,
+		Query:          query,
+		SearchActive:   filters.Active,
+		SearchValues:   r.URL.Query(),
+		SearchTotal:    total,
+		SearchFilters:  searchFilterLinks(r.URL.Path, r.URL.Query()),
 	}
 	if filters.Active {
-		if filters.Offset > 0 {
-			data.SearchPrevious = searchPageURL(r.URL.Path, r.URL.Query(), max(0, filters.Offset-filters.Limit))
-		}
-		if filters.Offset+filters.Limit < total && filters.Offset+filters.Limit <= search.MaxOffset {
-			data.SearchNext = searchPageURL(r.URL.Path, r.URL.Query(), filters.Offset+filters.Limit)
-		}
+		data.SearchPage = searchPageNav(r, filters.Offset, filters.Limit, total)
 	}
-	data.Projects = s.sidebarProjects(r, user)
 
 	// Only sharers need the group picker; skip the query for everyone else.
 	if data.Perms.CanCreateShares {
@@ -314,14 +280,14 @@ func (s *Server) BrowserPage(w http.ResponseWriter, r *http.Request) {
 		data.ProjectRoles = s.roleOptions(r.Context(), "project")
 	}
 
-	s.render(w, r, "page-browser", data)
+	s.render(w, r, "page-folder", data)
 }
 
 // resolveFolder returns the folder named in the URL, or the project root.
 func (s *Server) resolveFolder(r *http.Request, projectID, userID uuid.UUID) (*model.Folder, error) {
 	raw := chi.URLParam(r, "folderID")
 	if raw == "" {
-		return s.folderRepo.GetRootFolder(r.Context(), projectID, userID)
+		return s.deps.Tree.GetRootFolder(r.Context(), projectID, userID)
 	}
 
 	id, err := uuid.Parse(raw)
@@ -329,7 +295,7 @@ func (s *Server) resolveFolder(r *http.Request, projectID, userID uuid.UUID) (*m
 		return nil, errNotFound
 	}
 
-	folder, err := s.folderRepo.GetByID(r.Context(), id)
+	folder, err := s.deps.Tree.GetFolder(r.Context(), id)
 	if err != nil {
 		return nil, err
 	}
@@ -343,7 +309,7 @@ func (s *Server) resolveFolder(r *http.Request, projectID, userID uuid.UUID) (*m
 }
 
 // breadcrumbs builds the trail from the project root down to folder.
-func (s *Server) breadcrumbs(r *http.Request, project *model.Project, folder *model.Folder) ([]crumb, error) {
+func (s *Server) breadcrumbs(r *http.Request, viewer listing.Viewer, project *model.Project, folder *model.Folder) ([]crumb, error) {
 	base := "/p/" + project.Slug
 	crumbs := []crumb{{Name: project.Name, URL: base}}
 
@@ -354,7 +320,7 @@ func (s *Server) breadcrumbs(r *http.Request, project *model.Project, folder *mo
 
 	// GetAncestorDetails returns strict ancestors with their names in one
 	// query. The current folder is not included, so it is appended below.
-	ancestors, err := s.folderRepo.GetAncestorDetails(r.Context(), project.ID, folder.Path)
+	ancestors, err := s.deps.Tree.GetAncestorDetails(r.Context(), project.ID, folder.Path)
 	if err != nil {
 		return nil, err
 	}
@@ -364,12 +330,12 @@ func (s *Server) breadcrumbs(r *http.Request, project *model.Project, folder *mo
 		if f == nil || f.ParentID == nil {
 			continue
 		}
-		crumbs = append(crumbs, crumb{Name: f.Name, URL: base + "/folders/" + f.ID.String()})
+		crumbs = append(crumbs, crumb{Name: f.Name, URL: viewer.FolderURL(f.ID)})
 	}
 
 	crumbs = append(crumbs, crumb{
 		Name: folder.Name,
-		URL:  base + "/folders/" + folder.ID.String(),
+		URL:  viewer.FolderURL(folder.ID),
 	})
 
 	crumbs[len(crumbs)-1].Last = true
@@ -415,9 +381,7 @@ func (s *Server) TrashPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	user := middleware.GetUserFromContext(r.Context())
-
-	rows, err := s.trashRepo.List(r.Context(), project.ID, repository.TrashListLimit)
+	rows, err := s.deps.Tree.ListTrash(r.Context(), project.ID, repository.TrashListLimit)
 	if err != nil {
 		s.handleError(w, r, err)
 		return
@@ -428,7 +392,7 @@ func (s *Server) TrashPage(w http.ResponseWriter, r *http.Request) {
 		e := trashEntry{
 			ID:           row.ID,
 			Name:         row.Name,
-			IsFolder:     row.Kind == repository.TrashKindFolder,
+			IsFolder:     row.Kind == model.ResourceTypeFolder,
 			Size:         row.SizeBytes,
 			OriginalPath: row.OriginalPath,
 			DeletedAt:    row.DeletedAt,
@@ -436,7 +400,7 @@ func (s *Server) TrashPage(w http.ResponseWriter, r *http.Request) {
 
 		e.Kind = "folder"
 		if !e.IsFolder {
-			e.Kind = FileKind("", row.Name)
+			e.Kind = listing.FileKind("", row.Name)
 		}
 
 		// The account may have been removed since; the deletion still happened.
@@ -449,11 +413,10 @@ func (s *Server) TrashPage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	data := trashView{
-		ProjectView:   NewProjectView("Trash · "+project.Name, "project."+project.Slug+".trash", user, *project, capabilities),
+		ProjectView:   s.projectPage(r, "Trash · "+project.Name, "project."+project.Slug+".trash", project, capabilities),
 		Entries:       entries,
-		RetentionDays: s.settings.Get().TrashRetentionDays,
+		RetentionDays: s.deps.Settings.Get().TrashRetentionDays,
 	}
-	data.Projects = s.sidebarProjects(r, user)
 
 	s.render(w, r, "page-trash", data)
 }
@@ -465,17 +428,16 @@ func (s *Server) TrashPage(w http.ResponseWriter, r *http.Request) {
 // sharedEntry is a file or folder someone granted the viewer access to,
 // carrying the project it lives in so the row is self-explanatory.
 type sharedEntry struct {
-	entry
-	Role        model.Role
+	listing.Entry
 	RoleName    string
 	ProjectName string
-	ProjectSlug string
 	FolderPath  string
 }
 
 type sharedView struct {
 	View
 	Entries []sharedEntry
+	Page    pageNav
 }
 
 // SharedPage lists files and folders shared with the viewer from projects
@@ -483,80 +445,42 @@ type sharedView struct {
 func (s *Server) SharedPage(w http.ResponseWriter, r *http.Request) {
 	user := middleware.GetUserFromContext(r.Context())
 
-	files, _, err := s.shareRepo.ListSharedFiles(r.Context(), user.ID, 100, 0)
+	page := pageNumber(r)
+	offset := (page - 1) * pageSize
+	folders, folderCount, err := s.deps.ShareRepo.ListSharedFolders(r.Context(), user.ID, pageSize, offset)
 	if err != nil {
 		s.handleError(w, r, err)
 		return
 	}
-
-	folders, _, err := s.shareRepo.ListSharedFolders(r.Context(), user.ID, 100, 0)
+	files, fileCount, err := s.deps.ShareRepo.ListSharedFiles(r.Context(), user.ID, pageSize-len(folders), max(0, offset-folderCount))
 	if err != nil {
 		s.handleError(w, r, err)
 		return
 	}
 
 	entries := make([]sharedEntry, 0, len(files)+len(folders))
-
+	viewer := listing.Viewer{Surface: listing.Shared, Capabilities: authorization.Capabilities{CanDownload: true}}
 	for _, sf := range folders {
-		if sf.Folder == nil {
-			continue
+		if sf.Folder != nil {
+			entries = append(entries, sharedEntry{
+				Entry: viewer.Folder(sf.Folder), RoleName: sf.RoleName,
+				ProjectName: sf.ProjectName, FolderPath: sf.Folder.Path,
+			})
 		}
-		entries = append(entries, sharedEntry{
-			entry: entry{
-				ID:       sf.Folder.ID,
-				Name:     sf.Folder.Name,
-				IsFolder: true,
-				Kind:     "folder",
-				// Grantees are not project members, so /p/{slug} would 403.
-				// This route authorises from the grant instead.
-				URL:      "/shared/folders/" + sf.Folder.ID.String(),
-				Modified: sf.Folder.UpdatedAt,
-			},
-			Role:        sf.Role,
-			RoleName:    sf.RoleName,
-			ProjectName: sf.ProjectName,
-			ProjectSlug: sf.ProjectSlug,
-			FolderPath:  sf.Folder.Path,
-		})
 	}
-
 	for _, sf := range files {
-		if sf.File == nil {
-			continue
+		if sf.File != nil {
+			entries = append(entries, sharedEntry{
+				Entry: viewer.File(sf.File), RoleName: sf.RoleName,
+				ProjectName: sf.ProjectName, FolderPath: sf.FolderPath,
+			})
 		}
-		entries = append(entries, sharedEntry{
-			entry: entry{
-				ID:       sf.File.ID,
-				Name:     sf.File.Name,
-				Size:     sf.File.SizeBytes,
-				MimeType: sf.File.MimeType,
-				Kind:     FileKind(sf.File.MimeType, sf.File.Name),
-				// Shared files download through the shared endpoint, which
-				// authorises via the grant rather than project membership.
-				URL:      "/api/v1/shared/files/" + sf.File.ID.String() + "/download",
-				Modified: sf.File.UpdatedAt,
-			},
-			Role:        sf.Role,
-			RoleName:    sf.RoleName,
-			ProjectName: sf.ProjectName,
-			ProjectSlug: sf.ProjectSlug,
-			FolderPath:  sf.FolderPath,
-		})
 	}
-
-	sort.SliceStable(entries, func(i, j int) bool {
-		if entries[i].IsFolder != entries[j].IsFolder {
-			return entries[i].IsFolder
-		}
-		left, right := strings.ToLower(entries[i].Name), strings.ToLower(entries[j].Name)
-		if left != right {
-			return left < right
-		}
-		return entries[i].Name < entries[j].Name
-	})
+	slices.SortStableFunc(entries, func(a, b sharedEntry) int { return listing.Compare(a.Entry, b.Entry) })
 
 	data := sharedView{
-		View:    s.view(w, r, "Shared with me", "shared"),
+		View:    s.page(r, "Shared with me", "shared"),
+		Page:    makePageNav(r, page, folderCount+fileCount, pageSize),
 		Entries: entries,
 	}
 
@@ -578,16 +502,16 @@ func (s *Server) TokensPage(w http.ResponseWriter, r *http.Request) {
 	user := middleware.GetUserFromContext(r.Context())
 
 	page := pageNumber(r)
-	tokens, total, err := s.patRepo.ListByUser(r.Context(), user.ID, pageSize, (page-1)*pageSize)
+	tokens, total, err := s.deps.PATRepo.ListByUser(r.Context(), user.ID, pageSize, (page-1)*pageSize)
 	if err != nil {
 		s.handleError(w, r, err)
 		return
 	}
 
 	data := tokensView{
-		View:   s.view(w, r, "Access tokens", "tokens"),
+		View:   s.page(r, "Access tokens", "tokens"),
 		Tokens: derefAll(tokens),
-		Page:   makePageNav(r, page, total),
+		Page:   makePageNav(r, page, total, pageSize),
 	}
 
 	s.render(w, r, "page-tokens", data)
@@ -596,11 +520,25 @@ func (s *Server) TokensPage(w http.ResponseWriter, r *http.Request) {
 // shareGroups loads the groups the share dialog can offer. A failure
 // degrades the picker rather than the page, so the listing still renders.
 func (s *Server) shareGroups(r *http.Request) []model.Group {
-	groups, _, err := s.groupRepo.List(r.Context(), "", 200, 0)
+	groups, err := s.allGroups(r.Context())
 	if err != nil {
-		s.logger.Warn("failed to list groups for share dialog", "error", err)
+		s.deps.Logger.Warn("failed to list groups for share dialog", "error", err)
 		return nil
 	}
 
 	return derefAll(groups)
+}
+
+func (s *Server) allGroups(ctx context.Context) ([]*model.Group, error) {
+	var groups []*model.Group
+	for offset := 0; ; offset += pageSize {
+		batch, total, err := s.deps.GroupRepo.List(ctx, "", pageSize, offset)
+		if err != nil {
+			return nil, err
+		}
+		groups = append(groups, batch...)
+		if len(groups) >= total || len(batch) < pageSize {
+			return groups, nil
+		}
+	}
 }

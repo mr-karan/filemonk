@@ -65,7 +65,7 @@ func TestTUSStagedRecovery(t *testing.T) {
 		if response.Code != http.StatusNoContent || response.Header().Get("X-File-Id") == "" {
 			t.Fatalf("PATCH did not publish the file: %d %s", response.Code, response.Body.String())
 		}
-		file, err := env.FileRepo.GetByNameInFolder(t.Context(), root.ID, "allocation.bin")
+		file, err := env.Tree.GetByNameInFolder(t.Context(), root.ID, "allocation.bin")
 		checksum := sha256.Sum256(data)
 		if err != nil || file == nil || file.SizeBytes != size || file.ChecksumSHA256 != hex.EncodeToString(checksum[:]) {
 			t.Fatalf("published file does not match uploaded bytes: %v, %v", file, err)
@@ -121,7 +121,7 @@ func TestTUSStagedRecovery(t *testing.T) {
 		}
 		env.AssertStatus(request(http.MethodHead, url, otherToken, nil, 0, false), http.StatusNotFound)
 		env.AssertStatus(request(http.MethodPatch, url, token, nil, offset, false), http.StatusNoContent)
-		file, err := env.FileRepo.GetByNameInFolder(t.Context(), root.ID, "blocks.txt")
+		file, err := env.Tree.GetByNameInFolder(t.Context(), root.ID, "blocks.txt")
 		if err != nil || file == nil {
 			t.Fatal("completed file missing")
 		}

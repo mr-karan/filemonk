@@ -2,15 +2,12 @@ package repository
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/mr-karan/filemonk/internal/database"
 	"github.com/mr-karan/filemonk/internal/database/sqlc"
 	"github.com/mr-karan/filemonk/internal/model"
 )
@@ -25,36 +22,24 @@ func NewPersonalAccessTokenRepository(db *DB) *PersonalAccessTokenRepository {
 	return &PersonalAccessTokenRepository{db: db}
 }
 
-func generatePersonalAccessToken() (string, string, error) {
-	bytes := make([]byte, 32)
-	if _, err := rand.Read(bytes); err != nil {
-		return "", "", fmt.Errorf("failed to generate token: %w", err)
-	}
-
-	raw := PersonalAccessTokenPrefix + base64.RawURLEncoding.EncodeToString(bytes)
-	hash := HashToken(raw)
-
-	return raw, hash, nil
-}
-
 func (r *PersonalAccessTokenRepository) Create(ctx context.Context, userID uuid.UUID, name string, expiresAt *time.Time) (*model.PersonalAccessToken, string, error) {
-	raw, hash, err := generatePersonalAccessToken()
+	raw, hash, err := generateToken(PersonalAccessTokenPrefix)
 	if err != nil {
 		return nil, "", err
 	}
 
 	result, err := r.db.Queries.CreatePAT(ctx, sqlc.CreatePATParams{
-		ID:        uuid.New(),
+		ID:        NewUUID(),
 		UserID:    userID,
 		Name:      name,
 		TokenHash: hash,
-		ExpiresAt: database.TimePtrToTimestamptz(expiresAt),
+		ExpiresAt: TimePtrToTimestamptz(expiresAt),
 	})
 	if err != nil {
 		return nil, "", fmt.Errorf("failed to create personal access token: %w", err)
 	}
 
-	return database.PATToModel(result), raw, nil
+	return patToModel(result), raw, nil
 }
 
 func (r *PersonalAccessTokenRepository) GetByToken(ctx context.Context, token string) (*model.PersonalAccessToken, error) {
@@ -68,7 +53,7 @@ func (r *PersonalAccessTokenRepository) GetByToken(ctx context.Context, token st
 		return nil, fmt.Errorf("failed to get personal access token: %w", err)
 	}
 
-	return database.PATToModel(result), nil
+	return patToModel(result), nil
 }
 
 func (r *PersonalAccessTokenRepository) ListByUser(ctx context.Context, userID uuid.UUID, limit, offset int) ([]*model.PersonalAccessToken, int, error) {
@@ -86,20 +71,20 @@ func (r *PersonalAccessTokenRepository) ListByUser(ctx context.Context, userID u
 		return nil, 0, fmt.Errorf("failed to list personal access tokens: %w", err)
 	}
 
-	return database.PATsToModels(results), int(total), nil
+	return patsToModels(results), int(total), nil
 }
 
 func (r *PersonalAccessTokenRepository) Revoke(ctx context.Context, id uuid.UUID, userID uuid.UUID) error {
 	pat, err := r.db.Queries.GetPATByID(ctx, id)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return fmt.Errorf("personal access token not found")
+			return ErrPersonalAccessTokenNotFound
 		}
 		return fmt.Errorf("failed to get personal access token: %w", err)
 	}
 
 	if pat.UserID != userID {
-		return fmt.Errorf("personal access token not found")
+		return ErrPersonalAccessTokenNotFound
 	}
 
 	err = r.db.Queries.RevokePAT(ctx, id)

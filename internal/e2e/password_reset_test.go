@@ -106,8 +106,6 @@ func TestPasswordResetAuditsRequestFacts(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	env.AuditService.Start(t.Context())
-	defer env.AuditService.Stop()
 
 	const ip, agent = "192.0.2.10", "FileMonk reset test"
 	ctx, cancel := context.WithCancel(t.Context())
@@ -126,7 +124,7 @@ func TestPasswordResetAuditsRequestFacts(t *testing.T) {
 
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		logs, _, err := env.AuditRepo.ListAll(t.Context(), repository.AuditQuery{Action: "user.password.reset_requested"})
+		logs, _, err := env.AuditRepo.List(t.Context(), repository.AuditQuery{Action: "user.password.reset_requested"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -159,8 +157,9 @@ func newPasswordResetHandler(env *testutil.TestEnv, reqLimit int, onLookup func(
 	logger := slog.New(slog.DiscardHandler)
 	const baseURL = "http://localhost:8080"
 	mail := service.NewMailService(repository.NewSMTPRepository(db), nil, baseURL, logger)
-	h := handler.NewAuthHandler(nil, env.JWTManager, env.UserRepo, env.TokenRepo, nil, baseURL,
-		ratelimit.New(10, time.Minute), ratelimit.New(reqLimit, time.Minute), ratelimit.New(3, time.Minute), mail, logger)
+	login := service.PasswordLogin{Users: env.UserRepo, Tokens: env.TokenRepo, JWT: env.JWTManager, Attempts: ratelimit.New(10, time.Minute)}
+	h := handler.NewAuthHandler(nil, false, env.JWTManager, env.UserRepo, env.TokenRepo, env.AuditService, baseURL,
+		login, ratelimit.New(reqLimit, time.Minute), ratelimit.New(3, time.Minute), mail, logger)
 	return h, func() {
 		h.Close()
 		mail.Close()

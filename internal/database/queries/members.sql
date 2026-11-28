@@ -19,7 +19,7 @@ RETURNING *;
 DELETE FROM project_members WHERE project_id = $1 AND user_id = $2;
 
 -- name: ListProjectMembers :many
-SELECT pm.*, u.email, u.name as user_name, u.avatar_url, u.is_admin,
+SELECT pm.*, sqlc.embed(u),
        rr.slug AS role_slug, rr.display_name AS role_name
 FROM project_members pm
 JOIN users u ON pm.user_id = u.id
@@ -28,12 +28,8 @@ WHERE pm.project_id = $1
 ORDER BY pm.created_at;
 
 -- name: GetEffectiveProjectRole :one
-SELECT role FROM (
-  SELECT pm.role FROM project_members pm WHERE pm.project_id = $1 AND pm.user_id = $2
-  UNION ALL
-  SELECT tpa.role FROM team_project_access tpa
-  JOIN group_members gm ON gm.group_id = tpa.group_id
-  WHERE tpa.project_id = $1 AND gm.user_id = $2
-) AS roles
-ORDER BY CASE role WHEN 'admin' THEN 4 WHEN 'editor' THEN 3 WHEN 'uploader' THEN 2 WHEN 'viewer' THEN 1 ELSE 0 END DESC
+SELECT rr.slug
+FROM user_project_bindings b JOIN rbac_roles rr ON rr.id = b.role_id
+WHERE b.project_id = sqlc.arg(project_id) AND b.user_id = sqlc.arg(user_id)
+ORDER BY rr.rank DESC, rr.display_name, rr.id
 LIMIT 1;

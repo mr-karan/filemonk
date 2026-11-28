@@ -4,12 +4,12 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+
 	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
@@ -25,44 +25,17 @@ const inviteTTL = 7 * 24 * time.Hour
 type UserHandler struct {
 	userRepo     *repository.UserRepository
 	auditService *service.AuditService
-	baseURL      string
-	// mail is nil when no relay is configured. Delivery is a convenience: the
-	// link is returned to the administrator either way.
+	// The link is returned to the administrator even without a relay.
 	mail *service.MailService
 }
 
 // NewUserHandler creates a new UserHandler
-func NewUserHandler(userRepo *repository.UserRepository, baseURL string, mailService *service.MailService) *UserHandler {
+func NewUserHandler(userRepo *repository.UserRepository, mailService *service.MailService, auditService *service.AuditService) *UserHandler {
 	return &UserHandler{
-		userRepo: userRepo,
-		baseURL:  strings.TrimRight(baseURL, "/"),
-		mail:     mailService,
+		userRepo:     userRepo,
+		auditService: auditService,
+		mail:         mailService,
 	}
-}
-
-// inviteURL puts the token in a fragment, so it never leaves the browser on
-// the way to the page that reads it.
-func (h *UserHandler) inviteURL(token string) string {
-	page := "/invite"
-	if strings.HasPrefix(token, repository.ResetPrefix) {
-		page = "/reset"
-	}
-	return h.baseURL + page + "#" + token
-}
-
-// WithAuditService attaches the audit sink. Separate from the constructor
-// because not every caller has one to give; the handler treats it as optional
-// rather than failing a request it could otherwise serve.
-func (h *UserHandler) WithAuditService(auditService *service.AuditService) *UserHandler {
-	h.auditService = auditService
-	return h
-}
-
-func (h *UserHandler) audit(r *http.Request, entry *service.AuditEntry) {
-	if h.auditService == nil {
-		return
-	}
-	h.auditService.Log(r.Context(), entry)
 }
 
 // RegisterRoutes registers admin-only user routes
@@ -77,14 +50,9 @@ func (h *UserHandler) RegisterRoutes(r chi.Router) {
 
 // List lists all users (admin only)
 func (h *UserHandler) List(w http.ResponseWriter, r *http.Request) {
-	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+	limit, offset := pageParams(r, 50, 100)
 
-	if limit <= 0 || limit > 100 {
-		limit = 50
-	}
-
-	users, total, err := h.userRepo.List(r.Context(), limit, offset)
+	users, total, err := h.userRepo.ListUsers(r.Context(), "", limit, offset)
 	if err != nil {
 		InternalError(w, "failed to list users")
 		return
@@ -101,13 +69,9 @@ func (h *UserHandler) Search(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
-	if limit <= 0 || limit > 100 {
-		limit = 50
-	}
+	limit, offset := pageParams(r, 50, 100)
 
-	users, total, err := h.userRepo.Search(r.Context(), query, limit, offset)
+	users, total, err := h.userRepo.ListUsers(r.Context(), query, limit, offset)
 	if err != nil {
 		InternalError(w, "failed to search users")
 		return
@@ -211,8 +175,8 @@ func (h *UserHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.audit(r, &service.AuditEntry{
-		Action:       "user.create",
+	h.auditService.Log(middleware.RequestFacts(r.Context()), service.AuditEntry{
+		Action:       model.AuditUserCreate,
 		ResourceType: "user",
 		ResourceID:   user.ID,
 		Metadata: model.JSONB{
@@ -227,7 +191,7 @@ func (h *UserHandler) Create(w http.ResponseWriter, r *http.Request) {
 	// not depend on mail working.
 	queued := h.deliverInvite(r, user, token)
 
-	Created(w, InviteResponse{User: user, InviteToken: token, InviteURL: h.inviteURL(token), InviteExpiresAt: invite.ExpiresAt, Emailed: queued})
+	Created(w, InviteResponse{User: user, InviteToken: token, InviteURL: h.mail.AccountLink(token), InviteExpiresAt: invite.ExpiresAt, Emailed: queued})
 }
 
 // Invite issues a fresh invitation for an existing account (admin only).
@@ -267,8 +231,8 @@ func (h *UserHandler) Invite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.audit(r, &service.AuditEntry{
-		Action:       "user.invite",
+	h.auditService.Log(middleware.RequestFacts(r.Context()), service.AuditEntry{
+		Action:       model.AuditUserInvite,
 		ResourceType: "user",
 		ResourceID:   user.ID,
 		Metadata: model.JSONB{
@@ -282,7 +246,7 @@ func (h *UserHandler) Invite(w http.ResponseWriter, r *http.Request) {
 	// not depend on mail working.
 	queued := h.deliverInvite(r, user, token)
 
-	Created(w, InviteResponse{User: user, InviteToken: token, InviteURL: h.inviteURL(token), InviteExpiresAt: invite.ExpiresAt, Emailed: queued})
+	Created(w, InviteResponse{User: user, InviteToken: token, InviteURL: h.mail.AccountLink(token), InviteExpiresAt: invite.ExpiresAt, Emailed: queued})
 }
 
 func (h *UserHandler) issueInvite(r *http.Request, user *model.User) (*repository.Invite, string, error) {
@@ -424,9 +388,5 @@ func (h *UserHandler) Delete(w http.ResponseWriter, r *http.Request) {
 // that tells an administrator their mail "was sent" is claiming more than this
 // knows.
 func (h *UserHandler) deliverInvite(r *http.Request, user *model.User, token string) bool {
-	if h.mail == nil || !h.mail.Configured(r.Context()) {
-		return false
-	}
-	h.mail.SendInvite(r.Context(), user.Email, h.inviteURL(token))
-	return true
+	return h.mail.SendInvite(r.Context(), user.Email, token, inviteTTL)
 }

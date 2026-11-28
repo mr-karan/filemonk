@@ -1,11 +1,11 @@
 {{ define "page-admin-users" }}
 {{ template "header" . }}
 
-<section x-data="usersView">
+<section x-data="usersView({{ ToJSON .InviteURL }})">
 	{{/* The filter controls live in the page header and the rows live in the
 	     card below, so the table component has to own both. This wrapper is
 	     display:contents, present only to give them one Alpine scope. */}}
-	<div class="table-scope" x-data="table({ sort: 'name' })">
+	<div class="table-scope" {{ if eq .Page.Pages 1 }}x-data="table({ sort: 'name' })"{{ end }}>
 	<header class="page-header">
 		<div>
 			<h1 class="page-title">Users <span>({{ .Total }})</span></h1>
@@ -18,10 +18,11 @@
 				<form method="get" class="search-form">
 				<fieldset class="group">
 					<input type="search" name="q" value="{{ .Query }}" placeholder="Search name or email" aria-label="Search users" data-cy="search"
-						x-model="query" @keydown.escape="resetFilters()" />
+						{{ if eq .Page.Pages 1 }}x-model="query" @keydown.escape="resetFilters()"{{ end }} />
 					<button type="submit" class="outline" aria-label="Search">{{ Icon "search" }}</button>
 				</fieldset>
 			</form>
+			{{ if eq .Page.Pages 1 }}
 			<select class="table-facet" aria-label="Filter by type" data-cy="facet-type"
 				@change="setFacet('type', $event.target.value)">
 				<option value="">All types</option>
@@ -33,6 +34,7 @@
 			     instance. This says how much of it you are looking at. */}}
 			<span class="table-count" role="status" aria-live="polite" data-cy="match-count"
 				x-cloak x-show="filtered" x-text="`${matches} of ${total}`"></span>
+			{{ end }}
 			<button type="button" @click="openNew" data-cy="btn-invite-user">
 				{{ Icon "user-plus" }} Invite user
 			</button>
@@ -46,11 +48,11 @@
 			<table>
 				<thead>
 					<tr>
-						<th><button type="button" data-sort="name" @click="sortBy('name')">User</button></th>
-						<th class="hide-sm"><button type="button" data-sort="status" @click="sortBy('status')">Status</button></th>
-						<th><button type="button" data-sort="type" @click="sortBy('type')">Type</button></th>
-						<th class="hide-md"><button type="button" data-sort="created" @click="sortBy('created')">Created</button></th>
-						<th class="hide-sm"><button type="button" data-sort="signed" @click="sortBy('signed')">Last signed in</button></th>
+						<th>{{ template "sort-label" dict "Key" "name" "Label" "User" "Page" .Page }}</th>
+						<th class="hide-sm">{{ template "sort-label" dict "Key" "status" "Label" "Status" "Page" .Page }}</th>
+						<th>{{ template "sort-label" dict "Key" "type" "Label" "Type" "Page" .Page }}</th>
+						<th class="hide-md">{{ template "sort-label" dict "Key" "created" "Label" "Created" "Page" .Page }}</th>
+						<th class="hide-sm">{{ template "sort-label" dict "Key" "signed" "Label" "Last signed in" "Page" .Page }}</th>
 						<th class="actions"><span class="sr-only">Actions</span></th>
 					</tr>
 				</thead>
@@ -136,12 +138,14 @@
 							</td>
 						</tr>
 					{{ end }}
+					{{ if eq .Page.Pages 1 }}
 					<tr class="table-no-matches" data-table-skip x-cloak x-show="matches === 0">
 						<td colspan="6">
 							No user matches this filter.
 							<button type="button" class="ghost small" @click="resetFilters()">Clear</button>
 						</td>
 					</tr>
+					{{ end }}
 				</tbody>
 			</table>
 		</div>
@@ -167,13 +171,7 @@
 	{{ end }}
 	</div>{{/* .table-scope */}}
 
-	{{ if gt .Page.Pages 1 }}
-		<nav class="pagination" aria-label="User pages">
-			{{ if .Page.HasPrev }}<a class="button outline" href="{{ .Page.PrevURL }}">Previous</a>{{ end }}
-			<span>Page {{ .Page.Page }} of {{ .Page.Pages }}</span>
-			{{ if .Page.HasNext }}<a class="button outline" href="{{ .Page.NextURL }}">Next</a>{{ end }}
-		</nav>
-	{{ end }}
+
 
 	{{/* Create + invite dialog. */}}
 	<dialog x-ref="dialog" closedby="any">
@@ -193,19 +191,18 @@
 					     or can close the dialog. The old copy — "nothing is emailed"
 					     — predates SMTP support and was simply wrong. */}}
 					<small data-hint>
-						<span x-show="mailConfigured === true" x-cloak>
+						{{ if .MailConfigured }}
+						<span>
 							The invitation is emailed to this address. The token is also shown once, as a
 							fallback if it does not arrive.
 						</span>
-						<span x-show="mailConfigured === false" x-cloak>
+						{{ else }}
+						<span>
 							No mail relay is configured, so nothing is sent — you hand the invitation link
 							over yourself. <a href="/admin/settings/mail">Configure a relay</a> to have it
 							delivered.
 						</span>
-						<span x-show="mailConfigured === null" x-cloak>
-							The invitation is emailed when a mail relay is configured. The token is shown
-							once either way, as a fallback.
-						</span>
+						{{ end }}
 					</small>
 				</label>
 
@@ -271,6 +268,7 @@
 			<button type="button" @click="closeToken" data-cy="btn-token-done">Done</button>
 		</footer>
 	</dialog>
+	{{ template "pager" .Page }}
 </section>
 
 <script type="module" src="/static/js/views/users.js?v={{ AssetVersion }}" defer></script>

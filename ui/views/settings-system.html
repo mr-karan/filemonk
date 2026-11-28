@@ -1,7 +1,7 @@
 {{ define "page-settings-system" }}
 {{ template "header" . }}
 
-<section x-data="settingsSystem">
+<section>
 	{{ template "settings-header" . }}
 
 	<div class="settings">
@@ -15,34 +15,32 @@
 			</p>
 		</header>
 
-		<template x-for="section in sections" :key="section.title">
+		{{ range .Sections }}
 			<div>
-				<h3 class="card-title" x-text="section.title"></h3>
-				<p class="section-hint" x-show="section.note" x-text="section.note"></p>
+				<h3 class="card-title">{{ .Title }}</h3>
+				{{ with .Note }}<p class="section-hint">{{ . }}</p>{{ end }}
 				<table class="settings-summary">
 					<tbody>
-						<template x-for="item in section.items" :key="item.key">
+						{{ range .Items }}
 							<tr>
 								<th scope="row">
-									<span x-text="item.label"></span>
-									<div class="entry-meta mono" x-text="item.key"></div>
+									<span>{{ .Label }}</span>
+									<div class="entry-meta mono">{{ .Key }}</div>
 								</th>
 								<td>
-									<span class="mono" x-text="item.value"></span>
-									<div class="entry-meta" x-show="item.source" x-text="'from ' + item.source"></div>
-									<div class="entry-meta" x-show="item.secret && !item.source" x-cloak>set nowhere</div>
+									<span class="mono">{{ .Value }}</span>
+									{{ if .Source }}<div class="entry-meta">from {{ .Source }}</div>
+									{{ else if .Secret }}<div class="entry-meta">set nowhere</div>{{ end }}
 								</td>
 							</tr>
-						</template>
+						{{ end }}
 					</tbody>
 				</table>
 			</div>
-		</template>
+		{{ end }}
 	</article>
 	</div>
 </section>
-
-<script type="module" src="/static/js/views/settings.js?v={{ AssetVersion }}" defer></script>
 
 {{ template "footer" . }}
 {{ end }}

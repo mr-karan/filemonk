@@ -18,14 +18,13 @@ import (
 
 // SMTPHandler configures the mail relay. Admin only.
 type SMTPHandler struct {
-	repo         *repository.SMTPRepository
 	users        *repository.UserRepository
 	mail         *service.MailService
 	auditService *service.AuditService
 }
 
-func NewSMTPHandler(repo *repository.SMTPRepository, users *repository.UserRepository, mailService *service.MailService, auditService *service.AuditService) *SMTPHandler {
-	return &SMTPHandler{repo: repo, users: users, mail: mailService, auditService: auditService}
+func NewSMTPHandler(users *repository.UserRepository, mailService *service.MailService, auditService *service.AuditService) *SMTPHandler {
+	return &SMTPHandler{users: users, mail: mailService, auditService: auditService}
 }
 
 func (h *SMTPHandler) RegisterRoutes(r chi.Router) {
@@ -67,7 +66,7 @@ type SMTPRequest struct {
 }
 
 func (h *SMTPHandler) Get(w http.ResponseWriter, r *http.Request) {
-	cfg, err := h.repo.Get(r.Context())
+	cfg, err := h.mail.Relay(r.Context())
 	if errors.Is(err, repository.ErrSMTPNotConfigured) {
 		Success(w, SMTPView{Configured: false, Port: 587, TLSMode: repository.TLSStartTLS, FromName: "FileMonk"})
 		return
@@ -147,7 +146,7 @@ func (h *SMTPHandler) Save(w http.ResponseWriter, r *http.Request) {
 		cfg.UpdatedBy = &actor.ID
 	}
 
-	existing, err := h.repo.Get(r.Context())
+	existing, err := h.mail.Relay(r.Context())
 	hasExisting := err == nil
 
 	switch {
@@ -188,15 +187,14 @@ func (h *SMTPHandler) Save(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.repo.Save(r.Context(), cfg); err != nil {
+	if err := h.mail.SaveRelay(r.Context(), cfg); err != nil {
 		InternalError(w, "failed to save the mail configuration")
 		return
 	}
-	h.mail.Invalidate()
 
-	h.auditService.LogWithRequest(r, &service.AuditEntry{
+	h.auditService.Log(middleware.RequestFacts(r.Context()), service.AuditEntry{
 		UserID:       actorID(actor),
-		Action:       "settings.smtp.update",
+		Action:       model.AuditSettingsSMTPUpdate,
 		ResourceType: "smtp",
 		// Never the password, and never a field that could hold it.
 		Metadata: model.JSONB{"host": cfg.Host, "port": cfg.Port, "from": cfg.FromAddress},
@@ -206,16 +204,15 @@ func (h *SMTPHandler) Save(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *SMTPHandler) Delete(w http.ResponseWriter, r *http.Request) {
-	if err := h.repo.Delete(r.Context()); err != nil {
+	if err := h.mail.DeleteRelay(r.Context()); err != nil {
 		InternalError(w, "failed to remove the mail configuration")
 		return
 	}
-	h.mail.Invalidate()
 
 	actor := middleware.GetUserFromContext(r.Context())
-	h.auditService.LogWithRequest(r, &service.AuditEntry{
+	h.auditService.Log(middleware.RequestFacts(r.Context()), service.AuditEntry{
 		UserID:       actorID(actor),
-		Action:       "settings.smtp.delete",
+		Action:       model.AuditSettingsSMTPDelete,
 		ResourceType: "smtp",
 	})
 
@@ -308,9 +305,9 @@ func (h *SMTPHandler) Test(w http.ResponseWriter, r *http.Request) {
 	// Recorded before the attempt, so a relay that accepts mail and then
 	// discovers it cannot deliver still leaves a trace of who asked and where
 	// it was pointed.
-	h.auditService.LogWithRequest(r, &service.AuditEntry{
+	h.auditService.Log(middleware.RequestFacts(r.Context()), service.AuditEntry{
 		UserID:       actorID(actor),
-		Action:       "settings.smtp.test",
+		Action:       model.AuditSettingsSMTPTest,
 		ResourceType: "smtp",
 		Metadata:     model.JSONB{"to": to},
 	})

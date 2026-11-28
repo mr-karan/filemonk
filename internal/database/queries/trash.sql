@@ -2,6 +2,7 @@
 -- entries, because purging a folder handles its descendants as one operation.
 
 -- name: ListTrashRoots :many
+-- trash-exempt: The trash view lists only deleted entries.
 SELECT 'folder' AS kind, fo.id, fo.name,
        fo.path AS original_path, 0::bigint AS size_bytes,
        u.name AS deleted_by_name, fo.deleted_at
@@ -28,6 +29,7 @@ ORDER BY deleted_at DESC
 LIMIT $2;
 
 -- name: GetTrashEntry :one
+-- trash-exempt: Restore and purge look up an entry in the trash.
 SELECT 'folder' AS kind, fo.id, fo.name, fo.path AS original_path,
        0::bigint AS size_bytes, u.name AS deleted_by_name, fo.deleted_at
 FROM folders fo
@@ -43,24 +45,12 @@ LEFT JOIN users u ON u.id = f.deleted_by
 WHERE f.id = $2 AND fo.project_id = $1 AND f.deleted_at IS NOT NULL;
 
 -- name: TrashFile :execrows
+-- trash-exempt: The folder join supplies project ownership; the update filters the live file.
 UPDATE files f
-SET deleted_at = NOW(), deleted_by = $3, updated_at = NOW()
+SET deleted_at = statement_timestamp(), deleted_by = $3, updated_at = statement_timestamp()
 FROM folders fo
 WHERE f.id = $1 AND fo.id = f.folder_id AND fo.project_id = $2
   AND f.deleted_at IS NULL;
-
--- name: LockFileForTrash :one
--- Locks the file row inside the trash transaction so a concurrent move cannot
--- land between the authorization check and the delete.
---
--- No join. FOR UPDATE over one goes through EvalPlanQual when the row was
--- updated by a transaction this one waited for, and the re-check can drop the
--- row even though it still matches, which surfaced as "not found" for a file
--- that had merely moved. The project is established by the caller and enforced
--- again by the delete itself.
-SELECT folder_id FROM files
-WHERE id = $1 AND deleted_at IS NULL
-FOR UPDATE;
 
 -- name: ProjectsWithExpiredFiles :many
 -- Which projects have anything to expire, so the reaper can take each one's
@@ -79,6 +69,7 @@ ORDER BY fo.project_id
 LIMIT sqlc.arg('limit');
 
 -- name: TrashExpiredFilesForProject :execrows
+-- trash-exempt: The update is limited to live file IDs locked by the candidate query.
 -- statement_timestamp() throughout, not NOW().
 --
 -- NOW() is the transaction's start time, and this transaction starts before it
@@ -109,17 +100,8 @@ WHERE id IN (
 -- a lock wait rather than inheriting its transaction's start time.
 SELECT statement_timestamp()::timestamptz;
 
--- name: LockProjectForTrashMutation :exec
-SELECT pg_advisory_xact_lock($1, hashtext($2::text));
-
--- name: GetLiveFolderPathForUpdate :one
-SELECT path FROM folders WHERE id = $1 AND deleted_at IS NULL FOR UPDATE;
-
--- name: GetLiveFolderPathForProjectForUpdate :one
-SELECT path FROM folders
-WHERE id = $1 AND project_id = $2 AND deleted_at IS NULL FOR UPDATE;
-
 -- name: TrashFolderSubtree :execrows
+-- trash-exempt: Walk through all descendants. Only currently live folders get the new deletion stamp.
 -- deleted_at comes in as a parameter rather than being read here. The caller
 -- takes it after acquiring the project lock, so a long wait cannot backdate the
 -- retention window, and passes the same value to TrashFolderFiles, because
@@ -134,6 +116,7 @@ SET deleted_at = sqlc.arg('deleted_at'), deleted_by = $2
 WHERE folders.id IN (SELECT id FROM subtree) AND folders.deleted_at IS NULL;
 
 -- name: TrashFolderFiles :execrows
+-- trash-exempt: Walk through all descendants and keep the earlier stamp on already trashed files.
 WITH RECURSIVE subtree AS (
     SELECT folders.id FROM folders WHERE folders.id = $1
     UNION ALL
@@ -144,6 +127,7 @@ SET deleted_at = sqlc.arg('deleted_at'), deleted_by = $2
 WHERE files.folder_id IN (SELECT id FROM subtree) AND files.deleted_at IS NULL;
 
 -- name: GetTrashedFileForRestore :one
+-- trash-exempt: Restore needs the trashed file and the current state of its original folder.
 SELECT f.name, f.folder_id, (fo.deleted_at IS NOT NULL)::boolean AS folder_deleted, usage.size_bytes
 FROM files f
 JOIN file_storage_usage usage ON usage.id = f.id
@@ -152,6 +136,7 @@ WHERE f.id = $1 AND fo.project_id = $2 AND f.deleted_at IS NOT NULL
 FOR UPDATE OF f;
 
 -- name: RestoreFile :exec
+-- trash-exempt: The caller has locked the trashed file it is restoring.
 UPDATE files
 SET deleted_at = NULL, deleted_by = NULL, folder_id = $2, name = $3,
     expires_at = CASE WHEN expires_at <= statement_timestamp() THEN NULL ELSE expires_at END,
@@ -159,6 +144,7 @@ SET deleted_at = NULL, deleted_by = NULL, folder_id = $2, name = $3,
 WHERE id = $1;
 
 -- name: GetTrashedFolderForRestore :one
+-- trash-exempt: Restore needs the trashed folder and the current state of its original parent.
 SELECT fo.name, fo.path, fo.deleted_at, fo.parent_id,
        COALESCE(p.deleted_at IS NOT NULL, FALSE)::boolean AS parent_deleted
 FROM folders fo
@@ -167,6 +153,7 @@ WHERE fo.id = $1 AND fo.project_id = $2 AND fo.deleted_at IS NOT NULL
 FOR UPDATE OF fo;
 
 -- name: RestoreFolderIncomingSize :one
+-- trash-exempt: Quota must account for trashed files whose deletion stamp matches this restore.
 WITH RECURSIVE subtree AS (
     SELECT folders.id FROM folders WHERE folders.id = $1
     UNION ALL
@@ -178,22 +165,25 @@ JOIN file_storage_usage usage ON usage.id = f.id
 WHERE f.folder_id IN (SELECT id FROM subtree) AND f.deleted_at = $2;
 
 -- name: RestoreFolder :exec
+-- trash-exempt: The caller has locked the trashed folder it is restoring.
 UPDATE folders
 SET deleted_at = NULL, deleted_by = NULL,
     parent_id = $2, name = $3, path = $4, updated_at = NOW()
 WHERE id = $1;
 
 -- name: MoveRestoredFolderDescendants :execrows
+-- trash-exempt: All descendants move with their parent even if they remain in the trash.
 WITH RECURSIVE subtree AS (
-    SELECT folders.id FROM folders WHERE folders.id = $1
+    SELECT folders.id FROM folders WHERE folders.id = sqlc.arg(id)
     UNION ALL
     SELECT f.id FROM folders f JOIN subtree s ON f.parent_id = s.id
 )
 UPDATE folders
-SET path = $2::text || SUBSTRING(folders.path FROM LENGTH($3::text) + 1), updated_at = NOW()
-WHERE folders.id IN (SELECT id FROM subtree) AND folders.id <> $1;
+SET path = sqlc.arg(new_path)::text || SUBSTRING(folders.path FROM LENGTH(sqlc.arg(old_path)::text) + 1), updated_at = NOW()
+WHERE folders.id IN (SELECT id FROM subtree) AND folders.id <> sqlc.arg(id);
 
 -- name: RestoreFolderSubtree :execrows
+-- trash-exempt: Only folders with the root deletion stamp come back.
 WITH RECURSIVE subtree AS (
     SELECT folders.id FROM folders WHERE folders.id = $1
     UNION ALL
@@ -204,6 +194,7 @@ SET deleted_at = NULL, deleted_by = NULL, updated_at = NOW()
 WHERE folders.id IN (SELECT id FROM subtree) AND folders.deleted_at = $2;
 
 -- name: RestoreFolderFiles :execrows
+-- trash-exempt: Only files with the root deletion stamp come back.
 WITH RECURSIVE subtree AS (
     SELECT folders.id FROM folders WHERE folders.id = $1
     UNION ALL
@@ -216,6 +207,7 @@ SET deleted_at = NULL, deleted_by = NULL,
 WHERE files.folder_id IN (SELECT id FROM subtree) AND files.deleted_at = $2;
 
 -- name: PurgeFile :one
+-- trash-exempt: Purge removes trashed files and returns their object keys.
 DELETE FROM files f
 USING folders fo
 WHERE f.id = $1 AND fo.id = f.folder_id AND fo.project_id = $2
@@ -223,11 +215,13 @@ WHERE f.id = $1 AND fo.id = f.folder_id AND fo.project_id = $2
 RETURNING f.storage_key;
 
 -- name: GetTrashedFolderForPurge :one
+-- trash-exempt: Purge locks the trashed folder before collecting its keys.
 SELECT TRUE FROM folders
 WHERE id = $1 AND project_id = $2 AND deleted_at IS NOT NULL
 FOR UPDATE;
 
 -- name: ListFolderStorageKeys :many
+-- trash-exempt: Cascading purge needs every key in the subtree.
 WITH RECURSIVE subtree AS (
     SELECT folders.id FROM folders WHERE folders.id = $1
     UNION ALL
@@ -236,14 +230,13 @@ WITH RECURSIVE subtree AS (
 SELECT files.storage_key FROM files WHERE files.folder_id IN (SELECT id FROM subtree);
 
 -- name: PurgeFolder :exec
+-- trash-exempt: Purge deletes the trashed folder already locked by the caller.
 DELETE FROM folders WHERE id = $1;
 
 -- name: ListExpiredTrash :many
-SELECT 'folder' AS kind, fo.id, fo.name, fo.path AS original_path,
-       0::bigint AS size_bytes, fo.deleted_at,
-       p.id AS project_id, p.storage_backend AS backend
+-- trash-exempt: The reaper scans expired trash roots.
+SELECT 'folder' AS kind, fo.id, fo.deleted_at, fo.project_id, fo.path AS original_path
 FROM folders fo
-JOIN projects p ON p.id = fo.project_id
 WHERE fo.deleted_at IS NOT NULL AND fo.deleted_at <= sqlc.arg('cutoff')
   AND (fo.deleted_at, fo.id, 'folder'::text) > (
       COALESCE(sqlc.narg('after_deleted_at')::timestamptz, '-infinity'),
@@ -255,12 +248,10 @@ WHERE fo.deleted_at IS NOT NULL AND fo.deleted_at <= sqlc.arg('cutoff')
       WHERE pa.id = fo.parent_id AND pa.deleted_at = fo.deleted_at
   )
 UNION ALL
-SELECT 'file', f.id, f.name,
-       CASE WHEN fo.path = '/' THEN '/' || f.name ELSE fo.path || '/' || f.name END,
-       f.size_bytes, f.deleted_at, p.id, p.storage_backend
+SELECT 'file', f.id, f.deleted_at, fo.project_id,
+       rtrim(fo.path, '/') || '/' || f.name
 FROM files f
 JOIN folders fo ON fo.id = f.folder_id
-JOIN projects p ON p.id = fo.project_id
 WHERE f.deleted_at IS NOT NULL AND f.deleted_at <= sqlc.arg('cutoff')
   AND (f.deleted_at, f.id, 'file'::text) > (
       COALESCE(sqlc.narg('after_deleted_at')::timestamptz, '-infinity'),
@@ -273,6 +264,3 @@ WHERE f.deleted_at IS NOT NULL AND f.deleted_at <= sqlc.arg('cutoff')
   )
 ORDER BY deleted_at, id, kind
 LIMIT sqlc.arg('batch_size');
-
--- name: GetRootFolderID :one
-SELECT id FROM folders WHERE project_id = $1 AND path = '/' AND deleted_at IS NULL;

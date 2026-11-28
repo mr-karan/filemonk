@@ -65,7 +65,7 @@ func TestMailQueueSurvivesShutdownUnderLoad(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			mail.SendInvite(context.Background(), "invited@example.test",
-				"https://files.example.test/invite#token")
+				"token", 7*24*time.Hour)
 			_ = i
 		}()
 	}
@@ -80,7 +80,7 @@ func TestMailQueueSurvivesShutdownUnderLoad(t *testing.T) {
 
 	// And a message arriving after the door is shut is dropped, not fatal.
 	mail.SendInvite(context.Background(), "late@example.test",
-		"https://files.example.test/invite#token")
+		"token", 7*24*time.Hour)
 }
 
 // TestUnknownTLSModeRefusesToSend covers the sender failing closed.
@@ -106,7 +106,6 @@ func TestUnknownTLSModeRefusesToSend(t *testing.T) {
 		`UPDATE smtp_config SET tls_mode = 'plaintext-please'`); err != nil {
 		t.Fatalf("could not write the bad mode: %v", err)
 	}
-	mail.Invalidate()
 
 	err := mail.SendTest(context.Background(), "admin@example.test")
 	if err == nil {

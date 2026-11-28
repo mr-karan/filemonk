@@ -82,28 +82,20 @@
 						<div class="entry-meta mono">features.enable_registration</div>
 					</th>
 					<td>
-						<template x-if="registration === null">
-							<span class="text-light">checking&hellip;</span>
-						</template>
-						<template x-if="registration === false">
-							<span>
-								<span class="badge" data-variant="success">off</span>
-								<div class="entry-meta">
-									Every account is invited by an administrator. Nobody can create one for
-									themselves.
-								</div>
-							</span>
-						</template>
-						<template x-if="registration === true">
-							<span>
-								<span class="badge" data-variant="warning">on</span>
-								<div class="entry-meta">
-									Anyone your identity provider will authenticate can create an account on
-									first sign-in, subject to the domains above. Change it in
-									<span class="mono">config.huml</span> and restart.
-								</div>
-							</span>
-						</template>
+						{{ if .RegistrationEnabled }}
+							<span class="badge" data-variant="warning">on</span>
+							<div class="entry-meta">
+								Anyone your identity provider will authenticate can create an account on
+								first sign-in, subject to the domains above. Change it in
+								<span class="mono">config.huml</span> and restart.
+							</div>
+						{{ else }}
+							<span class="badge" data-variant="success">off</span>
+							<div class="entry-meta">
+								Every account is invited by an administrator. Nobody can create one for
+								themselves.
+							</div>
+						{{ end }}
 					</td>
 				</tr>
 				<tr>

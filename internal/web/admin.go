@@ -9,13 +9,13 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
+	"github.com/mr-karan/filemonk/internal/authorization"
 	"github.com/mr-karan/filemonk/internal/jobs"
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
@@ -28,10 +28,12 @@ import (
 
 type adminUsersView struct {
 	View
-	Users []model.User
-	Total int
-	Query string
-	Page  pageNav
+	Users          []model.User
+	Total          int
+	Query          string
+	Page           pageNav
+	MailConfigured bool
+	InviteURL      string
 }
 
 // AdminUsersPage lists every account on the instance.
@@ -39,18 +41,20 @@ func (s *Server) AdminUsersPage(w http.ResponseWriter, r *http.Request) {
 	query := strings.TrimSpace(r.URL.Query().Get("q"))
 
 	page := pageNumber(r)
-	users, total, err := s.userRepo.ListUsers(r.Context(), query, pageSize, (page-1)*pageSize)
+	users, total, err := s.deps.UserRepo.ListUsers(r.Context(), query, pageSize, (page-1)*pageSize)
 	if err != nil {
 		s.handleError(w, r, err)
 		return
 	}
 
 	data := adminUsersView{
-		View:  s.view(w, r, "Users", "admin.users"),
-		Users: derefAll(users),
-		Total: total,
-		Query: query,
-		Page:  makePageNav(r, page, total),
+		View:           s.page(r, "Users", "admin.users"),
+		Users:          derefAll(users),
+		Total:          total,
+		Query:          query,
+		Page:           makePageNav(r, page, total, pageSize),
+		MailConfigured: s.deps.Mail != nil && s.deps.Mail.Configured(r.Context()),
+		InviteURL:      strings.TrimRight(s.deps.BaseURL, "/") + "/invite",
 	}
 
 	s.render(w, r, "page-admin-users", data)
@@ -67,7 +71,7 @@ type inviteView struct {
 // ResetPage is the invitation form, reached from a password-reset link.
 func (s *Server) ResetPage(w http.ResponseWriter, r *http.Request) {
 	s.render(w, r, "page-invite", inviteView{
-		View:    View{Title: "Reset your password", PageID: "invite"},
+		View:    s.page(r, "Reset your password", "invite"),
 		IsReset: true,
 	})
 }
@@ -78,7 +82,7 @@ func (s *Server) ResetPage(w http.ResponseWriter, r *http.Request) {
 // logs and browser history; the person pastes it into the form instead.
 func (s *Server) InvitePage(w http.ResponseWriter, r *http.Request) {
 	s.render(w, r, "page-invite", inviteView{
-		View:    View{Title: "Join FileMonk", PageID: "invite"},
+		View:    s.page(r, "Join FileMonk", "invite"),
 		IsReset: false,
 	})
 }
@@ -142,6 +146,7 @@ type adminProjectsView struct {
 	Query string
 	// Teams populates the owning-team picker.
 	Teams []model.Group
+	Page  pageNav
 }
 
 // AdminProjectsPage lists every project with its storage usage and quota,
@@ -166,23 +171,23 @@ func (s *Server) AdminProjectsPage(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	stats, err := s.projectRepo.GetProjectsStats(r.Context(), ids)
+	stats, err := s.deps.ProjectRepo.GetProjectsStats(r.Context(), ids)
 	if err != nil {
 		// Usage is the point of this page, but a stats failure should degrade
 		// the numbers, not take down the listing.
-		s.logger.Warn("failed to load project stats", "error", err)
+		s.deps.Logger.Warn("failed to load project stats", "error", err)
 		stats = map[uuid.UUID]repository.ProjectStats{}
 	}
 
-	owners, err := s.userRepo.GetByIDs(r.Context(), ownerIDs)
+	owners, err := s.deps.UserRepo.GetByIDs(r.Context(), ownerIDs)
 	if err != nil {
-		s.logger.Warn("failed to load project owners", "error", err)
+		s.deps.Logger.Warn("failed to load project owners", "error", err)
 		owners = map[uuid.UUID]*model.User{}
 	}
 
-	teams, _, err := s.groupRepo.List(r.Context(), "", 200, 0)
+	teams, err := s.allGroups(r.Context())
 	if err != nil {
-		s.logger.Warn("failed to load teams", "error", err)
+		s.deps.Logger.Warn("failed to load teams", "error", err)
 	}
 	teamNames := make(map[uuid.UUID]string, len(teams))
 	for _, t := range teams {
@@ -192,9 +197,9 @@ func (s *Server) AdminProjectsPage(w http.ResponseWriter, r *http.Request) {
 	// Resolved for the whole page in one query, reusing the ids already
 	// gathered for the stats. Per project this was a query per row, on top of
 	// the fan-out that collected the projects.
-	limits, limitsErr := s.projectRepo.ResolveLimitsFor(r.Context(), ids)
+	limits, limitsErr := s.deps.ProjectRepo.ResolveLimitsFor(r.Context(), ids)
 	if limitsErr != nil {
-		s.logger.Warn("failed to resolve project limits", "error", limitsErr)
+		s.deps.Logger.Warn("failed to resolve project limits", "error", limitsErr)
 	}
 
 	rows := make([]adminProjectRow, 0, len(projects))
@@ -241,9 +246,13 @@ func (s *Server) AdminProjectsPage(w http.ResponseWriter, r *http.Request) {
 		return rows[i].StorageUsed > rows[j].StorageUsed
 	})
 
+	page := pageNumber(r)
+	offset := min((page-1)*pageSize, len(rows))
+	end := min(offset+pageSize, len(rows))
 	data := adminProjectsView{
-		View:  s.view(w, r, "Projects", "admin.projects"),
-		Rows:  rows,
+		View:  s.page(r, "Projects", "admin.projects"),
+		Rows:  rows[offset:end],
+		Page:  makePageNav(r, page, len(rows), pageSize),
 		Total: len(projects),
 		Query: query,
 		Teams: derefAll(teams),
@@ -265,12 +274,12 @@ func matchesProjectQuery(row adminProjectRow, query string) bool {
 
 // allProjects returns every project on the instance.
 func (s *Server) allProjects(ctx context.Context) ([]model.Project, error) {
-	const pageSize = 500
+	const batchSize = 500
 
 	var projects []model.Project
 
-	for offset := 0; ; offset += pageSize {
-		page, total, err := s.projectRepo.ListAll(ctx, pageSize, offset)
+	for offset := 0; ; offset += batchSize {
+		page, total, err := s.deps.ProjectRepo.ListAll(ctx, batchSize, offset)
 		if err != nil {
 			return nil, err
 		}
@@ -301,6 +310,7 @@ type groupRow struct {
 type adminGroupsView struct {
 	View
 	Groups []groupRow
+	Page   pageNav
 	Total  int
 	Query  string
 }
@@ -309,7 +319,8 @@ type adminGroupsView struct {
 func (s *Server) AdminGroupsPage(w http.ResponseWriter, r *http.Request) {
 	query := strings.TrimSpace(r.URL.Query().Get("q"))
 
-	groups, total, err := s.groupRepo.List(r.Context(), query, 200, 0)
+	page := pageNumber(r)
+	groups, total, err := s.deps.GroupRepo.List(r.Context(), query, pageSize, (page-1)*pageSize)
 	if err != nil {
 		s.handleError(w, r, err)
 		return
@@ -319,10 +330,10 @@ func (s *Server) AdminGroupsPage(w http.ResponseWriter, r *http.Request) {
 	for _, g := range groups {
 		groupIDs = append(groupIDs, g.ID)
 	}
-	membersByGroup, err := s.groupRepo.ListMembersForGroups(r.Context(), groupIDs)
+	membersByGroup, err := s.deps.GroupRepo.ListMembersForGroups(r.Context(), groupIDs)
 	if err != nil {
 		// A group whose members can't be read is still worth listing.
-		s.logger.Warn("failed to list group members", "error", err)
+		s.deps.Logger.Warn("failed to list group members", "error", err)
 		membersByGroup = nil
 	}
 
@@ -332,8 +343,9 @@ func (s *Server) AdminGroupsPage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	data := adminGroupsView{
-		View:   s.view(w, r, "Groups", "admin.groups"),
+		View:   s.page(r, "Groups", "admin.groups"),
 		Groups: rows,
+		Page:   makePageNav(r, page, total, pageSize),
 		Total:  total,
 		Query:  query,
 	}
@@ -421,7 +433,7 @@ func (s *Server) AdminGroupPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	group, err := s.groupRepo.GetByID(r.Context(), id)
+	group, err := s.deps.GroupRepo.GetByID(r.Context(), id)
 	if err != nil {
 		s.handleError(w, r, err)
 		return
@@ -431,13 +443,13 @@ func (s *Server) AdminGroupPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	members, err := s.groupRepo.ListMembers(r.Context(), id)
+	members, err := s.deps.GroupRepo.ListMembers(r.Context(), id)
 	if err != nil {
 		s.handleError(w, r, err)
 		return
 	}
 
-	projects, err := s.teamRepo.ListProjectsForGroup(r.Context(), id)
+	projects, err := s.deps.TeamRepo.ListProjectsForGroup(r.Context(), id)
 	if err != nil {
 		s.handleError(w, r, err)
 		return
@@ -447,15 +459,15 @@ func (s *Server) AdminGroupPage(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		// The picker is a convenience; the page is still worth showing without
 		// it.
-		s.logger.Warn("failed to list projects for the team picker", "error", err)
+		s.deps.Logger.Warn("failed to list projects for the team picker", "error", err)
 	}
 
 	data := adminGroupView{
-		View:         s.view(w, r, group.Name, "admin.groups"),
+		View:         s.page(r, group.Name, "admin.groups"),
 		Group:        *group,
 		Members:      derefAll(members),
 		TeamProjects: projects,
-		Limits:       s.limits.ForGroup(group),
+		Limits:       s.deps.Limits.ForGroup(group),
 		AllProjects:  all,
 		ProjectRoles: s.roleOptions(r.Context(), "project"),
 	}
@@ -467,36 +479,56 @@ func (s *Server) AdminGroupPage(w http.ResponseWriter, r *http.Request) {
 // Roles
 // ---------------------------------------------------------------------------
 
-// adminRolesView carries the full normalized catalogue. Built-in roles appear
-// alongside custom roles, but the client leaves them read-only because their
-// permission sets are part of the product contract.
+type permissionOption struct {
+	Slug        authorization.Action `json:"slug"`
+	DisplayName string               `json:"display_name"`
+	Description string               `json:"description"`
+}
+
+func permissionOptions(scope authorization.Scope) []permissionOption {
+	definitions := authorization.Catalogue(scope)
+	options := make([]permissionOption, 0, len(definitions))
+	for _, definition := range definitions {
+		options = append(options, permissionOption{definition.Code, definition.Name, definition.Description})
+	}
+	sort.Slice(options, func(i, j int) bool { return options[i].Slug < options[j].Slug })
+	return options
+}
+
+// adminRolesView includes built-in roles, whose permission sets are read-only.
 type adminRolesView struct {
 	View
-	ProjectRoles       []repository.RoleDefinition
-	ShareRoles         []repository.RoleDefinition
-	ProjectPermissions []repository.PermissionDefinition
-	SharePermissions   []repository.PermissionDefinition
+	ProjectRoles       []roleRow
+	ShareRoles         []roleRow
+	ProjectPermissions []permissionOption
+	SharePermissions   []permissionOption
 }
 
 // AdminRolesPage lets instance administrators define reusable permission
 // sets for projects and direct resource shares.
 func (s *Server) AdminRolesPage(w http.ResponseWriter, r *http.Request) {
+	roles, err := s.deps.AuthorizationRepo.ListRoles(r.Context(), "")
+	if err != nil {
+		s.handleError(w, r, err)
+		return
+	}
+	var projectRoles, shareRoles []repository.RoleDefinition
+	for _, role := range roles {
+		switch authorization.Scope(role.Scope) {
+		case authorization.ScopeProject:
+			projectRoles = append(projectRoles, role)
+		case authorization.ScopeShare:
+			shareRoles = append(shareRoles, role)
+		}
+	}
+	projectPermissions := permissionOptions(authorization.ScopeProject)
+	sharePermissions := permissionOptions(authorization.ScopeShare)
 	data := adminRolesView{
-		View:         s.view(w, r, "Roles", "admin.roles"),
-		ProjectRoles: s.roleOptions(r.Context(), "project"),
-		ShareRoles:   s.roleOptions(r.Context(), "share"),
-	}
-
-	var err error
-	data.ProjectPermissions, err = s.authorizationRepo.ListPermissions(r.Context(), "project")
-	if err != nil {
-		s.handleError(w, r, err)
-		return
-	}
-	data.SharePermissions, err = s.authorizationRepo.ListPermissions(r.Context(), "share")
-	if err != nil {
-		s.handleError(w, r, err)
-		return
+		View:               s.page(r, "Roles", "admin.roles"),
+		ProjectRoles:       roleRows(projectRoles, projectPermissions),
+		ShareRoles:         roleRows(shareRoles, sharePermissions),
+		ProjectPermissions: projectPermissions,
+		SharePermissions:   sharePermissions,
 	}
 
 	s.render(w, r, "page-admin-roles", data)
@@ -516,17 +548,17 @@ type adminServiceAccountsView struct {
 // AdminServiceAccountsPage lists non-human accounts used by automation.
 func (s *Server) AdminServiceAccountsPage(w http.ResponseWriter, r *http.Request) {
 	page := pageNumber(r)
-	accounts, total, err := s.userRepo.ListServiceAccounts(r.Context(), pageSize, (page-1)*pageSize)
+	accounts, total, err := s.deps.UserRepo.ListServiceAccounts(r.Context(), pageSize, (page-1)*pageSize)
 	if err != nil {
 		s.handleError(w, r, err)
 		return
 	}
 
 	data := adminServiceAccountsView{
-		View:     s.view(w, r, "Service accounts", "admin.service-accounts"),
+		View:     s.page(r, "Service accounts", "admin.service-accounts"),
 		Accounts: derefAll(accounts),
 		Total:    total,
-		Page:     makePageNav(r, page, total),
+		Page:     makePageNav(r, page, total, pageSize),
 	}
 
 	s.render(w, r, "page-admin-service-accounts", data)
@@ -538,12 +570,12 @@ func (s *Server) AdminServiceAccountsPage(w http.ResponseWriter, r *http.Request
 
 type adminJobsView struct {
 	View
-	Jobs []jobs.JobStatus
+	Jobs []model.JobStatus
 }
 
 // AdminJobsPage shows the scheduled maintenance jobs and their health.
 func (s *Server) AdminJobsPage(w http.ResponseWriter, r *http.Request) {
-	list, err := s.jobRunner.ListJobs(r.Context())
+	list, err := s.deps.JobRunner.ListJobs(r.Context())
 	if err != nil {
 		s.handleError(w, r, err)
 		return
@@ -554,7 +586,7 @@ func (s *Server) AdminJobsPage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	data := adminJobsView{
-		View: s.view(w, r, "Background jobs", "admin.jobs"),
+		View: s.page(r, "Background jobs", "admin.jobs"),
 		Jobs: list,
 	}
 
@@ -567,7 +599,8 @@ func (s *Server) AdminJobsPage(w http.ResponseWriter, r *http.Request) {
 
 type adminSettingsView struct {
 	View
-	Settings service.Settings
+	Settings            service.Settings
+	RegistrationEnabled bool
 }
 
 // The settings pages. One subject each, so the save action on a page covers
@@ -590,26 +623,15 @@ func (s *Server) AdminSettingsAccountsPage(w http.ResponseWriter, r *http.Reques
 	s.renderSettings(w, r, "Accounts", "admin.settings.accounts", "page-settings-accounts")
 }
 
-func (s *Server) AdminSettingsStoragePage(w http.ResponseWriter, r *http.Request) {
-	s.renderSettings(w, r, "Storage", "admin.settings.storage", "page-settings-storage")
-}
-
-func (s *Server) AdminSettingsMailPage(w http.ResponseWriter, r *http.Request) {
-	s.renderSettings(w, r, "Mail", "admin.settings.mail", "page-settings-mail")
-}
-
-func (s *Server) AdminSettingsSystemPage(w http.ResponseWriter, r *http.Request) {
-	s.renderSettings(w, r, "System", "admin.settings.system", "page-settings-system")
-}
-
 // renderSettings renders one settings page. Every one of them carries the whole
 // Settings value whether or not it shows all of it: the pages that save send
 // only their own fields, and the page needs the rest to tell the user how the
 // parts interact — the file lifetime hint has to know the trash window.
 func (s *Server) renderSettings(w http.ResponseWriter, r *http.Request, title, pageID, tpl string) {
 	data := adminSettingsView{
-		View:     s.view(w, r, title, pageID),
-		Settings: s.settings.Get(),
+		View:                s.page(r, title, pageID),
+		Settings:            s.deps.Settings.Get(),
+		RegistrationEnabled: s.deps.RegistrationEnabled,
 	}
 
 	s.render(w, r, tpl, data)
@@ -634,14 +656,9 @@ type adminAuditView struct {
 	// audit search is usually about someone or something that has since been
 	// deleted.
 	//
-	// Named apart from View.Projects deliberately — an embedded field with the
-	// same name is shadowed, and the sidebar quietly rendered this list of
-	// strings as if it were the project navigation.
 	FilterActors   []string
 	FilterProjects []string
-	Page           int
-	PerPage        int
-	HasMore        bool
+	Page           pageNav
 	// Query is the current filter set as a URL query string, for building
 	// paging and export links without rebuilding it in the template.
 	//
@@ -668,16 +685,13 @@ type auditFilters struct {
 
 // auditActions are the event families the filter offers. Actions are named
 // "<subject>.<verb>", so filtering by prefix groups them naturally.
-var auditActions = []string{"file", "folder", "project", "share", "member", "settings", "auth"}
+var auditActions = model.AuditFamilies()
 
 // AdminAuditPage shows the instance-wide audit trail.
 func (s *Server) AdminAuditPage(w http.ResponseWriter, r *http.Request) {
 	const perPage = 100
 
-	page := 1
-	if n, err := strconv.Atoi(r.URL.Query().Get("page")); err == nil && n > 1 {
-		page = n
-	}
+	page := pageNumber(r)
 
 	filters := auditFiltersFrom(r)
 
@@ -685,29 +699,29 @@ func (s *Server) AdminAuditPage(w http.ResponseWriter, r *http.Request) {
 	query.Limit = perPage
 	query.Offset = (page - 1) * perPage
 
-	entries, total, err := s.auditRepo.ListAll(r.Context(), query)
+	entries, total, err := s.deps.AuditRepo.List(r.Context(), query)
 	if err != nil {
 		s.handleError(w, r, err)
 		return
 	}
 
-	actors, projects, err := s.auditRepo.DistinctLabels(r.Context())
+	actors, projects, err := s.auditLabels.DistinctLabels(r.Context())
 	if err != nil {
 		// The pickers are a convenience; losing them should not lose the page.
-		s.logger.Warn("could not load audit filter options", "error", err)
+		s.deps.Logger.Warn("could not load audit filter options", "error", err)
 	}
 
+	pageLink := makePageNav(r, page, total, perPage)
+	pageLink.PreviousLabel, pageLink.NextLabel = "Newer", "Older"
 	data := adminAuditView{
-		View:           s.view(w, r, "Audit log", "admin.audit"),
+		View:           s.page(r, "Audit log", "admin.audit"),
 		Entries:        derefAll(entries),
 		Total:          total,
 		Filters:        filters,
 		Actions:        auditActions,
 		FilterActors:   actors,
 		FilterProjects: projects,
-		Page:           page,
-		PerPage:        perPage,
-		HasMore:        page*perPage < total,
+		Page:           pageLink,
 		Query:          template.URL(filters.encode()),
 	}
 
@@ -795,7 +809,7 @@ func (s *Server) AdminAuditExport(w http.ResponseWriter, r *http.Request) {
 	// result with exactly AuditMaxLimit rows is not necessarily truncated.
 	query.SkipCount = false
 
-	entries, total, err := s.auditRepo.ListAll(r.Context(), query)
+	entries, total, err := s.deps.AuditRepo.List(r.Context(), query)
 	if err != nil {
 		s.handleError(w, r, err)
 		return
@@ -808,7 +822,7 @@ func (s *Server) AdminAuditExport(w http.ResponseWriter, r *http.Request) {
 
 	header := []string{"time", "action", "actor", "project", "resource_type", "resource_id", "ip_address", "user_agent", "metadata"}
 	if err := cw.Write(header); err != nil {
-		s.logger.Warn("audit export failed", "error", err)
+		s.deps.Logger.Warn("audit export failed", "error", err)
 		return
 	}
 
@@ -840,7 +854,7 @@ func (s *Server) AdminAuditExport(w http.ResponseWriter, r *http.Request) {
 		if err := cw.Write(row); err != nil {
 			// The response is already streaming, so there is nothing to say to
 			// the client beyond a truncated file. Say it here instead.
-			s.logger.Warn("audit export truncated", "error", err, "written", written)
+			s.deps.Logger.Warn("audit export truncated", "error", err, "written", written)
 			return
 		}
 		written++
@@ -849,15 +863,15 @@ func (s *Server) AdminAuditExport(w http.ResponseWriter, r *http.Request) {
 	if total > len(entries) {
 		warning := fmt.Sprintf("# WARNING: audit export truncated after %d of %d matching rows; narrow the filters to export the remaining records", len(entries), total)
 		if err := cw.Write([]string{warning}); err != nil {
-			s.logger.Warn("audit export truncation marker failed", "error", err, "written", written)
+			s.deps.Logger.Warn("audit export truncation marker failed", "error", err, "written", written)
 			return
 		}
-		s.logger.Warn("audit export hit its row cap",
+		s.deps.Logger.Warn("audit export hit its row cap",
 			"exported", len(entries), "cap", repository.AuditMaxLimit)
 	}
 	cw.Flush()
 	if err := cw.Error(); err != nil {
-		s.logger.Warn("audit export truncated", "error", err, "written", written)
+		s.deps.Logger.Warn("audit export truncated", "error", err, "written", written)
 	}
 }
 

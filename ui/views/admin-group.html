@@ -5,7 +5,7 @@
 		group: {{ ToJSON .Group }},
 		members: {{ ToJSON .Members }},
 		projects: {{ ToJSON .AllProjects }},
-		projectRoles: {{ ToJSON .ProjectRoles }}
+		grantRole: {{ ToJSON (DefaultRole .ProjectRoles "editor") }}
 	})">
 	<header class="page-header">
 		<div>
@@ -164,9 +164,7 @@
 				<label data-field style="max-width: 10rem;">
 					Role
 					<select x-model="grantRoleValue" data-cy="grant-role-select">
-						<template x-for="role in projectRoles" :key="role.id || role.slug">
-							<option :value="roleValue(role)" x-text="role.display_name"></option>
-						</template>
+						{{ template "role-options" .ProjectRoles }}
 					</select>
 				</label>
 				<button type="button" :disabled="!grantProjectID || isLoading('team')" @click="grant"

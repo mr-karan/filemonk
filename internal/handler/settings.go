@@ -10,6 +10,7 @@ import (
 
 	"github.com/mr-karan/filemonk/internal/config"
 	"github.com/mr-karan/filemonk/internal/middleware"
+	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
 	"github.com/mr-karan/filemonk/internal/service"
 )
@@ -83,10 +84,10 @@ func (h *SettingsHandler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Instance-scoped: no project, no resource.
-	h.audit.Log(r.Context(), &service.AuditEntry{
+	h.audit.Log(middleware.RequestFacts(r.Context()), service.AuditEntry{
 		UserID:     &user.ID,
 		ActorLabel: user.Email,
-		Action:     "settings.update",
+		Action:     model.AuditSettingsUpdate,
 	})
 
 	Success(w, h.settings.Get())
@@ -127,7 +128,8 @@ func (h *SettingsHandler) CreateStorage(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	view, err := h.storage.Create(r.Context(), in, actorFrom(user.ID, user.Email))
+	facts := middleware.RequestFacts(r.Context())
+	view, err := h.storage.Create(r.Context(), in, facts)
 	if err != nil {
 		// Every failure here is either the administrator's input or a store
 		// that would not answer, and both are worth reading.
@@ -137,10 +139,10 @@ func (h *SettingsHandler) CreateStorage(w http.ResponseWriter, r *http.Request) 
 
 	// The location itself is logged asynchronously; only credential changes
 	// need the transactional record the service writes.
-	h.audit.Log(r.Context(), &service.AuditEntry{
+	h.audit.Log(facts, service.AuditEntry{
 		UserID:       &user.ID,
 		ActorLabel:   user.Email,
-		Action:       "storage.location.create",
+		Action:       model.AuditStorageLocationCreate,
 		ResourceType: "storage_location",
 		ResourceID:   view.ID,
 	})
@@ -169,16 +171,16 @@ func (h *SettingsHandler) UpdateStorage(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	view, err := h.storage.Update(r.Context(), id, in, actorFrom(user.ID, user.Email))
+	view, err := h.storage.Update(r.Context(), id, in)
 	if err != nil {
 		storageError(w, err)
 		return
 	}
 
-	h.audit.Log(r.Context(), &service.AuditEntry{
+	h.audit.Log(middleware.RequestFacts(r.Context()), service.AuditEntry{
 		UserID:       &user.ID,
 		ActorLabel:   user.Email,
-		Action:       "storage.location.update",
+		Action:       model.AuditStorageLocationUpdate,
 		ResourceType: "storage_location",
 		ResourceID:   view.ID,
 	})
@@ -211,7 +213,7 @@ func (h *SettingsHandler) UpdateStorageCredentials(w http.ResponseWriter, r *htt
 	// The service writes the audit record for this one, in the same transaction
 	// as the secret, because a dropped entry for a credential change is not
 	// acceptable the way a dropped download entry is.
-	view, err := h.storage.SetCredentials(r.Context(), id, in, actorFrom(user.ID, user.Email))
+	view, err := h.storage.SetCredentials(r.Context(), id, in, middleware.RequestFacts(r.Context()))
 	if err != nil {
 		storageError(w, err)
 		return
@@ -220,12 +222,6 @@ func (h *SettingsHandler) UpdateStorageCredentials(w http.ResponseWriter, r *htt
 	Success(w, view)
 }
 
-func actorFrom(id uuid.UUID, label string) service.Actor {
-	return service.Actor{UserID: &id, Label: label}
-}
-
-// storageError maps a service failure onto a status without leaking anything:
-// the messages the service produces name locations and rules, never secrets.
 func storageError(w http.ResponseWriter, err error) {
 	if errors.Is(err, repository.ErrStorageLocationNotFound) {
 		NotFound(w, "storage location not found")

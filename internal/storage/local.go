@@ -194,6 +194,8 @@ type readCloser struct {
 }
 
 // GetPresignedURL returns an error because local files are streamed by the server.
+func (b *LocalBackend) PresignedURLsExpire() bool { return false }
+
 func (b *LocalBackend) GetPresignedURL(context.Context, string, string, time.Duration) (string, error) {
 	return "", fmt.Errorf("local storage does not support presigned URLs")
 }

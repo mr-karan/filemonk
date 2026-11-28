@@ -26,34 +26,45 @@ import (
 // sqlc query files and fails on any read or write against files or folders
 // that neither carries the predicate nor is marked trash-exempt with a reason.
 func TestSoftDeletedRowsAreFilteredOut(t *testing.T) {
-	for _, name := range []string{"files.sql", "folders.sql"} {
-		path := filepath.Join("queries", name)
-
+	paths, err := filepath.Glob("queries/*.sql")
+	if err != nil || len(paths) == 0 {
+		t.Fatalf("could not find query files: %v", err)
+	}
+	for _, path := range paths {
 		body, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatalf("could not read %s: %v", path, err)
 		}
-
 		for _, q := range splitNamedQueries(string(body)) {
-			// An INSERT cannot select a trashed row, so it has nothing to filter.
-			if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(stripComments(q.sql))), "INSERT") {
-				continue
-			}
-
 			if strings.Contains(q.comments, "trash-exempt:") {
 				continue
 			}
-
-			if !strings.Contains(q.sql, "deleted_at IS NULL") {
-				t.Errorf("%s: query %q reads or writes rows without deleted_at IS NULL, "+
-					"so it would include trashed ones.\n"+
-					"Add the predicate, or if it is meant to see trashed rows, say so with a "+
-					"comment line beginning \"-- trash-exempt:\" and the reason.",
-					path, q.name)
+			for _, table := range treeTableRe.FindAllStringSubmatch(q.sql, -1) {
+				if !hasLivePredicate(q.sql, table[1], table[2]) {
+					t.Errorf("%s: %s reads or writes %s without a liveness predicate. "+
+						"Filter its deleted_at column or explain the exception in a trash-exempt comment.",
+						path, q.name, strings.TrimSpace(table[0]))
+				}
 			}
 		}
 	}
 }
+
+var treeTableRe = regexp.MustCompile(`(?i)\b(?:FROM|JOIN|UPDATE)\s+(files|folders)\b(?:\s+(?:AS\s+)?([a-z_]\w*))?`)
+
+func hasLivePredicate(sql, table, alias string) bool {
+	switch strings.ToUpper(alias) {
+	case "", "WHERE", "SET", "USING", "ORDER", "FOR", "LIMIT", "ON", "UNION", "LEFT", "RIGHT", "INNER", "OUTER", "CROSS", "FULL", "JOIN", "RETURNING":
+		alias = table
+	}
+	qualified := regexp.MustCompile(`(?i)\b` + regexp.QuoteMeta(alias) + `\.deleted_at\s+IS\s+NULL\b`)
+	if qualified.MatchString(sql) {
+		return true
+	}
+	return alias == table && unqualifiedLiveRe.MatchString(sql)
+}
+
+var unqualifiedLiveRe = regexp.MustCompile(`(?i)(?:^|[^\w.])deleted_at\s+IS\s+NULL\b`)
 
 // namedQuery is one `-- name: X :kind` block: its leading comments and its SQL.
 type namedQuery struct {
@@ -95,16 +106,4 @@ func splitNamedQueries(body string) []namedQuery {
 	}
 
 	return out
-}
-
-func stripComments(sql string) string {
-	var b strings.Builder
-	for _, line := range strings.Split(sql, "\n") {
-		if strings.HasPrefix(strings.TrimSpace(line), "--") {
-			continue
-		}
-		b.WriteString(line)
-		b.WriteString("\n")
-	}
-	return b.String()
 }

@@ -7,11 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"golang.org/x/crypto/bcrypt"
-
-	"github.com/mr-karan/filemonk/internal/auth"
 	"github.com/mr-karan/filemonk/internal/middleware"
-	"github.com/mr-karan/filemonk/internal/repository"
+	"github.com/mr-karan/filemonk/internal/service"
 )
 
 // loginView is the data for the sign-in page.
@@ -41,9 +38,9 @@ func (s *Server) LoginPage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	data := loginView{
-		View:                   View{Title: "Sign in", PageID: "login"},
+		View:                   s.page(r, "Sign in", "login"),
 		Next:                   safeNext(r.URL.Query().Get("next")),
-		PasswordResetAvailable: s.mail != nil && s.mail.Configured(r.Context()),
+		PasswordResetAvailable: s.deps.Mail != nil && s.deps.Mail.Configured(r.Context()),
 	}
 
 	s.render(w, r, "page-login", data)
@@ -72,82 +69,41 @@ func (s *Server) LoginSubmit(w http.ResponseWriter, r *http.Request) {
 
 	fail := func(msg string) {
 		data := loginView{
-			View:  View{Title: "Sign in", PageID: "login"},
+			View:  s.page(r, "Sign in", "login"),
 			Next:  next,
 			Error: msg,
 			Email: email,
 			// Set here too, and this is the path that matters: somebody who
 			// has just been told their password is wrong is exactly who is
 			// looking for the reset link.
-			PasswordResetAvailable: s.mail != nil && s.mail.Configured(r.Context()),
+			PasswordResetAvailable: s.deps.Mail != nil && s.deps.Mail.Configured(r.Context()),
 		}
 		if err := s.renderer.HTML(w, http.StatusUnauthorized, "page-login", data); err != nil {
-			s.logger.Error("failed to render login page", "error", err)
+			s.deps.Logger.Error("failed to render login page", "error", err)
 		}
 	}
 
-	if email == "" || password == "" {
-		fail("Enter your email and password.")
-		return
-	}
-
-	user, err := s.userRepo.GetByEmail(r.Context(), email)
-	if err != nil {
-		s.handleError(w, r, err)
-		return
-	}
-
-	// Checked without charging, and charged only on the failure paths below —
-	// see spendAttempt on the JSON handler for why success must not count.
-	clientIP := middleware.ClientIPFromContext(r.Context())
-	if !s.loginAttempts.Permitted(clientIP) {
+	ip := middleware.ClientIPFromContext(r.Context())
+	if !s.deps.PasswordLogin.Permitted(ip) {
 		fail("Too many attempts. Try again shortly.")
 		return
 	}
 
-	// Same message whether the account is missing, has no password, or the
-	// password is wrong — and the same cost, or the timing tells them apart
-	// even though the words do not. See auth.EqualiseLoginTiming.
-	if user == nil || user.PasswordHash == "" {
-		auth.EqualiseLoginTiming(password)
-		s.loginAttempts.Record(clientIP)
+	session, err := s.deps.PasswordLogin.SignIn(r.Context(), ip, email, password)
+	switch {
+	case errors.Is(err, service.ErrLoginMissingCredentials):
+		fail("Enter your email and password.")
+		return
+	case errors.Is(err, service.ErrLoginCredentials):
 		fail("Incorrect email or password.")
 		return
-	}
-
-	if err := bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(password)); err != nil {
-		s.loginAttempts.Record(clientIP)
-		fail("Incorrect email or password.")
-		return
-	}
-
-	accessToken, err := s.jwtManager.GenerateAccessToken(user)
-	if err != nil {
+	case err != nil:
 		s.handleError(w, r, err)
 		return
 	}
 
-	refreshToken, expiresAt, err := s.jwtManager.GenerateRefreshToken()
-	if err != nil {
-		s.handleError(w, r, err)
-		return
-	}
-
-	// Fenced against a password reset committing between the check above and
-	// this insert — see CreateForPasswordLogin.
-	_, err = s.tokenRepo.CreateForPasswordLogin(r.Context(), user.ID, refreshToken, expiresAt, user.PasswordHash)
-	if errors.Is(err, repository.ErrPasswordChanged) {
-		s.loginAttempts.Record(clientIP)
-		fail("Incorrect email or password.")
-		return
-	}
-	if err != nil {
-		s.handleError(w, r, err)
-		return
-	}
-
-	middleware.SetSession(w, s.baseURL, accessToken, refreshToken,
-		s.jwtManager.GetAccessExpiry(), time.Until(expiresAt))
+	middleware.SetSession(w, s.deps.BaseURL, session.Access, session.Refresh,
+		s.deps.JWTManager.GetAccessExpiry(), time.Until(session.ExpiresAt))
 
 	http.Redirect(w, r, next, http.StatusSeeOther)
 }
@@ -155,14 +111,14 @@ func (s *Server) LoginSubmit(w http.ResponseWriter, r *http.Request) {
 // Logout revokes the refresh token and clears the session cookies.
 func (s *Server) Logout(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie(middleware.RefreshCookie); err == nil && c.Value != "" {
-		if err := s.tokenRepo.Revoke(r.Context(), c.Value); err != nil {
+		if err := s.deps.TokenRepo.Revoke(r.Context(), c.Value); err != nil {
 			// A token that can't be revoked is still cleared client-side;
 			// log it and carry on so sign-out never appears to fail.
-			s.logger.Warn("failed to revoke refresh token on logout", "error", err)
+			s.deps.Logger.Warn("failed to revoke refresh token on logout", "error", err)
 		}
 	}
 
-	middleware.ClearSession(w, s.baseURL)
+	middleware.ClearSession(w, s.deps.BaseURL)
 	http.Redirect(w, r, "/login", http.StatusSeeOther)
 }
 

@@ -6,6 +6,9 @@ RETURNING *;
 -- name: GetGroupByID :one
 SELECT * FROM groups WHERE id = $1;
 
+-- name: GetGroupsByIDs :many
+SELECT * FROM groups WHERE id = ANY(sqlc.arg(ids)::uuid[]);
+
 -- name: CountGroups :one
 SELECT COUNT(*) FROM groups;
 
@@ -39,25 +42,21 @@ INSERT INTO group_members (group_id, user_id) VALUES ($1, $2);
 DELETE FROM group_members WHERE group_id = $1 AND user_id = $2;
 
 -- name: ListGroupMembers :many
-SELECT u.id, u.email, u.name, u.avatar_url, u.password_hash,
-       u.oidc_provider, u.oidc_subject, u.is_admin, u.is_service_account,
-       u.created_at, u.updated_at, u.last_sign_in_at, u.deleted_at
+SELECT u.*
 FROM users u
 JOIN group_members gm ON u.id = gm.user_id
 WHERE gm.group_id = $1 AND u.deleted_at IS NULL
 ORDER BY u.name;
 
 -- name: ListGroupMembersForGroups :many
-SELECT gm.group_id, u.id, u.email, u.name, u.avatar_url, u.password_hash,
-       u.oidc_provider, u.oidc_subject, u.is_admin, u.is_service_account,
-       u.created_at, u.updated_at, u.last_sign_in_at, u.deleted_at
+SELECT gm.group_id, sqlc.embed(u)
 FROM users u
 JOIN group_members gm ON u.id = gm.user_id
 WHERE gm.group_id = ANY($1::uuid[]) AND u.deleted_at IS NULL
 ORDER BY gm.group_id, u.name;
 
 -- name: ListTeamProjects :many
-SELECT p.*, p.owner_group_id = $1::uuid AS owned,
+SELECT sqlc.embed(p), p.owner_group_id = $1::uuid AS owned,
        tpa.role_id, rr.slug AS role_slug, rr.display_name AS role_name
 FROM projects p
 LEFT JOIN team_project_access tpa ON tpa.project_id = p.id AND tpa.group_id = $1::uuid

@@ -6,15 +6,13 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
-	"github.com/mr-karan/filemonk/internal/database/sqlc"
-	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/model"
 )
 
 type revisionsView struct {
 	ProjectView
 	File         *model.File
-	Revisions    []sqlc.ListFileRevisionsRow
+	Revisions    []model.FileRevision
 	VersionLimit int
 }
 
@@ -33,7 +31,7 @@ func (s *Server) RevisionsPage(w http.ResponseWriter, r *http.Request) {
 		s.errorPage(w, r, 400, "Invalid file", "Invalid file ID")
 		return
 	}
-	file, err := s.fileRepo.GetByIDForProject(r.Context(), id, project.ID)
+	file, err := s.deps.Tree.GetProjectFile(r.Context(), id, project.ID)
 	if err != nil {
 		s.handleError(w, r, err)
 		return
@@ -42,13 +40,11 @@ func (s *Server) RevisionsPage(w http.ResponseWriter, r *http.Request) {
 		s.errorPage(w, r, 404, "File not found", "This file is no longer available.")
 		return
 	}
-	versions, err := s.fileRepo.Revisions(r.Context(), project.ID, id)
+	versions, err := s.deps.Tree.Revisions(r.Context(), project.ID, id)
 	if err != nil {
 		s.handleError(w, r, err)
 		return
 	}
-	user := middleware.GetUserFromContext(r.Context())
-	data := revisionsView{ProjectView: NewProjectView("Version history", "project."+project.Slug, user, *project, permissions), File: file, Revisions: versions, VersionLimit: s.settings.Get().FileVersionLimit}
-	data.Projects = s.sidebarProjects(r, user)
+	data := revisionsView{ProjectView: s.projectPage(r, "Version history", "project."+project.Slug, project, permissions), File: file, Revisions: versions, VersionLimit: s.deps.Settings.Get().FileVersionLimit}
 	s.render(w, r, "page-revisions", data)
 }

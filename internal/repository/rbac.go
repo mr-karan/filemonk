@@ -7,25 +7,16 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/mr-karan/filemonk/internal/database"
+	"github.com/mr-karan/filemonk/internal/authorization"
 	"github.com/mr-karan/filemonk/internal/database/sqlc"
 )
 
 var (
 	ErrRoleBuiltIn  = errors.New("built-in role cannot be changed")
 	ErrRoleInUse    = errors.New("role is assigned and cannot be deleted")
-	ErrRoleNotFound = errors.New("role not found")
+	ErrRoleNotFound = notFoundError("role not found")
 )
-
-// EffectiveAccess is the persisted union of every role binding applicable to
-// one principal and resource. A binding with no permissions remains visible so
-// the evaluator can distinguish it from no relationship at all.
-type EffectiveAccess struct {
-	PermissionCodes []string
-	HasBinding      bool
-}
 
 // RoleDefinition is an administrator-editable named permission set. Rank is
 // retained only to keep built-in roles ordered in the UI; authorization never
@@ -41,14 +32,6 @@ type RoleDefinition struct {
 	Permissions []string  `json:"permissions"`
 }
 
-// PermissionDefinition is the database representation of a catalogue entry.
-type PermissionDefinition struct {
-	ID          uuid.UUID `json:"-"`
-	Slug        string    `json:"slug"`
-	DisplayName string    `json:"display_name"`
-	Description string    `json:"description"`
-}
-
 // AuthorizationRepository persists role definitions and resolves effective
 // permissions from project membership, team access, ownership, and shares.
 type AuthorizationRepository struct {
@@ -62,19 +45,34 @@ func NewAuthorizationRepository(db *DB) *AuthorizationRepository {
 func (r *AuthorizationRepository) ResolveEffectiveAccess(
 	ctx context.Context,
 	userID, projectID uuid.UUID,
-	resourceType string,
+	resourceType authorization.ResourceKind,
 	resourceID *uuid.UUID,
-) (EffectiveAccess, error) {
-	row, err := r.db.Queries.ResolveEffectiveAccess(ctx, sqlc.ResolveEffectiveAccessParams{
+) (authorization.EffectiveAccess, error) {
+	return resolveEffectiveAccess(ctx, r.db.Queries, userID, projectID, resourceType, resourceID)
+}
+
+func resolveEffectiveAccess(
+	ctx context.Context,
+	queries *sqlc.Queries,
+	userID, projectID uuid.UUID,
+	resourceType authorization.ResourceKind,
+	resourceID *uuid.UUID,
+) (authorization.EffectiveAccess, error) {
+	row, err := queries.ResolveEffectiveAccess(ctx, sqlc.ResolveEffectiveAccessParams{
 		ProjectID:    projectID,
 		UserID:       userID,
-		ResourceID:   database.UUIDToNullable(resourceID),
-		ResourceType: resourceType,
+		ResourceID:   UUIDToNullable(resourceID),
+		ResourceType: string(resourceType),
 	})
 	if err != nil {
-		return EffectiveAccess{}, fmt.Errorf("failed to resolve effective permissions: %w", err)
+		return authorization.EffectiveAccess{}, fmt.Errorf("failed to resolve effective permissions: %w", err)
 	}
-	return EffectiveAccess{PermissionCodes: row.PermissionCodes, HasBinding: row.HasBinding}, nil
+	return authorization.EffectiveAccess{
+		PermissionCodes: row.PermissionCodes,
+		HasBinding:      row.HasBinding,
+		ShareRole:       row.ShareRole,
+		SharedRootPath:  row.SharedRootPath,
+	}, nil
 }
 
 // ResolveEffectiveProjectAccessFor resolves a project listing without an N+1
@@ -83,8 +81,8 @@ func (r *AuthorizationRepository) ResolveEffectiveProjectAccessFor(
 	ctx context.Context,
 	userID uuid.UUID,
 	projectIDs []uuid.UUID,
-) (map[uuid.UUID]EffectiveAccess, error) {
-	access := make(map[uuid.UUID]EffectiveAccess, len(projectIDs))
+) (map[uuid.UUID]authorization.EffectiveAccess, error) {
+	access := make(map[uuid.UUID]authorization.EffectiveAccess, len(projectIDs))
 	if len(projectIDs) == 0 {
 		return access, nil
 	}
@@ -96,7 +94,7 @@ func (r *AuthorizationRepository) ResolveEffectiveProjectAccessFor(
 		return nil, fmt.Errorf("failed to resolve project permissions: %w", err)
 	}
 	for _, row := range rows {
-		access[row.ProjectID] = EffectiveAccess{
+		access[row.ProjectID] = authorization.EffectiveAccess{
 			PermissionCodes: row.PermissionCodes,
 			HasBinding:      row.HasBinding,
 		}
@@ -151,18 +149,6 @@ func (r *AuthorizationRepository) GetRoleByScopeAndSlug(ctx context.Context, sco
 		return nil, err
 	}
 	return &role, nil
-}
-
-func (r *AuthorizationRepository) ListPermissions(ctx context.Context, scope string) ([]PermissionDefinition, error) {
-	rows, err := r.db.Queries.ListRBACPermissionsForScope(ctx, sqlc.RbacScope(scope))
-	if err != nil {
-		return nil, fmt.Errorf("failed to list permissions: %w", err)
-	}
-	permissions := make([]PermissionDefinition, 0, len(rows))
-	for _, row := range rows {
-		permissions = append(permissions, permissionFromRow(row))
-	}
-	return permissions, nil
 }
 
 func (r *AuthorizationRepository) CreateRole(ctx context.Context, role RoleDefinition) (*RoleDefinition, error) {
@@ -254,8 +240,7 @@ func (r *AuthorizationRepository) DeleteRole(ctx context.Context, id uuid.UUID) 
 	}
 	deleted, err := r.db.Queries.DeleteRBACRole(ctx, id)
 	if err != nil {
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == "23503" {
+		if matchesPostgresError(err, pgForeignKeyViolation, "") {
 			return ErrRoleInUse
 		}
 		return fmt.Errorf("failed to delete role: %w", err)
@@ -294,7 +279,7 @@ func replaceRolePermissions(ctx context.Context, queries *sqlc.Queries, roleID u
 	for _, slug := range slugs {
 		permission, err := queries.GetRBACPermissionBySlug(ctx, slug)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return fmt.Errorf("unknown permission %q", slug)
+			return fmt.Errorf("%w %q", errUnknownPermission, slug)
 		}
 		if err != nil {
 			return fmt.Errorf("failed to get permission %q: %w", slug, err)
@@ -307,13 +292,4 @@ func replaceRolePermissions(ctx context.Context, queries *sqlc.Queries, roleID u
 		}
 	}
 	return nil
-}
-
-func permissionFromRow(row sqlc.RbacPermission) PermissionDefinition {
-	return PermissionDefinition{
-		ID:          row.ID,
-		Slug:        row.Slug,
-		DisplayName: row.DisplayName,
-		Description: row.Description,
-	}
 }

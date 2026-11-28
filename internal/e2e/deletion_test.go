@@ -8,7 +8,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/mr-karan/filemonk/internal/model"
-	"github.com/mr-karan/filemonk/internal/storage"
+	"github.com/mr-karan/filemonk/internal/storage/storagetest"
 	"github.com/mr-karan/filemonk/internal/testutil"
 )
 
@@ -256,7 +256,7 @@ func TestFailedObjectDeletionIsRetriedNotLost(t *testing.T) {
 	file := env.CreateFile(root, owner, "stuck.txt", []byte("storage will refuse"))
 
 	inner := env.StorageManager.GetDefaultBackend()
-	faulty := storage.NewFaultyBackend(inner)
+	faulty := storagetest.NewFaultyBackend(inner)
 	faulty.FailNext("Delete", 1)
 	env.StorageManager.RegisterBackend(model.StorageBackendLocal, faulty)
 

@@ -4,7 +4,7 @@
 <section x-data="sharedView">
 	<header class="page-header">
 		<div>
-			<h1 class="page-title">Shared with me <span>({{ len .Entries }})</span></h1>
+			<h1 class="page-title">Shared with me <span>({{ .Page.Total }})</span></h1>
 			<p class="page-subtitle">Files and folders other people have granted you access to, from projects you're not a member of.</p>
 		</div>
 	</header>
@@ -24,48 +24,7 @@
 				</thead>
 				<tbody>
 					{{ range .Entries }}
-						<tr data-cy="shared-row" data-name="{{ .Name }}">
-							<td>
-								<div class="entry">
-									<span class="entry-icon" data-type="{{ .Kind }}">{{ Icon (FileKindIcon .Kind) }}</span>
-									{{/* Files open the preview dialog; the href stays as a
-									     no-JS fallback and for middle-click. */}}
-									<a href="{{ .URL }}" class="entry-name"
-										{{ if not .IsFolder }}
-										data-preview
-										data-id="{{ .ID }}"
-										data-name="{{ .Name }}"
-										data-size="{{ .Size }}"
-										data-mime="{{ .MimeType }}"
-										data-modified="{{ NiceDateTime .Modified }}"
-										@click.prevent="openPreview($event.currentTarget)"
-										{{ end }}>{{ .Name }}</a>
-								</div>
-							</td>
-							{{/* Not a link: a grantee has no access to the project itself. */}}
-							<td class="hide-sm">
-								<span class="badge outline">{{ Icon "folder" }} {{ .ProjectName }}</span>
-							</td>
-							<td class="hide-md mono entry-meta">{{ Default "/" .FolderPath }}</td>
-							<td class="hide-sm align-right num">
-								{{ if .IsFolder }}—{{ else }}{{ FormatBytes .Size }}{{ end }}
-							</td>
-							<td><span class="badge">{{ .RoleName }}</span></td>
-							<td class="actions">
-								<div class="row-actions">
-									{{ if .IsFolder }}
-										<a href="{{ .URL }}" class="button ghost small">{{ Icon "folder-open" }} Open</a>
-									{{ else }}
-										<button type="button" class="ghost small" data-spinner="small"
-											:aria-busy="rowBusy[{{ ToJSON .ID }}] || null" :disabled="rowBusy[{{ ToJSON .ID }}] || null"
-											@click="downloadRow({{ ToJSON .ID }}, {{ ToJSON .URL }}, {{ ToJSON .Name }})"
-											aria-label="Download {{ .Name }}" data-cy="btn-download">
-											{{ Icon "download" }} Download
-										</button>
-									{{ end }}
-								</div>
-							</td>
-						</tr>
+						{{ template "entry-row" dict "Entry" .Entry "Surface" "shared" "SharedIndex" . }}
 					{{ end }}
 				</tbody>
 			</table>
@@ -80,6 +39,7 @@
 		</div>
 	{{ end }}
 
+	{{ template "pager" .Page }}
 	{{ template "preview-dialog" dict "CanDownload" true }}
 </section>
 

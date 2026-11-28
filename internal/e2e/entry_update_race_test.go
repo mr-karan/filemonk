@@ -25,8 +25,7 @@ func requestDuringEntryMutation(t *testing.T, env *testutil.TestEnv, projectID u
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1, hashtext($2::text))",
-		repository.AdvisoryLockFolderMutation, projectID.String()); err != nil {
+	if err := repository.LockProjectMutation(ctx, tx, projectID); err != nil {
 		t.Fatal(err)
 	}
 	pid := backendPID(t, tx)
@@ -87,7 +86,7 @@ func TestEntryUpdatesPreserveConcurrentChanges(t *testing.T) {
 		if response.Code != http.StatusBadRequest {
 			t.Errorf("move into concurrently trashed folder returned %d, want 400", response.Code)
 		}
-		current, err := env.FileRepo.GetByIDForProject(ctx, file.ID, project.ID)
+		current, err := env.Tree.GetProjectFile(ctx, file.ID, project.ID)
 		if err != nil || current == nil || current.FolderID != root.ID {
 			t.Fatalf("rejected move did not preserve the source: %+v, %v", current, err)
 		}
@@ -106,7 +105,7 @@ func TestEntryUpdatesPreserveConcurrentChanges(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("metadata edit returned %d: %s", response.Code, response.Body)
 		}
-		current, err := env.FileRepo.GetByIDForProject(ctx, file.ID, project.ID)
+		current, err := env.Tree.GetProjectFile(ctx, file.ID, project.ID)
 		if err != nil || current == nil {
 			t.Fatalf("get updated file: %+v, %v", current, err)
 		}
@@ -128,7 +127,7 @@ func TestEntryUpdatesPreserveConcurrentChanges(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("file rename returned %d: %s", response.Code, response.Body)
 		}
-		current, err := env.FileRepo.GetByNameInFolder(ctx, dest.ID, "renamed.txt")
+		current, err := env.Tree.GetByNameInFolder(ctx, dest.ID, "renamed.txt")
 		if err != nil || current == nil || current.ID != file.ID {
 			t.Fatalf("file rename lost the concurrent move: %+v, %v", current, err)
 		}
@@ -148,7 +147,7 @@ func TestEntryUpdatesPreserveConcurrentChanges(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("folder rename returned %d: %s", response.Code, response.Body)
 		}
-		current, err := env.FolderRepo.GetByID(ctx, folder.ID)
+		current, err := env.Tree.GetFolder(ctx, folder.ID)
 		if err != nil || current == nil {
 			t.Fatalf("get updated folder: %+v, %v", current, err)
 		}

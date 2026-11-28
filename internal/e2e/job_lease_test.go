@@ -2,10 +2,13 @@ package e2e
 
 import (
 	"context"
+	"log/slog"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/mr-karan/filemonk/internal/jobs"
+	"github.com/mr-karan/filemonk/internal/repository"
 	"github.com/mr-karan/filemonk/internal/testutil"
 )
 
@@ -16,9 +19,9 @@ type countingJob struct {
 	block chan struct{}
 }
 
-func (j *countingJob) ID() string          { return j.id }
-func (j *countingJob) Description() string { return "test job" }
-func (j *countingJob) Schedule() string    { return "0 0 * * * *" }
+func (j *countingJob) definition() jobs.Job {
+	return jobs.Job{ID: j.id, Description: "test job", Schedule: "0 0 * * * *", Run: j.Run}
+}
 
 func (j *countingJob) Run(ctx context.Context) (int, error) {
 	j.runs.Add(1)
@@ -54,7 +57,7 @@ func TestJobLeaseSurvivesADeadInstance(t *testing.T) {
 	ctx := context.Background()
 
 	job := &countingJob{id: "lease_test_job"}
-	if err := env.JobRunner.Register(job); err != nil {
+	if err := env.JobRunner.Register(job.definition()); err != nil {
 		t.Fatalf("failed to register job: %v", err)
 	}
 
@@ -176,14 +179,17 @@ func TestJobLeaseIsHeldWhileRunning(t *testing.T) {
 		leaseTTL      = 600 * time.Millisecond
 		renewInterval = 100 * time.Millisecond
 	)
-	env.JobRunner.SetLeaseTimingForTest(leaseTTL, renewInterval)
+	runner := jobs.NewRunner(repository.NewJobRepository(env.DB.Pool), slog.New(slog.DiscardHandler), jobs.RunnerOptions{
+		LeaseTTL: leaseTTL, LeaseRenewInterval: renewInterval,
+	})
+	defer runner.Stop()
 
 	job := &countingJob{id: "slow_test_job", block: make(chan struct{})}
-	if err := env.JobRunner.Register(job); err != nil {
+	if err := runner.Register(job.definition()); err != nil {
 		t.Fatalf("failed to register job: %v", err)
 	}
 
-	if err := env.JobRunner.RunNow(ctx, job.id); err != nil {
+	if err := runner.RunNow(ctx, job.id); err != nil {
 		t.Fatalf("RunNow failed: %v", err)
 	}
 
@@ -229,7 +235,7 @@ func TestJobLeaseIsHeldWhileRunning(t *testing.T) {
 
 	// A second attempt must find it held.
 	before := job.runs.Load()
-	if err := env.JobRunner.RunNow(ctx, job.id); err != nil {
+	if err := runner.RunNow(ctx, job.id); err != nil {
 		t.Fatalf("RunNow failed: %v", err)
 	}
 	time.Sleep(200 * time.Millisecond)

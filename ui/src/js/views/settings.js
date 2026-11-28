@@ -89,21 +89,6 @@ function accounts(opts) {
   const baseReset = base.reset;
 
   return mixin(base, {
-    // null while unknown, so the page can say "checking" rather than claiming
-    // self-registration is off before it has looked.
-    registration: null,
-
-    async init() {
-      const info = await api('system', '/admin/settings/system');
-      for (const section of (info && info.sections) || []) {
-        for (const item of section.items || []) {
-          if (item.key === 'features.enable_registration') {
-            this.registration = item.value === 'yes';
-          }
-        }
-      }
-    },
-
     async save() {
       await baseSave.call(this);
       // The server normalises the list — an address becomes its domain,
@@ -126,26 +111,15 @@ function accounts(opts) {
   });
 }
 
-function storage() {
+function storage(loc) {
   return {
-    locations: [],
-    // Credential inputs, keyed by location id and never seeded from the
-    // server — there is nothing to seed them with. Cleared after a save so a
-    // secret does not sit in the DOM for the rest of the session.
-    creds: {},
-
-    async init() {
-      const list = (await api('storage', '/admin/settings/storage')) || [];
-      this.locations = list;
-      for (const loc of list) {
-        this.creds[loc.id] = { access_key_id: '', secret_access_key: '' };
-      }
-    },
+    loc,
+    creds: { access_key_id: '', secret_access_key: '' },
 
     async saveLocation(loc) {
       // The server probes the store before accepting this, so a failure here
       // means the configuration does not work — not that the save was lost.
-      const out = await api('storage', `/admin/settings/storage/${loc.id}`, 'PUT', {
+      await api('storage', `/admin/settings/storage/${loc.id}`, 'PUT', {
         name: loc.name,
         type: loc.type,
         endpoint: loc.endpoint,
@@ -156,74 +130,42 @@ function storage() {
         addressing: loc.addressing,
       });
 
-      this.replace(out);
-      u.toast('Storage location saved');
+      u.reload('Storage location saved');
     },
 
     async storeCredentials(loc) {
-      const entered = this.creds[loc.id] || {};
-      const out = await api('creds', `/admin/settings/storage/${loc.id}/credentials`, 'PUT', {
+      const entered = this.creds;
+      await api('creds', `/admin/settings/storage/${loc.id}/credentials`, 'PUT', {
         credential_mode: 'stored',
         access_key_id: entered.access_key_id,
         secret_access_key: entered.secret_access_key,
       });
 
-      this.creds[loc.id] = { access_key_id: '', secret_access_key: '' };
-      this.replace(out);
-      u.toast('Credentials stored and encrypted');
+      this.creds = {};
+      u.reload('Credentials stored and encrypted');
     },
 
     async useExternalCredentials(loc) {
-      const out = await api('creds', `/admin/settings/storage/${loc.id}/credentials`, 'PUT', {
+      await api('creds', `/admin/settings/storage/${loc.id}/credentials`, 'PUT', {
         credential_mode: 'external',
       });
 
-      this.creds[loc.id] = { access_key_id: '', secret_access_key: '' };
-      this.replace(out);
-      u.toast('Now using credentials from outside the database');
+      this.creds = {};
+      u.reload('Now using credentials from outside the database');
     },
 
-    // replace swaps one location for the server's version of it, so what is on
-    // screen is what was stored — including the fields the server normalised.
-    replace(updated) {
-      if (!updated) return;
-      this.locations = this.locations.map((loc) => (loc.id === updated.id ? updated : loc));
-    },
   };
 }
 
-const emptyRelay = () => ({
-  configured: false, port: 587, tls_mode: 'starttls', from_name: 'FileMonk',
-});
-
-function mail() {
+function mail(smtp, testTo) {
   return {
-    smtp: emptyRelay(),
-    // Write-only, and never seeded — there is nothing to seed it with.
+    smtp,
+    testTo,
     smtpPassword: '',
-    recipients: [],
-    testTo: '',
     // Kept on screen rather than toasted: a TLS or DNS failure is a sentence
     // an operator needs to read twice, and `at` doubles as the "has run yet"
     // flag.
     testResult: { ok: false, message: '', at: '' },
-
-    async init() {
-      const cfg = await api('smtp', '/admin/settings/smtp');
-      if (cfg) this.smtp = cfg;
-      if (cfg && cfg.configured) await this.loadRecipients();
-    },
-
-    // Fetched from the endpoint that also enforces the choice, so what the
-    // dropdown offers and what the server accepts cannot drift apart.
-    async loadRecipients() {
-      const list = (await api('smtp', '/admin/settings/smtp/recipients')) || [];
-      this.recipients = list;
-      const self = list.find((r) => r.self);
-      if (!this.testTo || !list.some((r) => r.email === this.testTo)) {
-        this.testTo = (self || list[0] || {}).email || '';
-      }
-    },
 
     async saveSMTP() {
       const payload = {
@@ -238,14 +180,9 @@ function mail() {
       // but blank here means "keep the one you have".
       if (this.smtpPassword) payload.password = this.smtpPassword;
 
-      const out = await api('smtp', '/admin/settings/smtp', 'PUT', payload);
-
+      await api('smtp', '/admin/settings/smtp', 'PUT', payload);
       this.smtpPassword = '';
-      // A previous test's verdict describes a relay that may no longer exist.
-      this.testResult = { ok: false, message: '', at: '' };
-      if (out) this.smtp = out;
-      await this.loadRecipients();
-      u.toast('Mail relay saved');
+      u.reload('Mail relay saved');
     },
 
     async deleteSMTP() {
@@ -256,12 +193,8 @@ function mail() {
       ))) return;
 
       await api('smtp', '/admin/settings/smtp', 'DELETE');
-      this.smtp = emptyRelay();
       this.smtpPassword = '';
-      this.recipients = [];
-      this.testTo = '';
-      this.testResult = { ok: false, message: '', at: '' };
-      u.toast('Mail relay removed');
+      u.reload('Mail relay removed');
     },
 
     async sendTest() {
@@ -286,23 +219,11 @@ function mail() {
   };
 }
 
-function system() {
-  return {
-    sections: [],
-
-    async init() {
-      const info = await api('system', '/admin/settings/system');
-      this.sections = (info && info.sections) || [];
-    },
-  };
-}
-
 document.addEventListener('alpine:init', () => {
   const A = window.Alpine;
   A.data('settingsForm', (opts) => formBase(opts));
   A.data('settingsFilesForm', (opts) => formBase({ ...opts, filePolicy: true }));
   A.data('settingsAccounts', (opts) => accounts(opts));
-  A.data('settingsStorage', () => storage());
-  A.data('settingsMail', () => mail());
-  A.data('settingsSystem', () => system());
+  A.data('settingsStorage', storage);
+  A.data('settingsMail', mail);
 }, { once: true });

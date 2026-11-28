@@ -1,17 +1,15 @@
 package handler
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
-	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
+	"github.com/mr-karan/filemonk/internal/files"
 	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/model"
-	"github.com/mr-karan/filemonk/internal/service"
 )
 
 func (h *FileHandler) Revisions(w http.ResponseWriter, r *http.Request) {
@@ -25,7 +23,7 @@ func (h *FileHandler) Revisions(w http.ResponseWriter, r *http.Request) {
 		BadRequest(w, "invalid file ID")
 		return
 	}
-	rows, err := h.fileRepo.Revisions(r.Context(), project.ID, id)
+	rows, err := h.tree.Revisions(r.Context(), project.ID, id)
 	if err != nil {
 		InternalError(w, "failed to list versions")
 		return
@@ -38,7 +36,7 @@ func (h *FileHandler) Revisions(w http.ResponseWriter, r *http.Request) {
 	Success(w, rows)
 }
 
-func (h *FileHandler) revisionObject(w http.ResponseWriter, r *http.Request) (*model.Project, *model.File) {
+func (h *FileHandler) revisionObject(w http.ResponseWriter, r *http.Request) (*model.Project, *model.RevisionObject) {
 	project := middleware.GetProjectFromContext(r.Context())
 	if project == nil {
 		NotFound(w, "project not found")
@@ -54,7 +52,7 @@ func (h *FileHandler) revisionObject(w http.ResponseWriter, r *http.Request) (*m
 		BadRequest(w, "invalid revision ID")
 		return nil, nil
 	}
-	file, err := h.fileRepo.RevisionObject(r.Context(), project.ID, id, revisionID)
+	file, err := h.tree.RevisionObject(r.Context(), project.ID, id, revisionID)
 	if err != nil {
 		InternalError(w, "failed to get version")
 		return nil, nil
@@ -76,10 +74,13 @@ func (h *FileHandler) DownloadRevision(w http.ResponseWriter, r *http.Request) {
 		Unauthorized(w, "not authenticated")
 		return
 	}
-	backend := h.storageManager.GetBackendForProject(project)
-	h.auditService.LogWithRequest(r, &service.AuditEntry{UserID: &user.ID, Action: "file.revision.download", ResourceType: "file", ResourceID: file.ID, ProjectID: project.ID, Metadata: model.JSONB{"revision_id": file.RevisionID}})
+	download, err := h.operations.Download(r.Context(), requestActor(r, files.ProjectAccess), project, file.FileID, file.FileContent, file.RevisionID)
+	if err != nil {
+		writeJSONFileError(w, err, downloadErrors)
+		return
+	}
 	w.Header().Set("Cache-Control", "no-store")
-	redirectOrStream(w, r, backend, file)
+	serveDownload(w, r, nil, download)
 }
 
 func (h *FileHandler) RestoreRevision(w http.ResponseWriter, r *http.Request) {
@@ -99,25 +100,11 @@ func (h *FileHandler) RestoreRevision(w http.ResponseWriter, r *http.Request) {
 		BadRequest(w, "expected_revision_id is required")
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
-	defer cancel()
-	key := revisionStorageKey(project)
-	backend := h.storageManager.GetBackendForProject(project)
-	next := &model.File{StorageKey: key, SizeBytes: file.SizeBytes, MimeType: file.MimeType, ChecksumSHA256: file.ChecksumSHA256, UploadedBy: user.ID}
-	err := copyAndPublishObject(ctx, h.deletions, backend, project.StorageBackend, file.StorageKey, key, func(ctx context.Context) error {
-		return h.projectRepo.ReplaceFileContentWithinQuota(ctx, project.ID, file.ID, next, input.ExpectedRevisionID, h.settings.Get().FileVersionLimit)
-	})
+
+	current, err := h.operations.RestoreRevision(r.Context(), requestActor(r, files.ProjectAccess), project, file, input.ExpectedRevisionID)
 	if err != nil {
-		if !respondReplacementError(w, err) {
-			InternalError(w, "failed to restore version")
-		}
+		writeJSONFileError(w, err, revisionRestoreErrors)
 		return
 	}
-	current, err := h.fileRepo.GetByIDForProject(ctx, file.ID, project.ID)
-	if err != nil || current == nil {
-		InternalError(w, "failed to reload restored version")
-		return
-	}
-	h.auditService.LogWithRequest(r, &service.AuditEntry{UserID: &user.ID, Action: "file.revision.restore", ResourceType: "file", ResourceID: file.ID, ProjectID: project.ID, Metadata: model.JSONB{"source_revision_id": file.RevisionID, "revision_id": current.RevisionID}})
 	Success(w, current)
 }

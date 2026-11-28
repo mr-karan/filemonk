@@ -9,14 +9,10 @@ const NO_TEAM = '00000000-0000-0000-0000-000000000000';
 function component({ teams }) {
   return {
     teams,
-    target: { slug: '', name: '', quota: null, used: 0, files: 0, team: null },
+    target: { slug: '', name: '', quota: null, used: '', files: 0, team: null },
     quotaValue: '',
     quotaUnit: 'GiB',
     team: '',
-
-    get usedHuman() {
-      return u.formatBytes(this.target.used);
-    },
 
     openEdit(project) {
       this.target = project;

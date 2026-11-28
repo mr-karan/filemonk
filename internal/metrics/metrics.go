@@ -140,10 +140,12 @@ func nameOnly(name string) string {
 // Handler serves the registered metrics in the Prometheus text format. Process
 // and Go runtime metrics are included to match what the client library's
 // default registry exposed.
-func Handler() http.Handler {
+func Handler(stats func() DBPoolStats) http.Handler {
+	pool := dbPoolMetrics(stats)
 	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		vm.WritePrometheus(w, true)
+		pool.WritePrometheus(w)
 	})
 }
 
@@ -151,7 +153,7 @@ func Handler() http.Handler {
 //
 // A struct of plain numbers rather than the pgxpool type, so the metrics
 // package does not take on a database driver as a dependency for the sake of
-// four gauges. The caller does the conversion; see RegisterDBPool.
+// these gauges.
 type DBPoolStats struct {
 	Acquired     int32
 	Idle         int32
@@ -164,46 +166,39 @@ type DBPoolStats struct {
 	AcquireDuration      time.Duration
 }
 
-// RegisterDBPool exposes connection-pool health, read at scrape time.
-//
-// Callback gauges rather than a polling goroutine: pgxpool.Stat is a cheap
-// snapshot of counters it already keeps, so there is nothing to sample on a
-// timer and nothing to go stale between scrapes.
-//
-// These exist because three shipped alerts referred to pool metrics that were
-// never implemented — they matched nothing and would have stayed silent through
-// exactly the outage they name. Registered once at startup; calling it twice
-// panics rather than silently double-counting.
-func RegisterDBPool(stats func() DBPoolStats) {
-	newGauge("filemonk_db_pool_connections{state=\"acquired\"}", func() float64 {
+// Each app's metrics endpoint samples its own connection pool.
+func dbPoolMetrics(stats func() DBPoolStats) *vm.Set {
+	pool := vm.NewSet()
+	pool.NewGauge("filemonk_db_pool_connections{state=\"acquired\"}", func() float64 {
 		return float64(stats().Acquired)
 	})
-	newGauge("filemonk_db_pool_connections{state=\"idle\"}", func() float64 {
+	pool.NewGauge("filemonk_db_pool_connections{state=\"idle\"}", func() float64 {
 		return float64(stats().Idle)
 	})
-	newGauge("filemonk_db_pool_connections{state=\"constructing\"}", func() float64 {
+	pool.NewGauge("filemonk_db_pool_connections{state=\"constructing\"}", func() float64 {
 		return float64(stats().Constructing)
 	})
-	newGauge("filemonk_db_pool_max_connections", func() float64 {
+	pool.NewGauge("filemonk_db_pool_max_connections", func() float64 {
 		return float64(stats().Max)
 	})
 
 	// Counters exposed through gauges because pgx owns the counting. Their
 	// values only ever increase, so rate() over them behaves as it should.
-	newGauge("filemonk_db_pool_acquires_total{result=\"success\"}", func() float64 {
+	pool.NewGauge("filemonk_db_pool_acquires_total{result=\"success\"}", func() float64 {
 		s := stats()
 		return float64(s.AcquireCount - s.CanceledAcquireCount)
 	})
-	newGauge("filemonk_db_pool_acquires_total{result=\"canceled\"}", func() float64 {
+	pool.NewGauge("filemonk_db_pool_acquires_total{result=\"canceled\"}", func() float64 {
 		return float64(stats().CanceledAcquireCount)
 	})
 	// An acquire that had to wait for a connection: the pool was empty at the
 	// moment it was asked. Sustained growth here is saturation, and it is the
 	// signal that arrives before request latency does.
-	newGauge("filemonk_db_pool_acquires_total{result=\"empty\"}", func() float64 {
+	pool.NewGauge("filemonk_db_pool_acquires_total{result=\"empty\"}", func() float64 {
 		return float64(stats().EmptyAcquireCount)
 	})
-	newGauge("filemonk_db_pool_acquire_duration_seconds_total", func() float64 {
+	pool.NewGauge("filemonk_db_pool_acquire_duration_seconds_total", func() float64 {
 		return stats().AcquireDuration.Seconds()
 	})
+	return pool
 }

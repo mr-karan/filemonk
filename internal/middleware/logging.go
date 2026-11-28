@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	chimw "github.com/go-chi/chi/v5/middleware"
 	"github.com/mr-karan/filemonk/internal/metrics"
 )
 
@@ -25,24 +26,7 @@ func GetTraceID(ctx context.Context) string {
 	return ""
 }
 
-type responseWriter struct {
-	http.ResponseWriter
-	status int
-	size   int
-}
-
 const unmatchedRoute = "unmatched"
-
-func (rw *responseWriter) WriteHeader(code int) {
-	rw.status = code
-	rw.ResponseWriter.WriteHeader(code)
-}
-
-func (rw *responseWriter) Write(b []byte) (int, error) {
-	n, err := rw.ResponseWriter.Write(b)
-	rw.size += n
-	return n, err
-}
 
 func generateTraceID() string {
 	b := make([]byte, 16)
@@ -63,22 +47,27 @@ func Logging(logger *slog.Logger) func(http.Handler) http.Handler {
 			ctx := context.WithValue(r.Context(), traceIDKey, traceID)
 			r = r.WithContext(ctx)
 
-			rw := &responseWriter{ResponseWriter: w, status: http.StatusOK}
+			rw := chimw.NewWrapResponseWriter(w, r.ProtoMajor)
 
 			next.ServeHTTP(rw, r)
 
+			status := rw.Status()
+			if status == 0 {
+				status = http.StatusOK
+			}
+			size := rw.BytesWritten()
 			duration := time.Since(start)
 			path := routePattern(r)
 
 			method := metricMethod(r.Method)
-			metrics.HTTPRequestsTotal.WithLabelValues(method, path, statusBucket(rw.status)).Inc()
+			metrics.HTTPRequestsTotal.WithLabelValues(method, path, statusBucket(status)).Inc()
 			metrics.HTTPRequestDuration.WithLabelValues(method, path).Update(duration.Seconds())
-			metrics.HTTPResponseSize.WithLabelValues(method, path).Update(float64(rw.size))
+			metrics.HTTPResponseSize.WithLabelValues(method, path).Update(float64(size))
 
 			logLevel := slog.LevelInfo
-			if rw.status >= 500 {
+			if status >= 500 {
 				logLevel = slog.LevelError
-			} else if rw.status >= 400 {
+			} else if status >= 400 {
 				logLevel = slog.LevelWarn
 			}
 
@@ -86,8 +75,8 @@ func Logging(logger *slog.Logger) func(http.Handler) http.Handler {
 				"trace_id", traceID,
 				"method", r.Method,
 				"path", redactPath(r.URL.Path),
-				"status", rw.status,
-				"size", rw.size,
+				"status", status,
+				"size", size,
 				"duration_ms", duration.Milliseconds(),
 				"client_ip", clientIP(r),
 				"user_agent", truncate(r.UserAgent(), 200),

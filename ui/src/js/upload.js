@@ -4,7 +4,7 @@
 
 import { config } from './main.js';
 import { fingerprintFile, forgetUpload, recoveryKey, savedUploads, saveUpload, uploadLocation } from './upload-recovery.js';
-import { boundedSignal } from './utils.js';
+import { boundedSignal, request, requestError } from './utils.js';
 
 const TUS_VERSION = '1.0.0';
 const REQUEST_TIMEOUT_MS = 20000;
@@ -22,65 +22,33 @@ const CONFLICT_MESSAGES = {
 
 // Chunk size is a browser transfer preference, independent of storage blocks.
 const FALLBACK_CHUNK_SIZE = 5 * 1024 * 1024;
-const MAX_POLICY_EXTENSIONS = 100;
-const MAX_VISIBLE_EXTENSIONS = 8;
-
 function chunkSize() {
   const configured = config.limits?.chunkSize;
   return typeof configured === 'number' && configured > 0 ? configured : FALLBACK_CHUNK_SIZE;
 }
 
-function normaliseExtensions(extensions) {
-  if (!Array.isArray(extensions)) return [];
+export function preflightUpload(file) {
+  const policy = config.uploadPolicy;
+  if (!policy?.allowedExtensions.length) return { allowed: true };
 
-  return extensions
-    .filter((extension) => typeof extension === 'string')
-    .map((extension) => extension.trim().toLowerCase())
-    .filter((extension) => extension.startsWith('.') && extension.length > 1)
-    .slice(0, MAX_POLICY_EXTENSIONS);
-}
-
-function policyFrom(value) {
-  return {
-    allowedExtensions: normaliseExtensions(value?.allowedExtensions),
-    allowExtensionlessFiles: value?.allowExtensionlessFiles === true,
-  };
-}
-
-export function uploadPolicy() {
-  return policyFrom(config.uploadPolicy);
-}
-
-export function uploadAccept(policy = uploadPolicy()) {
-  return policy.allowedExtensions.join(',');
-}
-
-export function uploadPolicyLabel(policy = uploadPolicy()) {
-  const extensions = normaliseExtensions(policy.allowedExtensions);
-  const visible = extensions.slice(0, MAX_VISIBLE_EXTENSIONS).map((extension) => extension.slice(1).toUpperCase());
-  const remainder = extensions.length - visible.length;
-  return `Allowed file types: ${visible.join(', ')}${remainder > 0 ? ` and ${remainder} more` : ''}`;
-}
-
-export function preflightUpload(file, policy = uploadPolicy()) {
-  const activePolicy = policyFrom(policy);
-  if (activePolicy.allowedExtensions.length === 0) return { allowed: true };
-
-  const filename = String(file?.name || '').toLowerCase();
-  const allowed = activePolicy.allowedExtensions.some((extension) => filename.endsWith(extension));
-  if (allowed || (!filename.includes('.') && activePolicy.allowExtensionlessFiles)) {
+  const filename = file.name.toLowerCase();
+  const allowed = policy.allowedExtensions.some(extension => filename.endsWith(extension));
+  if (allowed || (!filename.includes('.') && policy.allowExtensionlessFiles)) {
     return { allowed: true };
   }
 
-  return {
-    allowed: false,
-    statusText: `Not uploaded · ${uploadPolicyLabel(activePolicy)}`,
-  };
+  return { allowed: false, statusText: `Not uploaded · ${config.uploadHint}` };
 }
 
 export function uploadStatusText(err) {
   if (err?.code === 'file_type_not_allowed') {
-    return `Not uploaded · ${uploadPolicyLabel(err.uploadPolicy)}`;
+    const allowed = err.details?.allowed_extensions;
+    if (allowed?.length) {
+      const names = allowed.slice(0, 8).map(ext => ext.slice(1).toUpperCase());
+      const remaining = allowed.length - names.length;
+      return `Not uploaded · Allowed file types: ${names.join(', ')}${remaining > 0 ? ` and ${remaining} more` : ''}`;
+    }
+    return `Not uploaded · ${err.message}`;
   }
   return err?.message || 'Upload failed';
 }
@@ -88,9 +56,6 @@ export function uploadStatusText(err) {
 // Upload requests can be rejected by FileMonk or by an edge security layer.
 // Keep API/plain-text reasons when they are short and human-readable, but
 // never put an HTML block page or an unbounded response body in the UI.
-const MAX_ERROR_MESSAGE_LENGTH = 240;
-const HTML_RESPONSE = /<(?:!doctype|html|head|body|script|style)\b/i;
-
 function fallbackMessage(status, fallback) {
   if (status === 403) {
     return 'This file was blocked by the upload security policy. Its type or contents may not be allowed.';
@@ -110,69 +75,8 @@ function fallbackMessage(status, fallback) {
   return fallback;
 }
 
-function readableMessage(body, contentType = '') {
-  const text = String(body || '').trim();
-  const type = String(contentType || '').toLowerCase();
-  if (!text || type.includes('text/html')) {
-    return '';
-  }
-  if (type && !type.includes('json') && !type.startsWith('text/plain')) {
-    return '';
-  }
-
-  let message = text;
-  try {
-    const parsed = JSON.parse(text);
-    if (typeof parsed?.error === 'string') {
-      message = parsed.error;
-    } else if (typeof parsed?.message === 'string') {
-      message = parsed.message;
-    } else if (typeof parsed === 'string') {
-      message = parsed;
-    } else {
-      return '';
-    }
-  } catch {
-    if (type.includes('json')) {
-      return '';
-    }
-  }
-
-  message = message.replace(/\s+/g, ' ').trim();
-  if (message.length > MAX_ERROR_MESSAGE_LENGTH || HTML_RESPONSE.test(message)) {
-    return '';
-  }
-  return message;
-}
-
-function rejectedPolicy(body, status, contentType) {
-  if (status !== 415 || !String(contentType || '').toLowerCase().includes('json')) return null;
-
-  try {
-    const parsed = JSON.parse(body);
-    if (parsed?.code !== 'file_type_not_allowed') return null;
-    return policyFrom({
-      allowedExtensions: parsed.allowed_extensions,
-      allowExtensionlessFiles: parsed.allow_extensionless_files,
-    });
-  } catch {
-    return null;
-  }
-}
-
 export function uploadError(body, status, fallback = 'Upload failed', contentType = '') {
-  const rejected = rejectedPolicy(body, status, contentType);
-  const err = new Error(rejected ? 'This file type is not allowed.' : (readableMessage(body, contentType) || fallbackMessage(status, fallback)));
-  err.status = status;
-  try {
-    const parsed = JSON.parse(body);
-    if (['upload_skipped', 'filename_conflict', 'revision_conflict'].includes(parsed.code)) err.code = parsed.code;
-  } catch {}
-  if (rejected) {
-    err.code = 'file_type_not_allowed';
-    err.uploadPolicy = rejected;
-  }
-  return err;
+  return requestError(body, status, fallbackMessage(status, fallback), contentType);
 }
 
 // TUS metadata is a comma-separated list of `key base64(value)` pairs.
@@ -243,21 +147,20 @@ function reportUploadName(encoded, onName) {
 }
 
 async function getOffset(url, fileSize, signal, onName) {
-  const resp = await fetch(url, {
+  const resp = await request(url, {
     method: 'HEAD',
     headers: { 'Tus-Resumable': TUS_VERSION },
     signal: boundedSignal(REQUEST_TIMEOUT_MS, signal),
     redirect: 'error',
+  }, {
+    parseError: uploadError,
+    fallback: 'Could not resume the upload',
+    errorFromResponse(response) {
+      const conflict = response.headers.get('Upload-Conflict');
+      if (!Object.hasOwn(CONFLICT_MESSAGES, conflict)) return null;
+      return Object.assign(new Error(CONFLICT_MESSAGES[conflict]), { code: conflict });
+    },
   });
-  if (!resp.ok) {
-    const conflict = resp.headers.get('Upload-Conflict');
-    if (Object.hasOwn(CONFLICT_MESSAGES, conflict)) {
-      const err = new Error(CONFLICT_MESSAGES[conflict]);
-      err.code = conflict;
-      throw err;
-    }
-    throw uploadError(await resp.text(), resp.status, 'Could not resume the upload', resp.headers.get('Content-Type'));
-  }
   reportUploadName(resp.headers.get('Upload-Filename'), onName);
   const header = resp.headers.get('Upload-Offset');
   const offset = header === null ? NaN : Number(header);
@@ -283,16 +186,13 @@ async function awaitPublication(url, fileSize, signal, onName) {
 }
 
 export async function terminateUpload(url) {
-  const response = await fetch(url, {
+  await request(url, {
     method: 'DELETE',
     headers: { 'Tus-Resumable': TUS_VERSION },
     keepalive: true,
     redirect: 'error',
     signal: boundedSignal(REQUEST_TIMEOUT_MS),
-  });
-  if (!response.ok && response.status !== 404 && response.status !== 410) {
-    throw uploadError(await response.text(), response.status, 'Could not cancel the upload');
-  }
+  }, { parseError: uploadError, fallback: 'Could not cancel the upload', acceptStatus: [404, 410] });
 }
 
 // Upload one file. onProgress receives 0-100.
@@ -323,7 +223,7 @@ export async function uploadFile(options) {
 async function createUpload(endpoint, file, metadata, signal, onName) {
   let createResp;
   try {
-    createResp = await fetch(endpoint, {
+    createResp = await request(endpoint, {
       method: 'POST',
       headers: {
         'Tus-Resumable': TUS_VERSION,
@@ -339,23 +239,14 @@ async function createUpload(endpoint, file, metadata, signal, onName) {
       },
       signal,
       redirect: 'error',
-    });
-  } catch {
+    }, { parseError: uploadError, fallback: 'Could not start the upload' });
+  } catch (err) {
     if (signal?.aborted) {
       const cancelled = new Error('Upload cancelled');
       cancelled.code = 'upload_cancelled';
       throw cancelled;
     }
-    throw uploadError('', 0, 'Network error during upload');
-  }
-
-  if (!createResp.ok) {
-    throw uploadError(
-      await createResp.text(),
-      createResp.status,
-      'Could not start the upload',
-      createResp.headers.get('Content-Type'),
-    );
+    throw err;
   }
 
   const returnedLocation = createResp.headers.get('Location');

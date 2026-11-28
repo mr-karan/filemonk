@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"context"
+	"github.com/mr-karan/filemonk/internal/repository"
 	"log/slog"
 	"strings"
 	"testing"
@@ -35,7 +36,7 @@ func TestReconcilerGivesReplacedContentAGracePeriod(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	job := jobs.NewReconcilerJob(env.DB.Pool, env.StorageManager, slog.New(slog.DiscardHandler))
+	job := jobs.NewReconcilerJob(repository.NewJobRepository(env.DB.Pool), env.StorageManager, slog.New(slog.DiscardHandler))
 	if got, err := job.Run(ctx); err != nil || got != 0 {
 		t.Errorf("fresh replacements produced %d findings, want 0 (err=%v)", got, err)
 	}
@@ -90,7 +91,7 @@ func TestReconcilerMetricsSurviveCleanBatches(t *testing.T) {
 	logger := slog.New(slog.DiscardHandler)
 	run := func(want int) {
 		t.Helper()
-		job := jobs.NewReconcilerJob(env.DB.Pool, env.StorageManager, logger)
+		job := jobs.NewReconcilerJob(repository.NewJobRepository(env.DB.Pool), env.StorageManager, logger)
 		if got, err := job.Run(ctx); err != nil || got != want {
 			t.Fatalf("reconciler produced %d findings, want %d (err=%v)", got, want, err)
 		}

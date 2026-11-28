@@ -19,11 +19,7 @@ type MemberHandler struct {
 	userRepo     *repository.UserRepository
 	auditService *service.AuditService
 	roles        *repository.AuthorizationRepository
-}
-
-func (h *MemberHandler) WithRoles(roles *repository.AuthorizationRepository) *MemberHandler {
-	h.roles = roles
-	return h
+	authorizer   *authorization.Evaluator
 }
 
 // NewMemberHandler creates a new MemberHandler
@@ -31,11 +27,15 @@ func NewMemberHandler(
 	memberRepo *repository.MemberRepository,
 	userRepo *repository.UserRepository,
 	auditService *service.AuditService,
+	roles *repository.AuthorizationRepository,
+	authorizer *authorization.Evaluator,
 ) *MemberHandler {
 	return &MemberHandler{
 		memberRepo:   memberRepo,
 		userRepo:     userRepo,
 		auditService: auditService,
+		roles:        roles,
+		authorizer:   authorizer,
 	}
 }
 
@@ -89,7 +89,7 @@ func (h *MemberHandler) Add(w http.ResponseWriter, r *http.Request) {
 		BadRequest(w, "invalid role")
 		return
 	}
-	allowed, err := canAssignRole(r.Context(), h.roles, currentUser, project.ID, role)
+	allowed, err := h.authorizer.CanAssignRole(r.Context(), authorization.PrincipalFromUser(currentUser), project.ID, role.Permissions)
 	if err != nil {
 		InternalError(w, "failed to validate role assignment")
 		return
@@ -141,9 +141,9 @@ func (h *MemberHandler) Add(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Log audit event
-	h.auditService.Log(r.Context(), &service.AuditEntry{
+	h.auditService.Log(middleware.RequestFacts(r.Context()), service.AuditEntry{
 		UserID:       &currentUser.ID,
-		Action:       "member.add",
+		Action:       model.AuditMemberAdd,
 		ResourceType: "member",
 		ResourceID:   user.ID,
 		ProjectID:    project.ID,
@@ -153,6 +153,13 @@ func (h *MemberHandler) Add(w http.ResponseWriter, r *http.Request) {
 	memberWithUser := &model.ProjectMemberWithUser{
 		ProjectMember: *member,
 		User:          user,
+	}
+	// The creation response has always exposed custom assignments as viewer
+	// in role. role_id and role_name still describe the assigned role.
+	switch memberWithUser.Role {
+	case model.RoleAdmin, model.RoleEditor, model.RoleUploader, model.RoleViewer:
+	default:
+		memberWithUser.Role = model.RoleViewer
 	}
 
 	Created(w, memberWithUser)
@@ -198,7 +205,7 @@ func (h *MemberHandler) UpdateRole(w http.ResponseWriter, r *http.Request) {
 		BadRequest(w, "invalid role")
 		return
 	}
-	allowed, err := canAssignRole(r.Context(), h.roles, currentUser, project.ID, role)
+	allowed, err := h.authorizer.CanAssignRole(r.Context(), authorization.PrincipalFromUser(currentUser), project.ID, role.Permissions)
 	if err != nil {
 		InternalError(w, "failed to validate role assignment")
 		return
@@ -225,9 +232,9 @@ func (h *MemberHandler) UpdateRole(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Log audit event
-	h.auditService.Log(r.Context(), &service.AuditEntry{
+	h.auditService.Log(middleware.RequestFacts(r.Context()), service.AuditEntry{
 		UserID:       &currentUser.ID,
-		Action:       "member.update",
+		Action:       model.AuditMemberUpdate,
 		ResourceType: "member",
 		ResourceID:   userID,
 		ProjectID:    project.ID,
@@ -275,9 +282,9 @@ func (h *MemberHandler) Remove(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Log audit event
-	h.auditService.Log(r.Context(), &service.AuditEntry{
+	h.auditService.Log(middleware.RequestFacts(r.Context()), service.AuditEntry{
 		UserID:       &currentUser.ID,
-		Action:       "member.remove",
+		Action:       model.AuditMemberRemove,
 		ResourceType: "member",
 		ResourceID:   userID,
 		ProjectID:    project.ID,

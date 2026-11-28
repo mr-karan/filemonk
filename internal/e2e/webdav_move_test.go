@@ -109,7 +109,7 @@ func TestWebDAVMovePreservesDestinationOnFailure(t *testing.T) {
 		if response.Code != http.StatusBadRequest {
 			t.Errorf("MOVE to an invalid name returned %d, want 400", response.Code)
 		}
-		current, err := env.FolderRepo.GetByID(ctx, target.ID)
+		current, err := env.Tree.GetFolder(ctx, target.ID)
 		if err != nil || current == nil {
 			t.Fatalf("invalid MOVE removed the destination: %+v, %v", current, err)
 		}
@@ -123,7 +123,7 @@ func TestWebDAVMovePreservesDestinationOnFailure(t *testing.T) {
 		if response.Code != http.StatusConflict {
 			t.Errorf("cyclic MOVE returned %d, want 409", response.Code)
 		}
-		current, err := env.FileRepo.GetByID(ctx, target.ID)
+		current, err := env.Tree.GetFile(ctx, target.ID)
 		if err != nil || current == nil {
 			t.Fatalf("cyclic MOVE removed the destination: %+v, %v", current, err)
 		}
@@ -142,7 +142,7 @@ func TestWebDAVMovePreservesDestinationOnFailure(t *testing.T) {
 		if response.Code != http.StatusPreconditionFailed {
 			t.Errorf("MOVE against a renamed target returned %d, want 412", response.Code)
 		}
-		current, err := env.FileRepo.GetByID(ctx, target.ID)
+		current, err := env.Tree.GetFile(ctx, target.ID)
 		if err != nil || current == nil || current.Name != "moved-target" {
 			t.Fatalf("MOVE removed the concurrently renamed target: %+v, %v", current, err)
 		}
@@ -161,11 +161,11 @@ func TestWebDAVMovePreservesDestinationOnFailure(t *testing.T) {
 		if response.Code != http.StatusPreconditionFailed {
 			t.Errorf("version overwrite of a renamed target returned %d, want 412", response.Code)
 		}
-		current, err := env.FileRepo.GetByID(ctx, target.ID)
+		current, err := env.Tree.GetFile(ctx, target.ID)
 		if err != nil || current == nil || current.RevisionID != target.RevisionID {
 			t.Errorf("MOVE overwrote the concurrently renamed target: %+v, %v", current, err)
 		}
-		stillLive, err := env.FileRepo.GetByID(ctx, source.ID)
+		stillLive, err := env.Tree.GetFile(ctx, source.ID)
 		if err != nil || stillLive == nil {
 			t.Fatalf("rejected MOVE did not preserve its source: %+v, %v", stillLive, err)
 		}
@@ -178,11 +178,11 @@ func TestWebDAVMovePreservesDestinationOnFailure(t *testing.T) {
 		if response.Code != http.StatusNoContent {
 			t.Fatalf("overwrite returned %d: %s", response.Code, response.Body)
 		}
-		current, err := env.FolderRepo.GetByPath(ctx, project.ID, "/"+target.Name)
+		current, err := env.Tree.GetFolderByPath(ctx, project.ID, "/"+target.Name)
 		if err != nil || current == nil || current.ID != source.ID {
 			t.Fatalf("overwrite did not place the source: %+v, %v", current, err)
 		}
-		old, err := env.FileRepo.GetByID(ctx, target.ID)
+		old, err := env.Tree.GetFile(ctx, target.ID)
 		if err != nil || old != nil {
 			t.Fatalf("overwritten file is still live: %+v, %v", old, err)
 		}
@@ -201,7 +201,7 @@ func TestWebDAVMoveRechecksShareAuthorityAfterLock(t *testing.T) {
 	pat := davMovePAT(t, env, user)
 	shared := env.CreateFolder(project, owner, "shared", &root.ID)
 	outside := env.CreateFolder(project, owner, "outside", &root.ID)
-	if err := env.ShareGrantRepo.Create(ctx, &model.ShareGrant{
+	if err := env.CreateShareGrant(ctx, &model.ShareGrant{
 		ProjectID: project.ID, ResourceType: model.ResourceTypeFolder, ResourceID: shared.ID,
 		SubjectType: model.ShareSubjectUser, SubjectID: user.ID, Role: model.RoleEditor, CreatedBy: owner.ID,
 	}); err != nil {

@@ -25,9 +25,8 @@ const resetTTL = 45 * time.Minute
 const resetQueueDepth = 16
 
 type passwordResetJob struct {
-	email     string
-	ip        string
-	userAgent string
+	email string
+	facts model.RequestFacts
 }
 
 // PasswordResetRequest is the address to send a reset to.
@@ -46,8 +45,8 @@ type PasswordResetRequest struct {
 // Database work is queued after writing the response so lookup time cannot
 // reveal whether the account exists.
 func (h *AuthHandler) RequestPasswordReset(w http.ResponseWriter, r *http.Request) {
-	ip := middleware.ClientIPFromContext(r.Context())
-	allowed := h.resetAttempts.Allow(ip)
+	facts := middleware.RequestFacts(r.Context())
+	allowed := h.resetAttempts.Allow(facts.IPAddress)
 
 	var req PasswordResetRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -71,7 +70,7 @@ func (h *AuthHandler) RequestPasswordReset(w http.ResponseWriter, r *http.Reques
 	}
 
 	select {
-	case h.resetRequests <- passwordResetJob{email: email, ip: ip, userAgent: middleware.UserAgentFromContext(r.Context())}:
+	case h.resetRequests <- passwordResetJob{email: email, facts: facts}:
 	default:
 		metrics.AuthAttempts.WithLabelValues("password_reset", "queue_full").Inc()
 	}
@@ -84,23 +83,23 @@ func (h *AuthHandler) runPasswordResets(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case job := <-h.resetRequests:
-			h.issuePasswordReset(middleware.WithRequestInfo(ctx, job.ip, job.userAgent), job.email)
+			h.issuePasswordReset(ctx, job)
 		}
 	}
 }
 
-func (h *AuthHandler) issuePasswordReset(ctx context.Context, email string) {
+func (h *AuthHandler) issuePasswordReset(ctx context.Context, job passwordResetJob) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
-	if h.mail == nil || !h.mail.Configured(ctx) {
+	if !h.mail.Configured(ctx) {
 		// No relay means no way to deliver a token, so there is nothing to
 		// issue. The login page does not offer a reset in this state; someone
 		// who posts here anyway gets the same 202 as everyone else.
 		return
 	}
 
-	user, err := h.userRepo.GetByEmail(ctx, email)
+	user, err := h.userRepo.GetByEmail(ctx, job.email)
 	if err != nil || user == nil {
 		return
 	}
@@ -136,11 +135,11 @@ func (h *AuthHandler) issuePasswordReset(ctx context.Context, email string) {
 		return
 	}
 
-	h.mail.SendPasswordReset(ctx, user.Email, h.mail.BaseURL()+"/reset#"+token)
+	h.mail.SendPasswordReset(user.Email, token, resetTTL)
 
-	h.auditService.Log(ctx, &service.AuditEntry{
+	h.auditService.Log(job.facts, service.AuditEntry{
 		UserID:       &user.ID,
-		Action:       "user.password.reset_requested",
+		Action:       model.AuditUserPasswordResetRequested,
 		ResourceType: "user",
 		ResourceID:   user.ID,
 		Metadata:     model.JSONB{"email": user.Email},

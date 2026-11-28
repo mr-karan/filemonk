@@ -11,12 +11,12 @@ import (
 	"time"
 
 	"github.com/mr-karan/filemonk/internal/model"
-	"github.com/mr-karan/filemonk/internal/storage"
+	"github.com/mr-karan/filemonk/internal/storage/storagetest"
 	"github.com/mr-karan/filemonk/internal/testutil"
 )
 
 type observedObjectWriter struct {
-	*storage.FaultyBackend
+	*storagetest.FaultyBackend
 	beforeWrite func(string)
 	afterWrite  func()
 }
@@ -52,7 +52,7 @@ func TestNewObjectWritesAreReapedAfterPublicationFails(t *testing.T) {
 	content := []byte("payload")
 	source := env.CreateFile(root, owner, "source.txt", content)
 
-	if err := env.ShareGrantRepo.Create(ctx, &model.ShareGrant{
+	if err := env.CreateShareGrant(ctx, &model.ShareGrant{
 		ProjectID: project.ID, ResourceType: model.ResourceTypeFolder, ResourceID: inbox.ID,
 		SubjectType: model.ShareSubjectUser, SubjectID: editor.ID, Role: model.RoleEditor, CreatedBy: owner.ID,
 	}); err != nil {
@@ -112,7 +112,7 @@ func TestNewObjectWritesAreReapedAfterPublicationFails(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var key string
-			faulty := storage.NewFaultyBackend(inner)
+			faulty := storagetest.NewFaultyBackend(inner)
 			backend := &observedObjectWriter{
 				FaultyBackend: faulty,
 				beforeWrite: func(storageKey string) {
@@ -146,7 +146,7 @@ func TestNewObjectWritesAreReapedAfterPublicationFails(t *testing.T) {
 			if rejected.Code != http.StatusInsufficientStorage || key == "" {
 				t.Fatalf("expected the write to reach storage and fail at quota, got %d: %s", rejected.Code, rejected.Body.String())
 			}
-			if file, err := env.FileRepo.GetByNameInFolder(ctx, inbox.ID, "rejected.txt"); err != nil || file != nil {
+			if file, err := env.Tree.GetByNameInFolder(ctx, inbox.ID, "rejected.txt"); err != nil || file != nil {
 				t.Fatalf("rejected file was published: %v, %v", file, err)
 			}
 			if exists, err := inner.Exists(ctx, key); err != nil || !exists {

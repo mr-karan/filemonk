@@ -4,8 +4,11 @@ package authorization
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/google/uuid"
+
+	"github.com/mr-karan/filemonk/internal/model"
 )
 
 // Action is an operation the application can authorize. Actions, rather than
@@ -13,56 +16,7 @@ import (
 // and used by every transport.
 type Action string
 
-const (
-	ActionProjectCreate Action = "project.create"
-	ActionProjectRead   Action = "project.read"
-	ActionProjectUpdate Action = "project.update"
-	ActionProjectDelete Action = "project.delete"
-
-	ActionMemberRead   Action = "member.read"
-	ActionMemberManage Action = "member.manage"
-
-	ActionFolderRead          Action = "folder.read"
-	ActionFolderCreate        Action = "folder.create"
-	ActionFolderRename        Action = "folder.rename"
-	ActionFolderMove          Action = "folder.move"
-	ActionFolderRetentionEdit Action = "folder.retention.edit"
-	ActionFolderDelete        Action = "folder.delete"
-
-	ActionFileRead         Action = "file.read"
-	ActionFileDownload     Action = "file.download"
-	ActionFileUpload       Action = "file.upload"
-	ActionFileRename       Action = "file.rename"
-	ActionFileMove         Action = "file.move"
-	ActionFileMetadataEdit Action = "file.metadata.edit"
-	ActionFileDelete       Action = "file.delete"
-
-	ActionShareManage Action = "share.manage"
-
-	ActionAuditRead    Action = "audit.read"
-	ActionTrashRead    Action = "trash.read"
-	ActionTrashRestore Action = "trash.restore"
-	ActionTrashPurge   Action = "trash.purge"
-
-	ActionTokenManageSelf Action = "token.manage_self"
-
-	ActionInstanceUserRead             Action = "instance.user.read"
-	ActionInstanceUserManage           Action = "instance.user.manage"
-	ActionInstanceGroupRead            Action = "instance.group.read"
-	ActionInstanceGroupManage          Action = "instance.group.manage"
-	ActionInstanceServiceAccountManage Action = "instance.service_account.manage"
-	ActionInstanceSettingsManage       Action = "instance.settings.manage"
-	ActionInstanceJobManage            Action = "instance.job.manage"
-	ActionInstanceAuditRead            Action = "instance.audit.read"
-)
-
-// Permission is a grant stored in the authorization tables. It deliberately
-// has a separate type from Action: one action may later be satisfied by a more
-// general permission without changing transport code.
-type Permission string
-
-// PermissionFor returns the permission currently required for action.
-func PermissionFor(action Action) Permission { return Permission(action) }
+//go:generate go run ./genactions
 
 // Scope is where a permission-bearing role may be assigned.
 type Scope string
@@ -76,90 +30,51 @@ const (
 // PermissionDefinition is the immutable application catalogue entry used by
 // role-management validation and the administrator UI.
 type PermissionDefinition struct {
-	Code        Permission `json:"code"`
-	Name        string     `json:"name"`
-	Description string     `json:"description"`
-	Scopes      []Scope    `json:"scopes"`
+	Code        Action  `json:"code"`
+	Name        string  `json:"name"`
+	Description string  `json:"description"`
+	Scopes      []Scope `json:"scopes"`
 }
 
-// Catalogue returns a defensive copy of FileMonk's permission catalogue.
-func Catalogue() []PermissionDefinition {
-	result := make([]PermissionDefinition, len(permissionCatalogue))
-	for i, definition := range permissionCatalogue {
-		result[i] = definition
-		result[i].Scopes = append([]Scope(nil), definition.Scopes...)
+// Catalogue returns a defensive copy of the permission definitions. An empty
+// scope returns every definition.
+func Catalogue(scope Scope) []PermissionDefinition {
+	result := make([]PermissionDefinition, 0, len(permissionCatalogue))
+	for _, entry := range permissionCatalogue {
+		if scope != "" && !slices.Contains(entry.Scopes, scope) {
+			continue
+		}
+		definition := entry.PermissionDefinition
+		definition.Scopes = slices.Clone(definition.Scopes)
+		result = append(result, definition)
 	}
 	return result
 }
 
 // ValidForScope reports whether p can be assigned to a role in scope.
-func (p Permission) ValidForScope(scope Scope) bool {
+func (a Action) ValidForScope(scope Scope) bool {
 	for _, definition := range permissionCatalogue {
-		if definition.Code != p {
+		if definition.Code != a {
 			continue
 		}
-		for _, validScope := range definition.Scopes {
-			if validScope == scope {
-				return true
-			}
-		}
-		return false
+		return slices.Contains(definition.Scopes, scope)
 	}
 	return false
 }
 
 // IsValid reports whether action is in the application permission catalogue.
 func (a Action) IsValid() bool {
-	_, ok := actionCatalogue[a]
-	return ok
+	for _, definition := range permissionCatalogue {
+		if definition.Code == a {
+			return true
+		}
+	}
+	return false
 }
 
-var actionCatalogue = map[Action]struct{}{
-	ActionProjectCreate: {}, ActionProjectRead: {}, ActionProjectUpdate: {}, ActionProjectDelete: {},
-	ActionMemberRead: {}, ActionMemberManage: {},
-	ActionFolderRead: {}, ActionFolderCreate: {}, ActionFolderRename: {}, ActionFolderMove: {}, ActionFolderRetentionEdit: {}, ActionFolderDelete: {},
-	ActionFileRead: {}, ActionFileDownload: {}, ActionFileUpload: {}, ActionFileRename: {}, ActionFileMove: {}, ActionFileMetadataEdit: {}, ActionFileDelete: {},
-	ActionShareManage: {},
-	ActionAuditRead:   {}, ActionTrashRead: {}, ActionTrashRestore: {}, ActionTrashPurge: {},
-	ActionTokenManageSelf:  {},
-	ActionInstanceUserRead: {}, ActionInstanceUserManage: {}, ActionInstanceGroupRead: {}, ActionInstanceGroupManage: {},
-	ActionInstanceServiceAccountManage: {}, ActionInstanceSettingsManage: {}, ActionInstanceJobManage: {}, ActionInstanceAuditRead: {},
-}
-
-var permissionCatalogue = []PermissionDefinition{
-	{PermissionFor(ActionProjectCreate), "Create projects", "Create a project in this instance.", []Scope{ScopeInstance}},
-	{PermissionFor(ActionProjectRead), "View project", "View a project's metadata and contents.", []Scope{ScopeProject}},
-	{PermissionFor(ActionProjectUpdate), "Edit project", "Change a project's name or description.", []Scope{ScopeProject}},
-	{PermissionFor(ActionProjectDelete), "Delete project", "Delete a project and its retained data.", []Scope{ScopeProject}},
-	{PermissionFor(ActionMemberRead), "View members", "View project membership.", []Scope{ScopeProject}},
-	{PermissionFor(ActionMemberManage), "Manage members", "Add, remove, or change project members.", []Scope{ScopeProject}},
-	{PermissionFor(ActionFolderRead), "View folders", "View folders and their contents.", []Scope{ScopeProject, ScopeShare}},
-	{PermissionFor(ActionFolderCreate), "Create folders", "Create folders below the granted scope.", []Scope{ScopeProject, ScopeShare}},
-	{PermissionFor(ActionFolderRename), "Rename folders", "Rename folders below the granted scope.", []Scope{ScopeProject, ScopeShare}},
-	{PermissionFor(ActionFolderMove), "Move folders", "Move folders below the granted scope.", []Scope{ScopeProject}},
-	{PermissionFor(ActionFolderRetentionEdit), "Edit folder retention", "Set the retention policy for a folder.", []Scope{ScopeProject}},
-	{PermissionFor(ActionFolderDelete), "Delete folders", "Move folders to trash.", []Scope{ScopeProject, ScopeShare}},
-	{PermissionFor(ActionFileRead), "View files", "View file metadata and previews.", []Scope{ScopeProject, ScopeShare}},
-	{PermissionFor(ActionFileDownload), "Download files", "Download file bytes.", []Scope{ScopeProject, ScopeShare}},
-	{PermissionFor(ActionFileUpload), "Upload files", "Upload files below the granted scope.", []Scope{ScopeProject, ScopeShare}},
-	{PermissionFor(ActionFileRename), "Rename files", "Rename files below the granted scope.", []Scope{ScopeProject, ScopeShare}},
-	{PermissionFor(ActionFileMove), "Move files", "Move files within a project.", []Scope{ScopeProject}},
-	{PermissionFor(ActionFileMetadataEdit), "Edit file metadata", "Change file expiry or metadata.", []Scope{ScopeProject}},
-	{PermissionFor(ActionFileDelete), "Delete files", "Move files to trash.", []Scope{ScopeProject, ScopeShare}},
-	{PermissionFor(ActionShareManage), "Manage sharing", "Create, change, or revoke shares.", []Scope{ScopeProject}},
-	{PermissionFor(ActionAuditRead), "View audit log", "View the project audit log.", []Scope{ScopeProject}},
-	{PermissionFor(ActionTrashRead), "View trash", "View recoverable deleted items.", []Scope{ScopeProject}},
-	{PermissionFor(ActionTrashRestore), "Restore trash", "Restore deleted items.", []Scope{ScopeProject}},
-	{PermissionFor(ActionTrashPurge), "Purge trash", "Permanently delete retained items.", []Scope{ScopeProject}},
-	{PermissionFor(ActionTokenManageSelf), "Manage own tokens", "Create and revoke the caller's personal access tokens.", []Scope{ScopeInstance}},
-	{PermissionFor(ActionInstanceUserRead), "View users", "View users in this instance.", []Scope{ScopeInstance}},
-	{PermissionFor(ActionInstanceUserManage), "Manage users", "Create, edit, or disable users.", []Scope{ScopeInstance}},
-	{PermissionFor(ActionInstanceGroupRead), "View groups", "View groups in this instance.", []Scope{ScopeInstance}},
-	{PermissionFor(ActionInstanceGroupManage), "Manage groups", "Create, edit, or delete groups and their memberships.", []Scope{ScopeInstance}},
-	{PermissionFor(ActionInstanceServiceAccountManage), "Manage service accounts", "Create, edit, or revoke service accounts.", []Scope{ScopeInstance}},
-	{PermissionFor(ActionInstanceSettingsManage), "Manage settings", "Change instance settings and SMTP configuration.", []Scope{ScopeInstance}},
-	{PermissionFor(ActionInstanceJobManage), "Manage jobs", "Inspect and control background jobs.", []Scope{ScopeInstance}},
-	{PermissionFor(ActionInstanceAuditRead), "View instance audit log", "View audit events across the instance.", []Scope{ScopeInstance}},
+type actionDefinition struct {
+	PermissionDefinition
+	capability func(*Capabilities) *bool
 }
 
 // ResourceKind identifies the object whose access is being considered.
@@ -218,6 +133,14 @@ type Principal struct {
 	IsServiceAccount bool
 }
 
+// PrincipalFromUser derives authorization flags from a trusted account record.
+func PrincipalFromUser(user *model.User) Principal {
+	if user == nil {
+		return Principal{}
+	}
+	return Principal{ID: user.ID, IsInstanceAdmin: user.IsAdmin, IsServiceAccount: user.IsServiceAccount}
+}
+
 // Authenticated reports whether the principal has a durable account identity.
 func (p Principal) Authenticated() bool { return p.ID != uuid.Nil }
 
@@ -226,20 +149,12 @@ func (p Principal) Authenticated() bool { return p.ID != uuid.Nil }
 type DenialReason string
 
 const (
-	DenialNone              DenialReason = ""
-	DenialUnauthenticated   DenialReason = "unauthenticated"
-	DenialInvalidAction     DenialReason = "invalid_action"
-	DenialInvalidResource   DenialReason = "invalid_resource"
-	DenialPolicyUnavailable DenialReason = "policy_unavailable"
-	DenialNoBinding         DenialReason = "no_binding"
-	DenialActionNotGranted  DenialReason = "action_not_granted"
+	DenialUnauthenticated  DenialReason = "unauthenticated"
+	DenialInvalidAction    DenialReason = "invalid_action"
+	DenialInvalidResource  DenialReason = "invalid_resource"
+	DenialNoBinding        DenialReason = "no_binding"
+	DenialActionNotGranted DenialReason = "action_not_granted"
 )
-
-// Decision is a complete authorization result.
-type Decision struct {
-	Allow  bool
-	Reason DenialReason
-}
 
 // DeniedError retains a denial's safe context for mutation callers.
 type DeniedError struct {

@@ -1,13 +1,11 @@
 package middleware
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"net/url"
 	"time"
 
-	"github.com/mr-karan/filemonk/internal/auth"
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
 )
@@ -72,84 +70,43 @@ func ClearSession(w http.ResponseWriter, baseURL string) {
 	}
 }
 
-// SessionAuth authenticates HTML page requests from the session cookie.
-//
-// It differs from BearerAuth in two ways: an expired access token is silently
-// renewed from the refresh cookie rather than failing, and an unauthenticated
-// request is redirected to the login page instead of getting a JSON 401.
-func SessionAuth(jwtMgr *auth.JWTManager, userRepo *repository.UserRepository, tokenRepo *repository.TokenRepository, baseURL string) func(http.Handler) http.Handler {
+// SessionAuth loads an HTML session and renews it if the access cookie has
+// expired. Public routes can use the same flow with an optional session.
+func (a *Authenticator) SessionAuth(tokenRepo *repository.TokenRepository, baseURL string, optional bool) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			user := userFromSession(r, jwtMgr, userRepo)
+			var user *model.User
+			if cookie, err := r.Cookie(SessionCookie); a != nil && err == nil && cookie.Value != "" {
+				user, _ = a.accessUser(r.Context(), cookie.Value)
+			}
 
-			// Access token missing or expired: try to spend the refresh token.
 			if user == nil {
 				var err error
-				user, err = renewSession(w, r, jwtMgr, userRepo, tokenRepo, baseURL)
-				if errors.Is(err, repository.ErrRefreshTokenRotating) {
+				user, err = a.renewSession(w, r, tokenRepo, baseURL)
+				if !optional && errors.Is(err, repository.ErrRefreshTokenRotating) {
 					w.Header().Set("Retry-After", "1")
 					http.Error(w, "session refresh already in progress", http.StatusConflict)
 					return
 				}
-				if err != nil || user == nil {
+				if !optional && (err != nil || user == nil) {
 					redirectToLogin(w, r)
 					return
 				}
 			}
 
-			ctx := context.WithValue(r.Context(), UserContextKey, user)
-			next.ServeHTTP(w, r.WithContext(ctx))
-		})
-	}
-}
-
-// OptionalSessionAuth loads the user when a session exists but never redirects.
-// It renews an expired access cookie from the refresh cookie just like a
-// protected page does. Without that second step a still-signed-in person turns
-// anonymous only on public pages — and, in particular, sees the login form
-// when their short-lived access cookie expires.
-func OptionalSessionAuth(jwtMgr *auth.JWTManager, userRepo *repository.UserRepository, tokenRepo *repository.TokenRepository, baseURL string) func(http.Handler) http.Handler {
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			user := userFromSession(r, jwtMgr, userRepo)
-			if user == nil {
-				// Optional means a failed refresh degrades to anonymous rather than
-				// failing a page that is public by design.
-				user, _ = renewSession(w, r, jwtMgr, userRepo, tokenRepo, baseURL)
-			}
 			if user != nil {
-				r = r.WithContext(context.WithValue(r.Context(), UserContextKey, user))
+				r = r.WithContext(WithUser(r.Context(), user))
 			}
 			next.ServeHTTP(w, r)
 		})
 	}
 }
 
-// userFromSession validates the access cookie and loads its user.
-func userFromSession(r *http.Request, jwtMgr *auth.JWTManager, userRepo *repository.UserRepository) *model.User {
-	c, err := r.Cookie(SessionCookie)
-	if err != nil || c.Value == "" {
-		return nil
-	}
-
-	claims, err := jwtMgr.ValidateAccessToken(c.Value)
-	if err != nil {
-		return nil
-	}
-
-	user, err := userRepo.GetByID(r.Context(), claims.UserID)
-	if err != nil {
-		return nil
-	}
-
-	return user
-}
-
 // renewSession exchanges a valid refresh cookie for a fresh access token and
 // rewrites the access cookie, so a signed-in user is never bounced to the
-// login page merely because their 15-minute JWT lapsed.
-func renewSession(w http.ResponseWriter, r *http.Request, jwtMgr *auth.JWTManager, userRepo *repository.UserRepository, tokenRepo *repository.TokenRepository, baseURL string) (*model.User, error) {
-	if tokenRepo == nil {
+// login page merely because their access token expired.
+func (a *Authenticator) renewSession(w http.ResponseWriter, r *http.Request, tokenRepo *repository.TokenRepository, baseURL string) (*model.User, error) {
+	if a == nil || tokenRepo == nil {
 		return nil, nil
 	}
 
@@ -158,7 +115,7 @@ func renewSession(w http.ResponseWriter, r *http.Request, jwtMgr *auth.JWTManage
 		return nil, nil
 	}
 
-	rotation, err := tokenRepo.RotateOrJoin(r.Context(), c.Value, jwtMgr.GenerateRefreshToken)
+	rotation, err := tokenRepo.RotateOrJoin(r.Context(), c.Value, a.jwtManager.GenerateRefreshToken)
 	if err != nil {
 		if errors.Is(err, repository.ErrRefreshTokenRotating) {
 			return nil, err
@@ -172,18 +129,18 @@ func renewSession(w http.ResponseWriter, r *http.Request, jwtMgr *auth.JWTManage
 		return nil, nil
 	}
 
-	user, err := userRepo.GetByID(r.Context(), rotation.Stored.UserID)
+	user, err := a.activeUser(r.Context(), rotation.Stored.UserID)
 	if err != nil || user == nil {
 		ClearSession(w, baseURL)
 		return nil, err
 	}
 
-	accessToken, err := jwtMgr.GenerateAccessToken(user)
+	accessToken, err := a.jwtManager.GenerateAccessToken(user)
 	if err != nil {
 		return nil, err
 	}
 
-	SetSession(w, baseURL, accessToken, rotation.Token, jwtMgr.GetAccessExpiry(), time.Until(rotation.ExpiresAt))
+	SetSession(w, baseURL, accessToken, rotation.Token, a.jwtManager.GetAccessExpiry(), time.Until(rotation.ExpiresAt))
 
 	return user, nil
 }
