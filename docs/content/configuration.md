@@ -249,6 +249,7 @@ deployments that need a cluster-wide ceiling should enforce one at the proxy.
 | `enable_oidc` | bool | `false` | Master switch for OIDC sign-in. |
 | `enable_metrics` | bool | `true` | Exposes the Prometheus metrics endpoint. |
 | `metrics_path` | string | `"/metrics"` | HTTP path for Prometheus scraping. |
+| `metrics_addr` | string | `""` | `host:port` for a separate metrics listener, such as `127.0.0.1:9100`. When set, the public server no longer serves metrics. Empty serves them on the public server. |
 
 ---
 

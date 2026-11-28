@@ -3,6 +3,27 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 FileMonk uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
+## v0.1.1 - 2026-11-29
+
+### Added
+
+- `features.metrics_addr` serves `/metrics` on a separate listener, such as
+  `127.0.0.1:9100`. When it is set, the public server no longer answers
+  `/metrics`. Leaving it empty keeps the old behaviour.
+
+### Fixed
+
+- The project audit page no longer links its breadcrumb to the project for a
+  member whose role grants the audit log but not the files, which led to a 403.
+
+### Changed
+
+- Oat 1.1.0. Buttons use the app font, and `title` tooltips render as
+  popovers on hover. The mobile folder toolbar keeps two rows.
+- Dependency updates: AWS SDK for Go v2 1.48.0 (S3 1.116.0), koanf 2.4.1,
+  VictoriaMetrics/metrics 1.45.0, markdown-it 15.0.3, papaparse 5.7.1,
+  Playwright 1.65.1, and current pinned GitHub Actions.
+
 ## v0.1.0 - 2026-11-28
 
 First public release. Expect breaking changes before 1.0, including in the

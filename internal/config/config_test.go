@@ -146,3 +146,36 @@ func TestEnvironmentAcceptsOIDCProviderAndBootstrapPassword(t *testing.T) {
 		t.Fatal("the OIDC provider from the environment was not loaded")
 	}
 }
+
+func TestMetricsAddrIsValidated(t *testing.T) {
+	t.Setenv("FILEMONK_DATABASE__URL", "postgres://u:p@db:5432/filemonk?sslmode=disable")
+	t.Setenv("FILEMONK_AUTH__JWT_SECRET", "a-secret-long-enough-to-pass-validation-32")
+	t.Setenv("FILEMONK_SERVER__BASE_URL", "https://files.example.com")
+
+	for _, tc := range []struct {
+		addr string
+		ok   bool
+	}{
+		{"", true},
+		{"127.0.0.1:9100", true},
+		{":9100", true},
+		{"9100", false},
+		{"0.0.0.0:8080", false},   // the public server's default address
+		{"127.0.0.1:8080", false}, // overlaps the public wildcard bind
+		{"127.0.0.1:", false},
+	} {
+		t.Run(tc.addr, func(t *testing.T) {
+			t.Setenv("FILEMONK_FEATURES__METRICS_ADDR", tc.addr)
+			cfg, err := Load("")
+			if tc.ok && err != nil {
+				t.Fatalf("metrics_addr %q was rejected: %v", tc.addr, err)
+			}
+			if !tc.ok && err == nil {
+				t.Fatalf("metrics_addr %q was accepted", tc.addr)
+			}
+			if tc.ok && cfg.Features.MetricsAddr != tc.addr {
+				t.Fatalf("metrics_addr = %q, want %q", cfg.Features.MetricsAddr, tc.addr)
+			}
+		})
+	}
+}

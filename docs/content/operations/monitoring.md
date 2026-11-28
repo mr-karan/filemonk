@@ -56,8 +56,17 @@ rather than a log read.
 process metrics. It is enabled by `features.enable_metrics` (on by default in
 the sample config) and its path can be moved with `features.metrics_path`.
 
-There is no authentication on it. Put it behind the same network boundary
-as the admin UI, or restrict it at the proxy.
+There is no authentication on it. Set `features.metrics_addr` to serve it on
+its own listener, so the public hostname never answers it:
+
+```huml
+features::
+  metrics_addr: "0.0.0.0:9100"
+```
+
+Publish that port only on the network your scraper uses. Without
+`metrics_addr`, the endpoint shares the public server, so restrict it at the
+proxy.
 
 ```yaml
 # prometheus.yml

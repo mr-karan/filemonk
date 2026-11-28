@@ -158,23 +158,64 @@ func run() error {
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
 	defer signal.Stop(quit)
 
+	// A listener that fails to start or dies ends the process with an error,
+	// so a supervisor sees a failure rather than a clean exit.
+	serveErr := make(chan error, 2)
 	go func() {
 		logger.Info("HTTP server listening", "addr", addr)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			logger.Error("HTTP server error", "error", err)
-			quit <- syscall.SIGTERM
+			serveErr <- fmt.Errorf("HTTP server: %w", err)
 		}
 	}()
 
-	sig := <-quit
-	logger.Info("shutting down", "signal", sig)
+	// Metrics get their own listener so the public hostname never serves
+	// them. Losing it stops the server: a scrape target that silently vanishes
+	// looks like a healthy instance with no traffic.
+	var metricsSrv *http.Server
+	if application.MetricsRouter != nil {
+		metricsSrv = &http.Server{
+			Addr:              cfg.Features.MetricsAddr,
+			Handler:           application.MetricsRouter,
+			ReadHeaderTimeout: cfg.Server.ReadHeaderTimeout(),
+		}
+		go func() {
+			logger.Info("metrics server listening", "addr", cfg.Features.MetricsAddr)
+			if err := metricsSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				serveErr <- fmt.Errorf("metrics server: %w", err)
+			}
+		}()
+	}
+
+	var runErr error
+	select {
+	case sig := <-quit:
+		logger.Info("shutting down", "signal", sig)
+	case runErr = <-serveErr:
+		logger.Error("shutting down after listener failure", "error", runErr)
+	}
 
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer shutdownCancel()
 
+	// The public server drains first and gets the whole deadline: it carries
+	// uploads and downloads. A stalled scrape must not eat into that.
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		_ = srv.Close()
+		if metricsSrv != nil {
+			_ = metricsSrv.Close()
+		}
 		return fmt.Errorf("graceful shutdown failed: %w", err)
+	}
+	if metricsSrv != nil {
+		metricsCtx, metricsCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if err := metricsSrv.Shutdown(metricsCtx); err != nil {
+			_ = metricsSrv.Close()
+		}
+		metricsCancel()
+	}
+	if runErr != nil {
+		application.Close()
+		return runErr
 	}
 	application.Close()
 

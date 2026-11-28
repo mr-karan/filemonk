@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -47,8 +48,11 @@ type Options struct {
 
 // Application owns the HTTP routes and the resources they use.
 type Application struct {
-	DB             *repository.DB
-	Router         *chi.Mux
+	DB     *repository.DB
+	Router *chi.Mux
+	// MetricsRouter serves metrics on features.metrics_addr. It is nil when
+	// metrics are off or served on Router.
+	MetricsRouter  http.Handler
 	JWTManager     *auth.JWTManager
 	StorageManager *storage.Manager
 	Settings       *service.SettingsService
@@ -323,8 +327,9 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 	r.Get("/health/live", healthHandler.Health)
 	r.Get("/health/ready", healthHandler.Readiness)
 
+	var metricsRouter http.Handler
 	if cfg.Features.EnableMetrics {
-		r.Handle(cfg.Features.MetricsPath, metrics.Handler(func() metrics.DBPoolStats {
+		serveMetrics := metrics.Handler(func() metrics.DBPoolStats {
 			s := db.Pool.Stat()
 			return metrics.DBPoolStats{
 				Acquired:             s.AcquiredConns(),
@@ -336,7 +341,14 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 				CanceledAcquireCount: s.CanceledAcquireCount(),
 				AcquireDuration:      s.AcquireDuration(),
 			}
-		}))
+		})
+		if cfg.Features.MetricsAddr == "" {
+			r.Handle(cfg.Features.MetricsPath, serveMetrics)
+		} else {
+			mux := chi.NewRouter()
+			mux.Handle(cfg.Features.MetricsPath, serveMetrics)
+			metricsRouter = mux
+		}
 	}
 
 	r.Route(apiV1Path, func(r chi.Router) {
@@ -577,6 +589,7 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 	}
 
 	cleanup.Router = r
+	cleanup.MetricsRouter = metricsRouter
 	cleanup.JWTManager = jwtMgr
 	cleanup.StorageManager = storageMgr
 	cleanup.Settings = settingsService

@@ -4,10 +4,12 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -229,6 +231,10 @@ type FeaturesConfig struct {
 	EnableMetrics bool `koanf:"enable_metrics"`
 	// MetricsPath is the path for the metrics endpoint (default "/metrics")
 	MetricsPath string `koanf:"metrics_path"`
+	// MetricsAddr, when set, serves metrics on their own listener (such as
+	// "127.0.0.1:9100") and not on the public server. Empty keeps them on the
+	// public server.
+	MetricsAddr string `koanf:"metrics_addr"`
 }
 
 // Defaults returns the built-in configuration without reading files or the environment.
@@ -405,6 +411,13 @@ func (c *Config) Origin(key string) string { return c.origins[key] }
 // enough to impersonate anybody on the instance.
 const sampleJWTSecret = "change-this-in-production"
 
+// bindsOverlap reports whether two listen hosts on the same port collide. A
+// wildcard host binds every address, so it overlaps any other host.
+func bindsOverlap(a, b string) bool {
+	wildcard := func(h string) bool { return h == "" || h == "0.0.0.0" || h == "::" }
+	return a == b || wildcard(a) || wildcard(b)
+}
+
 func validate(cfg *Config) error {
 	if cfg.Database.URL == "" {
 		return fmt.Errorf("database.url is required")
@@ -439,6 +452,15 @@ func validate(cfg *Config) error {
 	}
 	if u, err := url.Parse(cfg.Server.BaseURL); err != nil || u.Scheme == "" || u.Host == "" {
 		return fmt.Errorf("server.base_url must be an absolute URL such as https://files.example.com, got %q", cfg.Server.BaseURL)
+	}
+	if cfg.Features.MetricsAddr != "" {
+		host, port, err := net.SplitHostPort(cfg.Features.MetricsAddr)
+		if err != nil || port == "" {
+			return fmt.Errorf("features.metrics_addr must be host:port such as 127.0.0.1:9100, got %q", cfg.Features.MetricsAddr)
+		}
+		if port == strconv.Itoa(cfg.Server.Port) && bindsOverlap(host, cfg.Server.Host) {
+			return fmt.Errorf("features.metrics_addr %q overlaps the public server on port %s; pick another port", cfg.Features.MetricsAddr, port)
+		}
 	}
 	return nil
 }
@@ -483,6 +505,7 @@ func defaultsProvider() koanf.Provider {
 		"features.enable_registration": false,
 		"features.enable_metrics":      true,
 		"features.metrics_path":        defaultMetricsPath,
+		"features.metrics_addr":        "",
 	}}
 }
 

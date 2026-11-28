@@ -96,7 +96,9 @@ and `webdav_auth.go`) handles every credential type across the server:
 
 - `/health`, `/health/live`, `/health/ready`: unauthenticated. Readiness
   checks the database and storage.
-- `/metrics`: unauthenticated, when `features.enable_metrics` is on.
+- `/metrics`: unauthenticated, when `features.enable_metrics` is on and
+  `features.metrics_addr` is empty. With `metrics_addr` set, metrics move to
+  that listener.
 - `/api/v1/s/*`: public share-link endpoints, no auth (tokens and optional
   passwords are the gate).
 - `/api/v1/auth/*`: login, refresh, `POST /api/v1/auth/session` (browser session
