@@ -21,7 +21,7 @@ web UI without three copies to keep in step.
 A role is a reusable named set of typed permissions, not a hard-coded level.
 The built-in project roles are `viewer`, `editor`, and `admin`. The built-in
 share roles are `viewer`, `uploader`, and `editor`. Instance administrators
-can create custom roles under Administration -> Roles.
+can create custom roles under **Administration > Roles**.
 
 Project permissions independently cover project metadata, members, folder
 creation/rename/move/retention/deletion, file read/download/upload/rename/move/
@@ -48,8 +48,10 @@ on position, so the project routes decide once and do not re-check.
 
 `rbac_roles`, `rbac_permissions`, `rbac_permission_scopes`, and
 `rbac_role_permissions` are authoritative. Membership, team access, and share
-grants reference a role by `role_id`. Database triggers reject cross-scope
-assignments. The legacy enum column is synchronized only for compatibility.
+grants reference a role by `role_id`, queried through the
+`user_project_bindings` and `user_grant_bindings` views. Database triggers
+reject cross-scope assignments. Migration `000038` dropped the legacy `role`
+enum column and its sync trigger.
 
 ### The built-in uploader
 
@@ -117,10 +119,16 @@ Two different things that share a word:
 | Who sets it | A project admin | Another instance admin, or `-create-admin` |
 | Reaches | That project | Every project, plus users, teams, settings |
 
-An instance administrator is the explicit root bypass for every project. This
-rule lives once in the evaluator, not in each handler. The flag remains the
-bootstrap and recovery authority created by `-create-admin`. Project and share
-roles are the configurable day-to-day policy.
+An instance administrator is the explicit root bypass for every project route.
+This rule lives once in the evaluator, not in each handler. On `/shared`
+routes, instance administrators follow their share grants instead of bypassing
+them. The flag remains the bootstrap and recovery authority created by
+`-create-admin`. Project and share roles are the configurable day-to-day
+policy.
+
+The last active instance administrator cannot be demoted or deleted. Attempting
+to remove `is_admin` from or delete the last active administrator returns
+`409`, including when two requests race concurrently.
 
 Beyond the whole admin surface (user and team management, service accounts,
 jobs, settings, the `/admin` pages), two checks that look like project powers
@@ -264,7 +272,7 @@ curl -X DELETE https://files.example.com/api/v1/projects/marketing/members/<user
   -H "Authorization: Bearer $TOKEN"
 ```
 
-The rules the handler adds on top of the `manage-members` gate:
+The rules the handler adds on top of the `member.manage` gate:
 
 - The owner cannot be added (they are already admin), re-rolled, or removed.
 - You cannot remove yourself. There is no self-service leave endpoint.

@@ -203,9 +203,9 @@ sessions require a new upload. If browser storage is unavailable, the upload
 panel warns that reload recovery is unavailable.
 
 Sessions live 24 hours without progress. `HEAD` and
-`PATCH` check inline and return `404 upload expired` (after cleaning up). A
-background sweep, triggered at most every five minutes from session creations,
-removes the rest.
+`PATCH` check inline and return `404 upload expired` (after cleaning up). The
+`upload_cleanup` background job runs every five minutes (`0 */5 * * * *`) to
+remove expired sessions and expired completion receipts.
 Active sessions advertise their expiry in `Upload-Expires`. Checking an offset
 or acquiring a lease does not count as progress and does not extend expiry.
 

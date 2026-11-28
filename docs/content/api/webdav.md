@@ -38,9 +38,10 @@ with `WWW-Authenticate: Basic realm="FileMonk WebDAV"`. A revoked or expired
 token says so in the response body. Use HTTPS, since Basic auth sends the
 token on every request.
 
-After auth, the project is resolved from the slug and the caller must be a
-member (instance admins count as project admins on projects they are not
-members of). Non-members get `403`.
+After auth, `LoadProject` resolves the project from the slug and requires
+`project.read` (instance admins bypass project checks). Non-members get `403`.
+Once inside the project, resource operations evaluate the union of the caller's
+project permissions and any share grants on the target path.
 
 ---
 
@@ -48,18 +49,19 @@ members of). Non-members get `403`.
 
 | Method | Purpose | Permission |
 |---|---|---|
-| `OPTIONS` | Capabilities (`DAV: 1`, `Allow`) | membership |
-| `HEAD`, `GET` | Read files, folder metadata | membership |
-| `PROPFIND` | List a folder or stat a resource | membership |
-| `PUT` | Upload or overwrite a file | `upload` |
-| `MKCOL` | Create a folder | `create folders` |
-| `MOVE` | Rename/move within the project | `move` |
-| `COPY` | Copy a file within the project | `upload` |
-| `DELETE` | Trash a file or folder | `delete` |
+| `OPTIONS` | Capabilities (`DAV: 1`, `Allow`) | `project.read` |
+| `HEAD`, `GET` | Read files, folder metadata | `file.read` / `file.download` / `folder.read` |
+| `PROPFIND` | List a folder or stat a resource | `folder.read` / `file.read` |
+| `PUT` | Upload or overwrite a file | `file.upload` (plus `file.delete` on overwrite) |
+| `MKCOL` | Create a folder | `folder.create` |
+| `MOVE` | Rename or move within the project | `file.rename`/`folder.rename` when renaming, `file.move`/`folder.move` when moving |
+| `COPY` | Copy a file within the project | `file.read` on source, `file.upload` on destination |
+| `DELETE` | Trash a file or folder | `file.delete` / `folder.delete` |
 | `LOCK`, `UNLOCK` | Not implemented | `501` |
 
 Overwriting an existing destination (`PUT` over a file, `MOVE`/`COPY` onto an
-occupied name) also requires `delete`. Replacing content is a destruction,
+occupied name) also requires delete permission on the replaced resource
+(`file.delete` or `folder.delete`). Replacing content is a destruction,
 whatever the method is called. The `uploader` role exists to fill
 a drop-box folder without being able to empty it, so it can `PUT` new files
 but not overwrite, delete, or move existing ones. `viewer` is read-only.
@@ -223,7 +225,8 @@ Deleting the project root is `403`.
 ## MKCOL
 
 Creates a folder (`201 Created`). Bodies are rejected (`415`, per RFC 4918),
-a missing parent is `409`, and an existing resource at the path is `405`.
+a missing parent is `409`, and an existing resource at the path, including the
+project root, returns `405`.
 
 ---
 
@@ -232,10 +235,13 @@ a missing parent is `409`, and an existing resource at the path is `405`.
 Both take a `Destination` header with an absolute URL or an absolute path
 within the same project. An absolute URL must match the request origin or the
 configured `server.base_url` origin. A different origin returns `502`, and a
-different project returns `400`. The destination parent must exist (`409`). `Overwrite: F` makes a collision a
-`412` instead of a replacement. Overwriting needs `delete` permission in
-addition to the method's own. A file replacing a file keeps the destination's
-old content as a version, the same as `PUT` (see
+different project returns `400`. The destination parent must exist (`409`).
+Moving the project root returns `403`, and moving a folder into its own
+subtree returns `409`. `Overwrite: F` makes a collision a `412` instead of a
+replacement. Overwriting needs delete permission in addition to the method's
+own, and `MOVE` checks rename permission when the name changes and move
+permission when the parent changes. A file replacing a file keeps the
+destination's old content as a version, the same as `PUT` (see
 [The previous version survives](#the-previous-version-survives)). An overwrite
 that involves a folder on either side sends the replaced resource to the
 trash instead.
@@ -275,7 +281,9 @@ Things worth knowing that are not obvious from the spec:
   work fine. Strict XML validators may object. Standard `DAV:` properties are
   properly declared.
 - Filenames are XML-escaped in listings by the encoder (`&`, `<`, `>` and
-  friends), so a file called `Q&A<draft>.txt` lists and round-trips correctly.
+  friends) and percent-encoded in `<D:href>`, so names with `#`, `?`, `%`,
+  spaces, or XML characters list and round-trip in Finder and rclone. Folders
+  are marked with `<D:collection/>`.
 - Audit volume: see the note under GET, one entry per ranged read.
 - Metrics exist for this path: `filemonk_webdav_requests_total{method,status}`,
   request duration, bytes in/out, and PROPFIND children returned. Useful for

@@ -60,10 +60,15 @@ describes something real.
 
 ## 2. Locations: the database is authoritative
 
-On first boot the `storage` section of the config file seeds the
-`storage_locations` table. **From then on, the database is authoritative and
-the file is ignored.** Bucket, endpoint, root and addressing are edited in the
-admin UI. A mismatch between the two is logged with "the database wins".
+FileMonk keeps at most **one active storage location per backend type**
+(`local` and `s3`), enforced by a unique index on `storage_locations (type)
+WHERE state = 'active'`. On first boot the `storage` section of the config
+file seeds the `storage_locations` table. **From then on, the database is
+authoritative and the file is ignored.** Bucket, endpoint, root, and
+addressing are edited in the admin UI. A mismatch between the two is logged
+with "the database wins". Creating a location in the admin UI adds a backend
+type that has no active location yet and registers the backend immediately
+without a restart.
 
 ### Frozen once the location holds data
 
@@ -74,9 +79,11 @@ service refuses to change any of them. Two reasons, both in the code:
 - A stored credential is sealed against those exact values. Editing the
   identity behind its back makes the ciphertext fail to decrypt. That is safer
   than quietly pointing a credential at a store it was never issued for.
-- Repointing a location that holds files orphans everything in it. Moving data
-  between locations is real machinery, and it does not exist yet. Until it
-  does, the honest answer is "create a new location".
+- Repointing a location that holds files orphans everything in it. Because
+  FileMonk keeps one active location per backend type and does not migrate
+  objects between buckets or directories automatically, moving an existing
+  store requires migrating the objects and updating the database outside the
+  UI.
 
 Region and the public endpoint stay editable. A bucket does not stop being the
 same bucket because it is reached by a different browser-facing hostname.
@@ -107,26 +114,30 @@ Every upload path, TUS, WebDAV, share upload, anonymous drop, hashes the
 bytes it receives and stores the SHA-256 digest on the file row.
 
 The reconciler is what compares that digest to anything. Every 30 minutes it
-runs three passes:
+runs three passes, tracking its position in `reconciliation_cursors` ordered
+by `(content_created_at, id)` so replaced content gets the same 15-minute
+grace period as new files:
 
-1. **Missing objects.** The 500 most recently created live files are checked
-   with a HEAD against their backend. A row whose object is gone is a file
-   that lists and will not download.
+1. **Missing objects.** Up to **500** live files and retained versions per
+   pass (older than 15 minutes) are checked with `Exists` against their
+   backend. A row whose object is gone is a file that lists and will not
+   download.
 2. **Stalled uploads.** Sessions with no progress for 24 hours. A separate,
    louder warning covers sessions that have received every byte
    (`offset_bytes` equals `size_bytes`) but sat unfinished for more than
    15 minutes past that point. Their bytes are already paid for, with no file
    row referencing them.
-3. **Checksum sampling.** Ten objects are re-read and hashed against their
+3. **Checksum verification.** Up to **10** objects per pass (older than
+   15 minutes and at most **64 MiB**) are re-read and hashed against their
    recorded digest.
 
-### Sampling, not sweeping
+### Batched cursor scans, not full sweeps
 
-The checksum pass picks **10 random files** per run, skipping anything larger
-than **64 MiB** and anything uploaded in the last 15 minutes. At one pass every
-half hour, that is a few hundred files a day. It is enough to catch corruption
-long before someone opens the file. It also avoids the egress bill a full
-sweep would run up on S3.
+Each checksum pass reads **10 files** in content creation order, saves its
+cursor, and resumes from there on the next pass. At one pass every half hour,
+every eligible file is verified over time while bounding S3 egress per pass.
+Findings accumulate across batches and stay reported on the metrics until a
+clean full pass completes.
 
 ### A mismatch is reported, never repaired
 
@@ -207,10 +218,13 @@ version (`report (1).pdf`).
 Purging a file, emptying the trash by hand, or the retention sweep reaching
 it, does not remove its bytes. It deletes the rows, collects every storage
 key left unreferenced, and queues them in `pending_object_deletions` with a
-due time **2 hours** out (`repository.ObjectDeletionGrace`).
+due time **2 hours** out (returned by the `object_deletion_grace()` SQL
+function).
 
-The object reaper then runs every 5 minutes and deletes up to 500 due items.
-It is **the only thing in the system that removes bytes from storage**:
+The object reaper then runs every 5 minutes and deletes due items in batches
+of 500 within a one-minute pass budget, draining past failing entries instead
+of stalling on them. It is **the only thing in the system that removes bytes
+from storage**:
 
 - It deletes through the backend the queue entry names, never a fallback.
   Deleting a key from the wrong store would report success while leaving the
@@ -266,12 +280,10 @@ It has to be signed against the host the browser will actually send. The
 backend therefore keeps a second presign client built against the public
 endpoint. Leave it empty when both paths reach the same host.
 
-### Local presigned URLs never expire
+### Local storage always streams
 
-The local backend's "presigned URL" is a static path under a configured base
-URL, with no way to revoke or time-limit it. It reports this honestly
-(`PresignedURLsExpire()` is false). Callers check that answer before
-redirecting for content that must stop being reachable. A share link's
-expiry, a revocation, or the kill switch is enforced only on a request that
-streams through the server. For the local backend, that is exactly what
-happens on every request.
+The local backend does not support presigned URLs (`PresignedURLsExpire()` is
+`false` and `GetPresignedURL` returns an error). Callers check
+`CanExpirePresignedURLs` before redirecting, so local downloads always stream
+through FileMonk. Share link expiry, revocation, and kill switches are
+therefore enforced on every local request.

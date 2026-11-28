@@ -191,37 +191,42 @@ Status codes, and what they mean here:
 | 204 | Success with no body: deletes, logout, upload chunks |
 | 400 | The request is malformed, or a field fails validation |
 | 401 | No token, an expired one, or bad credentials |
-| 403 | Authenticated but not allowed: wrong role, or a CSRF rejection |
-| 404 | Nothing at this path: an unknown slug, or a file/folder in another project (same answer, deliberately) |
-| 409 | A name collision: project slug, folder or file name. Also a stale `expected_revision_id` on revision restore |
+| 403 | Authenticated but not allowed: missing permission, CSRF rejection, root folder mutation, grant-root deletion, or disabled share feature |
+| 404 | Nothing at this path: unknown slug, resource in another project, or a refused read on `/api/v1/shared/*` (same answer, deliberately) |
+| 409 | Conflict: name collision, folder-move cycle, vanished shared-upload destination, stale `expected_revision_id`, or demoting/deleting the last active instance admin |
 | 412/413 | TUS version mismatch / upload above the file-size ceiling |
-| 429 | Share-link rate limit tripped (see §8) |
+| 415 | Disallowed file extension (`file_type_not_allowed`) or wrong TUS `Content-Type` |
+| 429 | Rate limit tripped (see §8) |
 | 500 | Server-side failure. The body names no internals |
 | 507 | Storage quota would be exceeded (upload, trash restore, or revision restore) |
 
 Two families do not use the JSON envelope: the TUS upload endpoints answer
 with protocol headers and plain-text errors (that is the TUS protocol), and
-file downloads either redirect (`307` to an S3 presigned URL, signed for an
-hour) or stream the bytes with a `Content-Disposition` (local backend).
-Middleware failures write the same `{"error": …}` shape the handlers do.
+file downloads either redirect (`307` to an S3 presigned URL, signed for two
+minutes) or stream the bytes with a `Content-Disposition` (local backend).
+Middleware failures write the same `{"error": ...}` shape the handlers do.
 
 ---
 
 ## 5. Roles
 
-Project routes check a role. Instance routes check `is_admin`.
+Project routes check typed permissions from `internal/authorization/actions.tsv`
+via `RequireAction`. Instance routes check `is_admin`.
 
 | Role | Permissions |
 |---|---|
 | `viewer` | view, download |
-| `uploader` | + upload, create folders (add but never remove) |
-| `editor` | + rename, delete, edit metadata, share |
-| `admin` | + manage members, purge trash, view audit, delete project |
+| `uploader` | view, download, upload, create folders (share scope only) |
+| `editor` | viewer actions, plus upload, rename, move (project scope), delete, edit metadata (project scope), share (project scope) |
+| `admin` | editor actions, plus manage members, purge trash, view audit, delete project |
 
-Project membership accepts `viewer`, `editor`, `admin`. Share grants accept
-`viewer`, `uploader`, `editor`. A grant covers one file or folder, and the
-admin tier is about the project, so it cannot be delegated. Instance admins
-bypass project checks entirely.
+Built-in project membership roles are `viewer`, `editor`, and `admin`.
+Built-in share grant roles are `viewer`, `uploader`, and `editor`. Instance
+administrators can also create custom project and share roles under
+`/api/v1/admin/roles`. A grant covers one file or folder, and project-level
+actions cannot be delegated through a share role. Instance administrators
+bypass project permission checks on `/api/v1/projects/{slug}` routes, and
+follow their share grants on `/api/v1/shared` routes.
 
 ---
 
@@ -248,7 +253,7 @@ bypass project checks entirely.
 |---|---|---|---|
 | GET | `/users/me` | Any user | The authenticated user |
 | GET | `/users/search?q=` | Any user | By name or email, for pickers |
-| GET/POST | `/users` · GET/PATCH/DELETE `/users/{id}` | Instance admin | POST also issues an invite token |
+| GET/POST | `/users` · GET/PATCH/DELETE `/users/{id}` | Instance admin | POST also issues an invite token. Demoting or deleting the last active instance admin returns `409` |
 | POST | `/users/{id}/invite` | Instance admin | New invite, also the password-reset path |
 | GET/POST | `/tokens` · DELETE `/tokens/{id}` | Any user | Own PATs only |
 | GET/POST/PATCH/DELETE | `/service-accounts…` | Instance admin | Includes `POST /service-accounts/{id}/tokens` |
@@ -277,11 +282,11 @@ bypass project checks entirely.
 |---|---|---|---|
 | GET | `/projects/{slug}/folders` · `/folders/tree` · `/folders/{id}` | Member | Root contents, the tree (3 levels), or one folder with contents |
 | POST | `/projects/{slug}/folders` | `folder.create` | `{"name", "parent_id"?, "default_ttl_days"?}` |
-| PATCH | `/projects/{slug}/folders/{id}/name` | `folder.rename` | Rename |
-| PATCH | `/projects/{slug}/folders/{id}/move` | `folder.move` | Move to another parent |
+| PATCH | `/projects/{slug}/folders/{id}/name` | `folder.rename` | Rename (`403` on project root) |
+| PATCH | `/projects/{slug}/folders/{id}/move` | `folder.move` | Move to another parent (`403` on project root, `409` on a cycle into its own subtree) |
 | PATCH | `/projects/{slug}/folders/{id}/retention` | `folder.retention.edit` | Set or clear the default lifetime (`clear_ttl: true`) |
-| PATCH | `/projects/{slug}/folders/{id}` | All three folder update permissions | Combined update |
-| DELETE | `/projects/{slug}/folders/{id}` | `editor`+ | Subtree goes to trash as one unit |
+| PATCH | `/projects/{slug}/folders/{id}` | All three folder update permissions | Combined update (`403` on project root) |
+| DELETE | `/projects/{slug}/folders/{id}` | `folder.delete` | Subtree goes to trash as one unit (`403` on project root) |
 | GET | `/projects/{slug}/files/{id}` | Member | File metadata |
 | GET | `/projects/{slug}/files/{id}/activity` | `admin` | Per-file audit entries |
 | GET | `/projects/{slug}/files/{id}/download` | `viewer`+ | `307` to presigned URL, or streamed |
@@ -335,7 +340,7 @@ Search results use the server's order. Folder listings retain local sorting.
 
 ### Uploads (TUS)
 
-All under `CanUpload` (`uploader` and up):
+All under `file.upload`:
 
 | Method | Path | Notes |
 |---|---|---|
@@ -380,9 +385,9 @@ revision listing, historical downloads, restore, and the mechanics of a
 |---|---|---|---|
 | GET/POST | `/projects/{slug}/shares` · DELETE `/{id}` | `editor`+ | Direct grants to users/teams for a file or folder |
 | GET/POST | `/projects/{slug}/share-links` · DELETE `/{token}` | `editor`+ | Public `/s/{token}` URLs, with password, expiry, download cap, file-drop mode |
-| GET | `/shared` | Any user | Everything shared with me, across projects |
-| GET | `/shared/files/{id}` · `/{id}/download` · `/shared/folders/{id}` | Grantee | Metadata, bytes, folder contents |
-| POST | `/shared/folders/{id}/files` | `uploader` grantee | **Multipart** upload, field `file` |
+| GET | `/shared` | Any user | Everything shared with me, across projects (paginated) |
+| GET | `/shared/files/{id}` · `/{id}/download` · `/shared/folders/{id}` | Grantee | Metadata, bytes, folder contents. Refused reads return `404` |
+| POST | `/shared/folders/{id}/files` | `uploader` grantee | **Multipart** upload, field `file`. Returns `409` if the destination folder disappears mid-upload |
 | POST | `/shared/folders/{id}/folders` | `uploader` grantee | |
 | PATCH/DELETE | `/shared/files/{id}` | `editor` grantee | |
 | PATCH | `/shared/folders/{id}` | `editor` grantee | Rename (`name` only; no move through a share) |
@@ -432,7 +437,7 @@ out of the envelope.
 ```bash
 TOKEN=$(curl -s http://localhost:8080/api/v1/auth/login \
   -H 'Content-Type: application/json' \
-  -d '{"email":"admin@example.com","password":"devpassword"}' | jq -r .data.access_token)
+  -d '{"email":"admin@example.com","password":"devpass123"}' | jq -r .data.access_token)
 ```
 
 **Create a project:**
@@ -524,6 +529,8 @@ deletion queue, not immediately.
 There is no general API rate limit. The limits that exist are on the
 endpoints anonymous traffic can reach. The following limits apply by default.
 
+- Sign-in attempts: 10 failed attempts per client IP per 5 minutes, then `429`.
+  Successful sign-ins do not count.
 - Password reset requests: 10 per client IP per 5 minutes and 3 per account
   per 15 minutes. Throttled requests return the same `202` as accepted requests.
 - Share-link passwords: 5 failed attempts per token per minute, then

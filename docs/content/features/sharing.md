@@ -51,7 +51,7 @@ curl -X POST /api/v1/projects/{slug}/shares \
   -d '{"resource_type":"folder","resource_id":"…","role":"editor","subjects":[{"type":"user","id":"…"}]}'
 ```
 
-Both endpoints sit behind the `CanCreateShares` permission: `editor` and
+Both endpoints sit behind the `share.manage` permission: `editor` and
 `admin` only. A project viewer can neither create nor revoke either kind.
 
 ---
@@ -129,7 +129,7 @@ disappears from the dialog rather than lingering as a zombie.
 
 !!! warning
     Any editor can revoke any link in the project, not only links they
-    created. The route is gated on the project-level `CanCreateShares`
+    created. The route is gated on the project-level `share.manage`
     permission. There is no per-creator ownership check. For a team tool this
     is intended: the person who needs a link dead is usually not the person
     who made it. Know this before you rely on "my" link.
@@ -387,8 +387,9 @@ folder's path and the uniqueness rule over paths covers only live folders, so
 the path can be reused; a grant that kept matching by path would hand its
 holder a subtree nobody shared with them.
 
-Where grants overlap, a folder grant and a file grant, or user and group
-memberships, the **strongest** role wins.
+Where grants overlap, such as a folder grant and a file grant or user and
+group memberships, effective permissions are the **union** of all matching
+roles (including custom share roles).
 
 ### Scoping and inheritance
 
@@ -408,7 +409,9 @@ path string that happens to look similar.
 Grantees are not project members, so they never pass through the project
 middleware. Their whole surface is `/api/v1/shared` and the "Shared with me"
 pages (`/shared`, `/shared/folders/{id}`), and each handler authorizes from
-the grant alone:
+the grant alone. Instance administrators follow their grants on `/shared`
+routes rather than bypassing them. Refused reads on `/api/v1/shared/*` return
+`404` so callers cannot probe whether a file or folder ID exists.
 
 | Action | Route | Role required |
 |---|---|---|
@@ -420,13 +423,16 @@ the grant alone:
 | Create a subfolder | `POST /api/v1/shared/folders/{id}/folders` | `uploader`+ |
 | Rename a file | `PATCH /api/v1/shared/files/{id}` | `editor` |
 | Delete a file | `DELETE /api/v1/shared/files/{id}` | `editor` |
+| Rename a folder | `PATCH /api/v1/shared/folders/{id}` | `editor` |
+| Delete a subfolder (not a grant root) | `DELETE /api/v1/shared/folders/{id}` | `editor` |
 
 The write path stays inside the share by construction: subfolders are always
 created *under* the shared folder (covering them with the grant), and
-renaming is all a grant offers. Moving a file would take it to a path the
-grant may not cover. Deleting sends the file to the **trash**, like every
-other delete, so a collaborator's mistake is recoverable the same way a
-member's is.
+renaming is all a grant offers. Moving a file or folder would take it to a
+path the grant may not cover. Deleting sends the file or subfolder to the
+**trash**, like every other delete, so a collaborator's mistake is recoverable
+the same way a member's is. If the destination folder disappears mid-upload,
+the upload returns `409`.
 
 Uploads through a grant obey the project's file-size limit (with the same
 2 GiB ceiling when the project is unlimited), are charged against the
@@ -437,8 +443,11 @@ surface is authenticated and audited per user, but the server does not widen
 the window for it.
 
 Deleting a grant (`DELETE /api/v1/projects/{slug}/shares/{id}`) removes it
-outright. The grantee's access ends with the row. Grants are not visible to
-WebDAV. A mounted drive authorizes through project membership only.
+outright. The grantee's access ends with the row. A mounted WebDAV drive
+requires project membership (`project.read`) to enter the project, so a
+grantee who is not a project member uses `/shared` instead. For a project
+member who also holds a share grant, WebDAV evaluates the union of both and
+applies the same grant-root protection.
 
 ---
 
