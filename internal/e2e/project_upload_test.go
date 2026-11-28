@@ -108,6 +108,16 @@ func TestProjectMultipartUpload(t *testing.T) {
 
 	other := env.CreateProject(owner, "Other", "multipart-other")
 	env.AssertStatus(upload(token, env.GetRootFolder(other).ID.String(), "wrong.txt", "", "wrong"), http.StatusNotFound)
+	_, readOnly, err := env.PATRepo.Create(t.Context(), owner.ID, "read only", nil, model.PATScope{ProjectID: &project.ID, ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, otherProject, err := env.PATRepo.Create(t.Context(), owner.ID, "other project", nil, model.PATScope{ProjectID: &other.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.AssertStatus(upload(readOnly, folderID, "read-only.txt", "", "denied"), http.StatusForbidden)
+	env.AssertStatus(upload(otherProject, folderID, "cross-project.txt", "", "denied"), http.StatusForbidden)
 	env.AssertStatus(upload(env.GetToken(viewer), folderID, "denied.txt", "", "denied"), http.StatusForbidden)
 	env.AssertStatus(upload(token, folderID, "invalid.txt", "invalid", "invalid"), http.StatusBadRequest)
 	env.AssertStatus(upload(token, folderID, "", "", ""), http.StatusBadRequest)
