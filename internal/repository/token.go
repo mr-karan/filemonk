@@ -111,6 +111,19 @@ func (r *TokenRepository) GetByToken(ctx context.Context, token string) (*Refres
 	return refreshTokenModel(result), nil
 }
 
+// RefreshUserID identifies the account even if the presented token was already
+// rotated. RotateOrJoin decides whether it can still be used.
+func (r *TokenRepository) RefreshUserID(ctx context.Context, raw string) (uuid.UUID, error) {
+	id, err := r.db.Queries.GetRefreshTokenUser(ctx, HashToken(raw))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return uuid.Nil, ErrInvalidRefreshToken
+	}
+	if err != nil {
+		return uuid.Nil, fmt.Errorf("find refresh token account: %w", err)
+	}
+	return id, nil
+}
+
 var (
 	ErrInvalidRefreshToken  = errors.New("invalid or expired refresh token")
 	ErrRefreshTokenReplay   = errors.New("refresh token replay detected")

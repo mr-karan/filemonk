@@ -344,6 +344,7 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 
 		r.With(bodyLimit).Route(authPath, func(r chi.Router) {
 			authHandler.RegisterRoutes(r)
+			r.Post("/session", authMW.RefreshSession(tokenRepo, cfg.Server.BaseURL))
 		})
 
 		r.Group(func(r chi.Router) {

@@ -1,3 +1,5 @@
+import { retryAfterSessionExpiry } from './session.js';
+
 const MAX_ERROR_MESSAGE_LENGTH = 240;
 const HTML_RESPONSE = /<(?:!doctype|html|head|body|script|style)\b/i;
 
@@ -24,7 +26,11 @@ export function requestError(body, status, fallback = '', contentType = '') {
   return error;
 }
 
-export async function request(url, init, { parseError = requestError, fallback, acceptStatus, errorFromResponse } = {}) {
+export function request(url, init, options = {}) {
+  return retryAfterSessionExpiry(init?.signal, () => fetchResponse(url, init, options));
+}
+
+async function fetchResponse(url, init, { parseError = requestError, fallback, acceptStatus, errorFromResponse }) {
   let response;
   try {
     response = await fetch(url, init);
@@ -36,7 +42,9 @@ export async function request(url, init, { parseError = requestError, fallback, 
     const specialized = errorFromResponse?.(response);
     if (specialized) throw specialized;
     const body = await response.text().catch(() => '');
-    throw parseError(body, response.status, fallback, response.headers.get('Content-Type') || '');
+    const error = parseError(body, response.status, fallback, response.headers.get('Content-Type') || '');
+    error.sessionExpired = response.status === 401 && response.headers.get('X-FileMonk-Session') === 'expired';
+    throw error;
   }
   return response;
 }

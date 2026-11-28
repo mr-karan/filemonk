@@ -33,7 +33,7 @@ func (a *Authenticator) Authenticate(next http.Handler) http.Handler {
 		token := extractBearerToken(r)
 		var user *model.User
 		var err error
-		if strings.HasPrefix(token, repository.PersonalAccessTokenPrefix) {
+		if r.Header.Get("Authorization") != "" && strings.HasPrefix(token, repository.PersonalAccessTokenPrefix) {
 			user, err = a.patUser(r.Context(), token, "")
 		} else if token != "" {
 			user, err = a.accessUser(r.Context(), token)
@@ -43,6 +43,11 @@ func (a *Authenticator) Authenticate(next http.Handler) http.Handler {
 			return
 		}
 		if user == nil {
+			if r.Header.Get("Authorization") == "" {
+				if refresh, err := r.Cookie(RefreshCookie); err == nil && refresh.Value != "" {
+					w.Header().Set("X-FileMonk-Session", "expired")
+				}
+			}
 			httpx.Error(w, http.StatusUnauthorized, "unauthorized")
 			return
 		}
