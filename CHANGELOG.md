@@ -3,9 +3,49 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 FileMonk uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## v0.2.0 - 2026-11-28
+
+### Upgrading
+
+Read this before deploying 0.2.0 over 0.1.x.
+
+- **The `filemonk` CLI is gone.** It called API routes the server never had, so
+  it could not work against a real instance. Use the REST API or WebDAV.
+- **Five configuration keys are ignored**: `auth.pat_prefix`,
+  `database.migrations_dir`, `server.write_timeout`, `storage.local.base_url`
+  and `storage.s3.presign_expiry`. None of them changed behavior before either.
+  The server still starts if they are set.
+- **WebDAV audit actions use the REST names.** A WebDAV upload is logged as
+  `file.upload`, a move as `file.move`, and so on, with `metadata.via` set to
+  `webdav`. Rows written before the upgrade keep their `webdav.*` names, so
+  update any alert or saved search that matched them.
+- **Some status codes changed.** A refused read of a shared resource returns
+  404 on the API, as the pages already did. Changing or deleting a project's
+  root folder returns 403 on every route. Moving a folder into its own subtree,
+  and uploading to a shared folder that disappears mid-upload, return 409.
+  WebDAV `MKCOL` on the project root returns 405, and a `Destination` header on
+  another origin returns 502.
+- **Instance administrators follow their grant on `/shared` routes.** Project
+  routes keep the administrator bypass.
+- **Rolling back past migration `000038` downgrades custom roles.** The down
+  migration restores the old role column and fills it with `viewer` for every
+  member, grant and team holding a custom role, which is all the 0.1.x binary
+  can read. Take a dump before deploying.
 
 ### Added
+
+**A per-address limit on password reset requests.** Each client address gets
+`rate_limit.password_reset_requests` requests per
+`rate_limit.password_reset_request_window` (10 per five minutes by default),
+on top of the existing cooldown per email address. One worker sends reset
+mail from a bounded queue and stops cleanly at shutdown. A throttled request still gets
+the same 202 as any other, so the response says nothing about accounts.
+
+**The last active instance administrator is protected.** Demoting or deleting
+them returns 409, including when two demotions race.
+
+**Long lists page instead of stopping.** Projects, shared items and groups used
+to cut off at 100 or 200 entries. Every list now pages.
 
 **Structured previews and ZIP browsing.** CSV and TSV open as sortable tables
 with a header toggle and a source view, and cope with quoted fields and uneven
@@ -58,6 +98,40 @@ a project, for the search filter's uploader picker.
 
 ### Changed
 
+**One implementation of every file and folder operation.** REST, `/shared`,
+WebDAV and resumable uploads now call the same code for create, upload, rename,
+move, metadata, trash, restore, purge, replace, copy, read and download. That
+code checks permission before the write and again inside the transaction that
+makes it, under one lock order, and writes the audit entry. One table maps each
+error to its HTTP status for JSON, WebDAV and TUS.
+
+**One access decision.** Pages, the API and WebDAV ask the same evaluator,
+backed by one catalogue of actions. Bearer tokens, personal access tokens,
+WebDAV basic credentials and browser sessions go through one authenticator.
+
+**The server and the test suite are built by the same code**, so tests run the
+production routes and middleware.
+
+**One folder page.** Project folders, shared folders and public links use one
+row partial and one folder listing built on the server, which also renders the
+file kind, size and date. Public share pages show dates as "27 Nov 2026"
+instead of in the browser's locale. Settings, role options and share policies
+render on first paint.
+
+**Background jobs.** The reconciler's indexed scans go from about 170 ms and
+250 ms to under 3 ms at 120,000 files. Its findings persist until a clean full
+pass instead of resetting with each batch, and replaced content gets the same
+grace period as new files. The trash and object reapers drain past entries
+that keep failing instead of stalling on them. A one-minute pass ends cleanly
+rather than as a failed run. Shutdown waits for jobs started by hand.
+
+**A 20 MiB resumable upload allocates about 11 MB instead of 42 MB.** The
+staging and assembly loops reuse one block buffer.
+
+**Comments and tests.** Comments that only restated the code are gone. Tests
+that could not fail, or that checked the implementation against itself, were
+removed or rewritten to check what a client sees.
+
 **Files and folders share one namespace inside a folder on every write path.**
 Upload, rename, move, folder creation, and trash restore all refuse a name the
 other kind of entry holds, enforced by a trigger on each table. The triggers
@@ -88,12 +162,75 @@ changed with it.
 
 ### Removed
 
+**The `filemonk` command-line client** and its build target. See Upgrading.
+
+**The legacy `role` column** on project members and share grants, and the
+trigger that kept it in sync. Role IDs and the binding views replace it.
+
 **The scratch-file and S3 multipart upload pipeline.** Every session is staged.
 Sessions from the earlier pipeline end at the staging migration and are
 uploaded again. Open S3 multipart uploads they leave behind fall to the
 bucket's lifecycle rule.
 
 ### Fixed
+
+- Drop links no longer put the names, sizes and checksums of earlier
+  submissions in the page source, and return 404 while drop links are
+  disabled. Turning drop links or public links off now also stops uploads
+  already in progress.
+- A folder zip from a share link returns an error when its first file cannot
+  be read, instead of a 200 with an empty archive. A link revoked or expired
+  mid-request no longer serves the download. Links to trashed folders can be
+  revoked. An empty project root downloads as `folder.zip`.
+- A file moved into a folder that is being trashed at the same moment is no
+  longer left live inside the trashed folder. Renames and metadata edits no
+  longer undo a concurrent move, rename or expiry change.
+- WebDAV `MOVE` checks the rename permission when the name changes, validates
+  the destination before trashing what it replaces, and rechecks permission
+  inside the transaction. `MOVE` and `COPY` refuse a `Destination` on another
+  origin.
+- Restoring a folder next to a live file of the same name renames it instead of
+  failing with 500. Restored files whose expiry passed in the trash come back
+  without it. Restore and trash timestamps are taken after the project lock
+  wait. Renaming a folder no longer rewrites the paths of an unrelated trashed
+  folder that once had the same path.
+- A resumable upload that replaces a file rechecks the uploader's permission
+  inside the publication transaction. Replacing a file near its quota is no
+  longer refused when pruning old versions makes room. Uploads over a team
+  quota are refused at creation. TUS uploads and password reset requests
+  record the client address and user agent in the audit log.
+- Uploads through shared folders, drop links, WebDAV `PUT` and `COPY` queue
+  their object for cleanup before writing it, so a crash or failed rollback no
+  longer leaves an object in storage with no row pointing at it.
+- Expired upload sessions are swept every five minutes instead of only when a
+  new upload starts. A database error while authorizing a replacement returns
+  500 instead of 403.
+- An S3 download whose presigned URL fails is streamed instead of failing with
+  500.
+- A shared-folder refresh no longer fails because the browser tab that started
+  it closed. Expired browser tokens no longer trigger a personal access token
+  lookup. A brief database error during session renewal no longer signs the
+  user out, and one during personal access token sign-in returns 500 instead of
+  401.
+- Creating a storage location registers it at once instead of after a restart.
+  A relative local storage root is stored as an absolute path. Rotating the
+  settings encryption key re-encrypts the SMTP password too, so mail keeps
+  working once the previous key is removed. A rejected SMTP `QUIT` no longer
+  leaks the connection.
+- The local backend rejects a non-empty stream declared as zero bytes.
+- WebDAV listings percent-encode names in `href`, so names with `#`, `?`, `%`
+  or spaces work in Finder and rclone, and mark folders with the `DAV:`
+  collection element.
+- User and group search treat `%` and `_` literally.
+- Project deletion is audited only once it succeeds. Audit rows from shared
+  folders and public links carry the project name.
+- Team member search in the group and team pickers works again. Sorting the
+  access token table works. Replace works while searching. The admin project
+  list keeps its fullest-first order, and a failing job's error stays under
+  its job. A team page no longer fails with 500 once the team is attached to a
+  project. The paused upload controls fit the queue row on narrow screens.
+- The file expiry dialog says expired files move to the trash, which is what
+  happens.
 
 - Public preview downloads stay on the authorized same-origin endpoint.
 - `HEAD` on a completed upload while it is being published reports the offset
@@ -107,6 +244,14 @@ bucket's lifecycle rule.
 - README claims about storage selection corrected.
 
 ### Schema
+
+Migrations `000036_reconciliation_content`, `000037_tree_paths` and
+`000038_project_definitions`. `000036` re-keys the reconciler on content age
+and restarts its cursors. `000037` adds `path_within()` for folder
+containment. `000038` drops the legacy `role` columns and their sync trigger,
+adds the `user_project_bindings` and `user_grant_bindings` views, and moves
+the storage-used, project-limit and deletion-grace definitions into SQL
+functions shared by quota enforcement and display.
 
 Migrations `000030_upload_staging` to `000033_file_revisions`. `000030` drops
 `upload_parts` and the `multipart_upload_id`, `part_size`, `status`, and
