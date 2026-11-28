@@ -54,6 +54,7 @@ type davResponse struct {
 type davMultistatus struct {
 	XMLName   xml.Name      `xml:"D:multistatus"`
 	XMLNS     string        `xml:"xmlns:D,attr"`
+	FileMonk  string        `xml:"xmlns:FM,attr"`
 	Responses []davResponse `xml:"D:response"`
 }
 
@@ -378,12 +379,17 @@ func (h *WebDAVHandler) handlePropfind(w http.ResponseWriter, r *http.Request) {
 
 	ms := davMultistatus{
 		XMLNS:     "DAV:",
+		FileMonk:  "urn:filemonk",
 		Responses: responses,
 	}
 
 	w.Header().Set("Content-Type", "application/xml; charset=utf-8")
 	w.WriteHeader(http.StatusMultiStatus)
 
+	if _, err := io.WriteString(w, xml.Header); err != nil {
+		slog.WarnContext(r.Context(), "WebDAV multistatus response interrupted", "error", err)
+		return
+	}
 	enc := xml.NewEncoder(w)
 	enc.Indent("", "  ")
 	if err := enc.Encode(ms); err != nil {
