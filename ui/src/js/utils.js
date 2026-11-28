@@ -214,26 +214,6 @@ export function boundedSignal(ms, signal) {
   return signal ? AbortSignal.any([signal, timeout]) : timeout;
 }
 
-// Credentialed downloads still need fetch because a plain navigation cannot
-// attach X-Share-Password. Keep this fallback bounded to that case.
-export async function fetchAndSave(url, filename, headers = {}) {
-  if (Object.keys(headers).length === 0) {
-    nativeDownload(url, filename);
-    return;
-  }
-
-  const resp = await request(url, { headers }, { fallback: 'The download could not be completed' });
-  const blob = await resp.blob();
-  const href = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = href;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  URL.revokeObjectURL(href);
-}
-
 export function niceDate(iso) {
   if (!iso) {
     return '';
