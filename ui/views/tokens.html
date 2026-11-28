@@ -17,7 +17,7 @@
 	</header>
 
 	{{ if .Tokens }}
-		<div class="card page-content has-table" {{ if eq .Page.Pages 1 }}x-data="table()"{{ end }}>
+		<div class="card page-content has-table token-table" {{ if eq .Page.Pages 1 }}x-data="table()"{{ end }}>
 			<table>
 				<thead>
 					<tr>
@@ -41,10 +41,12 @@
 							<td>
 								<div class="entry">
 									<span class="entry-icon">{{ Icon "key-round" }}</span>
-									<span class="entry-name">{{ .Name }}</span>
+									<div>
+										<span class="entry-name">{{ .Name }}</span>
+										<small class="token-scope">{{ if .ReadOnly }}Read only{{ else }}Read and write{{ end }}
+											{{ if .Admin }} · Instance admin{{ else if .ProjectSlug }} · {{ .ProjectSlug }}{{ end }}</small>
+									</div>
 								</div>
-								<small class="token-scope">{{ if .ReadOnly }}Read only{{ else }}Read and write{{ end }}
-									{{ if .Admin }} · Instance admin{{ else if .ProjectSlug }} · {{ .ProjectSlug }}{{ end }}</small>
 							</td>
 							<td class="hide-sm num">{{ NiceDate .CreatedAt }}</td>
 							<td class="hide-sm num">{{ if .LastUsedAt }}{{ TimeAgo .LastUsedAt }}{{ else }}Never{{ end }}</td>
