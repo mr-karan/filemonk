@@ -14,6 +14,7 @@ services:
       - "127.0.0.1:8090:8080"
     environment:
       - FILEMONK_SERVER__BASE_URL=http://localhost:8090
+      - FILEMONK_STORAGE__DEFAULT_BACKEND=${FILEMONK_DRILL_DEFAULT_BACKEND:-s3}
       # The browser-facing endpoint has to match the shifted SeaweedFS port, or
       # presigned URLs point at the live stack's storage instead.
       - FILEMONK_STORAGE__S3__PUBLIC_ENDPOINT=http://localhost:9010

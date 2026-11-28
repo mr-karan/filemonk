@@ -46,6 +46,17 @@ APP="http://localhost:8090"
 
 say() { printf '\n=== %s ===\n' "$1"; }
 
+wait_for_app() {
+	for _ in {1..60}; do
+		if curl -fs -o /dev/null --max-time 2 "$APP/health/ready"; then
+			return
+		fi
+		sleep 1
+	done
+	docker compose logs --tail 30 api >&2
+	return 1
+}
+
 # Anything left by an older run may be owned by root; clearing it through a
 # container avoids needing sudo here.
 mkdir -p "$WORK"
@@ -60,7 +71,7 @@ docker compose down -v >/dev/null 2>&1 || true
 # longer the code. A drill that silently tests a stale image is the same kind of
 # lie as a backup that reports success over an empty directory.
 docker compose up -d --build >/dev/null
-until curl -sf -o /dev/null "$APP/health"; do sleep 2; done
+wait_for_app
 
 login() {
 	curl -s -X POST "$APP/api/v1/auth/login" \
@@ -104,13 +115,21 @@ file_id() {
 }
 
 say "seeding data that must survive"
-curl -s -X POST "$APP/api/v1/projects" \
+curl -fs -X POST "$APP/api/v1/projects" \
 	-H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
 	-d '{"name":"Drill","slug":"drill"}' >/dev/null
 
 for i in 1 2 3; do
 	upload "$TOKEN" drill "before-$i.txt" "contents of before-$i"
 done
+
+# Existing projects keep their storage type when the default changes.
+FILEMONK_DRILL_DEFAULT_BACKEND=local docker compose up -d --no-deps api >/dev/null
+wait_for_app
+curl -fs -X POST "$APP/api/v1/projects" \
+	-H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+	-d '{"name":"Drill local","slug":"drill-local"}' >/dev/null
+upload "$TOKEN" drill-local before-local.txt "contents of before-local"
 
 # Deleting inside the backup window is the case this drill used to be blind to.
 #
@@ -142,10 +161,28 @@ delete_during_window() {
 export -f delete_during_window file_id
 export APP TOKEN
 
-say "backing up"
+say "creating the first snapshot"
+./scripts/backup.sh "$WORK/backup"
+first_snapshot="$(readlink -f "$WORK/backup/latest")"
+s3_sample="$(find "$first_snapshot/objects" -type f -print -quit)"
+local_sample="$(find "$first_snapshot/local" -type f -print -quit)"
+mirror_sample="$WORK/backup/s3-mirror/${s3_sample#"$first_snapshot/objects/"}"
+mirror_inode="$(stat -c %i "$mirror_sample")"
+upload "$TOKEN" drill before-4.txt "contents of before-4"
+
+say "backing up again"
 backup_started="$(date +%s)"
 BACKUP_MIDPOINT_HOOK="delete_during_window" ./scripts/backup.sh "$WORK/backup"
 backup_finished="$(date +%s)"
+snapshot="$(readlink -f "$WORK/backup/latest")"
+if [[ "$snapshot" == "$first_snapshot" ||
+	! "$s3_sample" -ef "$snapshot/objects/${s3_sample#"$first_snapshot/objects/"}" ||
+	! "$local_sample" -ef "$snapshot/local/${local_sample#"$first_snapshot/local/"}" ||
+	"$(stat -c %i "$mirror_sample")" != "$mirror_inode" ]]; then
+	echo "incremental backup did not reuse unchanged objects" >&2
+	exit 1
+fi
+echo "unchanged S3 mirror object and both snapshot files were reused"
 
 # Written after the backup began. These are expected to be lost — the point is
 # to find out HOW, because a row without its object is a worse outcome than a
@@ -171,19 +208,20 @@ docker compose exec -T db psql -U filemonk -d postgres \
 	-c 'DROP DATABASE IF EXISTS filemonk' \
 	-c 'CREATE DATABASE filemonk' >/dev/null
 
-docker compose exec -T db pg_restore --username=filemonk --dbname=filemonk --clean --if-exists \
-	< "$WORK/backup/filemonk.dump" >/dev/null 2>&1 || true
+docker compose exec -T db pg_restore --username=filemonk --dbname=filemonk --exit-on-error \
+	< "$snapshot/filemonk.dump"
 
 docker compose run --rm --no-deps -T s3-init >/dev/null
 
-if [[ -d "$WORK/backup/objects" ]]; then
-	docker compose run --rm --no-deps -T \
-		-v "$WORK/backup/objects:/restore:ro" \
-		--entrypoint aws s3-init s3 cp /restore/ s3://filemonk/ --recursive --only-show-errors
-fi
+docker compose run --rm --no-deps -T \
+	-v "$snapshot/objects:/restore:ro" \
+	--entrypoint aws s3-init s3 sync /restore/ s3://filemonk/ --only-show-errors
+docker compose run --rm --no-deps -T --user 0:0 \
+	-v "$snapshot/local:/restore:ro" \
+	--entrypoint rsync api -a --chown=1000:1000 /restore/ /var/lib/filemonk/files/
 
-docker compose up -d --build >/dev/null
-until curl -sf -o /dev/null "$APP/health"; do sleep 2; done
+docker compose up -d >/dev/null
+wait_for_app
 restore_finished="$(date +%s)"
 
 say "verifying"
@@ -196,25 +234,28 @@ unreadable=0
 # before-3.txt was deleted and purged after the dump, so the restored database
 # still has its row. If the object was removed before the copy ran, this is the
 # file that lists and will not open — which is the whole point of checking.
-for i in 1 2 3; do
-	id="$(file_id "before-$i.txt")"
+for i in 1 2 3 4 local; do
+	slug=drill
+	if [[ "$i" == local ]]; then
+		slug=drill-local
+	fi
+	name="before-$i.txt"
+	id="$(file_id "$name")"
 
 	if [[ -z "$id" ]]; then
 		missing=$((missing + 1))
-		echo "  before-$i.txt: row missing"
+		echo "  $name: row missing"
 		continue
 	fi
 
-	code="$(curl -sL -o /dev/null -w '%{http_code}' \
-		"$APP/api/v1/projects/drill/files/$id/download" \
-		-H "Authorization: Bearer $TOKEN")"
-
-	if [[ "$code" == "200" ]]; then
+	if body="$(curl -fsSL "$APP/api/v1/projects/$slug/files/$id/download" \
+		-H "Authorization: Bearer $TOKEN")" &&
+		[[ "$body" == "contents of before-$i" ]]; then
 		survived=$((survived + 1))
-		echo "  before-$i.txt: restored and downloadable"
+		echo "  $name: restored with the expected contents"
 	else
 		unreadable=$((unreadable + 1))
-		echo "  before-$i.txt: LISTED BUT NOT DOWNLOADABLE (http $code)"
+		echo "  $name: missing or incorrect contents"
 	fi
 done
 
@@ -231,7 +272,7 @@ say "result"
 cat <<EOF
 RPO — recovery point
   backup window          : $((backup_finished - backup_started))s
-  files written before   : 3
+  files written before   : 5
   restored and readable  : $survived
   rows without objects   : $unreadable   (must be 0)
   lost in the gap        : 2 files written during the backup
@@ -244,7 +285,7 @@ RTO — recovery time
   destroy to serving     : $((restore_finished - restore_started))s
 EOF
 
-if [[ "$survived" -ne 3 || "$unreadable" -ne 0 || "$gap_rows" -ne 0 ]]; then
+if [[ "$survived" -ne 5 || "$unreadable" -ne 0 || "$gap_rows" -ne 0 ]]; then
 	echo
 	echo "DRILL FAILED"
 	exit 1

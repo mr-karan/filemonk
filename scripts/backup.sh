@@ -1,24 +1,6 @@
 #!/usr/bin/env bash
-#
-# Take a consistent-enough backup of both halves of FileMonk's state.
-#
-# There are two halves and they drift independently: PostgreSQL holds the
-# namespace — who owns what, where it lives, what it is called — and object
-# storage holds the bytes. A backup of one without the other restores to a
-# system that either lists files it cannot serve, or holds bytes nothing
-# references.
-#
-# Order matters. The database is dumped FIRST, then the objects are copied.
-# That ordering is deliberate and it is the safe one: an object written after
-# the dump is invisible to the restored database, which is a leaked object the
-# reconciler will report. The reverse order loses the bytes for a row that does
-# exist, which reads to a user as a corrupted file. Given a choice between
-# paying for storage nobody references and showing someone a file that will not
-# open, take the first.
-#
-# This does not stop writes. Anything uploaded between the dump and the end of
-# the object copy is in the gap — that is the recovery point objective, and
-# restore-drill.sh measures it.
+# Dump PostgreSQL before copying storage so the deletion grace period protects
+# every object referenced by the dump throughout the backup window.
 
 set -euo pipefail
 umask 077
@@ -35,80 +17,94 @@ fi
 : "${S3_BUCKET:=filemonk}"
 
 mkdir -p "$DEST"
+DEST="$(cd "$DEST" && pwd)"
 chmod 700 "$DEST"
+exec 9>"$DEST/.backup.lock"
+if ! flock -n 9; then
+	echo "another backup is using $DEST" >&2
+	exit 1
+fi
+
+stage="$(mktemp -d "$DEST/.pending-XXXXXXXX")"
+snapshot="$(date -u +%Y%m%dT%H%M%SZ)-${stage##*-}"
+pending_link="$DEST/.latest-${stage##*-}"
+trap 'rm -rf -- "$stage"; rm -f -- "$pending_link"' EXIT
 
 started_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 echo "backup started $started_at -> $DEST"
 
-# This script uses the db and s3-init services from Docker Compose.
-# Back up local storage directories separately for projects that use them.
-
-# ── Database ────────────────────────────────────────────────────────────────
-# --clean --if-exists so the restore does not require an empty database, and
-# a custom-format dump so it can be restored selectively if it ever has to be.
 echo "dumping database"
 docker compose exec -T db pg_dump \
-	--username=filemonk \
-	--dbname=filemonk \
-	--format=custom \
-	--clean \
-	--if-exists \
-	> "$DEST/filemonk.dump"
-chmod 600 "$DEST/filemonk.dump"
-
+	--username=filemonk --dbname=filemonk --format=custom \
+	> "$stage/filemonk.dump"
 db_done_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
-# A seam for the restore drill, and a no-op otherwise.
-#
-# The window this backup cannot avoid is between the dump and the end of the
-# object copy, and the interesting half of it is deletions: an object removed in
-# here was in the dump and is missing from the copy, so the restore lists a file
-# that will not open. Proving that is handled means acting inside the window,
-# which a drill cannot do from outside a synchronous script — it would be
-# racing. This hook lets it act at exactly the right moment instead.
+# The drill purges a file here to test the deletion grace period.
 if [[ -n "${BACKUP_MIDPOINT_HOOK:-}" ]]; then
 	echo "running BACKUP_MIDPOINT_HOOK"
 	eval "$BACKUP_MIDPOINT_HOOK"
 fi
 
-# ── Objects ─────────────────────────────────────────────────────────────────
-echo "copying objects"
-mkdir -p "$DEST/objects"
-DEST_ABS="$(cd "$DEST" && pwd)"
-
-# Mount the destination and keep the copied objects owned by the invoking user.
-aws_s3() {
-	AWS_ACCESS_KEY_ID="$S3_ACCESS_KEY" AWS_SECRET_ACCESS_KEY="$S3_SECRET_KEY" \
-		docker compose run --rm --no-deps -T \
-		--user "$(id -u):$(id -g)" \
-		-e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY \
-		-v "$DEST_ABS/objects:/backup" \
-		--entrypoint aws s3-init --endpoint-url "$S3_ALIAS_URL" "$@"
-}
-
-aws_s3 s3 cp "s3://$S3_BUCKET/" /backup/ --recursive --only-show-errors
-objects="$(find "$DEST_ABS/objects" -type f | wc -l)"
-
-# Compare the copy with the count across all pages of the bucket listing.
-expected="$(aws_s3 s3api list-objects-v2 --bucket "$S3_BUCKET" \
-	--query "length(Contents || \`[]\`)" --output json)"
-
-if [[ "$objects" -lt "$expected" ]]; then
-	echo "backup incomplete: copied $objects objects, store holds $expected" >&2
+# Refuse a backup that would copy a different location than the one FileMonk uses.
+if [[ "$(docker compose exec -T db psql -U filemonk -d filemonk -Atc \
+	"SELECT EXISTS (SELECT 1 FROM storage_locations WHERE type = 'local'
+	AND state = 'active' AND root <> '/var/lib/filemonk/files')")" == t ]]; then
+	echo "local storage must use the Compose volume at /var/lib/filemonk/files" >&2
+	exit 1
+fi
+active_bucket="$(docker compose exec -T db psql -U filemonk -d filemonk -Atc \
+	"SELECT bucket FROM storage_locations WHERE type = 's3' AND state = 'active'")"
+if [[ -n "$active_bucket" && "$active_bucket" != "$S3_BUCKET" ]]; then
+	echo "set S3_BUCKET to the active S3 bucket before taking a backup" >&2
 	exit 1
 fi
 
-finished_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+echo "syncing S3 mirror"
+mkdir -p "$DEST/s3-mirror" "$DEST/snapshots"
+AWS_ACCESS_KEY_ID="$S3_ACCESS_KEY" AWS_SECRET_ACCESS_KEY="$S3_SECRET_KEY" \
+	docker compose run --rm --no-deps -T \
+	--user "$(id -u):$(id -g)" \
+	-e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY \
+	-v "$DEST/s3-mirror:/mirror" \
+	--entrypoint aws s3-init --endpoint-url "$S3_ALIAS_URL" \
+	s3 sync "s3://$S3_BUCKET/" /mirror/ --delete --exact-timestamps --only-show-errors
 
-cat > "$DEST/manifest.txt" <<EOF
+# An immutable snapshot needs its own copy of each changed object. Linking to
+# the previous snapshot (instead of the writable mirror) preserves old dumps
+# when the next sync removes or replaces an object.
+echo "snapshotting S3 and local objects"
+docker compose run --rm --no-deps -T --user 0:0 \
+	-v "$DEST:/backup" --entrypoint /bin/sh api -ec '
+		copy_snapshot() {
+			src="$1"
+			name="$2"
+			if [ -d "/backup/latest/$name" ]; then
+				set -- "--link-dest=/backup/latest/$name"
+			else
+				set --
+			fi
+			rsync -a --chown="$owner" "$@" "$src/" "$stage/$name/"
+		}
+		stage="/backup/$1"
+		owner="$2"
+		copy_snapshot /backup/s3-mirror objects
+		copy_snapshot /var/lib/filemonk/files local
+	' sh "$(basename "$stage")" "$(id -u):$(id -g)"
+
+finished_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+cat > "$stage/manifest.txt" <<MANIFEST
 started_at=$started_at
 database_dumped_at=$db_done_at
 finished_at=$finished_at
 bucket=$S3_BUCKET
-objects=$objects
-dump_bytes=$(stat -c%s "$DEST/filemonk.dump" 2>/dev/null || echo 0)
-EOF
-chmod 600 "$DEST/manifest.txt"
+objects=$(find "$stage/objects" -type f | wc -l)
+local_objects=$(find "$stage/local" -type f | wc -l)
+dump_bytes=$(stat -c%s "$stage/filemonk.dump")
+MANIFEST
 
-echo "backup finished $finished_at"
-cat "$DEST/manifest.txt"
+mv -- "$stage" "$DEST/snapshots/$snapshot"
+ln -s "snapshots/$snapshot" "$pending_link"
+mv -Tf -- "$pending_link" "$DEST/latest"
+
+echo "backup finished $finished_at -> $DEST/snapshots/$snapshot"
+cat "$DEST/latest/manifest.txt"
