@@ -1,6 +1,7 @@
 // Minimal TUS 1.0.0 client for FileMonk's resumable upload endpoint.
 
 import { config } from './main.js';
+import { retryAfterSessionExpiry } from './session.js';
 import { fingerprintFile, forgetUpload, recoveryKey, savedUploads, saveUpload, uploadLocation } from './upload-recovery.js';
 import { boundedSignal, request, requestError } from './utils.js';
 
@@ -104,7 +105,9 @@ function sendChunk(url, offset, blob, onProgress, signal, onName) {
 
     xhr.addEventListener('load', () => {
       if (xhr.status < 200 || xhr.status >= 300) {
-        reject(uploadError(xhr.responseText, xhr.status, 'Upload failed', xhr.getResponseHeader('Content-Type')));
+        const error = uploadError(xhr.responseText, xhr.status, 'Upload failed', xhr.getResponseHeader('Content-Type'));
+        error.sessionExpired = xhr.status === 401 && xhr.getResponseHeader('X-FileMonk-Session') === 'expired';
+        reject(error);
         return;
       }
 
@@ -287,9 +290,11 @@ async function transferFile({ endpoint, file, metadata = {}, onProgress = () => 
       const end = Math.min(offset + size, file.size);
       try {
         // eslint-disable-next-line no-await-in-loop -- chunks are strictly ordered.
-        ({ offset, published } = await sendChunk(location, offset, file.slice(offset, end), (sent) => {
-          onProgress(Math.round((sent / file.size) * 100));
-        }, signal, setName));
+        ({ offset, published } = await retryAfterSessionExpiry(signal, () =>
+          sendChunk(location, offset, file.slice(offset, end), (sent) => {
+            onProgress(Math.round((sent / file.size) * 100));
+          }, signal, setName),
+        ));
         recoveries = 0;
       } catch (err) {
         if (signal?.aborted || ['upload_cancelled', 'upload_skipped', 'filename_conflict', 'revision_conflict'].includes(err?.code) || recoveries >= 2

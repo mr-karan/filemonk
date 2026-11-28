@@ -21,6 +21,7 @@ function component() {
     async issueToken(id, name) {
       const out = await api('sa', `/service-accounts/${id}/tokens`, 'POST', {
         name: `${name} token`,
+        read_only: false,
       });
 
       this.tokenFor = name;

@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/testutil"
 )
 
@@ -40,7 +41,7 @@ func TestUploadLimitAppliesToEveryEntrance(t *testing.T) {
 		t.Fatalf("failed to set the upload limit: %v", err)
 	}
 
-	_, pat, err := env.PATRepo.Create(ctx, owner.ID, "webdav", nil)
+	_, pat, err := env.PATRepo.Create(ctx, owner.ID, "webdav", nil, model.PATScope{})
 	if err != nil {
 		t.Fatalf("failed to create a token: %v", err)
 	}
@@ -156,7 +157,7 @@ func TestTeamFileSizeLimitIsEnforced(t *testing.T) {
 		t.Fatalf("failed to set the owning team: %v", err)
 	}
 
-	_, pat, err := env.PATRepo.Create(ctx, owner.ID, "webdav", nil)
+	_, pat, err := env.PATRepo.Create(ctx, owner.ID, "webdav", nil, model.PATScope{})
 	if err != nil {
 		t.Fatalf("failed to create a token: %v", err)
 	}

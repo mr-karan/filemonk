@@ -111,6 +111,19 @@ func (r *TokenRepository) GetByToken(ctx context.Context, token string) (*Refres
 	return refreshTokenModel(result), nil
 }
 
+// RefreshUserID identifies the account even if the presented token was already
+// rotated. RotateOrJoin decides whether it can still be used.
+func (r *TokenRepository) RefreshUserID(ctx context.Context, raw string) (uuid.UUID, error) {
+	id, err := r.db.Queries.GetRefreshTokenUser(ctx, HashToken(raw))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return uuid.Nil, ErrInvalidRefreshToken
+	}
+	if err != nil {
+		return uuid.Nil, fmt.Errorf("find refresh token account: %w", err)
+	}
+	return id, nil
+}
+
 var (
 	ErrInvalidRefreshToken  = errors.New("invalid or expired refresh token")
 	ErrRefreshTokenReplay   = errors.New("refresh token replay detected")
@@ -129,9 +142,10 @@ const refreshRotationTimeout = 5 * time.Second
 // RotateOrJoin. The plaintext exists only in process memory for the duration
 // of the coalesced calls; PostgreSQL continues to store only its hash.
 type RefreshRotation struct {
-	Stored    *RefreshToken
-	Token     string
-	ExpiresAt time.Time
+	Stored          *RefreshToken
+	Token           string
+	ExpiresAt       time.Time
+	PasswordVersion int64
 }
 
 // RotateOrJoin performs at most one database rotation for simultaneous uses
@@ -147,11 +161,7 @@ func (r *TokenRepository) RotateOrJoin(ctx context.Context, token string, genera
 		if err != nil {
 			return nil, fmt.Errorf("failed to generate refresh replacement: %w", err)
 		}
-		stored, err := r.Rotate(ctx, token, replacement, expiresAt)
-		if err != nil {
-			return nil, err
-		}
-		return &RefreshRotation{Stored: stored, Token: replacement, ExpiresAt: expiresAt}, nil
+		return r.rotate(ctx, token, replacement, expiresAt)
 	})
 	if err != nil {
 		return nil, err
@@ -159,9 +169,9 @@ func (r *TokenRepository) RotateOrJoin(ctx context.Context, token string, genera
 	return value.(*RefreshRotation), nil
 }
 
-// Rotate spends a refresh token and creates its replacement under the same
+// rotate spends a refresh token and creates its replacement under the same
 // row lock. Reuse of a previously rotated token revokes the entire family.
-func (r *TokenRepository) Rotate(ctx context.Context, token, replacement string, expiresAt time.Time) (*RefreshToken, error) {
+func (r *TokenRepository) rotate(ctx context.Context, token, replacement string, expiresAt time.Time) (*RefreshRotation, error) {
 	tx, err := r.db.Pool.Begin(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to begin refresh rotation: %w", err)
@@ -181,7 +191,8 @@ func (r *TokenRepository) Rotate(ctx context.Context, token, replacement string,
 	// the same order so reset either revokes the new child after this commits or
 	// wins first and makes the old token invalid. Token-first ordering can both
 	// deadlock and let a reset statement snapshot miss an uncommitted child.
-	if _, err := queries.LockActiveUser(ctx, userID); err != nil {
+	version, err := queries.LockActiveUser(ctx, userID)
+	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrInvalidRefreshToken
 		}
@@ -235,7 +246,7 @@ func (r *TokenRepository) Rotate(ctx context.Context, token, replacement string,
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("failed to commit refresh rotation: %w", err)
 	}
-	return refreshTokenModel(next), nil
+	return &RefreshRotation{Stored: refreshTokenModel(next), Token: replacement, ExpiresAt: expiresAt, PasswordVersion: version}, nil
 }
 
 func refreshTokenModel(result sqlc.RefreshToken) *RefreshToken {

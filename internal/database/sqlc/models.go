@@ -510,6 +510,9 @@ type PersonalAccessToken struct {
 	ExpiresAt  pgtype.Timestamptz `db:"expires_at" json:"expires_at"`
 	LastUsedAt pgtype.Timestamptz `db:"last_used_at" json:"last_used_at"`
 	RevokedAt  pgtype.Timestamptz `db:"revoked_at" json:"revoked_at"`
+	ProjectID  pgtype.UUID        `db:"project_id" json:"project_id"`
+	ReadOnly   bool               `db:"read_only" json:"read_only"`
+	Admin      bool               `db:"admin" json:"admin"`
 }
 
 type Project struct {
@@ -707,6 +710,7 @@ type User struct {
 	UpdatedAt        pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
 	LastSignInAt     pgtype.Timestamptz `db:"last_sign_in_at" json:"last_sign_in_at"`
 	DeletedAt        pgtype.Timestamptz `db:"deleted_at" json:"deleted_at"`
+	PasswordVersion  int64              `db:"password_version" json:"password_version"`
 }
 
 type UserGrantBinding struct {

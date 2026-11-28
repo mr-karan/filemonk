@@ -591,6 +591,7 @@ func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	user.PasswordVersion = rotation.PasswordVersion
 	accessToken, err := h.jwtManager.GenerateAccessToken(user)
 	if err != nil {
 		InternalError(w, "failed to generate access token")

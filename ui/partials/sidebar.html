@@ -37,8 +37,8 @@
 <footer>
 	<ul>
 		<li>
-			<a href="/tokens" {{ IsNav $p "tokens" }} data-cy="nav-tokens">
-				{{ Icon "key-round" }} Access tokens
+			<a href="/account" {{ if or (eq $p "account") (eq $p "tokens") }}aria-current="page"{{ end }} data-cy="nav-account">
+				{{ Icon "user" }} Account
 			</a>
 		</li>
 

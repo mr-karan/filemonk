@@ -2,6 +2,7 @@ package authorization
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -15,7 +16,6 @@ func TestActionCatalogueAcceptsOnlyKnownActions(t *testing.T) {
 		ActionFileMove,
 		ActionShareManage,
 		ActionTrashPurge,
-		ActionInstanceSettingsManage,
 	} {
 		if !action.IsValid() {
 			t.Errorf("%q is missing from action catalogue", action)
@@ -23,6 +23,14 @@ func TestActionCatalogueAcceptsOnlyKnownActions(t *testing.T) {
 	}
 	if Action("files.delete").IsValid() {
 		t.Error("unknown action must not be valid")
+	}
+}
+
+func TestCatalogueOmitsUnusedInstanceAdministrationActions(t *testing.T) {
+	for _, permission := range Catalogue(ScopeInstance) {
+		if strings.HasPrefix(string(permission.Code), "instance.") {
+			t.Errorf("unused instance permission %q is still advertised", permission.Code)
+		}
 	}
 }
 

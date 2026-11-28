@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"context"
 	"errors"
 	"net/http"
 
@@ -18,7 +19,7 @@ func (a *Authenticator) WebDAVAuth(next http.Handler) http.Handler {
 			return
 		}
 
-		user, err := a.patUser(r.Context(), token, email)
+		user, scope, err := a.patUser(r.Context(), token, email)
 		switch {
 		case errors.Is(err, auth.ErrInvalidToken):
 			webDAVChallenge(w, "invalid credentials")
@@ -26,8 +27,11 @@ func (a *Authenticator) WebDAVAuth(next http.Handler) http.Handler {
 			webDAVChallenge(w, err.Error())
 		case err != nil:
 			http.Error(w, "internal server error", http.StatusInternalServerError)
+		case scope.ReadOnly && !isSafeMethod(r.Method) && r.Method != "PROPFIND":
+			http.Error(w, "token is read-only", http.StatusForbidden)
 		default:
-			next.ServeHTTP(w, r.WithContext(WithUser(r.Context(), user)))
+			ctx := context.WithValue(WithUser(r.Context(), user), patScopeKey, scope)
+			next.ServeHTTP(w, r.WithContext(ctx))
 		}
 	})
 }

@@ -6,7 +6,7 @@
 		<div>
 			<h1 class="page-title">Access tokens <span>({{ .Page.Total }})</span></h1>
 			<p class="page-subtitle">
-				Personal access tokens authenticate the CLI, scripts and WebDAV clients. They carry your full account access.
+				<a href="/account">Account</a> / Personal access tokens for the CLI, scripts, and WebDAV.
 			</p>
 		</div>
 		<div class="page-actions">
@@ -17,7 +17,7 @@
 	</header>
 
 	{{ if .Tokens }}
-		<div class="card page-content has-table" {{ if eq .Page.Pages 1 }}x-data="table()"{{ end }}>
+		<div class="card page-content has-table token-table" {{ if eq .Page.Pages 1 }}x-data="table()"{{ end }}>
 			<table>
 				<thead>
 					<tr>
@@ -41,7 +41,11 @@
 							<td>
 								<div class="entry">
 									<span class="entry-icon">{{ Icon "key-round" }}</span>
-									<span class="entry-name">{{ .Name }}</span>
+									<div>
+										<span class="entry-name">{{ .Name }}</span>
+										<small class="token-scope">{{ if .ReadOnly }}Read only{{ else }}Read and write{{ end }}
+											{{ if .Admin }} · Instance admin{{ else if .ProjectSlug }} · {{ .ProjectSlug }}{{ end }}</small>
+									</div>
 								</div>
 							</td>
 							<td class="hide-sm num">{{ NiceDate .CreatedAt }}</td>
@@ -92,6 +96,27 @@
 					<input type="text" x-model="form.name" required maxlength="255" placeholder="e.g. laptop-rclone" data-cy="token-name" />
 					<small data-hint>A label so you can recognise this token later.</small>
 				</label>
+
+				<label data-field>
+					Project slug
+					<input type="text" x-model.trim="form.projectSlug" :disabled="form.admin" data-cy="token-project" />
+					<small data-hint>Leave blank to use all projects you can access through project memberships.</small>
+				</label>
+
+				<label data-field>
+					Access
+					<select x-model="form.access" data-cy="token-access">
+						<option value="read">Read only</option>
+						<option value="write">Read and write</option>
+					</select>
+				</label>
+
+				{{ if .IsAdmin }}
+					<label data-field>
+						<input type="checkbox" x-model="form.admin" data-cy="token-admin" />
+						Include instance administration
+					</label>
+				{{ end }}
 
 				<label data-field>
 					Expires

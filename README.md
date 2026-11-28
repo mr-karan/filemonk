@@ -54,7 +54,7 @@ docker compose up -d
 
 This starts PostgreSQL, SeaweedFS, and the server, and creates the first admin
 account, `admin@example.com` / `devpass123`. Sign in at
-http://localhost:8080 and change that password immediately. These are
+http://localhost:8080 and change that password in **Account**. These are
 development credentials from a public compose file.
 
 ### From source

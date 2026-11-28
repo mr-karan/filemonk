@@ -468,7 +468,7 @@ func TestTeamQuotaAppliesToAWriteSurface(t *testing.T) {
 	project := env.CreateProject(owner, "Team Quota HTTP", "team-quota-http")
 	root := env.GetRootFolder(project)
 
-	_, pat, err := env.PATRepo.Create(ctx, owner.ID, "webdav", nil)
+	_, pat, err := env.PATRepo.Create(ctx, owner.ID, "webdav", nil, model.PATScope{})
 	if err != nil {
 		t.Fatalf("failed to create a token: %v", err)
 	}

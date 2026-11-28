@@ -77,8 +77,8 @@ POST /api/v1/auth/refresh
 ```
 
 `POST /api/v1/auth/logout` with the current refresh token revokes it server-side and
-returns `204`. Access tokens cannot be revoked early. They are short-lived
-instead.
+returns `204`. Its existing access token works until expiry. A password change
+or recovery invalidates access tokens immediately.
 
 ### Personal access tokens (PATs)
 
@@ -86,11 +86,26 @@ For scripts, CI and anything that outlives a 15-minute token:
 
 ```
 POST /api/v1/tokens
-{"name": "backup script", "expires_at": "2027-01-01T00:00:00Z"}
+{"name": "backup script", "project_slug": "reports", "expires_at": "2027-01-01T00:00:00Z"}
 ```
 
 `expires_at` is optional RFC3339. Without it, the token does not expire. The
-response shows the token exactly once, and only its hash is stored:
+response shows the token exactly once. FileMonk stores its hash.
+
+- `project_slug` limits the token to one project and its WebDAV mount. Omit
+  it to use the projects and share grants available to the account.
+- `read_only` defaults to `true`. Send `false` to allow writes permitted
+  by the account's roles.
+- `admin` defaults to `false`. An instance administrator can set it to
+  `true` on a token without a project restriction. Instance admin endpoints
+  require this scope and an owner who is still an instance administrator.
+
+Existing tokens retain read-write access through their owner's current roles
+and share grants. Instance administration requires minting a new token with
+explicit admin scope. Sign in with a password or identity provider to manage
+tokens.
+
+The creation response includes the token and its metadata.
 
 ```json
 {
@@ -117,9 +132,14 @@ no password and no invite.
 
 Signing in through the browser sets two cookies instead: `fm_session` (the
 JWT, short-lived) and `fm_refresh`. They are `HttpOnly` and `SameSite=Lax`, so
-the UI's JavaScript calls `/api/v1` with no token at all. The cookie rides
-along. An `Authorization` header always wins over the cookie when both
-are present. This matters for the CSRF rules below.
+the UI's JavaScript calls `/api/v1` with no token at all. An `Authorization` header takes precedence over cookies on authenticated API
+routes. When the access cookie expires, the UI calls `POST /api/v1/auth/session`
+to rotate the refresh cookie and retries the rejected request once.
+
+The **Account** page links to personal access tokens and lets users with a
+local password change it. `PUT /api/v1/users/me/password` takes
+`current_password` and `new_password`. It ends other sign-ins, and the browser
+that made the change stays signed in.
 
 ### OIDC
 
@@ -131,25 +151,14 @@ when OIDC is configured, and are for browsers, not API clients.
 
 ## 3. CSRF
 
-Mutating calls (`POST`, `PATCH`, `PUT`, `DELETE`) authenticate one of two
-ways, and the CSRF check only applies to one of them:
+Unsafe cookie requests require same-origin evidence. When supplied,
+`Origin` or `Referer` must match `server.base_url`. A browser can also supply
+`Sec-Fetch-Site: same-origin` when those headers are absent. Requests from
+other origins receive `403`.
 
-- A request with an `Authorization` header is exempt. A bearer token or
-  PAT is not something a browser attaches automatically, so there is nothing
-  to forge.
-- A cookie-authenticated mutating request must carry an `Origin` (or
-  `Referer`) that matches `server.base_url`. `SameSite=Lax` is site-scoped,
-  not origin-scoped, so a sibling domain like `evil.example.com` can still
-  make a form POST that carries the session cookie. The Origin comparison is
-  what stops it.
-
-A mismatch is `403 {"error": "cross-origin request rejected"}`. A request with
-no Origin information at all passes: it cannot be a browser being tricked.
-
-This is why `server.base_url` must be the URL browsers actually reach. Get it
-wrong behind a proxy and every cookie-authenticated mutation fails while
-token-authenticated ones keep working, which looks like a broken app rather
-than a configuration error.
+API clients using bearer credentials can send requests without these
+headers. Omit session cookies from those requests. Set `server.base_url` to
+the origin browsers use to reach FileMonk.
 
 ---
 

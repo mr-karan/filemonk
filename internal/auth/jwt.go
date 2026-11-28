@@ -15,10 +15,11 @@ import (
 var ErrInvalidToken = errors.New("invalid token")
 
 type Claims struct {
-	UserID  uuid.UUID `json:"sub"`
-	Email   string    `json:"email"`
-	Name    string    `json:"name"`
-	IsAdmin bool      `json:"is_admin"`
+	UserID          uuid.UUID `json:"sub"`
+	Email           string    `json:"email"`
+	Name            string    `json:"name"`
+	IsAdmin         bool      `json:"is_admin"`
+	PasswordVersion int64     `json:"pwd_ver,omitempty"`
 	jwt.RegisteredClaims
 }
 
@@ -38,10 +39,11 @@ func NewJWTManager(secret string, accessExpiry, refreshExpiry time.Duration) *JW
 
 func (m *JWTManager) GenerateAccessToken(user *model.User) (string, error) {
 	claims := Claims{
-		UserID:  user.ID,
-		Email:   user.Email,
-		Name:    user.Name,
-		IsAdmin: user.IsAdmin,
+		UserID:          user.ID,
+		Email:           user.Email,
+		Name:            user.Name,
+		IsAdmin:         user.IsAdmin,
+		PasswordVersion: user.PasswordVersion,
 		RegisteredClaims: jwt.RegisteredClaims{
 			ExpiresAt: jwt.NewNumericDate(time.Now().Add(m.accessExpiry)),
 			IssuedAt:  jwt.NewNumericDate(time.Now()),

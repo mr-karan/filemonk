@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/testutil"
 )
 
@@ -16,7 +17,7 @@ func TestWebDAVMoveDecodesDestination(t *testing.T) {
 	ctx := context.Background()
 	owner := env.CreateUser("dav-move@test.com", "Owner", true)
 	project := env.CreateProject(owner, "Move", "dav-move")
-	_, pat, err := env.PATRepo.Create(ctx, owner.ID, "webdav", nil)
+	_, pat, err := env.PATRepo.Create(ctx, owner.ID, "webdav", nil, model.PATScope{})
 	if err != nil {
 		t.Fatalf("failed to create a token: %v", err)
 	}
@@ -64,7 +65,7 @@ func TestWebDAVRejectsDisallowedDestinationBeforeOverwrite(t *testing.T) {
 	target := env.CreateFile(root, owner, "blocked.sh", []byte("keep me"))
 	copyTarget := env.CreateFile(root, owner, "copy-blocked.sh", []byte("keep copy"))
 
-	_, pat, err := env.PATRepo.Create(ctx, owner.ID, "webdav", nil)
+	_, pat, err := env.PATRepo.Create(ctx, owner.ID, "webdav", nil, model.PATScope{})
 	if err != nil {
 		t.Fatalf("create token: %v", err)
 	}
@@ -104,7 +105,7 @@ func TestWebDAVRejectsCrossOriginDestinations(t *testing.T) {
 	project := env.CreateProject(owner, "DAV Origin", "dav-origin")
 	root := env.GetRootFolder(project)
 	env.CreateFile(root, owner, "source.txt", []byte("source"))
-	_, pat, err := env.PATRepo.Create(t.Context(), owner.ID, "webdav", nil)
+	_, pat, err := env.PATRepo.Create(t.Context(), owner.ID, "webdav", nil, model.PATScope{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +131,7 @@ func TestWebDAVMKCOLRejectsProjectRoot(t *testing.T) {
 	env := testutil.NewTestEnv(t)
 	owner := env.CreateUser("dav-root@example.com", "Owner", true)
 	project := env.CreateProject(owner, "DAV Root", "dav-root")
-	_, pat, err := env.PATRepo.Create(t.Context(), owner.ID, "webdav", nil)
+	_, pat, err := env.PATRepo.Create(t.Context(), owner.ID, "webdav", nil, model.PATScope{})
 	if err != nil {
 		t.Fatal(err)
 	}

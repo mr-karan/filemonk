@@ -51,13 +51,13 @@ func TestInstanceAdminFollowsSharedGrant(t *testing.T) {
 func TestBearerPATLookupFailureReturnsServerError(t *testing.T) {
 	env := testutil.NewTestEnv(t)
 	user := env.CreateUser("pat-outage@example.com", "PAT user", false)
-	_, raw, err := env.PATRepo.Create(t.Context(), user.ID, "automation", nil)
+	_, raw, err := env.PATRepo.Create(t.Context(), user.ID, "automation", nil, model.PATScope{})
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	db := closedPlatformDB(t)
-	a := middleware.NewAuthenticator(env.JWTManager, env.UserRepo, repository.NewPersonalAccessTokenRepository(db))
+	a := middleware.NewAuthenticator(env.JWTManager, env.UserRepo, repository.NewPersonalAccessTokenRepository(db), env.TokenRepo, "http://localhost")
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/projects", nil)
 	req.Header.Set("Authorization", "Bearer "+raw)
 	res := httptest.NewRecorder()
@@ -83,9 +83,9 @@ func TestSessionLookupFailureLeavesRefreshTokenUsable(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	req.AddCookie(&http.Cookie{Name: middleware.RefreshCookie, Value: raw})
-	a := middleware.NewAuthenticator(env.JWTManager, repository.NewUserRepository(closedPlatformDB(t), nil), nil)
+	a := middleware.NewAuthenticator(env.JWTManager, repository.NewUserRepository(closedPlatformDB(t), nil), nil, env.TokenRepo, "http://localhost")
 	res := httptest.NewRecorder()
-	a.SessionAuth(env.TokenRepo, "http://localhost", false)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+	a.SessionAuth(false)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		t.Error("request authenticated when account storage was unavailable")
 	})).ServeHTTP(res, req)
 

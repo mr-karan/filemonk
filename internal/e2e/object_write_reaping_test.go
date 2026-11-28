@@ -70,7 +70,7 @@ func TestNewObjectWritesAreReapedAfterPublicationFails(t *testing.T) {
 	if err := env.ShareLinkRepo.Create(ctx, link); err != nil {
 		t.Fatalf("failed to create drop link: %v", err)
 	}
-	_, pat, err := env.PATRepo.Create(ctx, owner.ID, "webdav", nil)
+	_, pat, err := env.PATRepo.Create(ctx, owner.ID, "webdav", nil, model.PATScope{})
 	if err != nil {
 		t.Fatalf("failed to create WebDAV token: %v", err)
 	}

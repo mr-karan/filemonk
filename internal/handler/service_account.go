@@ -8,6 +8,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
+	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/repository"
 )
 
@@ -15,11 +16,11 @@ import (
 // administrators.
 type ServiceAccountHandler struct {
 	userRepo *repository.UserRepository
-	patRepo  *repository.PersonalAccessTokenRepository
+	tokens   *PersonalAccessTokenHandler
 }
 
-func NewServiceAccountHandler(userRepo *repository.UserRepository, patRepo *repository.PersonalAccessTokenRepository) *ServiceAccountHandler {
-	return &ServiceAccountHandler{userRepo: userRepo, patRepo: patRepo}
+func NewServiceAccountHandler(userRepo *repository.UserRepository, tokens *PersonalAccessTokenHandler) *ServiceAccountHandler {
+	return &ServiceAccountHandler{userRepo: userRepo, tokens: tokens}
 }
 
 func (h *ServiceAccountHandler) RegisterRoutes(r chi.Router) {
@@ -28,7 +29,7 @@ func (h *ServiceAccountHandler) RegisterRoutes(r chi.Router) {
 	r.Get("/{id}", h.Get)
 	r.Patch("/{id}", h.Update)
 	r.Delete("/{id}", h.Delete)
-	r.Post("/{id}/tokens", h.CreateToken)
+	r.With(middleware.RequireAccountAuth).Post("/{id}/tokens", h.CreateToken)
 }
 
 func (h *ServiceAccountHandler) List(w http.ResponseWriter, r *http.Request) {
@@ -199,5 +200,5 @@ func (h *ServiceAccountHandler) CreateToken(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	mintPAT(w, r, h.patRepo, user.ID)
+	h.tokens.mint(w, r, user)
 }

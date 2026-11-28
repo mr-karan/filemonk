@@ -140,6 +140,39 @@ func (r *UserRepository) SetPassword(ctx context.Context, userID uuid.UUID, hash
 	return nil
 }
 
+// ChangePassword checks the verified hash and retires other sign-ins in one
+// transaction, under the same user lock used by sign-in and refresh.
+func (r *UserRepository) ChangePassword(ctx context.Context, id uuid.UUID, verifiedHash, newHash, currentRefreshToken string) error {
+	tx, queries, err := r.db.BeginTx(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	hash, err := queries.LockActiveUserPassword(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && hash != verifiedHash) {
+		return ErrPasswordChanged
+	}
+	if err != nil {
+		return fmt.Errorf("lock account for password change: %w", err)
+	}
+	if _, err := queries.UpdateUserPassword(ctx, sqlc.UpdateUserPasswordParams{ID: id, PasswordHash: newHash}); err != nil {
+		return fmt.Errorf("change password: %w", err)
+	}
+	if err := queries.RevokeOtherRefreshFamilies(ctx, sqlc.RevokeOtherRefreshFamiliesParams{
+		UserID: id, CurrentTokenHash: HashToken(currentRefreshToken),
+	}); err != nil {
+		return fmt.Errorf("end other sessions: %w", err)
+	}
+	if err := queries.ExpireOtherOutstandingInvites(ctx, sqlc.ExpireOtherOutstandingInvitesParams{UserID: id, ID: uuid.Nil}); err != nil {
+		return fmt.Errorf("retire outstanding account links: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit password change: %w", err)
+	}
+	return nil
+}
+
 // LinkOIDC supports an invited user signing in before setting a password.
 // An existing provider identity must remain bound even if someone else
 // asserts the same email address.
@@ -454,8 +487,7 @@ func (r *UserRepository) RedeemInvite(ctx context.Context, rawToken, passwordHas
 		return nil, "", ErrInviteNotRedeemable
 	}
 
-	// Password recovery evicts active sessions. Refresh tokens must stop working
-	// immediately. Previously issued access tokens work until they expire.
+	// Password recovery evicts active sessions, including their refresh tokens.
 	if err := queries.RevokeAllRefreshTokensForUser(ctx, userID); err != nil {
 		return nil, "", fmt.Errorf("failed to end existing sessions: %w", err)
 	}

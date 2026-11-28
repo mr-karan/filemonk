@@ -41,6 +41,7 @@ type User struct {
 	Name             string     `json:"name"`
 	AvatarURL        *string    `json:"avatar_url,omitempty"`
 	PasswordHash     string     `json:"-"`
+	PasswordVersion  int64      `json:"-"`
 	OIDCProvider     *string    `json:"-"`
 	OIDCSubject      *string    `json:"-"`
 	IsAdmin          bool       `json:"is_admin"`
@@ -143,15 +144,23 @@ type FileRevision struct {
 }
 
 // PersonalAccessToken is a long-lived credential for API and WebDAV access.
+type PATScope struct {
+	ProjectID *uuid.UUID `json:"project_id,omitempty"`
+	ReadOnly  bool       `json:"read_only"`
+	Admin     bool       `json:"admin"`
+}
+
 type PersonalAccessToken struct {
-	ID         uuid.UUID  `json:"id"`
-	UserID     uuid.UUID  `json:"user_id"`
-	Name       string     `json:"name"`
-	TokenHash  string     `json:"-"`
-	CreatedAt  time.Time  `json:"created_at"`
-	ExpiresAt  *time.Time `json:"expires_at,omitempty"`
-	LastUsedAt *time.Time `json:"last_used_at,omitempty"`
-	RevokedAt  *time.Time `json:"revoked_at,omitempty"`
+	PATScope
+	ProjectSlug *string    `json:"project_slug,omitempty"`
+	ID          uuid.UUID  `json:"id"`
+	UserID      uuid.UUID  `json:"user_id"`
+	Name        string     `json:"name"`
+	TokenHash   string     `json:"-"`
+	CreatedAt   time.Time  `json:"created_at"`
+	ExpiresAt   *time.Time `json:"expires_at,omitempty"`
+	LastUsedAt  *time.Time `json:"last_used_at,omitempty"`
+	RevokedAt   *time.Time `json:"revoked_at,omitempty"`
 }
 
 type ProjectMember struct {

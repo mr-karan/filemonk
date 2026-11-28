@@ -22,31 +22,65 @@ type Authenticator struct {
 	userRepo   *repository.UserRepository
 	patRepo    *repository.PersonalAccessTokenRepository
 	patUsage   *patUsageTracker
+	sessions   *repository.TokenRepository
+	baseURL    string
 }
 
-func NewAuthenticator(jwtManager *auth.JWTManager, users *repository.UserRepository, pats *repository.PersonalAccessTokenRepository) *Authenticator {
-	return &Authenticator{jwtManager: jwtManager, userRepo: users, patRepo: pats, patUsage: newPATUsageTracker()}
+func NewAuthenticator(jwtManager *auth.JWTManager, users *repository.UserRepository, pats *repository.PersonalAccessTokenRepository, sessions *repository.TokenRepository, baseURL string) *Authenticator {
+	return &Authenticator{
+		jwtManager: jwtManager, userRepo: users, patRepo: pats, patUsage: newPATUsageTracker(),
+		sessions: sessions, baseURL: baseURL,
+	}
 }
 
 func (a *Authenticator) Authenticate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		token := extractBearerToken(r)
+		header := r.Header.Get("Authorization")
 		var user *model.User
+		var scope *model.PATScope
 		var err error
-		if strings.HasPrefix(token, repository.PersonalAccessTokenPrefix) {
-			user, err = a.patUser(r.Context(), token, "")
-		} else if token != "" {
-			user, err = a.accessUser(r.Context(), token)
+		if header == "" {
+			user, err = a.cookieUser(r)
+			// A native download or iframe cannot run the script retry. A safe
+			// navigation renews in place, like a server-rendered page.
+			if err == nil && user == nil && r.Method == http.MethodGet && r.Header.Get("Sec-Fetch-Mode") == "navigate" {
+				user, err = a.renewSession(w, r)
+			}
+		} else if bearer, ok := strings.CutPrefix(header, "Bearer "); ok {
+			token := strings.TrimSpace(bearer)
+			if strings.HasPrefix(token, repository.PersonalAccessTokenPrefix) {
+				user, scope, err = a.patUser(r.Context(), token, "")
+			} else {
+				user, err = a.accessUser(r.Context(), token)
+			}
+		}
+		if errors.Is(err, repository.ErrRefreshTokenRotating) {
+			w.Header().Set("Retry-After", "1")
+			httpx.Error(w, http.StatusConflict, "session refresh already in progress")
+			return
 		}
 		if err != nil && !errors.Is(err, auth.ErrInvalidToken) && !errors.Is(err, errPATRevoked) && !errors.Is(err, errPATExpired) {
 			httpx.Error(w, http.StatusInternalServerError, "internal server error")
 			return
 		}
 		if user == nil {
+			if header == "" {
+				if refresh, err := r.Cookie(RefreshCookie); err == nil && refresh.Value != "" {
+					w.Header().Set("X-FileMonk-Session", "expired")
+				}
+			}
 			httpx.Error(w, http.StatusUnauthorized, "unauthorized")
 			return
 		}
-		next.ServeHTTP(w, r.WithContext(WithUser(r.Context(), user)))
+		ctx := WithUser(r.Context(), user)
+		if scope != nil {
+			if scope.ReadOnly && !isSafeMethod(r.Method) {
+				httpx.Error(w, http.StatusForbidden, "token is read-only")
+				return
+			}
+			ctx = context.WithValue(ctx, patScopeKey, scope)
+		}
+		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 
@@ -61,12 +95,41 @@ func (a *Authenticator) RequireAdmin(next http.Handler) http.Handler {
 	})
 }
 
+// RequireAccountAuth protects credentials from being changed with a PAT.
+func RequireAccountAuth(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if patScope(r.Context()) != nil {
+			httpx.Error(w, http.StatusForbidden, "sign in to manage credentials")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// RequireUnrestrictedPAT gates routes that are not tied to one project.
+func RequireUnrestrictedPAT(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if scope := patScope(r.Context()); scope != nil && scope.ProjectID != nil {
+			httpx.Error(w, http.StatusForbidden, "token is limited to its project")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 func (a *Authenticator) accessUser(ctx context.Context, token string) (*model.User, error) {
 	claims, err := a.jwtManager.ValidateAccessToken(token)
 	if err != nil {
 		return nil, err
 	}
-	return a.activeUser(ctx, claims.UserID)
+	user, err := a.activeUser(ctx, claims.UserID)
+	if err != nil || user == nil {
+		return nil, err
+	}
+	if user.PasswordVersion != claims.PasswordVersion {
+		return nil, auth.ErrInvalidToken
+	}
+	return user, nil
 }
 
 func (a *Authenticator) activeUser(ctx context.Context, id uuid.UUID) (*model.User, error) {
@@ -82,33 +145,34 @@ var (
 	errPATExpired = errors.New("token has expired")
 )
 
-func (a *Authenticator) patUser(ctx context.Context, token, email string) (*model.User, error) {
+func (a *Authenticator) patUser(ctx context.Context, token, email string) (*model.User, *model.PATScope, error) {
 	if a.patRepo == nil || !strings.HasPrefix(token, repository.PersonalAccessTokenPrefix) {
-		return nil, auth.ErrInvalidToken
+		return nil, nil, auth.ErrInvalidToken
 	}
 	pat, err := a.patRepo.GetByToken(ctx, token)
 	if err != nil {
-		return nil, fmt.Errorf("load personal access token: %w", err)
+		return nil, nil, fmt.Errorf("load personal access token: %w", err)
 	}
 	switch {
 	case pat == nil:
-		return nil, auth.ErrInvalidToken
+		return nil, nil, auth.ErrInvalidToken
 	case pat.RevokedAt != nil:
-		return nil, errPATRevoked
+		return nil, nil, errPATRevoked
 	case pat.ExpiresAt != nil && !pat.ExpiresAt.After(time.Now()):
-		return nil, errPATExpired
+		return nil, nil, errPATExpired
 	}
 
 	user, err := a.activeUser(ctx, pat.UserID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if user == nil || (email != "" && !strings.EqualFold(user.Email, email)) {
-		return nil, auth.ErrInvalidToken
+		return nil, nil, auth.ErrInvalidToken
 	}
 
 	a.touchPATLastUsed(ctx, pat.ID)
-	return user, nil
+	user.IsAdmin = user.IsAdmin && pat.Admin
+	return user, &pat.PATScope, nil
 }
 
 const (
@@ -162,26 +226,4 @@ func (a *Authenticator) touchPATLastUsed(ctx context.Context, id uuid.UUID) {
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 	_ = a.patRepo.TouchLastUsed(ctx, id)
-}
-
-// extractBearerToken returns the caller's access token.
-//
-// The Authorization header wins so API clients and PATs are unaffected. It
-// falls back to the session cookie set by the server-rendered login, which is
-// what lets page scripts call the JSON API without holding a token in JS.
-func extractBearerToken(r *http.Request) string {
-	header := r.Header.Get("Authorization")
-	if header != "" {
-		const prefix = "Bearer "
-		if !strings.HasPrefix(header, prefix) {
-			return ""
-		}
-		return strings.TrimSpace(header[len(prefix):])
-	}
-
-	if c, err := r.Cookie(SessionCookie); err == nil {
-		return c.Value
-	}
-
-	return ""
 }

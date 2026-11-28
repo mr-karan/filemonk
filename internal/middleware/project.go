@@ -40,6 +40,11 @@ func (m *ProjectMiddleware) LoadProject(next http.Handler) http.Handler {
 			return
 		}
 
+		if scope := patScope(r.Context()); scope != nil && scope.ProjectID != nil && *scope.ProjectID != project.ID {
+			httpx.Error(w, http.StatusForbidden, "token is limited to its project")
+			return
+		}
+
 		user := GetUserFromContext(r.Context())
 		if user == nil {
 			httpx.Error(w, http.StatusUnauthorized, "unauthorized")

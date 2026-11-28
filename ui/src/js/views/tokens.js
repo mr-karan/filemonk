@@ -3,12 +3,12 @@ import * as u from '../utils.js';
 
 function component() {
   return {
-    form: { name: '', expiry: '90' },
+    form: { name: '', expiry: '90', projectSlug: '', access: 'read', admin: false },
     createdToken: '',
     revealCloseHandled: false,
 
     openNew() {
-      this.form = { name: '', expiry: '90' };
+      this.form = { name: '', expiry: '90', projectSlug: '', access: 'read', admin: false };
       this.$refs.dialog.showModal();
     },
 
@@ -24,6 +24,9 @@ function component() {
       const out = await api('tokens', '/tokens', 'POST', {
         name: this.form.name,
         expires_at: expiresAt,
+        project_slug: this.form.admin ? '' : this.form.projectSlug,
+        read_only: this.form.access === 'read',
+        admin: this.form.admin,
       });
 
       this.$refs.dialog.close();
