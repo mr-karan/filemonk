@@ -52,6 +52,20 @@ built will not appear in a `just build-prod` binary:
 just build-frontend
 ```
 
+Browser tests run against a server you start with `just dev`.
+`just test-e2e-frontend` seeds the two accounts they sign in as
+(`alex@example.com` and `sam@example.com`, password `devpass123`) and runs the
+suite:
+
+```sh
+just dev                 # in one terminal
+just test-e2e-frontend   # in another
+```
+
+Set `FILEMONK_URL` if the server is not on `http://localhost:8080`. A few specs
+write fixture rows straight to the database; they default to the Compose
+database, so set `FILEMONK_TEST_DATABASE_URL` when your server uses another one.
+
 ## What a reviewable change looks like
 
 - One concern per pull request. A fix plus a refactor plus a rename is three
