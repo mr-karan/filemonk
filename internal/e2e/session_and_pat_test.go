@@ -20,6 +20,16 @@ func TestBrowserSessionCanRefreshBeforeRetryingWrite(t *testing.T) {
 	env.AssertStatus(login, http.StatusOK)
 	refresh := env.ParseResponse(login)["data"].(map[string]any)["refresh_token"].(string)
 
+	expiredWrite := httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+project.Slug+"/folders", strings.NewReader(`{"name":"After expiry"}`))
+	expiredWrite.Header.Set("Origin", "http://localhost:8080")
+	expiredWrite.AddCookie(&http.Cookie{Name: middleware.RefreshCookie, Value: refresh})
+	rejected := httptest.NewRecorder()
+	env.Router.ServeHTTP(rejected, expiredWrite)
+	env.AssertStatus(rejected, http.StatusUnauthorized)
+	if rejected.Header().Get("X-FileMonk-Session") != "expired" {
+		t.Fatal("authentication did not signal an expired browser access token")
+	}
+
 	refreshReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/session", nil)
 	refreshReq.Header.Set("Origin", "http://localhost:8080")
 	refreshReq.AddCookie(&http.Cookie{Name: middleware.RefreshCookie, Value: refresh})
@@ -43,6 +53,28 @@ func TestBrowserSessionCanRefreshBeforeRetryingWrite(t *testing.T) {
 	out := httptest.NewRecorder()
 	env.Router.ServeHTTP(out, req)
 	env.AssertStatus(out, http.StatusCreated)
+}
+
+func TestNativeBrowserNavigationRenewsSession(t *testing.T) {
+	env := testutil.NewTestEnv(t)
+	user := env.CreateUser("refresh-navigation@test.com", "Navigation tester", false)
+	raw, expiresAt, err := env.JWTManager.GenerateRefreshToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.TokenRepo.Create(t.Context(), user.ID, raw, expiresAt, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/users/me", nil)
+	req.Header.Set("Sec-Fetch-Mode", "navigate")
+	req.AddCookie(&http.Cookie{Name: middleware.RefreshCookie, Value: raw})
+	out := httptest.NewRecorder()
+	env.Router.ServeHTTP(out, req)
+	env.AssertStatus(out, http.StatusOK)
+	if len(out.Result().Cookies()) != 2 {
+		t.Fatal("native browser navigation did not refresh its session cookies")
+	}
 }
 
 func TestPATScopeAcrossAPIAndWebDAV(t *testing.T) {
@@ -91,7 +123,65 @@ func TestPATScopeAcrossAPIAndWebDAV(t *testing.T) {
 	})
 
 	t.Run("explicit admin", func(t *testing.T) {
-		pat := mint(map[string]any{"name": "administrator", "read_only": false, "admin": true})
+		pat := mint(map[string]any{"name": "administrator", "admin": true})
 		env.AssertStatus(env.Request(http.MethodGet, "/api/v1/admin/settings", nil, pat), http.StatusOK)
+		env.AssertStatus(env.Request(http.MethodPut, "/api/v1/admin/settings", map[string]any{}, pat), http.StatusForbidden)
 	})
+}
+
+func TestPasswordChangeEndsOtherSessions(t *testing.T) {
+	env := testutil.NewTestEnv(t)
+	user := env.CreateUser("change-password@test.com", "Password tester", false)
+	login := func(password string, want int) map[string]any {
+		t.Helper()
+		res := env.Request(http.MethodPost, "/api/v1/auth/login",
+			map[string]string{"email": user.Email, "password": password}, "")
+		if res.Code != want {
+			t.Fatalf("login status = %d, want %d", res.Code, want)
+		}
+		if res.Code == http.StatusOK {
+			return env.ParseResponse(res)["data"].(map[string]any)
+		}
+		return nil
+	}
+	current := login("password123", http.StatusOK)
+	other := login("password123", http.StatusOK)
+
+	change := func(body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPut, "/api/v1/users/me/password", strings.NewReader(body))
+		req.Header.Set("Origin", "http://localhost:8080")
+		req.AddCookie(&http.Cookie{Name: middleware.SessionCookie, Value: current["access_token"].(string)})
+		req.AddCookie(&http.Cookie{Name: middleware.RefreshCookie, Value: current["refresh_token"].(string)})
+		res := httptest.NewRecorder()
+		env.Router.ServeHTTP(res, req)
+		return res
+	}
+
+	env.AssertStatus(change(`{"current_password":"incorrect","new_password":"different-password"}`), http.StatusBadRequest)
+	env.AssertStatus(env.Request(http.MethodGet, "/api/v1/users/me", nil, other["access_token"].(string)), http.StatusOK)
+	env.AssertStatus(change(`{"current_password":"password123","new_password":"different-password"}`), http.StatusNoContent)
+
+	env.AssertStatus(env.Request(http.MethodGet, "/api/v1/users/me", nil, other["access_token"].(string)), http.StatusUnauthorized)
+	res := env.Request(http.MethodPost, "/api/v1/auth/refresh",
+		map[string]any{"refresh_token": other["refresh_token"]}, "")
+	if res.Code != http.StatusUnauthorized {
+		t.Errorf("other refresh status = %d, want 401", res.Code)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/session", nil)
+	req.Header.Set("Origin", "http://localhost:8080")
+	req.AddCookie(&http.Cookie{Name: middleware.RefreshCookie, Value: current["refresh_token"].(string)})
+	renewed := httptest.NewRecorder()
+	env.Router.ServeHTTP(renewed, req)
+	env.AssertStatus(renewed, http.StatusNoContent)
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/users/me", nil)
+	for _, cookie := range renewed.Result().Cookies() {
+		req.AddCookie(cookie)
+	}
+	ok := httptest.NewRecorder()
+	env.Router.ServeHTTP(ok, req)
+	env.AssertStatus(ok, http.StatusOK)
+
+	login("password123", http.StatusUnauthorized)
+	login("different-password", http.StatusOK)
 }

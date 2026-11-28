@@ -79,7 +79,7 @@ func (s *Server) Routes() http.Handler {
 	// prevents a direct POST from silently switching an authenticated browser
 	// to a different account.
 	r.Group(func(r chi.Router) {
-		r.Use(s.deps.Authenticator.SessionAuth(s.deps.TokenRepo, s.deps.BaseURL, true))
+		r.Use(s.deps.Authenticator.SessionAuth(true))
 		r.Get("/login", s.LoginPage)
 		r.Post("/login", s.LoginSubmit)
 	})
@@ -89,16 +89,17 @@ func (s *Server) Routes() http.Handler {
 
 	// Public share links render for signed-in and anonymous visitors alike.
 	r.Group(func(r chi.Router) {
-		r.Use(s.deps.Authenticator.SessionAuth(s.deps.TokenRepo, s.deps.BaseURL, true))
+		r.Use(s.deps.Authenticator.SessionAuth(true))
 		r.Get("/s/{token}", s.SharePage)
 	})
 
 	r.Group(func(r chi.Router) {
-		r.Use(s.deps.Authenticator.SessionAuth(s.deps.TokenRepo, s.deps.BaseURL, false))
+		r.Use(s.deps.Authenticator.SessionAuth(false))
 
 		r.Get("/", s.ProjectsPage)
 		r.Get("/shared", s.SharedPage)
 		r.Get("/shared/folders/{folderID}", s.SharedFolderPage)
+		r.Get("/account", s.AccountPage)
 		r.Get("/tokens", s.TokensPage)
 
 		r.Route("/p/{slug}", func(r chi.Router) {

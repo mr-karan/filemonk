@@ -26,7 +26,7 @@ func davMove(env *testutil.TestEnv, project *model.Project, user *model.User, pa
 
 func davMovePAT(t *testing.T, env *testutil.TestEnv, user *model.User) string {
 	t.Helper()
-	_, pat, err := env.PATRepo.Create(context.Background(), user.ID, "webdav", nil)
+	_, pat, err := env.PATRepo.Create(context.Background(), user.ID, "webdav", nil, model.PATScope{})
 	if err != nil {
 		t.Fatal(err)
 	}

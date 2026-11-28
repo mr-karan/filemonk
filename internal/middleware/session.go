@@ -68,12 +68,12 @@ func ClearSession(w http.ResponseWriter, baseURL string) {
 
 // SessionAuth loads an HTML session and renews it if the access cookie has
 // expired. Public routes can use the same flow with an optional session.
-func (a *Authenticator) SessionAuth(tokenRepo *repository.TokenRepository, baseURL string, optional bool) func(http.Handler) http.Handler {
+func (a *Authenticator) SessionAuth(optional bool) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			user, err := a.cookieUser(r)
 			if err == nil && user == nil {
-				user, err = a.renewSession(w, r, tokenRepo, baseURL)
+				user, err = a.renewSession(w, r)
 			}
 			if !optional && errors.Is(err, repository.ErrRefreshTokenRotating) {
 				w.Header().Set("Retry-After", "1")
@@ -99,23 +99,21 @@ func (a *Authenticator) SessionAuth(tokenRepo *repository.TokenRepository, baseU
 
 // RefreshSession lets same-origin page scripts renew a session before retrying
 // a request that authentication rejected. The route must run behind CSRF.
-func (a *Authenticator) RefreshSession(tokens *repository.TokenRepository, baseURL string) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		user, err := a.cookieUser(r)
-		if err == nil && user == nil {
-			user, err = a.renewSession(w, r, tokens, baseURL)
-		}
-		switch {
-		case errors.Is(err, repository.ErrRefreshTokenRotating):
-			w.Header().Set("Retry-After", "1")
-			httpx.Error(w, http.StatusConflict, "session refresh already in progress")
-		case err != nil:
-			httpx.Error(w, http.StatusInternalServerError, "failed to renew session")
-		case user == nil:
-			httpx.Error(w, http.StatusUnauthorized, "session expired")
-		default:
-			w.WriteHeader(http.StatusNoContent)
-		}
+func (a *Authenticator) RefreshSession(w http.ResponseWriter, r *http.Request) {
+	user, err := a.cookieUser(r)
+	if err == nil && user == nil {
+		user, err = a.renewSession(w, r)
+	}
+	switch {
+	case errors.Is(err, repository.ErrRefreshTokenRotating):
+		w.Header().Set("Retry-After", "1")
+		httpx.Error(w, http.StatusConflict, "session refresh already in progress")
+	case err != nil:
+		httpx.Error(w, http.StatusInternalServerError, "failed to renew session")
+	case user == nil:
+		httpx.Error(w, http.StatusUnauthorized, "session expired")
+	default:
+		w.WriteHeader(http.StatusNoContent)
 	}
 }
 
@@ -134,8 +132,8 @@ func (a *Authenticator) cookieUser(r *http.Request) (*model.User, error) {
 // renewSession exchanges a valid refresh cookie for a fresh access token and
 // rewrites the access cookie, so a signed-in user is never bounced to the
 // login page merely because their access token expired.
-func (a *Authenticator) renewSession(w http.ResponseWriter, r *http.Request, tokenRepo *repository.TokenRepository, baseURL string) (*model.User, error) {
-	if a == nil || tokenRepo == nil {
+func (a *Authenticator) renewSession(w http.ResponseWriter, r *http.Request) (*model.User, error) {
+	if a == nil || a.sessions == nil {
 		return nil, nil
 	}
 
@@ -146,7 +144,7 @@ func (a *Authenticator) renewSession(w http.ResponseWriter, r *http.Request, tok
 
 	// Load the account and prepare its access token before spending the refresh
 	// token. A failed lookup must leave the browser able to retry with its cookie.
-	userID, err := tokenRepo.RefreshUserID(r.Context(), c.Value)
+	userID, err := a.sessions.RefreshUserID(r.Context(), c.Value)
 	if errors.Is(err, repository.ErrInvalidRefreshToken) {
 		return nil, nil
 	}
@@ -157,12 +155,8 @@ func (a *Authenticator) renewSession(w http.ResponseWriter, r *http.Request, tok
 	if err != nil || user == nil {
 		return nil, err
 	}
-	accessToken, err := a.jwtManager.GenerateAccessToken(user)
-	if err != nil {
-		return nil, fmt.Errorf("generate session access token: %w", err)
-	}
 
-	rotation, err := tokenRepo.RotateOrJoin(r.Context(), c.Value, a.jwtManager.GenerateRefreshToken)
+	rotation, err := a.sessions.RotateOrJoin(r.Context(), c.Value, a.jwtManager.GenerateRefreshToken)
 	if err != nil {
 		if errors.Is(err, repository.ErrRefreshTokenRotating) {
 			return nil, err
@@ -173,7 +167,13 @@ func (a *Authenticator) renewSession(w http.ResponseWriter, r *http.Request, tok
 		return nil, nil
 	}
 
-	SetSession(w, baseURL, accessToken, rotation.Token, a.jwtManager.GetAccessExpiry(), time.Until(rotation.ExpiresAt))
+	user.PasswordVersion = rotation.PasswordVersion
+	accessToken, err := a.jwtManager.GenerateAccessToken(user)
+	if err != nil {
+		return nil, fmt.Errorf("generate session access token: %w", err)
+	}
+
+	SetSession(w, a.baseURL, accessToken, rotation.Token, a.jwtManager.GetAccessExpiry(), time.Until(rotation.ExpiresAt))
 
 	return user, nil
 }

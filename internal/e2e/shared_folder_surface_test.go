@@ -138,7 +138,7 @@ func TestWebDAVHonoursTheGrantRootRule(t *testing.T) {
 			t.Fatalf("failed to create grant: %v", err)
 		}
 
-		_, pat, err := env.PATRepo.Create(ctx, user.ID, "webdav", nil)
+		_, pat, err := env.PATRepo.Create(ctx, user.ID, "webdav", nil, model.PATScope{})
 		if err != nil {
 			t.Fatalf("failed to create a token: %v", err)
 		}
@@ -176,7 +176,7 @@ func TestWebDAVHonoursTheGrantRootRule(t *testing.T) {
 			t.Fatalf("failed to create grant: %v", err)
 		}
 
-		_, pat, err := env.PATRepo.Create(ctx, user.ID, "webdav", nil)
+		_, pat, err := env.PATRepo.Create(ctx, user.ID, "webdav", nil, model.PATScope{})
 		if err != nil {
 			t.Fatalf("failed to create a token: %v", err)
 		}
@@ -218,7 +218,7 @@ func TestWebDAVHonoursTheGrantRootRule(t *testing.T) {
 		source := env.CreateFile(drop, owner, "incoming.txt", []byte("new bytes"))
 		victim := env.CreateFile(drop, owner, "existing.txt", []byte("original bytes"))
 
-		_, pat, err := env.PATRepo.Create(ctx, user.ID, "webdav", nil)
+		_, pat, err := env.PATRepo.Create(ctx, user.ID, "webdav", nil, model.PATScope{})
 		if err != nil {
 			t.Fatalf("failed to create a token: %v", err)
 		}

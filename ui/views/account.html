@@ -1,0 +1,45 @@
+{{ define "page-account" }}
+{{ template "header" . }}
+
+<section class="account-page">
+	<header class="page-header">
+		<div>
+			<h1 class="page-title">Account</h1>
+			<p class="page-subtitle">{{ .User.Name }} · {{ .User.Email }}</p>
+		</div>
+		<div class="page-actions">
+			<a href="/tokens" class="button outline" data-cy="account-tokens">{{ Icon "key-round" }} Access tokens</a>
+		</div>
+	</header>
+
+	<article class="card page-content" x-data="accountView">
+		<header><h2>Password</h2></header>
+		{{ if .User.PasswordHash }}
+			<p>Changing your password signs you out on other devices.</p>
+			<form method="post" @submit.prevent="changePassword" data-cy="password-form">
+				<label data-field>
+					Current password
+					<input type="password" x-model="current" autocomplete="current-password" required data-cy="current-password" />
+				</label>
+				<label data-field>
+					New password
+					<input type="password" x-model="next" autocomplete="new-password"
+						minlength="{{ .MinPasswordLength }}" maxlength="{{ .MaxPasswordLength }}" required data-cy="new-password" />
+				</label>
+				<label data-field>
+					Confirm new password
+					<input type="password" x-model="confirmation" autocomplete="new-password" required data-cy="confirm-password" />
+				</label>
+				<button type="submit" data-spinner="small" :disabled="isLoading('password')" :aria-busy="isLoading('password')" data-cy="change-password">
+					Change password
+				</button>
+			</form>
+		{{ else }}
+			<p>You sign in through your identity provider. Manage your password there.</p>
+		{{ end }}
+	</article>
+</section>
+
+<script type="module" src="/static/js/views/account.js?v={{ AssetVersion }}" defer></script>
+{{ template "footer" . }}
+{{ end }}

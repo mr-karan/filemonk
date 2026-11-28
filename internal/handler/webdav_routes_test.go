@@ -25,7 +25,7 @@ func TestWebDAVCollectionsAndFiles(t *testing.T) {
 	folder := env.CreateFolder(project, owner, name, &root.ID)
 	env.CreateFile(folder, owner, "report.html", []byte("report"))
 
-	_, pat, err := env.PATRepo.Create(t.Context(), owner.ID, "webdav", nil)
+	_, pat, err := env.PATRepo.Create(t.Context(), owner.ID, "webdav", nil, model.PATScope{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +135,7 @@ func TestWebDAVRoutingRequiresAuthenticationAndProject(t *testing.T) {
 	env := handlerTestEnv(t)
 	owner := env.CreateUser("dav-routing@example.com", "Owner", true)
 	project := env.CreateProject(owner, "DAV", "dav-routing")
-	_, pat, err := env.PATRepo.Create(t.Context(), owner.ID, "webdav", nil)
+	_, pat, err := env.PATRepo.Create(t.Context(), owner.ID, "webdav", nil, model.PATScope{})
 	if err != nil {
 		t.Fatal(err)
 	}

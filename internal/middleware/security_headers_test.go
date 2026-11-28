@@ -39,3 +39,19 @@ func TestSecurityHeadersSetContentSecurityPolicy(t *testing.T) {
 		}
 	}
 }
+
+func TestSecurityHeadersAllowPerResponseFraming(t *testing.T) {
+	res := httptest.NewRecorder()
+	h := SecurityHeaders(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		SetFramePolicy(w, true, true)
+		w.WriteHeader(http.StatusOK)
+	}))
+	h.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/preview", nil))
+	policies := res.Header().Values("Content-Security-Policy")
+	if len(policies) != 1 || !strings.Contains(policies[0], "frame-ancestors 'self'; sandbox") {
+		t.Fatalf("preview CSP = %q, want one same-origin sandbox policy", policies)
+	}
+	if got := res.Header().Get("X-Frame-Options"); got != "SAMEORIGIN" {
+		t.Errorf("preview X-Frame-Options = %q, want SAMEORIGIN", got)
+	}
+}

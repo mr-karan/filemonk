@@ -21,8 +21,8 @@ WHERE (rt.revoked_at IS NOT NULL AND rt.replaced_by IS NULL)
    );
 
 -- name: CreatePAT :one
-INSERT INTO personal_access_tokens (id, user_id, name, token_hash, expires_at)
-VALUES ($1, $2, $3, $4, $5)
+INSERT INTO personal_access_tokens (id, user_id, name, token_hash, expires_at, project_id, read_only, admin)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 RETURNING *;
 
 -- name: GetPATByHash :one
@@ -42,7 +42,10 @@ WHERE id = $1
   AND (last_used_at IS NULL OR last_used_at < NOW() - INTERVAL '5 minutes');
 
 -- name: ListPATsByUser :many
-SELECT * FROM personal_access_tokens WHERE user_id = $1 ORDER BY created_at DESC LIMIT $2 OFFSET $3;
+SELECT sqlc.embed(pat), project.slug AS project_slug
+FROM personal_access_tokens pat
+LEFT JOIN projects project ON project.id = pat.project_id
+WHERE pat.user_id = $1 ORDER BY pat.created_at DESC LIMIT $2 OFFSET $3;
 
 -- name: CountPATsByUser :one
 SELECT COUNT(*) FROM personal_access_tokens WHERE user_id = $1;
@@ -70,3 +73,12 @@ WHERE id = $1 AND revoked_at IS NULL AND expires_at > NOW();
 -- name: RevokeRefreshTokenFamily :exec
 UPDATE refresh_tokens SET revoked_at = NOW()
 WHERE family_id = $1 AND revoked_at IS NULL;
+
+-- name: RevokeOtherRefreshFamilies :exec
+UPDATE refresh_tokens AS target
+SET revoked_at = NOW()
+WHERE target.user_id = sqlc.arg(user_id) AND target.revoked_at IS NULL
+  AND target.family_id IS DISTINCT FROM (
+    SELECT current.family_id FROM refresh_tokens AS current
+    WHERE current.user_id = sqlc.arg(user_id) AND current.token_hash = sqlc.arg(current_token_hash)
+  );

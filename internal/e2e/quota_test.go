@@ -158,7 +158,7 @@ func TestQuotaAppliesToEveryWriteSurface(t *testing.T) {
 
 	// WebDAV authenticates with Basic auth and a personal access token, not a
 	// bearer JWT — that is how a mounted drive supplies credentials.
-	_, pat, err := env.PATRepo.Create(ctx, owner.ID, "webdav", nil)
+	_, pat, err := env.PATRepo.Create(ctx, owner.ID, "webdav", nil, model.PATScope{})
 	if err != nil {
 		t.Fatalf("failed to create a token: %v", err)
 	}

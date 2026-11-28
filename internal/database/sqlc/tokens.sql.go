@@ -41,9 +41,9 @@ func (q *Queries) CountPATsByUser(ctx context.Context, userID uuid.UUID) (int64,
 }
 
 const createPAT = `-- name: CreatePAT :one
-INSERT INTO personal_access_tokens (id, user_id, name, token_hash, expires_at)
-VALUES ($1, $2, $3, $4, $5)
-RETURNING id, user_id, name, token_hash, created_at, expires_at, last_used_at, revoked_at
+INSERT INTO personal_access_tokens (id, user_id, name, token_hash, expires_at, project_id, read_only, admin)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+RETURNING id, user_id, name, token_hash, created_at, expires_at, last_used_at, revoked_at, project_id, read_only, admin
 `
 
 type CreatePATParams struct {
@@ -52,6 +52,9 @@ type CreatePATParams struct {
 	Name      string             `db:"name" json:"name"`
 	TokenHash string             `db:"token_hash" json:"token_hash"`
 	ExpiresAt pgtype.Timestamptz `db:"expires_at" json:"expires_at"`
+	ProjectID pgtype.UUID        `db:"project_id" json:"project_id"`
+	ReadOnly  bool               `db:"read_only" json:"read_only"`
+	Admin     bool               `db:"admin" json:"admin"`
 }
 
 func (q *Queries) CreatePAT(ctx context.Context, arg CreatePATParams) (PersonalAccessToken, error) {
@@ -61,6 +64,9 @@ func (q *Queries) CreatePAT(ctx context.Context, arg CreatePATParams) (PersonalA
 		arg.Name,
 		arg.TokenHash,
 		arg.ExpiresAt,
+		arg.ProjectID,
+		arg.ReadOnly,
+		arg.Admin,
 	)
 	var i PersonalAccessToken
 	err := row.Scan(
@@ -72,6 +78,9 @@ func (q *Queries) CreatePAT(ctx context.Context, arg CreatePATParams) (PersonalA
 		&i.ExpiresAt,
 		&i.LastUsedAt,
 		&i.RevokedAt,
+		&i.ProjectID,
+		&i.ReadOnly,
+		&i.Admin,
 	)
 	return i, err
 }
@@ -113,7 +122,7 @@ func (q *Queries) CreateRefreshToken(ctx context.Context, arg CreateRefreshToken
 }
 
 const getPATByHash = `-- name: GetPATByHash :one
-SELECT id, user_id, name, token_hash, created_at, expires_at, last_used_at, revoked_at FROM personal_access_tokens
+SELECT id, user_id, name, token_hash, created_at, expires_at, last_used_at, revoked_at, project_id, read_only, admin FROM personal_access_tokens
 WHERE token_hash = $1 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > NOW())
 `
 
@@ -129,12 +138,15 @@ func (q *Queries) GetPATByHash(ctx context.Context, tokenHash string) (PersonalA
 		&i.ExpiresAt,
 		&i.LastUsedAt,
 		&i.RevokedAt,
+		&i.ProjectID,
+		&i.ReadOnly,
+		&i.Admin,
 	)
 	return i, err
 }
 
 const getPATByID = `-- name: GetPATByID :one
-SELECT id, user_id, name, token_hash, created_at, expires_at, last_used_at, revoked_at FROM personal_access_tokens WHERE id = $1
+SELECT id, user_id, name, token_hash, created_at, expires_at, last_used_at, revoked_at, project_id, read_only, admin FROM personal_access_tokens WHERE id = $1
 `
 
 func (q *Queries) GetPATByID(ctx context.Context, id uuid.UUID) (PersonalAccessToken, error) {
@@ -149,6 +161,9 @@ func (q *Queries) GetPATByID(ctx context.Context, id uuid.UUID) (PersonalAccessT
 		&i.ExpiresAt,
 		&i.LastUsedAt,
 		&i.RevokedAt,
+		&i.ProjectID,
+		&i.ReadOnly,
+		&i.Admin,
 	)
 	return i, err
 }
@@ -206,7 +221,10 @@ func (q *Queries) GetRefreshTokenUser(ctx context.Context, tokenHash string) (uu
 }
 
 const listPATsByUser = `-- name: ListPATsByUser :many
-SELECT id, user_id, name, token_hash, created_at, expires_at, last_used_at, revoked_at FROM personal_access_tokens WHERE user_id = $1 ORDER BY created_at DESC LIMIT $2 OFFSET $3
+SELECT pat.id, pat.user_id, pat.name, pat.token_hash, pat.created_at, pat.expires_at, pat.last_used_at, pat.revoked_at, pat.project_id, pat.read_only, pat.admin, project.slug AS project_slug
+FROM personal_access_tokens pat
+LEFT JOIN projects project ON project.id = pat.project_id
+WHERE pat.user_id = $1 ORDER BY pat.created_at DESC LIMIT $2 OFFSET $3
 `
 
 type ListPATsByUserParams struct {
@@ -215,24 +233,33 @@ type ListPATsByUserParams struct {
 	Offset int32     `db:"offset" json:"offset"`
 }
 
-func (q *Queries) ListPATsByUser(ctx context.Context, arg ListPATsByUserParams) ([]PersonalAccessToken, error) {
+type ListPATsByUserRow struct {
+	PersonalAccessToken PersonalAccessToken `db:"personal_access_token" json:"personal_access_token"`
+	ProjectSlug         *string             `db:"project_slug" json:"project_slug"`
+}
+
+func (q *Queries) ListPATsByUser(ctx context.Context, arg ListPATsByUserParams) ([]ListPATsByUserRow, error) {
 	rows, err := q.db.Query(ctx, listPATsByUser, arg.UserID, arg.Limit, arg.Offset)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []PersonalAccessToken{}
+	items := []ListPATsByUserRow{}
 	for rows.Next() {
-		var i PersonalAccessToken
+		var i ListPATsByUserRow
 		if err := rows.Scan(
-			&i.ID,
-			&i.UserID,
-			&i.Name,
-			&i.TokenHash,
-			&i.CreatedAt,
-			&i.ExpiresAt,
-			&i.LastUsedAt,
-			&i.RevokedAt,
+			&i.PersonalAccessToken.ID,
+			&i.PersonalAccessToken.UserID,
+			&i.PersonalAccessToken.Name,
+			&i.PersonalAccessToken.TokenHash,
+			&i.PersonalAccessToken.CreatedAt,
+			&i.PersonalAccessToken.ExpiresAt,
+			&i.PersonalAccessToken.LastUsedAt,
+			&i.PersonalAccessToken.RevokedAt,
+			&i.PersonalAccessToken.ProjectID,
+			&i.PersonalAccessToken.ReadOnly,
+			&i.PersonalAccessToken.Admin,
+			&i.ProjectSlug,
 		); err != nil {
 			return nil, err
 		}
@@ -272,6 +299,26 @@ WHERE user_id = $1 AND revoked_at IS NULL
 // can mint another access token after the reset.
 func (q *Queries) RevokeAllRefreshTokensForUser(ctx context.Context, userID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, revokeAllRefreshTokensForUser, userID)
+	return err
+}
+
+const revokeOtherRefreshFamilies = `-- name: RevokeOtherRefreshFamilies :exec
+UPDATE refresh_tokens AS target
+SET revoked_at = NOW()
+WHERE target.user_id = $1 AND target.revoked_at IS NULL
+  AND target.family_id IS DISTINCT FROM (
+    SELECT current.family_id FROM refresh_tokens AS current
+    WHERE current.user_id = $1 AND current.token_hash = $2
+  )
+`
+
+type RevokeOtherRefreshFamiliesParams struct {
+	UserID           uuid.UUID `db:"user_id" json:"user_id"`
+	CurrentTokenHash string    `db:"current_token_hash" json:"current_token_hash"`
+}
+
+func (q *Queries) RevokeOtherRefreshFamilies(ctx context.Context, arg RevokeOtherRefreshFamiliesParams) error {
+	_, err := q.db.Exec(ctx, revokeOtherRefreshFamilies, arg.UserID, arg.CurrentTokenHash)
 	return err
 }
 

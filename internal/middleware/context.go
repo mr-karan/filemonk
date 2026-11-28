@@ -13,6 +13,7 @@ type contextKey string
 
 const (
 	userContextKey contextKey = "user"
+	patScopeKey    contextKey = "pat-scope"
 
 	projectContextKey contextKey = "project"
 )
@@ -55,4 +56,9 @@ func Project(ctx context.Context) *model.Project {
 		panic("loaded project missing from request context")
 	}
 	return project
+}
+
+func patScope(ctx context.Context) *model.PATScope {
+	scope, _ := ctx.Value(patScopeKey).(*model.PATScope)
+	return scope
 }

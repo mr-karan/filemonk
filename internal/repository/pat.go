@@ -22,7 +22,7 @@ func NewPersonalAccessTokenRepository(db *DB) *PersonalAccessTokenRepository {
 	return &PersonalAccessTokenRepository{db: db}
 }
 
-func (r *PersonalAccessTokenRepository) Create(ctx context.Context, userID uuid.UUID, name string, expiresAt *time.Time) (*model.PersonalAccessToken, string, error) {
+func (r *PersonalAccessTokenRepository) Create(ctx context.Context, userID uuid.UUID, name string, expiresAt *time.Time, scope model.PATScope) (*model.PersonalAccessToken, string, error) {
 	raw, hash, err := generateToken(PersonalAccessTokenPrefix)
 	if err != nil {
 		return nil, "", err
@@ -34,6 +34,9 @@ func (r *PersonalAccessTokenRepository) Create(ctx context.Context, userID uuid.
 		Name:      name,
 		TokenHash: hash,
 		ExpiresAt: TimePtrToTimestamptz(expiresAt),
+		ProjectID: UUIDToNullable(scope.ProjectID),
+		ReadOnly:  scope.ReadOnly,
+		Admin:     scope.Admin,
 	})
 	if err != nil {
 		return nil, "", fmt.Errorf("failed to create personal access token: %w", err)
@@ -71,7 +74,13 @@ func (r *PersonalAccessTokenRepository) ListByUser(ctx context.Context, userID u
 		return nil, 0, fmt.Errorf("failed to list personal access tokens: %w", err)
 	}
 
-	return patsToModels(results), int(total), nil
+	tokens := make([]*model.PersonalAccessToken, 0, len(results))
+	for _, result := range results {
+		token := patToModel(result.PersonalAccessToken)
+		token.ProjectSlug = result.ProjectSlug
+		tokens = append(tokens, token)
+	}
+	return tokens, int(total), nil
 }
 
 func (r *PersonalAccessTokenRepository) Revoke(ctx context.Context, id uuid.UUID, userID uuid.UUID) error {

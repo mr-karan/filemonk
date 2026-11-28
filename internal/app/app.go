@@ -248,8 +248,8 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 	userHandler := handler.NewUserHandler(userRepo, mailService, auditService)
 	groupHandler := handler.NewGroupHandler(groupRepo, userRepo, teamRepo, projectRepo, authorizationRepo)
 	roleHandler := handler.NewRoleHandler(authorizationRepo, auditService)
-	serviceAccountHandler := handler.NewServiceAccountHandler(userRepo, patRepo)
-	patHandler := handler.NewPersonalAccessTokenHandler(patRepo)
+	patHandler := handler.NewPersonalAccessTokenHandler(patRepo, projectRepo, authorizer)
+	serviceAccountHandler := handler.NewServiceAccountHandler(userRepo, patHandler)
 	auditHandler := handler.NewAuditHandler(auditRepo)
 	smtpHandler := handler.NewSMTPHandler(userRepo, mailService, auditService)
 	systemInfo := service.DescribeSystem(cfg)
@@ -262,7 +262,7 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 	jobHandler := handler.NewJobHandler(jobRunner, jobRepo)
 
 	projectMW := middleware.NewProjectMiddleware(projectRepo, authorizer)
-	authMW := middleware.NewAuthenticator(jwtMgr, userRepo, patRepo)
+	authMW := middleware.NewAuthenticator(jwtMgr, userRepo, patRepo, tokenRepo, cfg.Server.BaseURL)
 	bearerAuth := authMW.Authenticate
 	requireAdmin := authMW.RequireAdmin
 
@@ -344,15 +344,16 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 
 		r.With(bodyLimit).Route(authPath, func(r chi.Router) {
 			authHandler.RegisterRoutes(r)
-			r.Post("/session", authMW.RefreshSession(tokenRepo, cfg.Server.BaseURL))
+			r.Post("/session", authMW.RefreshSession)
 		})
 
 		r.Group(func(r chi.Router) {
 			r.Use(bearerAuth)
 
-			ordinary := r.With(bodyLimit)
+			ordinary := r.With(bodyLimit, middleware.RequireUnrestrictedPAT)
 			ordinary.Route("/users", func(r chi.Router) {
 				r.Get("/me", userHandler.GetMe)
+				r.With(middleware.RequireAccountAuth).Put("/me/password", authHandler.ChangePassword)
 				r.Get("/search", userHandler.Search)
 				r.Group(func(r chi.Router) {
 					r.Use(requireAdmin)
@@ -406,16 +407,17 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 			})
 
 			ordinary.Route("/tokens", func(r chi.Router) {
+				r.Use(middleware.RequireAccountAuth)
 				patHandler.RegisterRoutes(r)
 			})
 
-			r.Route("/shared", func(r chi.Router) {
+			r.With(middleware.RequireUnrestrictedPAT).Route("/shared", func(r chi.Router) {
 				sharedHandler.RegisterRoutes(r.With(bodyLimit), r.With(uploadTimeout))
 			})
 
 			r.Route("/projects", func(r chi.Router) {
-				r.With(bodyLimit).Get("/", projectHandler.List)
-				r.With(bodyLimit).Post("/", projectHandler.Create)
+				r.With(bodyLimit, middleware.RequireUnrestrictedPAT).Get("/", projectHandler.List)
+				r.With(bodyLimit, middleware.RequireUnrestrictedPAT).Post("/", projectHandler.Create)
 
 				r.Route("/{slug}", func(r chi.Router) {
 					r.Use(projectMW.LoadProject)

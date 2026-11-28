@@ -413,6 +413,17 @@ a:hover {
     padding: var(--space-5);
   }
 
+  .account-page .card {
+    max-inline-size: 32rem;
+  }
+
+  .token-scope {
+    display: block;
+    margin-block-start: var(--space-1);
+    color: var(--muted-foreground);
+    overflow-wrap: anywhere;
+  }
+
   .page-content.has-table {
     padding: 0;
     overflow: hidden;

@@ -14,6 +14,7 @@ import (
 	"github.com/mr-karan/filemonk/internal/auth"
 	"github.com/mr-karan/filemonk/internal/database/sqlc"
 	"github.com/mr-karan/filemonk/internal/middleware"
+	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
 	"github.com/mr-karan/filemonk/internal/testutil"
 )
@@ -23,7 +24,7 @@ func TestBearerAuthRoutesTokensByPrefix(t *testing.T) {
 	defer env.Close()
 
 	user := env.CreateUser("bearer-routing@test.com", "Bearer routing", false)
-	_, pat, err := env.PATRepo.Create(t.Context(), user.ID, "CLI", nil)
+	_, pat, err := env.PATRepo.Create(t.Context(), user.ID, "CLI", nil, model.PATScope{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,7 +54,7 @@ func TestBearerAuthRoutesTokensByPrefix(t *testing.T) {
 	db := &repository.DB{Pool: pool, Queries: sqlc.New(pool)}
 	users := repository.NewUserRepository(db, nil)
 	pats := repository.NewPersonalAccessTokenRepository(db)
-	mux := middleware.NewAuthenticator(jwt, users, pats).Authenticate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	mux := middleware.NewAuthenticator(jwt, users, pats, nil, "").Authenticate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if got := middleware.GetUserFromContext(r.Context()); got == nil || got.ID != user.ID {
 			t.Error("authenticated request did not load the token owner")
 		}

@@ -148,6 +148,9 @@ func shareLinkToModel(s sqlc.ShareLink) *model.ShareLink {
 
 func patToModel(p sqlc.PersonalAccessToken) *model.PersonalAccessToken {
 	return &model.PersonalAccessToken{
+		PATScope: model.PATScope{
+			ProjectID: NullableToUUIDPtr(p.ProjectID), ReadOnly: p.ReadOnly, Admin: p.Admin,
+		},
 		ID:         p.ID,
 		UserID:     p.UserID,
 		Name:       p.Name,
@@ -159,14 +162,6 @@ func patToModel(p sqlc.PersonalAccessToken) *model.PersonalAccessToken {
 	}
 }
 
-func patsToModels(pats []sqlc.PersonalAccessToken) []*model.PersonalAccessToken {
-	result := make([]*model.PersonalAccessToken, len(pats))
-	for i, p := range pats {
-		result[i] = patToModel(p)
-	}
-	return result
-}
-
 func modelUser(row sqlc.User) *model.User {
 	return &model.User{
 		ID:               row.ID,
@@ -174,6 +169,7 @@ func modelUser(row sqlc.User) *model.User {
 		Name:             row.Name,
 		AvatarURL:        row.AvatarUrl,
 		PasswordHash:     row.PasswordHash,
+		PasswordVersion:  row.PasswordVersion,
 		OIDCProvider:     row.OidcProvider,
 		OIDCSubject:      row.OidcSubject,
 		IsAdmin:          row.IsAdmin,

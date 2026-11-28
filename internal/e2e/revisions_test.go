@@ -145,7 +145,7 @@ func TestWebDAVFileReplacementMethods(t *testing.T) {
 			root := env.GetRootFolder(project)
 			source := env.CreateFile(root, user, "source.txt", []byte("new bytes"))
 			destination := env.CreateFile(root, user, "dest.txt", []byte("old bytes"))
-			_, pat, err := env.PATRepo.Create(t.Context(), user.ID, "dav", nil)
+			_, pat, err := env.PATRepo.Create(t.Context(), user.ID, "dav", nil, model.PATScope{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -184,7 +184,7 @@ func TestRevisionPermissionsQuotaAndPurge(t *testing.T) {
 	ownerToken, viewerToken := env.GetToken(user), env.GetToken(viewer)
 	base := "/api/v1/projects/" + project.Slug
 	env.AssertStatus(env.Request(http.MethodPost, base+"/members", map[string]string{"email": viewer.Email, "role": "viewer"}, ownerToken), http.StatusCreated)
-	_, pat, err := env.PATRepo.Create(t.Context(), user.ID, "dav", nil)
+	_, pat, err := env.PATRepo.Create(t.Context(), user.ID, "dav", nil, model.PATScope{})
 	if err != nil {
 		t.Fatal(err)
 	}

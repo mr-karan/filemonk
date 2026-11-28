@@ -116,8 +116,9 @@ func TestServiceAccounts_CanAccessProjects(t *testing.T) {
 	saData := resp["data"].(map[string]interface{})
 	saID := saData["id"].(string)
 
-	rr = env.Request("POST", fmt.Sprintf("/api/v1/service-accounts/%s/tokens", saID), map[string]string{
-		"name": "API Token",
+	rr = env.Request("POST", fmt.Sprintf("/api/v1/service-accounts/%s/tokens", saID), map[string]any{
+		"name":      "API Token",
+		"read_only": false,
 	}, adminToken)
 	resp = env.ParseResponse(rr)
 	tokenData := resp["data"].(map[string]interface{})
@@ -284,8 +285,9 @@ func TestPAT_CanAccessProjectsLikeUser(t *testing.T) {
 	project := env.CreateProject(user, "PAT Test", "pat-test")
 	rootFolder := env.GetRootFolder(project)
 
-	rr := env.Request("POST", "/api/v1/tokens", map[string]string{
-		"name": "Project Token",
+	rr := env.Request("POST", "/api/v1/tokens", map[string]any{
+		"name":      "Project Token",
+		"read_only": false,
 	}, token)
 	resp := env.ParseResponse(rr)
 	data := resp["data"].(map[string]interface{})

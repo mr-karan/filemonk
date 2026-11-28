@@ -26,6 +26,9 @@ export default defineConfig({
   reporter: process.env.CI ? 'list' : 'html',
   use: {
     baseURL,
+    // APIRequestContext shares browser cookies, but it does not send browser
+    // origin metadata on its own.
+    extraHTTPHeaders: { Origin: new URL(baseURL).origin },
     trace: 'on-first-retry',
   },
   projects: [

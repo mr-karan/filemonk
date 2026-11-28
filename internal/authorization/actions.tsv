@@ -24,11 +24,3 @@ ActionTrashRead	trash.read	View trash	View recoverable deleted items.	ScopeProje
 ActionTrashRestore	trash.restore	Restore trash	Restore deleted items.	ScopeProject	CanRestoreTrash
 ActionTrashPurge	trash.purge	Purge trash	Permanently delete retained items.	ScopeProject	CanPurgeTrash
 ActionTokenManageSelf	token.manage_self	Manage own tokens	Create and revoke the caller's personal access tokens.	ScopeInstance	-
-ActionInstanceUserRead	instance.user.read	View users	View users in this instance.	ScopeInstance	-
-ActionInstanceUserManage	instance.user.manage	Manage users	Create, edit, or disable users.	ScopeInstance	-
-ActionInstanceGroupRead	instance.group.read	View groups	View groups in this instance.	ScopeInstance	-
-ActionInstanceGroupManage	instance.group.manage	Manage groups	Create, edit, or delete groups and their memberships.	ScopeInstance	-
-ActionInstanceServiceAccountManage	instance.service_account.manage	Manage service accounts	Create, edit, or revoke service accounts.	ScopeInstance	-
-ActionInstanceSettingsManage	instance.settings.manage	Manage settings	Change instance settings and SMTP configuration.	ScopeInstance	-
-ActionInstanceJobManage	instance.job.manage	Manage jobs	Inspect and control background jobs.	ScopeInstance	-
-ActionInstanceAuditRead	instance.audit.read	View instance audit log	View audit events across the instance.	ScopeInstance	-

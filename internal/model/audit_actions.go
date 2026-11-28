@@ -54,6 +54,7 @@ const (
 	AuditUserCreate                 AuditAction = "user.create"
 	AuditUserInvite                 AuditAction = "user.invite"
 	AuditUserInviteRedeem           AuditAction = "user.invite.redeem"
+	AuditUserPasswordChange         AuditAction = "user.password.change"
 	AuditUserPasswordResetCompleted AuditAction = "user.password.reset_completed"
 	AuditUserPasswordResetRequested AuditAction = "user.password.reset_requested"
 	AuditUserRegister               AuditAction = "user.register"
@@ -107,6 +108,7 @@ func AuditFamilies() []string {
 		AuditUserCreate,
 		AuditUserInvite,
 		AuditUserInviteRedeem,
+		AuditUserPasswordChange,
 		AuditUserPasswordResetCompleted,
 		AuditUserPasswordResetRequested,
 		AuditUserRegister,

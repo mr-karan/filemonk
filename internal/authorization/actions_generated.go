@@ -3,39 +3,31 @@
 package authorization
 
 const (
-	ActionProjectCreate                Action = "project.create"
-	ActionProjectRead                  Action = "project.read"
-	ActionProjectUpdate                Action = "project.update"
-	ActionProjectDelete                Action = "project.delete"
-	ActionMemberRead                   Action = "member.read"
-	ActionMemberManage                 Action = "member.manage"
-	ActionFolderRead                   Action = "folder.read"
-	ActionFolderCreate                 Action = "folder.create"
-	ActionFolderRename                 Action = "folder.rename"
-	ActionFolderMove                   Action = "folder.move"
-	ActionFolderRetentionEdit          Action = "folder.retention.edit"
-	ActionFolderDelete                 Action = "folder.delete"
-	ActionFileRead                     Action = "file.read"
-	ActionFileDownload                 Action = "file.download"
-	ActionFileUpload                   Action = "file.upload"
-	ActionFileRename                   Action = "file.rename"
-	ActionFileMove                     Action = "file.move"
-	ActionFileMetadataEdit             Action = "file.metadata.edit"
-	ActionFileDelete                   Action = "file.delete"
-	ActionShareManage                  Action = "share.manage"
-	ActionAuditRead                    Action = "audit.read"
-	ActionTrashRead                    Action = "trash.read"
-	ActionTrashRestore                 Action = "trash.restore"
-	ActionTrashPurge                   Action = "trash.purge"
-	ActionTokenManageSelf              Action = "token.manage_self"
-	ActionInstanceUserRead             Action = "instance.user.read"
-	ActionInstanceUserManage           Action = "instance.user.manage"
-	ActionInstanceGroupRead            Action = "instance.group.read"
-	ActionInstanceGroupManage          Action = "instance.group.manage"
-	ActionInstanceServiceAccountManage Action = "instance.service_account.manage"
-	ActionInstanceSettingsManage       Action = "instance.settings.manage"
-	ActionInstanceJobManage            Action = "instance.job.manage"
-	ActionInstanceAuditRead            Action = "instance.audit.read"
+	ActionProjectCreate       Action = "project.create"
+	ActionProjectRead         Action = "project.read"
+	ActionProjectUpdate       Action = "project.update"
+	ActionProjectDelete       Action = "project.delete"
+	ActionMemberRead          Action = "member.read"
+	ActionMemberManage        Action = "member.manage"
+	ActionFolderRead          Action = "folder.read"
+	ActionFolderCreate        Action = "folder.create"
+	ActionFolderRename        Action = "folder.rename"
+	ActionFolderMove          Action = "folder.move"
+	ActionFolderRetentionEdit Action = "folder.retention.edit"
+	ActionFolderDelete        Action = "folder.delete"
+	ActionFileRead            Action = "file.read"
+	ActionFileDownload        Action = "file.download"
+	ActionFileUpload          Action = "file.upload"
+	ActionFileRename          Action = "file.rename"
+	ActionFileMove            Action = "file.move"
+	ActionFileMetadataEdit    Action = "file.metadata.edit"
+	ActionFileDelete          Action = "file.delete"
+	ActionShareManage         Action = "share.manage"
+	ActionAuditRead           Action = "audit.read"
+	ActionTrashRead           Action = "trash.read"
+	ActionTrashRestore        Action = "trash.restore"
+	ActionTrashPurge          Action = "trash.purge"
+	ActionTokenManageSelf     Action = "token.manage_self"
 )
 
 var permissionCatalogue = []actionDefinition{
@@ -64,12 +56,4 @@ var permissionCatalogue = []actionDefinition{
 	{PermissionDefinition{ActionTrashRestore, "Restore trash", "Restore deleted items.", []Scope{ScopeProject}}, func(c *Capabilities) *bool { return &c.CanRestoreTrash }},
 	{PermissionDefinition{ActionTrashPurge, "Purge trash", "Permanently delete retained items.", []Scope{ScopeProject}}, func(c *Capabilities) *bool { return &c.CanPurgeTrash }},
 	{PermissionDefinition{ActionTokenManageSelf, "Manage own tokens", "Create and revoke the caller's personal access tokens.", []Scope{ScopeInstance}}, nil},
-	{PermissionDefinition{ActionInstanceUserRead, "View users", "View users in this instance.", []Scope{ScopeInstance}}, nil},
-	{PermissionDefinition{ActionInstanceUserManage, "Manage users", "Create, edit, or disable users.", []Scope{ScopeInstance}}, nil},
-	{PermissionDefinition{ActionInstanceGroupRead, "View groups", "View groups in this instance.", []Scope{ScopeInstance}}, nil},
-	{PermissionDefinition{ActionInstanceGroupManage, "Manage groups", "Create, edit, or delete groups and their memberships.", []Scope{ScopeInstance}}, nil},
-	{PermissionDefinition{ActionInstanceServiceAccountManage, "Manage service accounts", "Create, edit, or revoke service accounts.", []Scope{ScopeInstance}}, nil},
-	{PermissionDefinition{ActionInstanceSettingsManage, "Manage settings", "Change instance settings and SMTP configuration.", []Scope{ScopeInstance}}, nil},
-	{PermissionDefinition{ActionInstanceJobManage, "Manage jobs", "Inspect and control background jobs.", []Scope{ScopeInstance}}, nil},
-	{PermissionDefinition{ActionInstanceAuditRead, "View instance audit log", "View audit events across the instance.", []Scope{ScopeInstance}}, nil},
 }

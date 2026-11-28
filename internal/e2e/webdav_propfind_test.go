@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/testutil"
 )
 
@@ -20,7 +21,7 @@ func TestWebDAVPropfindEscapesHrefs(t *testing.T) {
 	env.CreateFolder(project, owner, "child #?% 文", &parent.ID)
 	env.CreateFile(parent, owner, "file #?% 文.txt", []byte("content"))
 
-	_, pat, err := env.PATRepo.Create(t.Context(), owner.ID, "webdav", nil)
+	_, pat, err := env.PATRepo.Create(t.Context(), owner.ID, "webdav", nil, model.PATScope{})
 	if err != nil {
 		t.Fatalf("create token: %v", err)
 	}
