@@ -23,19 +23,25 @@ type errorView struct {
 	Status  int
 	Heading string
 	Detail  string
+	BackURL string
 }
 
 func (s *Server) errorPage(w http.ResponseWriter, r *http.Request, status int, heading, detail string) {
-	data := errorView{
-		View:    s.page(r, heading, ""),
-		Status:  status,
-		Heading: heading,
-		Detail:  detail,
-	}
+	s.renderErrorPage(w, r, errorView{Status: status, Heading: heading, Detail: detail})
+}
 
-	if err := s.renderer.HTML(w, status, "page-error", data); err != nil {
+func (s *Server) ZIPErrorPage(w http.ResponseWriter, r *http.Request, message, backURL string) {
+	s.renderErrorPage(w, r, errorView{
+		Status: http.StatusUnprocessableEntity, Heading: "ZIP download unavailable",
+		Detail: message, BackURL: backURL,
+	})
+}
+
+func (s *Server) renderErrorPage(w http.ResponseWriter, r *http.Request, data errorView) {
+	data.View = s.page(r, data.Heading, "")
+	if err := s.renderer.HTML(w, data.Status, "page-error", data); err != nil {
 		s.deps.Logger.Error("failed to render error page", "error", err)
-		http.Error(w, heading, status)
+		http.Error(w, data.Heading, data.Status)
 	}
 }
 

@@ -79,11 +79,13 @@ func (h *ShareHandler) RegisterProjectRoutes(r chi.Router) {
 	r.Delete("/{token}", h.Revoke)
 }
 
-func (h *ShareHandler) RegisterPublicRoutes(r, uploads chi.Router) {
+func (h *ShareHandler) RegisterPublicRoutes(r, uploads chi.Router, renderZIPError ZIPErrorRenderer) {
 	r.Get("/{token}", h.withPublicLink(service.ShareLinkInfo, h.accessLink))
 	r.With(h.limitPasswordVerification).Post("/{token}/verify", h.withPublicLink(service.ShareLinkInfo, h.verifyPassword))
 	uploads.Post("/{token}/upload", h.withPublicLink(service.ShareLinkUpload, h.uploadToLink))
-	r.Get("/{token}/download", h.withPublicLink(service.ShareLinkRead, h.downloadLink))
+	r.Get("/{token}/download", h.withPublicLink(service.ShareLinkRead, func(w http.ResponseWriter, r *http.Request, link *model.ShareLink) {
+		h.downloadLink(w, r, link, renderZIPError)
+	}))
 	r.Get("/{token}/contents", h.withPublicLink(service.ShareLinkRead, h.listContents))
 	r.Get("/{token}/files/{id}/download", h.withPublicLink(service.ShareLinkRead, h.downloadFile))
 }
@@ -359,13 +361,13 @@ func (h *ShareHandler) verifyPassword(w http.ResponseWriter, r *http.Request, sh
 	Success(w, map[string]bool{"valid": true})
 }
 
-func (h *ShareHandler) downloadLink(w http.ResponseWriter, r *http.Request, share *model.ShareLink) {
+func (h *ShareHandler) downloadLink(w http.ResponseWriter, r *http.Request, share *model.ShareLink, renderZIPError ZIPErrorRenderer) {
 	if !h.validateSharePassword(w, r, share) {
 		return
 	}
 
 	if share.ResourceType == model.ResourceTypeFolder {
-		h.downloadFolder(w, r, share)
+		h.downloadFolder(w, r, share, renderZIPError)
 		return
 	}
 
@@ -494,7 +496,7 @@ func (h *ShareHandler) serveSharedFile(w http.ResponseWriter, r *http.Request, s
 	serveDownload(w, r, file, download, linkDownload)
 }
 
-func (h *ShareHandler) downloadFolder(w http.ResponseWriter, r *http.Request, share *model.ShareLink) {
+func (h *ShareHandler) downloadFolder(w http.ResponseWriter, r *http.Request, share *model.ShareLink, renderZIPError ZIPErrorRenderer) {
 	targetFolder, ok := h.resolveSharedFolder(w, r, share)
 	if !ok {
 		return
@@ -508,7 +510,9 @@ func (h *ShareHandler) downloadFolder(w http.ResponseWriter, r *http.Request, sh
 		return h.operations.LinkZIP(ctx, linkActor(r, share), project, targetFolder)
 	})
 	if err != nil {
-		writeJSONFileError(w, err, "failed to list folder files")
+		if !writeZIPErrorPage(w, r, err, renderZIPError, "/s/"+share.Token) {
+			writeJSONFileError(w, err, "failed to list folder files")
+		}
 		return
 	}
 	serveZIP(w, r, archive)

@@ -125,6 +125,38 @@ func (o *Operations) LinkZIP(ctx context.Context, actor Actor, project *model.Pr
 }
 
 func (o *Operations) SelectionZIP(ctx context.Context, actor Actor, project *model.Project, selection []ZIPSelection) (ZIP, error) {
+	var archive ZIP
+	err := o.deps.Tree.ReadSnapshot(ctx, func(db *repository.DB) error {
+		grants := repository.NewAuthorizationRepository(db)
+		snapshot := *o
+		snapshot.deps.Tree = repository.NewTreeStore(db)
+		snapshot.deps.Projects = repository.NewProjectRepository(db)
+		snapshot.deps.Authorizer = authorization.NewEvaluator(grants)
+		var err error
+		archive, err = snapshot.selectionZIP(ctx, actor, project, selection, grants)
+		return err
+	})
+	if err != nil {
+		return ZIP{}, fmt.Errorf("prepare selection ZIP: %w", err)
+	}
+	return archive, nil
+}
+
+func (o *Operations) selectionZIP(ctx context.Context, actor Actor, project *model.Project, selection []ZIPSelection, grants *repository.AuthorizationRepository) (ZIP, error) {
+	var projectPerms authorization.Capabilities
+	if actor.Access == ProjectAccess {
+		if !actor.Principal.Authenticated() {
+			return ZIP{}, &authorization.DeniedError{
+				Action: authorization.ActionFileDownload, Resource: authorization.ProjectResource(project.ID), Reason: authorization.DenialUnauthenticated,
+			}
+		}
+		access, err := o.deps.Authorizer.ProjectListCapabilities(ctx, actor.Principal, []uuid.UUID{project.ID})
+		if err != nil {
+			return ZIP{}, err
+		}
+		projectPerms = access[project.ID]
+	}
+
 	archive := zipPlan{
 		ZIP:     ZIP{Name: "selection.zip"},
 		folders: make(map[uuid.UUID]bool),
@@ -173,7 +205,17 @@ func (o *Operations) SelectionZIP(ctx context.Context, actor Actor, project *mod
 				return ZIP{}, err
 			}
 		}
-		if err := o.addZIPFolder(ctx, actor, folderProject, &archive, folder, prefix, true); err != nil {
+		access := authorization.SharedFolderAccess{Capabilities: projectPerms}
+		if actor.Access == SharedAccess {
+			var err error
+			access, err = o.deps.Authorizer.ReadSharedFolder(ctx, actor.Principal, authorization.FolderResource(folder.ProjectID, folder.ID))
+			if err != nil {
+				return ZIP{}, err
+			}
+		} else if !projectPerms.CanReadFolders {
+			return ZIP{}, zipDenied(authorization.ProjectResource(folder.ProjectID), authorization.ActionFolderRead)
+		}
+		if err := o.addZIPSubtree(ctx, actor, folderProject, &archive, folder, prefix, access, grants); err != nil {
 			return ZIP{}, err
 		}
 	}
@@ -191,71 +233,154 @@ func (o *Operations) SelectionZIP(ctx context.Context, actor Actor, project *mod
 		if err := archive.scan(1); err != nil {
 			return ZIP{}, err
 		}
-		if err := o.addZIPFile(ctx, actor, result.Project, &archive, result.File, uniqueZIPName(result.File.Name, used)); err != nil {
+		file := result.File
+		resource := authorization.FileResource(result.Project.ID, file.ID)
+		var download *Download
+		if actor.Access == SharedAccess {
+			download, err = o.Download(ctx, actor, result.Project, file.ID, file.Content(), uuid.Nil, authorization.ActionFileRead)
+			if err != nil {
+				return ZIP{}, err
+			}
+		} else {
+			if !projectPerms.CanDownload {
+				return ZIP{}, zipDenied(authorization.ProjectResource(result.Project.ID), authorization.ActionFileDownload)
+			}
+			if !projectPerms.CanReadFiles {
+				return ZIP{}, zipDenied(authorization.ProjectResource(result.Project.ID), authorization.ActionFileRead)
+			}
+			download = o.newDownload(actor, result.Project, resource, file.Content(), uuid.Nil, "")
+		}
+		if err := archive.addDownload(download, uniqueZIPName(file.Name, used)); err != nil {
 			return ZIP{}, err
 		}
 	}
 	return archive.ZIP, nil
 }
 
-func (o *Operations) addZIPFolder(ctx context.Context, actor Actor, project *model.Project, archive *zipPlan, folder *model.Folder, prefix string, selected bool) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if archive.folders[folder.ID] {
-		return nil
-	}
-	_, err := o.ReadFolder(ctx, actor, project, folder, false)
-	if !selected && authorization.IsDenied(err) {
-		return nil
-	}
+func zipDenied(resource authorization.Resource, action authorization.Action) error {
+	return &authorization.DeniedError{Resource: resource, Action: action, Reason: authorization.DenialActionNotGranted}
+}
+
+type zipChildren struct {
+	folders []*model.Folder
+	files   []*model.File
+}
+
+func (o *Operations) addZIPSubtree(ctx context.Context, actor Actor, project *model.Project, archive *zipPlan, root *model.Folder, prefix string, access authorization.SharedFolderAccess, grants *repository.AuthorizationRepository) error {
+	folders, err := o.deps.Tree.ListFoldersByPath(ctx, project.ID, root.Path, int32(maxZIPEntries-archive.scanned+1))
 	if err != nil {
 		return err
 	}
-	// Request at most one extra row per kind to detect an oversized listing
-	// without loading all children of a wide folder.
-	folders, files, err := o.deps.Tree.ListFolderChildren(ctx, folder, int32(maxZIPEntries-archive.scanned+1))
+	if err := archive.scan(len(folders)); err != nil {
+		return err
+	}
+	files, err := o.deps.Tree.ListByFolderPath(ctx, project.ID, root.Path, int32(maxZIPEntries-archive.scanned+1))
 	if err != nil {
 		return err
 	}
-	if err := archive.scan(len(folders) + len(files)); err != nil {
+	if err := archive.scan(len(files)); err != nil {
 		return err
 	}
-	archive.folders[folder.ID] = true
-	if prefix != "" {
-		archive.Entries = append(archive.Entries, ZIPEntry{Path: prefix + "/"})
+
+	children := map[uuid.UUID]*zipChildren{root.ID: {}}
+	for _, folder := range folders {
+		children[folder.ID] = &zipChildren{}
 	}
-	used := make(map[string]bool, len(folders)+len(files))
-	for _, child := range folders {
-		if err := o.addZIPFolder(ctx, actor, project, archive, child, path.Join(prefix, uniqueZIPName(child.Name, used)), false); err != nil {
-			return err
+	for _, folder := range folders {
+		if folder.ParentID != nil {
+			if parent := children[*folder.ParentID]; parent != nil {
+				parent.folders = append(parent.folders, folder)
+			}
 		}
 	}
 	for _, file := range files {
-		err := o.addZIPFile(ctx, actor, project, archive, file, path.Join(prefix, uniqueZIPName(file.Name, used)))
-		if err != nil && !authorization.IsDenied(err) {
+		if parent := children[file.FolderID]; parent != nil {
+			parent.files = append(parent.files, file.File)
+		}
+	}
+
+	// Grants are additive. Only a direct binding can change the permissions
+	// or audit role already inherited from a folder's parent.
+	var direct map[authorization.Resource]bool
+	if actor.Access == SharedAccess && len(folders)+len(files) > 0 {
+		ids := make([]uuid.UUID, 0, len(folders)+len(files))
+		for _, folder := range folders {
+			ids = append(ids, folder.ID)
+		}
+		for _, file := range files {
+			ids = append(ids, file.ID)
+		}
+		direct, err = grants.ListDirectGrantTargets(ctx, actor.Principal.ID, project.ID, ids)
+		if err != nil {
 			return err
 		}
 	}
-	return nil
-}
 
-func (o *Operations) addZIPFile(ctx context.Context, actor Actor, project *model.Project, archive *zipPlan, file *model.File, name string) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if archive.files[file.ID] {
+	var walk func(folder *model.Folder, prefix string, access authorization.SharedFolderAccess) error
+	walk = func(folder *model.Folder, prefix string, access authorization.SharedFolderAccess) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		archive.folders[folder.ID] = true
+		if prefix != "" {
+			archive.Entries = append(archive.Entries, ZIPEntry{Path: prefix + "/"})
+		}
+		entries := children[folder.ID]
+		used := make(map[string]bool, len(entries.folders)+len(entries.files))
+		for _, child := range entries.folders {
+			name := path.Join(prefix, uniqueZIPName(child.Name, used))
+			childAccess := access
+			resource := authorization.FolderResource(project.ID, child.ID)
+			if direct[resource] {
+				var err error
+				childAccess, err = o.deps.Authorizer.ReadSharedFolder(ctx, actor.Principal, resource)
+				if authorization.IsDenied(err) {
+					continue
+				}
+				if err != nil {
+					return err
+				}
+			}
+			if err := walk(child, name, childAccess); err != nil {
+				return err
+			}
+		}
+		for _, file := range entries.files {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			name := path.Join(prefix, uniqueZIPName(file.Name, used))
+			resource := authorization.FileResource(project.ID, file.ID)
+			var download *Download
+			if direct[resource] {
+				var err error
+				download, err = o.Download(ctx, actor, project, file.ID, file.Content(), uuid.Nil, authorization.ActionFileRead)
+				if authorization.IsDenied(err) {
+					continue
+				}
+				if err != nil {
+					return err
+				}
+			} else if access.Capabilities.CanReadFiles && access.Capabilities.CanDownload {
+				download = o.newDownload(actor, project, resource, file.Content(), uuid.Nil, access.Role)
+			} else {
+				continue
+			}
+			if err := archive.addDownload(download, name); err != nil {
+				return err
+			}
+		}
 		return nil
 	}
-	download, err := o.Download(ctx, actor, project, file.ID, file.Content(), uuid.Nil, authorization.ActionFileRead)
-	if err != nil {
+	return walk(root, prefix, access)
+}
+
+func (z *zipPlan) addDownload(download *Download, name string) error {
+	entry := ZIPEntry{Path: name, backend: download.Backend, key: download.Content.StorageKey, download: download}
+	if err := z.addFile(entry, download.Content.SizeBytes); err != nil {
 		return err
 	}
-	entry := ZIPEntry{Path: name, backend: download.Backend, key: file.StorageKey, download: download}
-	if err := archive.addFile(entry, file.SizeBytes); err != nil {
-		return err
-	}
-	archive.files[file.ID] = true
+	z.files[download.resource.ID] = true
 	return nil
 }
 

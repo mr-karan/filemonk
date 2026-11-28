@@ -207,7 +207,7 @@ func TestShareFolderContentsResolvesTokenOnce(t *testing.T) {
 	shares := handler.NewShareHandler(operations, links, env.Tree, env.ProjectRepo,
 		nil, env.Settings, nil, nil, nil, handler.ShareUnlock{}, slog.New(slog.DiscardHandler))
 	router := chi.NewRouter()
-	shares.RegisterPublicRoutes(router, router)
+	shares.RegisterPublicRoutes(router, router, nil)
 
 	res := httptest.NewRecorder()
 	router.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/"+link+"/contents", nil))

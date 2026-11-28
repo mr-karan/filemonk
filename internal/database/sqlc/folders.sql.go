@@ -368,17 +368,61 @@ func (q *Queries) GetRootFolder(ctx context.Context, projectID uuid.UUID) (Folde
 
 const listFoldersByParent = `-- name: ListFoldersByParent :many
 SELECT id, project_id, parent_id, name, path, default_ttl_days, created_by, created_at, updated_at, deleted_at, deleted_by FROM folders WHERE project_id = $1 AND parent_id = $2 AND deleted_at IS NULL ORDER BY name
-LIMIT NULLIF($3::integer, 0)
 `
 
 type ListFoldersByParentParams struct {
 	ProjectID uuid.UUID   `db:"project_id" json:"project_id"`
 	ParentID  pgtype.UUID `db:"parent_id" json:"parent_id"`
-	MaxRows   int32       `db:"max_rows" json:"max_rows"`
 }
 
 func (q *Queries) ListFoldersByParent(ctx context.Context, arg ListFoldersByParentParams) ([]Folder, error) {
-	rows, err := q.db.Query(ctx, listFoldersByParent, arg.ProjectID, arg.ParentID, arg.MaxRows)
+	rows, err := q.db.Query(ctx, listFoldersByParent, arg.ProjectID, arg.ParentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Folder{}
+	for rows.Next() {
+		var i Folder
+		if err := rows.Scan(
+			&i.ID,
+			&i.ProjectID,
+			&i.ParentID,
+			&i.Name,
+			&i.Path,
+			&i.DefaultTtlDays,
+			&i.CreatedBy,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.DeletedAt,
+			&i.DeletedBy,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listFoldersByPath = `-- name: ListFoldersByPath :many
+SELECT id, project_id, parent_id, name, path, default_ttl_days, created_by, created_at, updated_at, deleted_at, deleted_by FROM folders
+WHERE project_id = $1 AND deleted_at IS NULL
+  AND path_within(path, $2::text) AND path <> $2
+ORDER BY name
+LIMIT $3::integer
+`
+
+type ListFoldersByPathParams struct {
+	ProjectID uuid.UUID `db:"project_id" json:"project_id"`
+	RootPath  string    `db:"root_path" json:"root_path"`
+	MaxRows   int32     `db:"max_rows" json:"max_rows"`
+}
+
+func (q *Queries) ListFoldersByPath(ctx context.Context, arg ListFoldersByPathParams) ([]Folder, error) {
+	rows, err := q.db.Query(ctx, listFoldersByPath, arg.ProjectID, arg.RootPath, arg.MaxRows)
 	if err != nil {
 		return nil, err
 	}

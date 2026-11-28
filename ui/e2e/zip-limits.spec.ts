@@ -39,7 +39,7 @@ test('ZIP download limits show a styled page for folder, selection and public li
       )
       if (rows.length !== 1) throw new Error('Expected one ZIP limit fixture in the test database')
       await db.close()
-    `, folderID])
+    `, folderID], { timeout: 5_000 })
 
     const link = await page.request.post(`/api/v1/projects/${slug}/share-links`, {
       data: { resource_type: 'folder', resource_id: folderID },
@@ -48,18 +48,19 @@ test('ZIP download limits show a styled page for folder, selection and public li
     const { token } = (await link.json()).data
 
     await page.goto(`/p/${slug}`)
-    await page.emulateMedia({ colorScheme: 'light' })
     const back = await expectZIPLimit(page, '[data-cy="btn-folder-zip"]')
     await expect(back).toHaveAttribute('href', `/p/${slug}`)
-    const desktop = page.viewportSize()
-    for (const colorScheme of ['light', 'dark'] as const) {
-      await page.emulateMedia({ colorScheme })
-      if (desktop) await page.setViewportSize(desktop)
-      await page.screenshot({ path: testInfo.outputPath(`zip-limit-${colorScheme}-desktop.png`) })
+    const desktop = page.viewportSize() ?? { width: 1280, height: 720 }
+    for (const theme of ['light', 'dark']) {
+      await page.evaluate(mode => localStorage.setItem('fm-theme', mode), theme)
+      await page.reload()
+      await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
+      await page.setViewportSize(desktop)
+      await page.screenshot({ path: testInfo.outputPath(`zip-limit-${theme}-desktop.png`) })
       await page.setViewportSize({ width: 390, height: 844 })
-      await page.screenshot({ path: testInfo.outputPath(`zip-limit-${colorScheme}-mobile.png`) })
+      await page.screenshot({ path: testInfo.outputPath(`zip-limit-${theme}-mobile.png`) })
     }
-    if (desktop) await page.setViewportSize(desktop)
+    await page.setViewportSize(desktop)
 
     await back.click()
     await page.getByRole('checkbox', { name: 'Select Bundle' }).check()

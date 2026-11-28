@@ -165,3 +165,8 @@ LEFT JOIN candidate_roles candidate ON candidate.project_id = requested.project_
 LEFT JOIN rbac_role_permissions role_permission ON role_permission.role_id = candidate.role_id
 LEFT JOIN rbac_permissions permission ON permission.id = role_permission.permission_id
 GROUP BY project.id;
+
+-- name: ListDirectGrantTargets :many
+SELECT DISTINCT resource_type::text, resource_id
+FROM user_grant_bindings
+WHERE project_id = $1 AND user_id = $2 AND resource_id = ANY(sqlc.arg(resource_ids)::uuid[]);

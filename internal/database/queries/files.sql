@@ -25,8 +25,7 @@ RETURNING *;
 -- name: ListFilesByFolder :many
 SELECT * FROM files
 WHERE folder_id = $1 AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > NOW())
-ORDER BY name
-LIMIT NULLIF(sqlc.arg(max_rows)::integer, 0);
+ORDER BY name;
 
 -- name: GetFileByNameInFolder :one
 SELECT * FROM files

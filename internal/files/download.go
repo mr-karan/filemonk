@@ -37,7 +37,11 @@ func (o *Operations) Download(ctx context.Context, actor Actor, project *model.P
 	if err != nil {
 		return nil, err
 	}
-	return &Download{Content: content, Backend: o.deps.Storage.GetBackendForProject(project), ops: o, actor: actor, role: role, resource: resource, revision: revision, project: project}, nil
+	return o.newDownload(actor, project, resource, content, revision, role), nil
+}
+
+func (o *Operations) newDownload(actor Actor, project *model.Project, resource authorization.Resource, content model.FileContent, revision uuid.UUID, role string) *Download {
+	return &Download{Content: content, Backend: o.deps.Storage.GetBackendForProject(project), ops: o, actor: actor, role: role, resource: resource, revision: revision, project: project}
 }
 
 func (d *Download) Record(ctx context.Context, entry string) error {

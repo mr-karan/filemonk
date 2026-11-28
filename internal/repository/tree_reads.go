@@ -55,11 +55,7 @@ func (r *TreeStore) GetFileWithProject(ctx context.Context, fileID uuid.UUID) (*
 }
 
 func (r *TreeStore) ListByFolder(ctx context.Context, folderID uuid.UUID) ([]*model.File, error) {
-	return r.listByFolder(ctx, folderID, 0)
-}
-
-func (r *TreeStore) listByFolder(ctx context.Context, folderID uuid.UUID, maxRows int32) ([]*model.File, error) {
-	results, err := r.db.Queries.ListFilesByFolder(ctx, sqlc.ListFilesByFolderParams{FolderID: folderID, MaxRows: maxRows})
+	results, err := r.db.Queries.ListFilesByFolder(ctx, folderID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list files: %w", err)
 	}
@@ -185,14 +181,9 @@ func (r *TreeStore) ListByParent(ctx context.Context, projectID uuid.UUID, paren
 		return foldersToModels(results), nil
 	}
 
-	return r.listByParent(ctx, projectID, parentID, 0)
-}
-
-func (r *TreeStore) listByParent(ctx context.Context, projectID uuid.UUID, parentID *uuid.UUID, maxRows int32) ([]*model.Folder, error) {
 	results, err := r.db.Queries.ListFoldersByParent(ctx, sqlc.ListFoldersByParentParams{
 		ProjectID: projectID,
 		ParentID:  UUIDToNullable(parentID),
-		MaxRows:   maxRows,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to list folders: %w", err)
@@ -200,13 +191,16 @@ func (r *TreeStore) listByParent(ctx context.Context, projectID uuid.UUID, paren
 	return foldersToModels(results), nil
 }
 
-func (r *TreeStore) ListFolderChildren(ctx context.Context, folder *model.Folder, maxRows int32) ([]*model.Folder, []*model.File, error) {
-	folders, err := r.listByParent(ctx, folder.ProjectID, &folder.ID, maxRows)
+func (r *TreeStore) ListFoldersByPath(ctx context.Context, projectID uuid.UUID, rootPath string, maxRows int32) ([]*model.Folder, error) {
+	rows, err := r.db.Queries.ListFoldersByPath(ctx, sqlc.ListFoldersByPathParams{
+		ProjectID: projectID,
+		RootPath:  rootPath,
+		MaxRows:   maxRows,
+	})
 	if err != nil {
-		return nil, nil, err
+		return nil, fmt.Errorf("failed to list folders by path: %w", err)
 	}
-	files, err := r.listByFolder(ctx, folder.ID, maxRows)
-	return folders, files, err
+	return foldersToModels(rows), nil
 }
 
 func (r *TreeStore) GetFolderByPath(ctx context.Context, projectID uuid.UUID, folderPath string) (*model.Folder, error) {
@@ -308,4 +302,14 @@ func (r *TreeStore) GetAncestorDetails(ctx context.Context, projectID uuid.UUID,
 		return nil, fmt.Errorf("failed to get ancestor folders: %w", err)
 	}
 	return foldersToModels(rows), nil
+}
+
+// ReadSnapshot keeps inherited authorization and subtree reads on the same
+// tree even if a concurrent move or rename reuses a folder's path.
+func (r *TreeStore) ReadSnapshot(ctx context.Context, read func(*DB) error) error {
+	return pgx.BeginTxFunc(ctx, r.db.Pool, pgx.TxOptions{
+		IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly,
+	}, func(tx pgx.Tx) error {
+		return read(&DB{Queries: r.db.Queries.WithTx(tx)})
+	})
 }

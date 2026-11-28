@@ -341,7 +341,7 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 
 	r.Route(apiV1Path, func(r chi.Router) {
 		r.Route("/s", func(r chi.Router) {
-			shareHandler.RegisterPublicRoutes(r.With(bodyLimit), r.With(uploadTimeout))
+			shareHandler.RegisterPublicRoutes(r.With(bodyLimit), r.With(uploadTimeout), webServer.ZIPErrorPage)
 		})
 
 		r.With(bodyLimit).Route(authPath, func(r chi.Router) {
@@ -414,7 +414,7 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 			})
 
 			r.With(middleware.RequireUnrestrictedPAT).Route("/shared", func(r chi.Router) {
-				sharedHandler.RegisterRoutes(r.With(bodyLimit), r.With(uploadTimeout))
+				sharedHandler.RegisterRoutes(r.With(bodyLimit), r.With(uploadTimeout), webServer.ZIPErrorPage)
 			})
 
 			r.Route("/projects", func(r chi.Router) {
@@ -431,7 +431,7 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 					projectRoutes := r
 					r = r.With(bodyLimit)
 					r.Get("/", projectHandler.Get)
-					r.With(projectMW.RequireAction(authorization.ActionFileDownload)).Get("/download-zip", folderHandler.DownloadZIP)
+					r.With(projectMW.RequireAction(authorization.ActionFileDownload)).Get("/download-zip", handler.SelectionZIP(operations, files.ProjectAccess, webServer.ZIPErrorPage))
 
 					r.Group(func(r chi.Router) {
 						r.Use(projectMW.RequireAction(authorization.ActionProjectUpdate))

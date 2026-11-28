@@ -6,7 +6,9 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"mime"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -20,15 +22,22 @@ import (
 
 var errZIPPreparationTimeout = errors.New("preparing the ZIP took longer than 10 seconds")
 
-func (h *FolderHandler) DownloadZIP(w http.ResponseWriter, r *http.Request) {
-	serveSelectionZIP(w, r, h.operations, middleware.Project(r.Context()), files.ProjectAccess)
+type ZIPErrorRenderer func(w http.ResponseWriter, r *http.Request, message, backURL string)
+
+func SelectionZIP(operations *files.Operations, access files.Access, renderError ZIPErrorRenderer) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		serveSelectionZIP(w, r, operations, access, renderError)
+	}
 }
 
-func (h *SharedHandler) DownloadZIP(w http.ResponseWriter, r *http.Request) {
-	serveSelectionZIP(w, r, h.operations, nil, files.SharedAccess)
-}
+func serveSelectionZIP(w http.ResponseWriter, r *http.Request, operations *files.Operations, access files.Access, renderError ZIPErrorRenderer) {
+	var project *model.Project
+	backURL := "/shared"
+	if access == files.ProjectAccess {
+		project = middleware.Project(r.Context())
+		backURL = "/p/" + project.Slug
+	}
 
-func serveSelectionZIP(w http.ResponseWriter, r *http.Request, operations *files.Operations, project *model.Project, access files.Access) {
 	raw := r.URL.Query()["item"]
 	if len(raw) == 0 || len(raw) > 200 {
 		BadRequest(w, "select between 1 and 200 files or folders")
@@ -53,6 +62,9 @@ func serveSelectionZIP(w http.ResponseWriter, r *http.Request, operations *files
 		return operations.SelectionZIP(ctx, requestActor(r, access), project, selection)
 	})
 	if err != nil {
+		if writeZIPErrorPage(w, r, err, renderError, backURL) {
+			return
+		}
 		if access == files.SharedAccess {
 			writeSharedReadError(w, err, "failed to prepare ZIP")
 		} else {
@@ -61,6 +73,54 @@ func serveSelectionZIP(w http.ResponseWriter, r *http.Request, operations *files
 		return
 	}
 	serveZIP(w, r, archive)
+}
+
+func writeZIPErrorPage(w http.ResponseWriter, r *http.Request, err error, render ZIPErrorRenderer, backURL string) bool {
+	reply := classifyFileError(err)
+	if reply.status != http.StatusUnprocessableEntity {
+		return false
+	}
+	w.Header().Add("Vary", "Accept, Sec-Fetch-Mode")
+	if render == nil || (r.Header.Get("Sec-Fetch-Mode") != "navigate" && !prefersZIPErrorHTML(r.Header.Values("Accept"))) {
+		return false
+	}
+	render(w, r, reply.message, backURL)
+	return true
+}
+
+func prefersZIPErrorHTML(headers []string) bool {
+	var html, json, application, wildcard float64 = -1, -1, -1, -1
+	for _, value := range strings.Split(strings.Join(headers, ","), ",") {
+		mediaType, params, err := mime.ParseMediaType(value)
+		if err != nil {
+			continue
+		}
+		quality := 1.0
+		if raw, ok := params["q"]; ok {
+			q, err := strconv.ParseFloat(raw, 64)
+			if err != nil || !(q >= 0 && q <= 1) {
+				continue
+			}
+			quality = q
+		}
+		switch mediaType {
+		case "text/html":
+			html = max(html, quality)
+		case "application/json":
+			json = max(json, quality)
+		case "application/*":
+			application = max(application, quality)
+		case "*/*":
+			wildcard = max(wildcard, quality)
+		}
+	}
+	if json >= 0 {
+		return html > 0 && html > json
+	}
+	if application >= 0 {
+		return html > 0 && html >= application
+	}
+	return html > 0 && html >= wildcard
 }
 
 func prepareZIP(ctx context.Context, build func(context.Context) (files.ZIP, error)) (files.ZIP, error) {

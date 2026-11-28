@@ -290,3 +290,17 @@ func replaceRolePermissions(ctx context.Context, queries *sqlc.Queries, roleID u
 	}
 	return nil
 }
+
+func (r *AuthorizationRepository) ListDirectGrantTargets(ctx context.Context, userID, projectID uuid.UUID, ids []uuid.UUID) (map[authorization.Resource]bool, error) {
+	rows, err := r.db.Queries.ListDirectGrantTargets(ctx, sqlc.ListDirectGrantTargetsParams{
+		UserID: userID, ProjectID: projectID, ResourceIds: ids,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list direct grant targets: %w", err)
+	}
+	targets := make(map[authorization.Resource]bool, len(rows))
+	for _, row := range rows {
+		targets[authorization.Resource{Kind: authorization.ResourceKind(row.ResourceType), ProjectID: projectID, ID: row.ResourceID}] = true
+	}
+	return targets, nil
+}

@@ -7,7 +7,11 @@
 		<h1>{{ .Heading }}</h1>
 		<p>{{ .Detail }}</p>
 		<div class="page-actions">
+			{{ if .BackURL }}
+			<a href="{{ .BackURL }}" class="button">{{ Icon "arrow-left" }} Go back</a>
+			{{ else }}
 			<a href="/" class="button">{{ Icon "arrow-left" }} Back to projects</a>
+			{{ end }}
 		</div>
 	</div>
 </div>

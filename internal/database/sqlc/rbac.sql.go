@@ -170,6 +170,43 @@ func (q *Queries) GetRBACRoleByScopeAndSlug(ctx context.Context, arg GetRBACRole
 	return i, err
 }
 
+const listDirectGrantTargets = `-- name: ListDirectGrantTargets :many
+SELECT DISTINCT resource_type::text, resource_id
+FROM user_grant_bindings
+WHERE project_id = $1 AND user_id = $2 AND resource_id = ANY($3::uuid[])
+`
+
+type ListDirectGrantTargetsParams struct {
+	ProjectID   uuid.UUID   `db:"project_id" json:"project_id"`
+	UserID      uuid.UUID   `db:"user_id" json:"user_id"`
+	ResourceIds []uuid.UUID `db:"resource_ids" json:"resource_ids"`
+}
+
+type ListDirectGrantTargetsRow struct {
+	ResourceType string    `db:"resource_type" json:"resource_type"`
+	ResourceID   uuid.UUID `db:"resource_id" json:"resource_id"`
+}
+
+func (q *Queries) ListDirectGrantTargets(ctx context.Context, arg ListDirectGrantTargetsParams) ([]ListDirectGrantTargetsRow, error) {
+	rows, err := q.db.Query(ctx, listDirectGrantTargets, arg.ProjectID, arg.UserID, arg.ResourceIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListDirectGrantTargetsRow{}
+	for rows.Next() {
+		var i ListDirectGrantTargetsRow
+		if err := rows.Scan(&i.ResourceType, &i.ResourceID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listRBACRolePermissionSlugs = `-- name: ListRBACRolePermissionSlugs :many
 SELECT rp.slug
 FROM rbac_permissions rp

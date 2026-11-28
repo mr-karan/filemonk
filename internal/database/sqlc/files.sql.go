@@ -297,16 +297,10 @@ const listFilesByFolder = `-- name: ListFilesByFolder :many
 SELECT id, folder_id, name, size_bytes, mime_type, storage_key, checksum_sha256, metadata, expires_at, uploaded_by, created_at, updated_at, deleted_at, deleted_by, revision_id, revision_number, content_created_at FROM files
 WHERE folder_id = $1 AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > NOW())
 ORDER BY name
-LIMIT NULLIF($2::integer, 0)
 `
 
-type ListFilesByFolderParams struct {
-	FolderID uuid.UUID `db:"folder_id" json:"folder_id"`
-	MaxRows  int32     `db:"max_rows" json:"max_rows"`
-}
-
-func (q *Queries) ListFilesByFolder(ctx context.Context, arg ListFilesByFolderParams) ([]File, error) {
-	rows, err := q.db.Query(ctx, listFilesByFolder, arg.FolderID, arg.MaxRows)
+func (q *Queries) ListFilesByFolder(ctx context.Context, folderID uuid.UUID) ([]File, error) {
+	rows, err := q.db.Query(ctx, listFilesByFolder, folderID)
 	if err != nil {
 		return nil, err
 	}
