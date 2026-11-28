@@ -6,7 +6,8 @@ title: REST API
 
 FileMonk serves a JSON API, WebDAV and the web UI from one binary. This page
 documents the JSON API: how to authenticate, what responses look like, and
-every route under `/api/v1`. Details that matter, such as which role may call
+every route under `/api/v1`. The [OpenAPI 3.1 document](https://github.com/mr-karan/filemonk/blob/main/openapi.yaml)
+can be imported into API tools. Details that matter, such as which role may call
 what and which status a failure returns, come from the route table in
 `internal/app/app.go`. WebDAV is documented separately in
 [WebDAV](webdav.md). Resumable uploads are documented in [Uploads](../features/uploads.md).

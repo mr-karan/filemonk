@@ -38,7 +38,7 @@ type TestEnv struct {
 // behaves as it would in a real deployment.
 const testBaseURL = "http://localhost:8080"
 
-func NewTestEnv(t *testing.T) *TestEnv {
+func NewTestEnv(t *testing.T, configure ...func(*config.Config)) *TestEnv {
 	t.Helper()
 
 	connStr := os.Getenv("TEST_DATABASE_URL")
@@ -65,6 +65,9 @@ func NewTestEnv(t *testing.T) *TestEnv {
 	cfg.Server.BaseURL = testBaseURL
 	cfg.Auth.JWTSecret = "test-secret-key-for-testing-only"
 	cfg.Storage.Local.RootDir = storagePath
+	for _, apply := range configure {
+		apply(cfg)
+	}
 
 	logger := slog.New(slog.DiscardHandler)
 	db, err := app.OpenDatabase(ctx, cfg.Database, logger)
