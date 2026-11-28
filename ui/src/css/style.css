@@ -67,7 +67,8 @@ a {
   text-decoration: none;
 }
 
-a:hover {
+a:hover,
+.source-info a {
   text-decoration: underline;
 }
 
@@ -315,7 +316,6 @@ a:hover {
 
   .source-info a {
     color: inherit;
-    text-decoration: underline;
   }
 
   aside[data-sidebar] .source-info {
