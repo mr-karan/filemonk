@@ -127,6 +127,27 @@ test.describe('File preview and download', () => {
     await expect.poll(() => img.evaluate((el: HTMLImageElement) => el.naturalWidth)).toBeGreaterThan(0)
   })
 
+  test('an image preview renews an expired access cookie', async ({ page, context }) => {
+    const jpeg = fs.readFileSync(path.join(fixtures, 'wallpaper-1.jpg'))
+    await uploadFile(page, 'expired-session.jpg', jpeg, 'image/jpeg')
+
+    const cookies = await context.cookies()
+    const access = cookies.find(cookie => cookie.name === 'fm_session')
+    const refresh = cookies.find(cookie => cookie.name === 'fm_refresh')
+    if (!access || !refresh) throw new Error('Login did not set both session cookies')
+    await context.addCookies([{ ...access, expires: Math.floor(Date.now() / 1000) + 2 }])
+    await expect.poll(async () => (await context.cookies()).some(cookie => cookie.name === 'fm_session')).toBe(false)
+
+    const response = page.waitForResponse(res => res.request().resourceType() === 'image' && new URL(res.url()).pathname.endsWith('/download'))
+    await page.locator('tr[data-name="expired-session.jpg"] [data-cy="file-link"]').click()
+    expect((await response).status()).toBe(200)
+    const img = page.locator('dialog[data-cy="preview-dialog"] .preview-body img')
+    await expect.poll(() => img.evaluate((el: HTMLImageElement) => el.naturalWidth)).toBeGreaterThan(0)
+    const renewed = await context.cookies()
+    expect(renewed.some(cookie => cookie.name === 'fm_session')).toBe(true)
+    expect(renewed.find(cookie => cookie.name === 'fm_refresh')?.value ?? '').not.toBe(refresh.value)
+  })
+
   test('a PDF opens inline in the same-origin preview frame', async ({ page }) => {
     await uploadFile(page, 'report.pdf', samplePDF(), 'application/pdf')
     const responsePromise = page.waitForResponse(response => response.url().includes('/download') && response.request().isNavigationRequest())

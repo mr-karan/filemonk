@@ -129,3 +129,48 @@ func TestProjectMultipartUpload(t *testing.T) {
 	}
 	env.AssertStatus(upload(token, folderID, "oversize.txt", "", strings.Repeat("x", 8<<20)), http.StatusRequestEntityTooLarge)
 }
+
+func TestReadOnlyPATCannotAccessTUS(t *testing.T) {
+	env := testutil.NewTestEnv(t)
+	owner := env.CreateUser("tus-pat@test.com", "Owner", false)
+	project := env.CreateProject(owner, "TUS PAT", "tus-pat")
+	root := env.GetRootFolder(project)
+	upload := &model.IncompleteUpload{
+		ProjectID: project.ID, FolderID: root.ID, Filename: "ready.txt",
+		StorageKey: "tus-pat/ready.txt", UploadedBy: owner.ID,
+	}
+	if err := env.UploadRepo.Create(t.Context(), upload); err != nil {
+		t.Fatal(err)
+	}
+	_, readOnly, err := env.PATRepo.Create(t.Context(), owner.ID, "read only", nil, model.PATScope{ProjectID: &project.ID, ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, writer, err := env.PATRepo.Create(t.Context(), owner.ID, "writer", nil, model.PATScope{ProjectID: &project.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	endpoint := "/api/v1/projects/" + project.Slug + "/upload/"
+	location := endpoint + upload.ID.String()
+	request := func(method, path, token string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Tus-Resumable", "1.0.0")
+		res := httptest.NewRecorder()
+		env.Router.ServeHTTP(res, req)
+		return res
+	}
+	env.AssertStatus(request(http.MethodOptions, endpoint, readOnly), http.StatusForbidden)
+	env.AssertStatus(request(http.MethodHead, location, readOnly), http.StatusForbidden)
+	files, err := env.Tree.ListByFolder(t.Context(), root.ID)
+	if err != nil || len(files) != 0 {
+		t.Fatalf("read-only HEAD published a file: got %d files, err=%v", len(files), err)
+	}
+
+	published := request(http.MethodHead, location, writer)
+	env.AssertStatus(published, http.StatusOK)
+	if published.Header().Get("X-File-Id") == "" {
+		t.Fatal("writable HEAD did not publish the fully staged upload")
+	}
+}

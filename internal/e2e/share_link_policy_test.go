@@ -1,10 +1,13 @@
 package e2e
 
 import (
+	"bytes"
 	"context"
 	"log/slog"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -268,4 +271,57 @@ func TestDropLinkUploadRechecksInstancePolicy(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestShareUploadUnlockCookieRequiresOrigin(t *testing.T) {
+	env := testutil.NewTestEnv(t)
+	owner := env.CreateUser("drop-csrf@test.com", "Owner", true)
+	project := env.CreateProject(owner, "Drop CSRF", "drop-csrf")
+	root := env.GetRootFolder(project)
+	settings := env.Settings.Get()
+	settings.ShareAllowUploadLinks = true
+	if err := env.Settings.Save(t.Context(), settings, owner.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	const password = "test drop password"
+	created := env.Request(http.MethodPost, "/api/v1/projects/"+project.Slug+"/share-links", map[string]any{
+		"resource_type": "folder", "resource_id": root.ID, "allow_upload": true, "password": password,
+	}, env.GetToken(owner))
+	env.AssertStatus(created, http.StatusCreated)
+	token := env.ParseResponse(created)["data"].(map[string]any)["token"].(string)
+	path := "/api/v1/s/" + token
+	unlocked := env.Request(http.MethodPost, path+"/verify", map[string]string{"password": password}, "")
+	env.AssertStatus(unlocked, http.StatusOK)
+	cookies := unlocked.Result().Cookies()
+	if len(cookies) != 1 || cookies[0].Name != "fm_share_unlock" {
+		t.Fatal("verification did not issue a share unlock cookie")
+	}
+
+	upload := func(origin string) *httptest.ResponseRecorder {
+		t.Helper()
+		var body bytes.Buffer
+		form := multipart.NewWriter(&body)
+		part, err := form.CreateFormFile("file", "submission-"+strconv.FormatBool(origin != "")+".txt")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := part.Write([]byte("submission")); err != nil {
+			t.Fatal(err)
+		}
+		if err := form.Close(); err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPost, path+"/upload", &body)
+		req.Header.Set("Content-Type", form.FormDataContentType())
+		req.AddCookie(cookies[0])
+		if origin != "" {
+			req.Header.Set("Origin", origin)
+		}
+		res := httptest.NewRecorder()
+		env.Router.ServeHTTP(res, req)
+		return res
+	}
+	env.AssertStatus(upload(""), http.StatusForbidden)
+	env.AssertStatus(upload("http://localhost:8080"), http.StatusCreated)
 }
