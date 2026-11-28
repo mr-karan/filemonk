@@ -389,6 +389,10 @@ a:hover {
     flex-wrap: wrap;
   }
 
+  .folder-more {
+    display: none;
+  }
+
   .search-form fieldset.group {
     margin: 0;
   }
@@ -417,6 +421,29 @@ a:hover {
     .search-form input {
       width: 100%;
       min-width: 0;
+    }
+
+    .project-folder-actions .folder-action-desktop {
+      display: none;
+    }
+
+    .folder-more {
+      display: block;
+    }
+
+    .project-folder-actions > button,
+    .folder-more > button {
+      padding-inline: var(--space-2);
+    }
+
+    .project-folder-actions .conflict-policy {
+      gap: var(--space-1);
+      font-size: var(--text-8);
+    }
+
+    .project-folder-actions .conflict-policy select {
+      padding-inline-start: var(--space-2);
+      font-size: inherit;
     }
   }
 }

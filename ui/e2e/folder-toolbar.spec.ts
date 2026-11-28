@@ -8,17 +8,17 @@ test('folder toolbar fits in two rows at 390px and keeps all actions reachable',
   const projectPath = `/p/${slug}`
   try {
     await page.goto(projectPath)
-    const toolbar = page.locator('.page-actions')
+    const toolbar = page.locator('[data-cy="folder-toolbar"]')
     const upload = toolbar.getByRole('button', { name: 'Upload', exact: true })
     await expect(upload).toBeVisible()
 
-    const controls = await toolbar.locator('a:visible, button:visible, input:visible, select:visible').evaluateAll(elements =>
+    const controls = await toolbar.locator(':scope > :is(form, a, button, label, ot-dropdown):visible').evaluateAll(elements =>
       elements.map(element => {
         const { left, right, top, height } = element.getBoundingClientRect()
-        return { left, right, row: Math.round(top + height / 2) }
+        return { label: element.textContent?.trim(), left, right, row: Math.round(top + height / 2) }
       }),
     )
-    expect(new Set(controls.map(control => control.row)).size).toBeLessThanOrEqual(2)
+    expect(new Set(controls.map(control => control.row)).size, JSON.stringify(controls)).toBeLessThanOrEqual(2)
     expect(controls.every(control => control.left >= 0 && control.right <= 390)).toBe(true)
 
     const fileChooser = page.waitForEvent('filechooser')

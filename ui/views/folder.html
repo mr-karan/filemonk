@@ -3,6 +3,8 @@
 {{- $p := .Project -}}
 {{- $project := eq .Viewer.Surface "project" -}}
 {{- $perms := .Perms -}}
+{{- $canUpload := and $perms.CanUpload (not .SearchActive) -}}
+{{- $canUploadFolder := and $project $canUpload $perms.CanCreateFolders -}}
 {{- $pRoles := .ProjectRoles -}}
 {{- $share := SharePolicy -}}
 {{- $upload := UploadPolicy -}}
@@ -53,7 +55,7 @@
 			</p>
 		</div>
 
-		<div class="page-actions">
+		<div class="page-actions{{ if $project }} project-folder-actions{{ end }}" data-cy="folder-toolbar">
 			{{ if $project }}
 			<form method="get" class="search-form" id="project-search-form">
 				<input type="hidden" name="search" value="1">
@@ -63,42 +65,27 @@
 					<button type="submit" class="outline" aria-label="Search">{{ Icon "search" }}</button>
 				</fieldset>
 			</form>
-
-			{{ if $perms.CanViewAuditLogs }}
-				<a class="button outline" href="/p/{{ $p.Slug }}/audit" data-cy="btn-project-audit">{{ Icon "clock" }} Audit log</a>
 			{{ end }}
 
-			{{ if $perms.CanManageMembers }}
-				<button type="button" class="outline" @click="openMembers" data-cy="btn-members">
-					{{ Icon "users" }} Members
-				</button>
-			{{ end }}
-
-			{{ end }}
-
-			{{ if $perms.CanCreateFolders }}
-				<button type="button" class="outline" @click="openNewFolder" data-cy="btn-new-folder">
-					{{ Icon "folder-plus" }} New folder
-				</button>
-			{{ end }}
-
-			{{/* Any member can read Trash. The toolbar offers the link to people
-			     who can put entries there. */}}
-			{{ if $perms.CanViewTrash }}
-				<a href="/p/{{ $p.Slug }}/trash" class="button outline" data-cy="btn-trash">
-					{{ Icon "trash-2" }} Trash
-				</a>
-			{{ end }}
-
-			{{ if and $perms.CanUpload (not .SearchActive) }}
+			{{ template "folder-secondary-actions" (dict "Page" . "Project" $project "Mobile" false) }}
+			{{ if $canUpload }}
 				<button type="button" @click="$refs.fileInput.click()" {{ if $project }}:disabled="preparingFolders"{{ end }} data-cy="btn-upload">
 					{{ Icon "upload" }} Upload
 				</button>
-				{{ if and $project $perms.CanCreateFolders }}
-				<button type="button" class="outline" @click="$refs.folderInput.click()" :disabled="preparingFolders || isUploading" :aria-busy="preparingFolders" data-cy="btn-upload-folder">
-					{{ Icon "folder-plus" }} Upload folder
-				</button>
-				{{ end }}
+			{{ end }}
+			{{ if $canUploadFolder }}
+				{{ template "folder-upload-action" false }}
+			{{ end }}
+			{{ if and $project (or $perms.CanViewAuditLogs $perms.CanManageMembers $perms.CanCreateFolders $perms.CanViewTrash) }}
+				<ot-dropdown class="folder-more">
+					<button type="button" class="outline" popovertarget="folder-more-menu" aria-haspopup="menu" aria-expanded="false" data-cy="btn-folder-more">More</button>
+					<menu id="folder-more-menu" popover role="menu" aria-label="More folder actions">
+						{{ template "folder-secondary-actions" (dict "Page" . "Project" $project "Mobile" true) }}
+						{{ if $canUploadFolder }}{{ template "folder-upload-action" true }}{{ end }}
+					</menu>
+				</ot-dropdown>
+			{{ end }}
+			{{ if $canUpload }}
 				{{ if $project }}
 				<label class="conflict-policy" title="What happens when an uploaded filename already exists. Applies to uploads that have not started.">
 					<span>On conflict</span>
@@ -108,7 +95,7 @@
 				</label>
 				{{ end }}
 				<input type="file" x-ref="fileInput" multiple hidden accept="{{ UploadAccept $upload }}" @change="enqueue([...$event.target.files]); $event.target.value = ''" data-cy="upload-input" />
-				{{ if and $project $perms.CanCreateFolders }}
+				{{ if $canUploadFolder }}
 				<input type="file" x-ref="folderInput" webkitdirectory multiple hidden @change="pickFolder($event)" data-cy="upload-folder-input" />
 				{{ end }}
 			{{ end }}
@@ -397,3 +384,35 @@
 
 {{ template "footer" . }}
 {{ end }}
+
+
+{{ define "folder-secondary-actions" }}
+{{- $perms := .Page.Perms -}}
+{{- if and .Project $perms.CanViewAuditLogs }}
+	<a href="/p/{{ .Page.Project.Slug }}/audit" {{ template "folder-action-style" .Mobile }} data-cy="{{ if .Mobile }}more-{{ end }}btn-project-audit">{{ Icon "clock" }} Audit log</a>
+{{- end }}
+{{- if and .Project $perms.CanManageMembers }}
+	<button type="button" @click="openMembers" {{ template "folder-action-style" .Mobile }} data-cy="{{ if .Mobile }}more-{{ end }}btn-members">
+		{{ Icon "users" }} Members
+	</button>
+{{- end }}
+{{- if $perms.CanCreateFolders }}
+	<button type="button" @click="openNewFolder" {{ template "folder-action-style" .Mobile }} data-cy="{{ if .Mobile }}more-{{ end }}btn-new-folder">
+		{{ Icon "folder-plus" }} New folder
+	</button>
+{{- end }}
+{{- if $perms.CanViewTrash }}
+	<a href="/p/{{ .Page.Project.Slug }}/trash" {{ template "folder-action-style" .Mobile }} data-cy="{{ if .Mobile }}more-{{ end }}btn-trash">{{ Icon "trash-2" }} Trash</a>
+{{- end }}
+{{ end }}
+
+{{ define "folder-upload-action" }}
+<button type="button" @click="$refs.folderInput.click()" :disabled="preparingFolders || isUploading" :aria-busy="preparingFolders"
+	{{ template "folder-action-style" . }} {{ if . }}popovertarget="folder-more-menu" popovertargetaction="hide"{{ end }} data-cy="{{ if . }}more-{{ end }}btn-upload-folder">
+	{{ Icon "folder-plus" }} Upload folder
+</button>
+{{ end }}
+
+{{ define "folder-action-style" -}}
+{{ if . }}class="button ghost" role="menuitem"{{ else }}class="button outline folder-action-desktop"{{ end }}
+{{- end }}
