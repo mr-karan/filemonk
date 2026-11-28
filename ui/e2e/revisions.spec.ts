@@ -14,10 +14,22 @@ test('upload, download and restore versions retain the logical file', async ({ p
     await row.locator('[data-cy="btn-versions"]').click()
     const versions = page.locator('[data-cy="version-row"]')
     await expect(versions).toHaveCount(1)
+    await expect(page).toHaveTitle(/Version history \| report\.txt/)
     const history = page.url()
     const url = await versions.getByRole('link', { name: 'Download' }).getAttribute('href')
     if (!url) throw new Error('Original version has no download link')
-    await page.locator('[data-cy="version-upload"]').setInputFiles({ name: 'different-name.txt', mimeType: 'text/plain', buffer: Buffer.from('replacement bytes') })
+    let resumeUpload = () => {}
+    const pause = new Promise<void>(resolve => { resumeUpload = resolve })
+    await page.route('**/api/v1/projects/*/upload/**', async route => {
+      if (route.request().method() === 'PATCH') await pause
+      await route.continue()
+    })
+    try {
+      await page.locator('[data-cy="version-upload"]').setInputFiles({ name: 'different-name.txt', mimeType: 'text/plain', buffer: Buffer.from('replacement bytes') })
+      await expect(page.locator('[data-cy="version-progress"]')).toBeVisible()
+    } finally {
+      resumeUpload()
+    }
     await expect(versions).toHaveCount(2)
     expect(await (await page.request.get(href)).text()).toBe('replacement bytes')
     const original = versions.filter({ has: page.locator(`a[href="${url}"]`) })

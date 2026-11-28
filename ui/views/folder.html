@@ -63,6 +63,10 @@
 				</fieldset>
 			</form>
 
+			{{ if $perms.CanViewAuditLogs }}
+				<a class="button outline" href="/p/{{ $p.Slug }}/audit" data-cy="btn-project-audit">{{ Icon "clock" }} Audit log</a>
+			{{ end }}
+
 			{{ if $perms.CanManageMembers }}
 				<button type="button" class="outline" @click="openMembers" data-cy="btn-members">
 					{{ Icon "users" }} Members

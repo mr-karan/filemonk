@@ -3,23 +3,24 @@
 {{ $p := .Project }}{{ $file := .File }}{{ $perms := .Perms }}
 <section x-data="revisionsView({ slug: {{ ToJSON $p.Slug }}, userID: {{ ToJSON .User.ID }}, fileID: {{ ToJSON $file.ID }}, folderID: {{ ToJSON $file.FolderID }}, name: {{ ToJSON $file.Name }}, revisionID: {{ ToJSON $file.RevisionID }} })">
   <header class="page-header">
-    <div><h1>Version history: {{ $file.Name }}</h1><p>Keep the latest {{ .VersionLimit }} versions, including the current version. Retained versions count toward project quota. Share links follow the current version.</p></div>
+    <div><h1 class="page-title">Version history: {{ $file.Name }}</h1><p class="page-subtitle">Keep the latest {{ .VersionLimit }} versions, including the current version. Retained versions count toward project quota. Share links follow the current version.</p></div>
     <a class="button outline" href="/p/{{ $p.Slug }}/folders/{{ $file.FolderID }}">Back to files</a>
   </header>
   {{ if and $perms.CanUpload $perms.CanDeleteFiles }}
   <label data-field>Upload a new version
     <input type="file" @change="replace($event)" :disabled="busy" data-cy="version-upload">
   </label>
+  <progress :value="progress" max="100" x-show="uploading" x-cloak aria-label="Version upload progress" data-cy="version-progress"></progress>
   <p x-text="status" role="status"></p>
   {{ end }}
-  <div class="card has-table"><table>
-    <thead><tr><th>Version</th><th>Uploader</th><th>Created</th><th>Size</th><th>SHA-256</th><th>Actions</th></tr></thead>
+  <div class="card page-content has-table"><table>
+    <thead><tr><th>Version</th><th class="hide-sm">Uploader</th><th>Created</th><th>Size</th><th class="hide-md">SHA-256</th><th>Actions</th></tr></thead>
     <tbody>
     {{ range .Revisions }}
     <tr data-cy="version-row" data-revision-id="{{ .ID }}">
       <td>{{ .RevisionNumber }} {{ if .IsCurrent }}<span class="badge">Current</span>{{ end }}</td>
-      <td>{{ .UploaderName }}</td><td>{{ .CreatedAt.Format "2006-01-02 15:04:05 UTC" }}</td><td>{{ .SizeBytes }} bytes</td>
-      <td><code>{{ if .ChecksumSha256 }}{{ .ChecksumSha256 }}{{ else }}Not recorded{{ end }}</code></td>
+      <td class="hide-sm">{{ .UploaderName }}</td><td title="{{ NiceDateTime .CreatedAt }}">{{ TimeAgo .CreatedAt }}</td><td>{{ FormatBytes .SizeBytes }}</td>
+      <td class="hide-md"><code>{{ if .ChecksumSha256 }}{{ .ChecksumSha256 }}{{ else }}Not recorded{{ end }}</code></td>
       <td>{{ if $perms.CanDownload }}<a class="button ghost small" href="/api/v1/projects/{{ $p.Slug }}/files/{{ $file.ID }}/revisions/{{ .ID }}/download" data-cy="version-download">Download</a>{{ end }}
       {{ if and (not .IsCurrent) $perms.CanUpload $perms.CanDeleteFiles }}<button type="button" class="outline small" @click="restore({{ ToJSON .ID }})" :disabled="busy" data-cy="version-restore">Restore</button>{{ end }}</td>
     </tr>

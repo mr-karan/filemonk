@@ -131,7 +131,7 @@
 					{{ if $e.CanShare }}
 						<button type="button" role="menuitem" class="ghost"
 							@click="openShare({{ ToJSON $e.ID }}, {{ ToJSON $e.Name }}, {{ ToJSON $e.IsFolder }})"
-							data-cy="btn-share">{{ Icon "share-2" }} Share link</button>
+							data-cy="btn-share">{{ Icon "share-2" }} Share</button>
 					{{ end }}
 
 					{{ if $e.CanDelete }}
