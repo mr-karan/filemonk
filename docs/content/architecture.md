@@ -12,13 +12,20 @@ is usually a failure mode that shape prevents.
 
 ## 1. One binary, everything inside it
 
-`filemonk-server` is a single Go process. It serves:
+`filemonk-server` is a single Go process, wired in `internal/app/app.go`. The
+end-to-end test suite calls the same `app.New` constructor, so tests exercise
+the production routes and middleware. It serves:
 
-- the JSON API under `/api/v1` (chi router, `internal/app/app.go`)
+- the JSON API under `/api/v1` (chi router)
 - server-rendered pages at `/` (`internal/web`, Go `html/template` plus Alpine.js, no SPA, no frontend dev server)
 - WebDAV under `/dav/{slug}`
 - TUS resumable uploads under `/api/v1/projects/{slug}/upload`
-- background jobs, scheduled in-process
+- six background jobs, scheduled in-process
+
+On shutdown, `cmd/server/main.go` drains HTTP requests first, then
+`Application.Close` waits for in-flight upload publications, stops scheduled
+and manual background jobs, stops the password-reset worker, drains mail and
+audit writers, and closes the database pool.
 
 There is no separate worker process, no Redis, no message queue. Jobs are
 goroutines driven by `robfig/cron` with a six-field schedule (seconds first),
@@ -84,41 +91,50 @@ Order matters. Each layer assumes the ones before it.
 Ordinary API handlers use `RequestBodyLimit` to cap body size and read time.
 Upload routes apply `UploadReadTimeout` and enforce their own size limits.
 
+One `middleware.Authenticator` (`internal/middleware/auth.go`, `session.go`,
+and `webdav_auth.go`) handles every credential type across the server:
+
 - `/health`, `/health/live`, `/health/ready`: unauthenticated. Readiness
   checks the database and storage.
 - `/metrics`: unauthenticated, when `features.enable_metrics` is on.
 - `/api/v1/s/*`: public share-link endpoints, no auth (tokens and optional
   passwords are the gate).
-- `/api/v1/auth/*`: login, refresh, OIDC callbacks.
-- `/api/v1/*` (the rest): `Authenticator.Authenticate` reads a JWT from the `Authorization`
-  header, a personal access token, or the session cookie set by the
-  server-rendered login. Admin-only subtrees add `RequireAdmin`.
-- `/dav/{slug}/*`: HTTP Basic auth where the username is the account email
-  and the password is a PAT (`fm_pat_` prefix), then the same project
-  context as the API.
+- `/api/v1/auth/*`: login, refresh, invite redeem, password reset, and OIDC
+  callbacks.
+- `/api/v1/*` (the rest): `Authenticator.Authenticate` reads a JWT from the
+  `Authorization` header, a personal access token (`fm_pat_` prefix), or the
+  session cookie set by the server-rendered login. Admin-only subtrees add
+  `RequireAdmin`.
+- `/dav/{slug}/*`: `Authenticator.WebDAVAuth` accepts HTTP Basic credentials
+  where the username is the account email and the password is a PAT (`fm_pat_`
+  prefix), then runs the same `LoadProject` middleware as the API.
 - `/`: the SSR frontend, mounted last so it only sees paths nothing above
-  claimed. Pages use cookie sessions through `SessionAuth`. Public share
-  pages use the same middleware in optional mode.
+  claimed. Pages use `Authenticator.SessionAuth`, which reads and rotates
+  cookie sessions. Public share pages and `/login` run `SessionAuth` in
+  optional mode.
 
 ### Project context and RBAC
 
 Inside `/api/v1/projects/{slug}`, `LoadProject` resolves the project and asks
-the typed authorization evaluator for `project.read`. Each route then names
-the operation it requires, such as `file.download`, `folder.create`,
-`member.manage`, or `trash.purge`. File rename, move, and metadata routes are
-separate so granting one cannot accidentally grant all three.
+`authorization.Evaluator` for `project.read`. Each route then names the action
+it requires through `RequireAction`, backed by one catalogue in
+`internal/authorization/actions.tsv` (which generates
+`internal/authorization/actions_generated.go`). File rename, move, and
+metadata routes are separate so granting one cannot accidentally grant all
+three.
 
-Roles and permissions are normalized in `rbac_roles`, `rbac_permissions`, and
-`rbac_role_permissions`. `role_id` on membership, team access, and share grant
-rows is authoritative. The old enum column remains synchronized during the
-compatibility period, but it never decides access. Effective permissions are
-the union of every applicable direct and team role. Resource grants join that
-union only for the granted file, folder, or descendant.
+Roles and permissions live in `rbac_roles`, `rbac_permissions`, and
+`rbac_role_permissions`. Migration `000038` dropped the legacy `role` enum
+column and its sync trigger. `role_id` on `project_members`,
+`team_project_access`, and `share_grants` is the sole binding column, queried
+through the `user_project_bindings` and `user_grant_bindings` views. Effective
+permissions are the union of every applicable direct and team role. Resource
+grants join that union only for the granted file, folder, or descendant.
 
 Built-in project roles (`viewer`, `editor`, `admin`) and share roles (`viewer`,
 `uploader`, `editor`) are immutable defaults. Administrators can create custom
-project and share roles under Administration -> Roles. Rank orders labels in
-the UI only. The evaluator grants instance administrators full project
+project and share roles under **Administration > Roles**. Rank orders labels
+in the UI only. The evaluator grants instance administrators full project
 access. On `/shared` routes the same users follow their share grants.
 
 Share grants and share links use similar names but mean different things:
@@ -130,15 +146,35 @@ Share grants and share links use similar names but mean different things:
   password-protected, expiring, download-capped, or (for folders) an
   anonymous file drop.
 
+### One operations layer and one listing reader
+
+Every file and folder operation has one implementation in `internal/files`
+(`files.Operations` and `files.UploadSessions`). REST handlers, `/shared`
+handlers, WebDAV, and TUS uploads all call it for create, upload, rename,
+move, metadata, trash, restore, purge, replace, copy, read, and download. It
+checks permissions before the write and again inside the transaction under one
+lock order, and records the audit entry. One error table in
+`internal/handler/file_operations.go` maps domain errors to HTTP status codes
+for JSON, WebDAV, and TUS.
+
+Project folders, shared folders, and public links share one server-side
+listing reader in `internal/listing` (`listing.Read` and `listing.Viewer`).
+It loads child folders and files, resolves file kinds and capability flags on
+the server, and renders every surface through one shared row partial
+(`ui/partials/entry-row.html`).
+
 ---
 
 ## 4. Uploads
 
-`internal/handler/upload.go` implements TUS 1.0.0: `POST` creates a session
-(`Upload-Length`, `Upload-Metadata`), `HEAD` reports the offset, `PATCH`
-appends a chunk (`application/offset+octet-stream`), `DELETE` cancels.
+`internal/handler/upload.go` and `upload_protocol.go` implement the TUS 1.0.0
+HTTP surface: `POST` creates a session (`Upload-Length`, `Upload-Metadata`),
+`HEAD` reports the offset, `PATCH` appends a chunk
+(`application/offset+octet-stream`), and `DELETE` cancels. Session lifecycle
+and staging live in `internal/files/upload_sessions.go` and
+`internal/files/upload_staging.go`.
 
-Every backend is staged the same way, in `internal/handler/upload_staging.go`.
+Every backend is staged the same way.
 A `PATCH` never writes into the final object. It writes its bytes as one
 immutable block under a fresh storage key, registers that block in the
 `upload_blocks` table before the write, and marks it committed after the
@@ -163,15 +199,16 @@ background goroutine, still holding the upload lease, that reads the staged
 blocks back in order, assembles the final object with one `Put`, verifies
 the checksum, and writes the file row. That goroutine is bounded at one hour
 and the lease keeps other processes from racing it. The request that
-completed the upload waits about ten seconds for the goroutine to finish. If
+completed the upload waits up to ten seconds for the goroutine to finish. If
 it has not, the response carries the current offset, and the client polls
 `HEAD` instead of holding the connection open. A crash mid-assembly leaves
 the session exactly where it was: every staged block is still there, so the
 next `HEAD` starts publication again from them. The file row carries the
 upload's own id, which makes publication idempotent: a retry that collides
 with its own earlier success recognises it instead of overwriting a
-published file. Sessions expire after 24 hours. Cleanup rides along on new
-uploads at most every five minutes.
+published file. Sessions expire after 24 hours without progress, and the
+`upload_cleanup` background job sweeps expired sessions and completion
+receipts every five minutes.
 
 The SHA-256 checksum is computed as bytes arrive. Hash state is persisted
 per chunk, so a resumed upload resumes the digest, and the final digest is
@@ -185,22 +222,21 @@ recorded on the file row. That digest is the reconciler's reference (section 7).
 |---|---|---|
 | Accounts | `users`, `personal_access_tokens` | Users include service accounts (no password, PAT-driven). PATs are stored hashed. |
 | Projects | `projects`, `project_members` | A project names its storage backend and may carry its own quota. Membership points to normalized project roles. |
-| Authorization | `rbac_roles`, `rbac_permissions`, `rbac_permission_scopes`, `rbac_role_permissions` | Typed permission catalogue and reusable project/share roles. |
-| Files | `folders`, `files` | Folders form a path tree. Files carry `storage_key`, `checksum_sha256`, `expires_at`, and the current version's `revision_id` and `revision_number`. |
+| Authorization | `rbac_roles`, `rbac_permissions`, `rbac_permission_scopes`, `rbac_role_permissions` | Typed permission catalogue and reusable project/share roles, queried through `user_project_bindings` and `user_grant_bindings`. |
+| Files | `folders`, `files` | Folders form a path tree (`path_within()`). Files carry `storage_key`, `checksum_sha256`, `content_created_at`, `expires_at`, and the current version's `revision_id` and `revision_number`. |
 | Versions | `file_revisions` | One row per superseded version of a file, each with its own immutable `storage_key`. See section 9. |
 | Teams | `groups`, `team_project_access` | Groups *are* teams: they can own projects (`owner_group_id`), reach additional ones, and supply limits. |
 | Sharing | `share_links`, `share_grants` | Public URLs vs directed grants, see above. |
 | Deletion | `trash`, `pending_object_deletions` | Deleting moves rows to trash. Purging queues object keys for the reaper (section 7). |
 | Auditing | `audit_logs` | Written durably. Labels are captured at write time (section 8). |
 | Uploads | `incomplete_uploads`, `upload_blocks`, `upload_receipts` | `incomplete_uploads` is the TUS session: offset, size, lease. `upload_blocks` is the staged bytes behind it, one row per block. `upload_receipts` lets a finished session keep answering `HEAD` and `PATCH` for a week after publication. |
-| Jobs | `background_jobs`, `job_runs` | Schedules, lease state, and per-run history. |
-| Storage config | `storage_locations`, `storage_credentials` | Backend configuration after first boot (section 6). |
+| Jobs | `background_jobs`, `job_runs`, `reconciliation_cursors` | Schedules, lease state, per-run history, and saved reconciler scan positions and findings. |
+| Storage config | `storage_locations`, `storage_credentials` | One active location per backend type after first boot (section 6). |
 | Policy | `settings` | Singleton row: upload limits, share policy, retention, the admin-UI-editable tier. |
 
 FileMonk is single-tenant: one organisation per install, permanently. Email,
-group name and project slug are globally unique, and retrofitting
-multi-tenancy later would be expensive. That trade is deliberate
-(`docs/design/config-and-ownership.md`).
+group name, and project slug are globally unique, and retrofitting
+multi-tenancy later would be expensive. That trade is deliberate.
 
 A file and a folder cannot hold the same name inside the same parent folder.
 Database triggers enforce it on every insert or update to `files.name` and
@@ -221,9 +257,11 @@ implement it.
 object. WebDAV uses this when a client seeks within a file.
 
 `Backend.PresignedURLsExpire` reports whether a presigned URL genuinely
-expires. S3 signs its expiry with SigV4. The local backend builds static
-paths. Download code checks `CanExpirePresignedURLs` before redirecting
-when the link must expire.
+expires. S3 signs its expiry with SigV4 (two minutes for downloads, set in
+`internal/files/download.go`). The local backend does not support presigned
+URLs (`PresignedURLsExpire` returns `false` and `GetPresignedURL` returns an
+error), so local downloads always stream through FileMonk. Download code
+checks `CanExpirePresignedURLs` before redirecting.
 
 S3 splits large `Put` calls into parts internally.
 
@@ -232,13 +270,15 @@ That is why a transient object-store outage at boot stops the server, and
 why `restart: unless-stopped` self-heals it. It also signs presigned URLs
 against `public_endpoint`, not `endpoint`, when configured.
 
-The `storage_locations` table owns backend configuration. On first boot
+The `storage_locations` table owns backend configuration, with at most one
+active location per backend type (`local` and `s3`). On first boot
 the `storage` section of the config file seeds it through `seedFromConfig` in
 `internal/service/storageconfig.go`. From then on the database is
 authoritative and the file is ignored. The copy an administrator can see and
-edit is the one the server follows. A location's identity (type, endpoint,
-bucket, root, addressing) freezes once a file or an incomplete upload lives
-on it, for two reasons:
+edit is the one the server follows. Creating a location for a backend type
+that has none registers it immediately without a restart. A location's
+identity (type, endpoint, bucket, root, addressing) freezes once a file or an
+incomplete upload lives on it, for two reasons:
 
 - A stored credential is sealed against those exact identity fields. Editing
   them behind its back makes the ciphertext fail to decrypt, instead of
@@ -263,35 +303,41 @@ Administration → Jobs.
 
 | Job | Schedule | What it does |
 |---|---|---|
-| `ttl_reaper` | `0 */15 * * * *` (every 15 min) | Moves files past their TTL **to the trash**, then empties trash entries past `trash_retention_days`, queueing their objects for deletion. Batches of 100. |
-| `object_reaper` | `0 */5 * * * *` (every 5 min) | Deletes queued objects whose 2-hour grace has passed, in batches of 500. **The only code in the system that removes bytes from storage.** A failure retries after 15 minutes and keeps the queue row. |
+| `upload_cleanup` | `0 */5 * * * *` (every 5 min) | Removes expired TUS upload sessions and expired completion receipts. |
+| `ttl_reaper` | `0 */15 * * * *` (every 15 min) | Moves files past their TTL **to the trash**, then empties trash entries past `trash_retention_days`, queueing their objects for deletion. Batches of 100 within a one-minute pass budget, draining past failing entries. |
+| `object_reaper` | `0 */5 * * * *` (every 5 min) | Deletes queued objects whose 2-hour grace (`object_deletion_grace()`) has passed, in batches of 500 within a one-minute pass budget. **The only code in the system that removes bytes from storage.** A failure retries after 15 minutes and keeps the queue row, while the pass continues draining later entries. |
 | `token_cleanup` | `0 0 * * * *` (hourly) | Deletes expired refresh tokens. |
 | `job_run_cleanup` | `0 0 3 * * *` (daily 03:00) | Prunes job-run history older than 30 days. |
 | `storage_reconciler` | `0 */30 * * * *` (every 30 min) | Compares database and object store, see below. |
 
-The 2-hour deletion grace exists for backups: `backup.sh` dumps the database
-and then copies objects, so anything deleted between the two steps would be
-referenced by the dump and missing from the copy, a file that lists and will
-not open. Holding bytes past the grace means a dump can always find what it
-references.
+The 2-hour deletion grace (defined once in the `object_deletion_grace()` SQL
+function and managed through `repository.ObjectDeletionRepository`) exists for
+backups: `backup.sh` dumps the database and then copies objects, so anything
+deleted between the two steps would be referenced by the dump and missing from
+the copy, a file that lists and will not open. Holding bytes past the grace
+means a dump can always find what it references. Direct upload paths (shared
+folders, drop links, WebDAV `PUT` and `COPY`) also register new object keys in
+`pending_object_deletions` before writing bytes, then claim the key inside the
+publication transaction; a crash or rollback leaves cleanup to the reaper.
 
-The reconciler finds the two ways database and store drift apart, and
-reports rather than repairs:
+The reconciler walks live files and retained versions using saved cursors in
+`reconciliation_cursors` ordered by `(content_created_at, id)`, skipping
+content written in the last 15 minutes so replaced content gets the same grace
+period as new files. Findings accumulate across batches and persist on the
+metrics until a clean full pass completes. It reports rather than repairs:
 
-- a row whose object is missing: it lists in the UI and fails on download,
-- an object with no row: storage nothing will ever collect,
-- an upload session stuck past its grace period with `offset_bytes =
-  size_bytes` and no file row: every byte is staged, but publication never
-  finished or the client that would have retried it is gone. A session that
-  has simply stalled with bytes still missing is a different count, and the
-  24-hour session expiry handles it on its own.
+- **Missing objects**: 500 entries per pass checked with `Exists`. A row whose
+  object is missing lists in the UI and fails on download.
+- **Stalled uploads**: sessions with no progress for 24 hours, plus an error
+  count for sessions stuck past 15 minutes with `offset_bytes = size_bytes`
+  and no file row.
+- **Checksum verification**: 10 entries per pass (skipping anything over
+  64 MiB) re-read and hashed against the SHA-256 recorded at upload. Walking
+  in small batches bounds S3 egress per pass while covering every eligible file
+  across passes. A mismatch is reported and never repaired. The correct bytes
+  are not available to the job, and overwriting either side would destroy what
+  a restore needs.
 
-It also re-reads a random sample of ten objects per pass (skipping
-anything over 64 MiB) and hashes them against the checksum recorded at
-upload. Sampling rather than sweeping is a cost decision: verification is
-the only part of the job that moves data, and on S3 that is egress. A
-mismatch is reported and never repaired. The correct bytes are not available
-to the job, and overwriting either side would destroy what a restore needs.
 Numbers surface as `filemonk_reconciler_*` metrics. Alert on
 `filemonk_reconciler_missing_objects` and `FilemonkChecksumMismatch`.
 
@@ -384,11 +430,14 @@ sides disagree.
 
 ## Lock order
 
-Anything that places, moves or removes an entry takes the same locks in the
-same order: the project's **advisory** lock, then the project row for
-**quota**, then **rows**. Folder create, rename, relocate, trash, restore and
-purge, file rename, trash, upload publication and content replacement, project
-deletion and direct file updates all follow it.
+`repository.TreeStore` owns files, folders, revisions, and trash under one
+transaction helper (`mutateProject` in `internal/repository/project_mutation.go`).
+Anything that places, moves, or removes an entry takes the same locks in the
+same order: the project's **advisory** lock (`LockProjectMutation`), then the
+project row for **quota** when the write changes stored bytes, then **entry
+rows**. Folder create, rename, relocate, trash, restore and purge, file
+rename, move, metadata, trash, upload publication and content replacement,
+project deletion, and WebDAV transfers all follow it.
 
 The order is not arbitrary. A file move locks the file row and then, through
 the entry-name trigger, the folder it is moving into; trashing a folder locks
@@ -396,6 +445,7 @@ the folder and then reaches its files. Run those two at once without a lock
 they both take first and each holds what the other wants next, which Postgres
 resolves by killing one of them.
 
-The repository owns the project advisory lock. File and folder handlers
-use repository operations that acquire it inside their transaction.
+`TreeStore` owns this lock order inside its repository transactions.
+`files.Operations` passes in-transaction authorization checks (`FileMutationCheck`
+and `FolderMutationCheck`) that run after the locks are held.
 

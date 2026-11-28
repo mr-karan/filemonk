@@ -316,11 +316,11 @@ runs a full destroy-and-restore. The thing it protects against changes slowly.
 
 ## 8. The two-hour rule
 
-Deletion is queued, and object bytes are held for
-`repository.ObjectDeletionGrace`, 2 hours, before the reaper removes
-them. That window exists to cover this backup: it guarantees an object
-referenced by the dump is still present when the mirror runs, whatever the
-backup's own timing.
+Deletion is queued, and object bytes (including retained versions in
+`file_revisions`) are held for the 2-hour grace period returned by the
+`object_deletion_grace()` SQL function before the reaper removes them. That
+window exists to cover this backup: it guarantees an object referenced by the
+dump is still present when the mirror runs, whatever the backup's own timing.
 
 !!! warning
     If your backup takes longer than two hours, raise the grace period.

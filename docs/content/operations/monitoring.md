@@ -35,10 +35,10 @@ want a load balancer to know.
 ```json
 {
   "status": "ready",
-  "version": "v0.1.0",
+  "version": "v0.2.0",
   "uptime": "72h15m3s",
   "checks": { "database": "healthy", "storage": "healthy" },
-  "timestamp": "2026-08-20T09:41:12Z"
+  "timestamp": "2026-11-28T09:41:12Z"
 }
 ```
 
@@ -129,10 +129,11 @@ not a sign of health.
 | `filemonk_job_duration_seconds` | `job` | Histogram with buckets out to 30m |
 | `filemonk_job_lease_takeovers_total` | `job` | A job reclaimed from a holder whose lease lapsed. The only cause is the other instance dying mid-run |
 
-The `job` label values are the five built-in jobs:
+The `job` label values are the six built-in jobs:
 
 | Job | Schedule | What it does |
 |---|---|---|
+| `upload_cleanup` | every 5 min | Removes expired TUS upload sessions and completion receipts |
 | `ttl_reaper` | every 15 min | Moves expired files to trash, expires trash past retention |
 | `object_reaper` | every 5 min | Deletes objects whose 2-hour grace period has passed |
 | `token_cleanup` | hourly | Removes expired refresh tokens |
@@ -148,13 +149,16 @@ The `job` label values are the five built-in jobs:
 | `filemonk_reconciler_checksum_mismatches` | Sampled files whose bytes no longer hash to the digest recorded at upload |
 | `filemonk_pending_object_deletions` | Objects queued for deletion, waiting out the grace period |
 
-All four should sit at zero (deletions: a small steady number). Checksum
-verification checks ten files per pass, in creation order, skipping anything
-over 64 MiB. It saves its position and resumes from there next run, so every
-eligible file gets checked eventually, in batches small enough to bound the
-S3 egress each pass costs. It reports and never repairs a mismatch: the
-correct bytes are not available to the job, and overwriting either side would
-destroy what a restore needs.
+All four should sit at zero (deletions: a small steady number). Missing-object
+and checksum scans walk live files and retained versions in content creation
+order (`content_created_at, id`), skipping content written in the last
+15 minutes so replaced content gets the same grace period as new files.
+Checksum verification checks ten files per pass, skipping anything over
+64 MiB. Both scans save their cursor and resume from there on the next pass,
+and findings persist on the gauges until a clean full pass completes (rising
+sooner if the current pass finds more). The job reports and never repairs a
+mismatch: the correct bytes are not available to the job, and overwriting
+either side would destroy what a restore needs.
 
 ### WebDAV
 
