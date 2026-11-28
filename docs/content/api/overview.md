@@ -137,7 +137,7 @@ the UI's JavaScript calls `/api/v1` with no token at all. An `Authorization` hea
 routes. When the access cookie expires, the UI calls `POST /api/v1/auth/session`
 to rotate the refresh cookie and retries the rejected request once.
 
-The **Account** page links to personal access tokens and lets users with a
+The **Account** page at `/account` links to personal access tokens and lets users with a
 local password change it. `PUT /api/v1/users/me/password` takes
 `current_password` and `new_password`. It ends other sign-ins, and the browser
 that made the change stays signed in.
@@ -254,6 +254,7 @@ follow their share grants on `/api/v1/shared` routes.
 | POST | `/auth/password-reset/request` | `{"email"}` → generic `202` whether the request is accepted, throttled, or for an unknown address |
 | POST | `/auth/invite/redeem` | Single-use invitation or password-reset token + new password → JWT pair |
 | POST | `/auth/refresh` | Exchanges the refresh token for a new access and refresh token |
+| POST | `/auth/session` | Renews browser cookies when needed. Returns `204` |
 | POST | `/auth/logout` | Revokes the refresh token, returns `204` |
 | GET | `/auth/login/{provider}` · `/auth/callback/{provider}` | OIDC browser flow, exists only when OIDC is configured |
 
@@ -262,6 +263,7 @@ follow their share grants on `/api/v1/shared` routes.
 | Method | Path | Who | Notes |
 |---|---|---|---|
 | GET | `/users/me` | Any user | The authenticated user |
+| PUT | `/users/me/password` | User signed in with a local password | Changes the local password. Returns `204` |
 | GET | `/users/search?q=` | Any user | By name or email, for pickers |
 | GET/POST | `/users` · GET/PATCH/DELETE `/users/{id}` | Instance admin | POST also issues an invite token. Demoting or deleting the last active instance admin returns `409` |
 | POST | `/users/{id}/invite` | Instance admin | New invite, also the password-reset path |
@@ -300,6 +302,7 @@ follow their share grants on `/api/v1/shared` routes.
 | GET | `/projects/{slug}/files/{id}` | Member | File metadata |
 | GET | `/projects/{slug}/files/{id}/activity` | `admin` | Per-file audit entries |
 | GET | `/projects/{slug}/files/{id}/download` | `viewer`+ | `307` to presigned URL, or streamed |
+| GET | `/projects/{slug}/download-zip` | `file.download` | Repeated `item=file:<uuid>` or `item=folder:<uuid>` values select entries for a ZIP archive |
 | GET | `/projects/{slug}/files/{id}/revisions` | Member | Version history: uploader, time, size, checksum |
 | GET | `/projects/{slug}/files/{id}/revisions/{revisionID}/download` | `viewer`+ | Download one historical version |
 | POST | `/projects/{slug}/files/{id}/revisions/{revisionID}/restore` | `editor`+ | `{"expected_revision_id"}` required. Publishes the version as the new current one |
@@ -421,6 +424,7 @@ revision listing, historical downloads, restore, and the mechanics of a
 | GET/POST | `/projects/{slug}/share-links` · DELETE `/{token}` | `editor`+ | Public `/s/{token}` URLs, with password, expiry, download cap, file-drop mode |
 | GET | `/shared` | Any user | Everything shared with me, across projects (paginated) |
 | GET | `/shared/files/{id}` · `/{id}/download` · `/shared/folders/{id}` | Grantee | Metadata, bytes, folder contents. Refused reads return `404` |
+| GET | `/shared/download-zip` | Grantee | Takes the same ZIP selection as the project endpoint |
 | POST | `/shared/folders/{id}/files` | `uploader` grantee | **Multipart** upload, field `file`. Returns `409` if the destination folder disappears mid-upload |
 | POST | `/shared/folders/{id}/folders` | `uploader` grantee | |
 | PATCH/DELETE | `/shared/files/{id}` | `editor` grantee | |
@@ -432,13 +436,14 @@ revision listing, historical downloads, restore, and the mechanics of a
 | Method | Path | Notes |
 |---|---|---|
 | GET | `/s/{token}` | What the link points at |
-| POST | `/s/{token}/verify` | `{"password": "…"}` → `{"valid": true|false}` |
+| POST | `/s/{token}/verify` | Checks `{"password": "…"}` and returns `data.valid`. A correct password sets a 15-minute `fm_share_unlock` cookie for the link |
 | POST | `/s/{token}/upload` | **Multipart** drop into a folder link, field `file` |
 | GET | `/s/{token}/download` · `/contents` · `/files/{id}/download` | The linked file (folders zip), folder contents |
 
-Every refusal on these routes is the same `404 share link not found`, so the
-endpoint cannot be used to discover which tokens exist. File-drop links
-(`allow_upload`) serve nothing: the read routes 404 for them.
+For password-protected links, send the unlock cookie or the
+`X-Share-Password` header when accessing link metadata, contents, downloads,
+or uploads. File-drop links (`allow_upload`) return `404` on the read routes
+for files and folder contents.
 
 ### Administration
 
@@ -455,7 +460,8 @@ endpoint cannot be used to discover which tokens exist. File-drop links
 | POST | `/admin/settings/smtp/test` | Send a test message through the configured relay |
 | GET | `/projects/{slug}/audit` | Project audit log (`admin` role, filters `action`, `user_id`, `from`, `to`) |
 
-All instance-admin only except the last, which needs the project `admin` role.
+All instance-admin only except the last, which needs the project `audit.read`
+permission. The project **Audit** page at `/p/{slug}/audit` uses the same permission.
 Health and metrics live outside the API: `GET /health/live`, `/health/ready`,
 `/metrics`. See [Monitoring](../operations/monitoring.md).
 

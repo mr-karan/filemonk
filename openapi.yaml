@@ -383,6 +383,29 @@ paths:
       responses:
         '200': { $ref: '#/components/responses/AuthTokens' }
         'default': { $ref: '#/components/responses/Error' }
+  /api/v1/auth/session:
+    post:
+      operationId: refreshBrowserSession
+      summary: Renew a browser session
+      description: Send the request from the configured server origin.
+      security:
+        - sessionCookie: []
+        - refreshCookie: []
+      responses:
+        '204':
+          description: Session is valid. If renewed, the response sets fresh session and refresh cookies.
+          headers:
+            Set-Cookie: { schema: { type: string } }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '409':
+          description: Another request is rotating the refresh token.
+          headers:
+            Retry-After: { schema: { type: integer, const: 1 } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Failure' }
+        'default': { $ref: '#/components/responses/Error' }
   /api/v1/groups:
     get:
       operationId: getGroups
@@ -598,7 +621,22 @@ paths:
         - { name: limit, in: query, required: false, schema: { type: integer } }
         - { name: offset, in: query, required: false, schema: { type: integer } }
       responses:
-        '200': { $ref: '#/components/responses/Paginated' }
+        '200':
+          description: A page of project audit events
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AuditPage' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/projects/{slug}/download-zip:
+    parameters:
+      - { name: slug, in: path, required: true, schema: { type: string } }
+    get:
+      operationId: downloadProjectZIP
+      summary: Download selected project files and folders as a ZIP archive
+      parameters:
+        - $ref: '#/components/parameters/ZIPItems'
+      responses:
+        '200': { $ref: '#/components/responses/ZIP' }
         'default': { $ref: '#/components/responses/Error' }
   /api/v1/projects/{slug}/files:
     parameters:
@@ -673,6 +711,7 @@ paths:
       operationId: downloadProjectFile
       summary: Download the current file
       parameters:
+        - $ref: '#/components/parameters/Preview'
         - { name: Range, in: header, required: false, schema: { type: string } }
       responses:
         '200': { $ref: '#/components/responses/Binary' }
@@ -756,6 +795,7 @@ paths:
       operationId: getProjectsBySlugFilesByIdRevisionsByRevisionIdDownload
       summary: Download a specific file revision
       parameters:
+        - $ref: '#/components/parameters/Preview'
         - { name: Range, in: header, required: false, schema: { type: string } }
       responses:
         '200': { $ref: '#/components/responses/Binary' }
@@ -1190,9 +1230,10 @@ paths:
     get:
       operationId: getSByToken
       summary: Get public share information
-      security: []
-      parameters:
-        - { name: X-Share-Password, in: header, schema: { type: string } }
+      security:
+        - {}
+        - shareUnlockCookie: []
+        - sharePassword: []
       responses:
         '200': { $ref: '#/components/responses/JSON' }
         'default': { $ref: '#/components/responses/Error' }
@@ -1202,10 +1243,12 @@ paths:
     get:
       operationId: getSByTokenContents
       summary: List public folder share contents
-      security: []
+      security:
+        - {}
+        - shareUnlockCookie: []
+        - sharePassword: []
       parameters:
         - { name: folder_id, in: query, schema: { type: string, format: uuid } }
-        - { name: X-Share-Password, in: header, required: false, schema: { type: string } }
       responses:
         '200': { $ref: '#/components/responses/JSON' }
         'default': { $ref: '#/components/responses/Error' }
@@ -1215,9 +1258,16 @@ paths:
     get:
       operationId: getSByTokenDownload
       summary: Download a public file or ZIP a shared folder
-      security: []
+      security:
+        - {}
+        - shareUnlockCookie: []
+        - sharePassword: []
       parameters:
-        - { name: X-Share-Password, in: header, required: false, schema: { type: string } }
+        - $ref: '#/components/parameters/Preview'
+        - name: folder_id
+          in: query
+          schema: { type: string, format: uuid }
+          description: For folder links, ZIP this descendant folder. Defaults to the linked folder.
         - { name: Range, in: header, required: false, schema: { type: string } }
       responses:
         '200': { $ref: '#/components/responses/Binary' }
@@ -1231,9 +1281,12 @@ paths:
     get:
       operationId: getSByTokenFilesByIdDownload
       summary: Download a file within a folder share
-      security: []
+      security:
+        - {}
+        - shareUnlockCookie: []
+        - sharePassword: []
       parameters:
-        - { name: X-Share-Password, in: header, required: false, schema: { type: string } }
+        - $ref: '#/components/parameters/Preview'
         - { name: Range, in: header, required: false, schema: { type: string } }
       responses:
         '200': { $ref: '#/components/responses/Binary' }
@@ -1246,9 +1299,10 @@ paths:
     post:
       operationId: postSByTokenUpload
       summary: Upload to a public file-drop folder
-      security: []
-      parameters:
-        - { name: X-Share-Password, in: header, required: false, schema: { type: string } }
+      security:
+        - {}
+        - shareUnlockCookie: []
+        - sharePassword: []
       requestBody: { $ref: '#/components/requestBodies/MultipartFile' }
       responses:
         '201': { $ref: '#/components/responses/Created' }
@@ -1258,10 +1312,10 @@ paths:
       - { name: token, in: path, required: true, schema: { type: string } }
     post:
       operationId: postSByTokenVerify
-      summary: Verify a public share link password
+      summary: Verify a public share link password and unlock the link
       security: []
       requestBody:
-        required: true
+        description: Required for password-protected links.
         content:
           application/json:
             schema:
@@ -1270,7 +1324,23 @@ paths:
               properties:
                 password: { type: string, format: password }
       responses:
-        '200': { $ref: '#/components/responses/JSON' }
+        '200':
+          description: Password check result
+          headers:
+            Set-Cookie:
+              description: Sets the HttpOnly fm_share_unlock cookie for this link for 15 minutes when its password matches.
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [valid]
+                    properties:
+                      valid: { type: boolean }
         'default': { $ref: '#/components/responses/Error' }
   /api/v1/service-accounts:
     get:
@@ -1333,16 +1403,8 @@ paths:
     post:
       operationId: postServiceAccountsByIdTokens
       summary: Mint a service account personal access token
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [name]
-              properties:
-                name: { type: string }
-                expires_at: { type: string, format: date-time }
+      description: Omit admin or set it to false for a service account.
+      requestBody: { $ref: '#/components/requestBodies/CreatePAT' }
       responses:
         '201': { $ref: '#/components/responses/PersonalAccessToken' }
         'default': { $ref: '#/components/responses/Error' }
@@ -1355,6 +1417,15 @@ paths:
         - { name: offset, in: query, schema: { type: integer } }
       responses:
         '200': { $ref: '#/components/responses/JSON' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/shared/download-zip:
+    get:
+      operationId: downloadSharedZIP
+      summary: Download selected files and folders from share grants as a ZIP archive
+      parameters:
+        - $ref: '#/components/parameters/ZIPItems'
+      responses:
+        '200': { $ref: '#/components/responses/ZIP' }
         'default': { $ref: '#/components/responses/Error' }
   /api/v1/shared/files/{id}:
     parameters:
@@ -1393,6 +1464,7 @@ paths:
       operationId: getSharedFilesByIdDownload
       summary: Download a shared file
       parameters:
+        - $ref: '#/components/parameters/Preview'
         - { name: Range, in: header, required: false, schema: { type: string } }
       responses:
         '200': { $ref: '#/components/responses/Binary' }
@@ -1465,21 +1537,17 @@ paths:
         - { name: limit, in: query, schema: { type: integer } }
         - { name: offset, in: query, schema: { type: integer } }
       responses:
-        '200': { $ref: '#/components/responses/Paginated' }
+        '200':
+          description: A page of token metadata
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PATPage' }
         'default': { $ref: '#/components/responses/Error' }
     post:
       operationId: createPersonalAccessToken
       summary: Mint a personal access token
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [name]
-              properties:
-                name: { type: string }
-                expires_at: { type: string, format: date-time }
+      description: Authenticate with a JWT or browser session to manage your tokens.
+      requestBody: { $ref: '#/components/requestBodies/CreatePAT' }
       responses:
         '201': { $ref: '#/components/responses/PersonalAccessToken' }
         'default': { $ref: '#/components/responses/Error' }
@@ -1525,6 +1593,27 @@ paths:
       summary: Get the current user
       responses:
         '200': { $ref: '#/components/responses/JSON' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/users/me/password:
+    put:
+      operationId: changeCurrentUserPassword
+      summary: Change the current user's local password
+      description: Authenticate with a JWT or browser session. The change invalidates other sessions.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [current_password, new_password]
+              properties:
+                current_password: { type: string, format: password }
+                new_password:
+                  type: string
+                  format: password
+                  description: Must be 8 to 72 bytes.
+      responses:
+        '204': { description: Password changed }
         'default': { $ref: '#/components/responses/Error' }
   /api/v1/users/search:
     get:
@@ -1586,7 +1675,55 @@ components:
       in: cookie
       name: fm_session
       description: Browser session. Mutating browser requests must use the configured server origin.
+    refreshCookie:
+      type: apiKey
+      in: cookie
+      name: fm_refresh
+    shareUnlockCookie:
+      type: apiKey
+      in: cookie
+      name: fm_share_unlock
+      description: Cookie issued after a successful share password check.
+    sharePassword:
+      type: apiKey
+      in: header
+      name: X-Share-Password
+  parameters:
+    ZIPItems:
+      name: item
+      in: query
+      required: true
+      style: form
+      explode: true
+      description: Repeat the parameter for each file or folder to include. Use file:<uuid> or folder:<uuid>.
+      schema:
+        type: array
+        minItems: 1
+        maxItems: 200
+        items: { type: string }
+      example: ['file:23bf37c3-31b9-4a3b-91ae-3a944007072d', 'folder:275db4a2-f107-4c6e-b1e3-7fa3cb15875f']
+    Preview:
+      name: preview
+      in: query
+      schema: { type: string, const: '1' }
+      description: Stream file bytes from FileMonk and display PDFs inline.
   requestBodies:
+    CreatePAT:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [name]
+            properties:
+              name: { type: string, minLength: 1, maxLength: 255 }
+              expires_at: { type: string, format: date-time, description: Future timestamp }
+              project_slug: { type: string, description: Restrict the token to this project }
+              read_only: { type: boolean, default: true }
+              admin:
+                type: boolean
+                default: false
+                description: Only for an instance administrator's token without a project scope.
     MultipartFile:
       required: true
       content:
@@ -1704,11 +1841,18 @@ components:
                 required: [token, pat]
                 properties:
                   token: { type: string }
-                  pat: { type: object }
+                  pat: { $ref: '#/components/schemas/PAT' }
     Redirect:
       description: Follow the URL in the Location header
       headers:
         Location: { schema: { type: string, format: uri-reference } }
+    ZIP:
+      description: ZIP archive
+      headers:
+        Content-Disposition: { schema: { type: string } }
+      content:
+        application/zip:
+          schema: { type: string, format: binary }
     Binary:
       description: File or archive bytes with the media type of the download
       content:
@@ -1725,6 +1869,65 @@ components:
       properties:
         error: { type: string }
         code: { type: string }
+    PAT:
+      type: object
+      required: [id, user_id, name, read_only, admin, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        user_id: { type: string, format: uuid }
+        name: { type: string }
+        project_id: { type: string, format: uuid }
+        project_slug: { type: string }
+        read_only: { type: boolean }
+        admin: { type: boolean }
+        created_at: { type: string, format: date-time }
+        expires_at: { type: string, format: date-time }
+        last_used_at: { type: string, format: date-time }
+        revoked_at: { type: string, format: date-time }
+    PATPage:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: object
+          required: [data, total, limit, offset]
+          properties:
+            data:
+              type: [array, "null"]
+              items: { $ref: '#/components/schemas/PAT' }
+            total: { type: integer }
+            limit: { type: integer }
+            offset: { type: integer }
+    AuditEvent:
+      type: object
+      required: [id, action, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        project_id: { type: string, format: uuid }
+        project_label: { type: string }
+        user_id: { type: string, format: uuid }
+        actor_label: { type: string }
+        action: { type: string }
+        resource_type: { type: string }
+        resource_id: { type: string, format: uuid }
+        ip_address: { type: string }
+        user_agent: { type: string }
+        metadata: { type: object }
+        created_at: { type: string, format: date-time }
+    AuditPage:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: object
+          required: [data, total, limit, offset]
+          properties:
+            data:
+              type: [array, "null"]
+              items: { $ref: '#/components/schemas/AuditEvent' }
+            total: { type: integer }
+            limit: { type: integer }
+            offset: { type: integer }
     FileEnvelope:
       type: object
       required: [data]
