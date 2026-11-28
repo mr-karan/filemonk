@@ -135,7 +135,10 @@ test.describe('File preview and download', () => {
     const access = cookies.find(cookie => cookie.name === 'fm_session')
     const refresh = cookies.find(cookie => cookie.name === 'fm_refresh')
     if (!access || !refresh) throw new Error('Login did not set both session cookies')
-    await context.addCookies([{ ...access, expires: Math.floor(Date.now() / 1000) + 2 }])
+    const now = Math.floor(Date.now() / 1000)
+    if (access.expires > now + 5) {
+      await context.addCookies([{ ...access, expires: now + 2 }])
+    }
     await expect.poll(async () => (await context.cookies()).some(cookie => cookie.name === 'fm_session')).toBe(false)
 
     const response = page.waitForResponse(res => res.request().resourceType() === 'image' && new URL(res.url()).pathname.endsWith('/download'))
@@ -145,7 +148,9 @@ test.describe('File preview and download', () => {
     await expect.poll(() => img.evaluate((el: HTMLImageElement) => el.naturalWidth)).toBeGreaterThan(0)
     const renewed = await context.cookies()
     expect(renewed.some(cookie => cookie.name === 'fm_session')).toBe(true)
-    expect(renewed.find(cookie => cookie.name === 'fm_refresh')?.value ?? '').not.toBe(refresh.value)
+    const newRefresh = renewed.find(cookie => cookie.name === 'fm_refresh')
+    expect(newRefresh).toBeDefined()
+    expect(newRefresh?.value).not.toBe(refresh.value)
   })
 
   test('a PDF opens inline in the same-origin preview frame', async ({ page }) => {

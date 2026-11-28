@@ -41,9 +41,8 @@ func (a *Authenticator) Authenticate(next http.Handler) http.Handler {
 		var err error
 		if header == "" {
 			user, err = a.cookieUser(r)
-			// A native download or iframe cannot run the script retry. A safe
-			// navigation renews in place, like a server-rendered page.
-			if err == nil && user == nil && r.Method == http.MethodGet && r.Header.Get("Sec-Fetch-Mode") == "navigate" {
+			// Native downloads and previews cannot run the script retry.
+			if err == nil && user == nil && canRenewSessionInPlace(r) {
 				user, err = a.renewSession(w, r)
 			}
 		} else if bearer, ok := strings.CutPrefix(header, "Bearer "); ok {
@@ -84,6 +83,24 @@ func (a *Authenticator) Authenticate(next http.Handler) http.Handler {
 	})
 }
 
+func canRenewSessionInPlace(r *http.Request) bool {
+	if r.Method != http.MethodGet {
+		return false
+	}
+	if r.Header.Get("Sec-Fetch-Mode") == "navigate" {
+		return true
+	}
+	if r.Header.Get("Sec-Fetch-Site") != "same-origin" {
+		return false
+	}
+	switch r.Header.Get("Sec-Fetch-Dest") {
+	case "image", "video", "audio":
+		return true
+	default:
+		return false
+	}
+}
+
 func (a *Authenticator) RequireAdmin(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		user := GetUserFromContext(r.Context())
@@ -100,6 +117,17 @@ func RequireAccountAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if patScope(r.Context()) != nil {
 			httpx.Error(w, http.StatusForbidden, "sign in to manage credentials")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// RequireWritablePAT gates endpoints whose safe methods can finish a write.
+func RequireWritablePAT(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if scope := patScope(r.Context()); scope != nil && scope.ReadOnly {
+			httpx.Error(w, http.StatusForbidden, "token is read-only")
 			return
 		}
 		next.ServeHTTP(w, r)

@@ -424,7 +424,7 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 				r.Route("/{slug}", func(r chi.Router) {
 					r.Use(projectMW.LoadProject)
 					r.With(uploadTimeout).Route("/upload", func(r chi.Router) {
-						r.Use(projectMW.RequireAction(authorization.ActionFileUpload))
+						r.Use(middleware.RequireWritablePAT, projectMW.RequireAction(authorization.ActionFileUpload))
 						uploadHandler.RegisterRoutes(r)
 					})
 
