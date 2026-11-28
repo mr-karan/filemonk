@@ -51,10 +51,10 @@ runs cannot collide. Then it runs these steps:
 3. **Verifies active storage locations** in PostgreSQL:
    - Fails if an active `local` location uses a root other than
      `/var/lib/filemonk/files`.
-   - Fails if an active `s3` location uses a bucket other than `$S3_BUCKET`.
-4. **Syncs the S3 bucket incrementally** into `<destination>/s3-mirror/` via
-   the `s3-init` service (`amazon/aws-cli`):
-   `aws s3 sync "s3://$S3_BUCKET/" /mirror/ --delete --exact-timestamps --only-show-errors`.
+   - If you set `S3_BUCKET`, checks that it matches the active S3 bucket.
+4. **Syncs the active S3 bucket** into `<destination>/s3-mirror/` with the
+   `s3-init` service. When there is no active S3 location, the script skips
+   the sync and leaves `objects/` empty in the new snapshot.
 5. **Creates an immutable snapshot** in the staging directory using `rsync -a`
    inside the `api` container for both `objects/` (from `s3-mirror/`) and
    `local/` (from `/var/lib/filemonk/files`). When `<destination>/latest`
@@ -90,10 +90,10 @@ Keep `<destination>` on a filesystem that supports hard links.
 
 | Variable | Default | Notes |
 |---|---|---|
-| `S3_ALIAS_URL` | `http://seaweedfs:9000` | S3 endpoint passed to `--endpoint-url`. |
-| `S3_ACCESS_KEY` | `filemonk` | Development credential. Replace in production. |
-| `S3_SECRET_KEY` | `devpassword` | Development credential. Replace in production. |
-| `S3_BUCKET` | `filemonk` | Bucket to sync. Must match the active S3 location in PostgreSQL. |
+| `S3_ALIAS_URL` | `AWS_ENDPOINT_URL` from `s3-init` | Override the S3 endpoint for the backup. |
+| `S3_ACCESS_KEY` | `AWS_ACCESS_KEY_ID` from `s3-init` | Override the S3 access key for the backup. |
+| `S3_SECRET_KEY` | `AWS_SECRET_ACCESS_KEY` from `s3-init` | Override the S3 secret key for the backup. |
+| `S3_BUCKET` | Active bucket in PostgreSQL | If set, the backup checks that it matches the active bucket. |
 
 ### Why PostgreSQL is dumped before objects are copied
 
@@ -219,30 +219,19 @@ docker compose exec -T db pg_restore \
   < "$SNAPSHOT/filemonk.dump"
 ```
 
-Restore S3 objects from `$SNAPSHOT/objects` (add `--dryrun` first to preview;
-omit `--endpoint-url` on AWS S3):
+If the manifest names a bucket, restore the objects with the `s3-init`
+service. Configure that service to reach the restored installation's bucket.
 
 ```bash
-S3_ALIAS_URL="${S3_ALIAS_URL:-http://seaweedfs:9000}"
-S3_ACCESS_KEY="${S3_ACCESS_KEY:-filemonk}"
-S3_SECRET_KEY="${S3_SECRET_KEY:-devpassword}"
-S3_BUCKET="${S3_BUCKET:-filemonk}"
+S3_BUCKET="$(sed -n 's/^bucket=//p' "$SNAPSHOT/manifest.txt")"
 
-# Dry run first
-AWS_ACCESS_KEY_ID="$S3_ACCESS_KEY" AWS_SECRET_ACCESS_KEY="$S3_SECRET_KEY" \
-  docker compose run --rm --no-deps -T \
-  -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY \
+docker compose run --rm --no-deps -T \
   -v "$SNAPSHOT/objects:/restore:ro" \
-  --entrypoint aws s3-init --endpoint-url "$S3_ALIAS_URL" \
-  s3 sync /restore/ "s3://$S3_BUCKET/" --dryrun
+  --entrypoint aws s3-init s3 sync /restore/ "s3://$S3_BUCKET/" --dryrun
 
-# Restore objects without --delete
-AWS_ACCESS_KEY_ID="$S3_ACCESS_KEY" AWS_SECRET_ACCESS_KEY="$S3_SECRET_KEY" \
-  docker compose run --rm --no-deps -T \
-  -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY \
+docker compose run --rm --no-deps -T \
   -v "$SNAPSHOT/objects:/restore:ro" \
-  --entrypoint aws s3-init --endpoint-url "$S3_ALIAS_URL" \
-  s3 sync /restore/ "s3://$S3_BUCKET/" --only-show-errors
+  --entrypoint aws s3-init s3 sync /restore/ "s3://$S3_BUCKET/" --only-show-errors
 ```
 
 Do not pass `--delete` when restoring to S3. Leaving extra objects in place is
