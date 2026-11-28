@@ -3,6 +3,109 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 FileMonk uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Added
+
+- **Account settings and self-service password changes.** Added the `/account`
+  page and `PUT /api/v1/users/me/password`. Changing a local password verifies
+  the current password, ends all other sessions and outstanding invite or reset
+  links in one transaction, increments `password_version` to invalidate prior
+  access tokens immediately, and keeps the active browser signed in.
+- **Scoped personal access tokens.** Tokens created under `/tokens` or
+  `POST /api/v1/tokens` now support `read_only` (default `true`), optional
+  single-project binding (`project_slug`), and explicit instance-admin scope
+  (`admin`, default `false`, cannot combine with `project_slug`). Migration
+  `000039` keeps existing tokens read-write across their owner's roles and
+  share grants while requiring a new token with explicit `admin` scope for
+  instance administration.
+- **Browser Move, folder uploads, and ZIP downloads.** Added single-item and
+  bulk **Move** dialogs, folder uploads through the **Upload folder** picker
+  and drag-and-drop directory traversal, and streaming folder or multi-select
+  ZIP downloads (`GET /api/v1/projects/{slug}/download-zip` and
+  `GET /api/v1/shared/download-zip`, capped at 200 selected items).
+- **Project audit log page.** Added `/p/{slug}/audit`, linked from the project
+  toolbar for members with `audit.read`.
+- **Single-request multipart project uploads.** Added
+  `POST /api/v1/projects/{slug}/files` supporting `folder_id`, `file`, and
+  `conflict_policy` (`error`, `skip`, `keep_both`, `replace`) through the same
+  upload path used by shared folders.
+- **OpenAPI 3.1 contract.** Checked `openapi.yaml` into the repository and
+  added an end-to-end test that verifies registered API routes against the
+  spec in CI.
+- **Standalone migration command.** Added the `-migrate` flag to
+  `filemonk-server` to load only database configuration, run embedded
+  migrations, log the schema version, and exit.
+- **Release pipeline and standalone Compose deployment.** Added a tag-triggered
+  release workflow that publishes multi-arch (`linux/amd64`, `linux/arm64`)
+  images to `ghcr.io/mr-karan/filemonk`, GoReleaser archives and checksums for
+  Linux and macOS, and a no-clone `deploy/docker-compose.yml`.
+- **Local storage metrics.** Instrumented `LocalBackend` to emit
+  `filemonk_storage_operation_duration_seconds`,
+  `filemonk_storage_operation_errors_total`, and
+  `filemonk_storage_bytes_transferred_total` with `backend="local"`.
+- **Incremental backups for S3 and local storage.** Updated `scripts/backup.sh`
+  to sync S3 into a persistent `s3-mirror/` directory, write hard-linked
+  `snapshots/` containing `filemonk.dump`, `objects/`, `local/`, and
+  `manifest.txt`, and update a `latest` symlink. Updated
+  `scripts/restore-drill.sh` to cover both backends and verify inode reuse.
+
+### Changed
+
+- **Environment-only startup and strict variable validation.** Omitting
+  `-config` starts FileMonk from environment variables and defaults alone.
+  Unrecognized `FILEMONK_*` environment variables now stop startup with an
+  error instead of being ignored.
+- **Multi-replica runtime config refresh.** Settings and storage locations
+  refresh from PostgreSQL every five seconds across replicas, and SMTP
+  configuration refreshes on next use after the same five-second TTL.
+- **Version history and file actions UI.** Formatted file sizes and relative
+  timestamps on the version history page, added progress tracking for
+  replacement uploads, and renamed the row action label from **Share link** to
+  **Share**.
+- **Removed unused instance RBAC permission rows.** Dropped unused `instance.*`
+  rows from `internal/authorization/actions.tsv` and migration `000039`.
+  Instance administration continues to use `user.is_admin`.
+- **Development Compose and CI.** Shared one built server image across
+  `migrate`, `seed`, `seed-outsider`, and `api` in `docker-compose.yml`. Added
+  PostgreSQL-backed Go race testing across stateful packages and `govulncheck`
+  to CI.
+
+### Fixed
+
+- **Browser session renewal for API requests and uploads.** Added
+  `POST /api/v1/auth/session` and in-place renewal for safe navigations so
+  expired 15-minute `fm_session` cookies rotate from `fm_refresh` without
+  aborting long TUS uploads or signing out idle browser tabs.
+- **Sandboxed inline PDF previews.** Requests with `?preview=1` for files with
+  stored MIME type `application/pdf` now stream through FileMonk with
+  `Content-Disposition: inline`, `X-Frame-Options: SAMEORIGIN`, and a
+  sandboxed `Content-Security-Policy` on both S3 and local backends. All other
+  file types keep `Content-Disposition: attachment` and `frame-ancestors 'none'`.
+- **Valid XML namespaces in WebDAV `PROPFIND` responses.** Added an XML header
+  and declared `xmlns:FM="urn:filemonk"` on `D:multistatus` so strict WebDAV
+  parsers accept responses.
+- **Streaming downloads for password-protected public shares.**
+  `POST /api/v1/s/{token}/verify` now sets a 15-minute signed `HttpOnly`
+  `SameSite=Lax` `fm_share_unlock` cookie scoped to `/api/v1/s/{token}`, so
+  browsers stream downloads straight to disk instead of buffering files in
+  memory.
+- **Narrow-viewport token controls.** Kept personal access token actions
+  visible on narrow screens.
+
+### Security
+
+- **Hardened CSRF checks.** Unsafe cookie-authenticated requests and `/login`
+  now require same-origin evidence (`Origin`, `Referer`, or
+  `Sec-Fetch-Site: same-origin`), rejecting cookie requests that omit both
+  `Origin` and `Referer` without `Sec-Fetch-Site: same-origin`.
+- **Baseline Content-Security-Policy headers.** Added
+  `Content-Security-Policy: object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'`
+  to every response, relaxing framing only for sandboxed same-origin PDF
+  previews.
+- **Credential management restricted to interactive sign-ins.** Blocked
+  personal access tokens from changing passwords or managing tokens.
+
 ## v0.2.0 - 2026-11-28
 
 ### Upgrading
