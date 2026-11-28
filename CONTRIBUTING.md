@@ -28,7 +28,7 @@ cp config.sample.huml config.huml
 just dev
 ```
 
-`docker compose up -d` is the shortcut. It starts PostgreSQL, MinIO, and the
+`docker compose up -d` is the shortcut. It starts PostgreSQL, SeaweedFS, and the
 API, and seeds an administrator. See `docs/content/getting-started.md` for the
 detail and for how to create an administrator against a non-Docker database.
 

@@ -52,7 +52,7 @@ cd filemonk
 docker compose up -d
 ```
 
-This starts PostgreSQL, MinIO, and the server, and creates the first admin
+This starts PostgreSQL, SeaweedFS, and the server, and creates the first admin
 account, `admin@example.com` / `devpass123`. Sign in at
 http://localhost:8080 and change that password immediately. These are
 development credentials from a public compose file.
@@ -69,8 +69,8 @@ just dev
 FILEMONK_ADMIN_PASSWORD=... just create-admin you@example.com
 ```
 
-`just dev` starts PostgreSQL and MinIO in Docker, runs the MinIO bucket
-initializer, and runs the server and asset watcher on the host. There is no
+`just dev` starts PostgreSQL and SeaweedFS in Docker, runs `s3-init` to create
+the bucket, and runs the server and asset watcher on the host. There is no
 separate frontend port. The Go process renders every page.
 For production, run `just build-prod` and deploy the resulting
 `bin/filemonk-server` binary, or build the image from the `Dockerfile`.

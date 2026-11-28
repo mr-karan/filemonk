@@ -102,11 +102,11 @@ openssl rand -base64 32
 
 ## 3. Do not deploy `docker-compose.yml` as it stands
 
-It is the development stack. It ships known passwords for Postgres and MinIO,
-a development JWT secret, a development encryption key, and Postgres and MinIO
-published to the host. It
-is fine on a laptop and wrong on a server. Use it as a reference for the
-services and wiring, not as a deployment artifact.
+It is the development stack. It ships known passwords for Postgres and
+SeaweedFS, a development JWT secret, a development encryption key, and
+Postgres and SeaweedFS published to the host. It is fine on a laptop and
+wrong on a server. Use it as a reference for the services and wiring, not as
+a deployment artifact.
 
 ---
 
@@ -159,12 +159,12 @@ store, and every entry is storage being paid for.
 ## 6. Backups
 
 `scripts/backup.sh` is written against this repository's compose stack. It
-shells into the `db` and `minio-init` services by name. On any other deployment
+runs against the `db` and `s3-init` services by name. On any other deployment
 those two calls are what you replace.
 
 What it does not cover, and needs backing up separately:
 
-- Files on the local backend. It mirrors the S3 bucket only. An instance with
+- Files on the local backend. It copies the S3 bucket only. An instance with
   any project on local storage is not fully backed up by this script, and the
   manifest will still report success.
 - The encryption key and the config file.

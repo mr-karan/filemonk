@@ -41,33 +41,34 @@ backup takes the pair and the drill checks downloads, not listings.
    selective if it ever has to be.
 2. Fires `BACKUP_MIDPOINT_HOOK`, if set (a seam for the drill, a no-op
    otherwise).
-3. Mirrors the objects with `mc mirror --overwrite` from the bucket into
-   `destination/objects/`. The mirror runs against the object listing rather
-   than a filesystem copy of MinIO's data directory: the bytes on disk are an
-   implementation detail of the server, the listing is the contract. The same
-   command works unchanged against real S3.
-4. Cross-checks the copy: counts the files landed locally, counts
-   `mc ls -r` on the bucket, and exits 1 if the copy holds fewer. A mirror
-   that silently dropped something is the failure this script exists to
-   prevent.
+3. Copies the objects with `aws s3 cp "s3://$S3_BUCKET/" /backup/ --recursive`
+   from the bucket into `destination/objects/` through the `s3-init` service
+   (`amazon/aws-cli`). The copy runs against the S3 API rather than a
+   filesystem copy of SeaweedFS's data directory. The bytes on disk are an
+   implementation detail of the server, while the S3 API is the contract. The
+   same command works unchanged against real S3.
+4. Cross-checks the copy by counting the files landed locally, counting the
+   bucket's objects with `aws s3api list-objects-v2`, and exiting 1 if the
+   copy holds fewer. A copy that silently dropped an object is the failure
+   this script exists to prevent.
 5. Writes `manifest.txt`: start time, dump-completion time, finish time,
-   bucket, object count, dump size.
+   bucket, object count, and dump size.
 
-The mirror runs as the invoking user and lands on the host, because the
-destination is mounted into the one-shot container. An earlier version
-mirrored to a path that was never mounted: `mc` reported three files, the
-script reported success, and the backup contained no objects at all. A backup
-that lies about what it holds is worse than no backup, because nobody goes
-looking for the real one.
+The copy runs as the invoking user and lands on the host, because the
+destination is mounted into the one-shot container. An earlier version copied
+to a container path that was never mounted. The client reported three files,
+the script reported success, and the backup contained no objects at all. A
+backup that lies about what it holds is worse than no backup, because nobody
+goes looking for the real one.
 
 Connection settings come from the environment:
 
 | Variable | Default | Notes |
 |---|---|---|
-| `S3_ALIAS_URL` | `http://minio:9000` | Where the store answers |
+| `S3_ALIAS_URL` | `http://seaweedfs:9000` | S3 endpoint passed to `--endpoint-url` |
 | `S3_ACCESS_KEY` | `filemonk` | Dev credential, replace in production |
-| `S3_SECRET_KEY` | `devpassword` | Same |
-| `S3_BUCKET` | `filemonk` | The bucket to mirror |
+| `S3_SECRET_KEY` | `devpassword` | Dev credential, replace in production |
+| `S3_BUCKET` | `filemonk` | Bucket to copy |
 
 ### Dump first, then objects, and why that direction is safe
 
@@ -89,20 +90,18 @@ copy.
 ## 3. The compose coupling
 
 `backup.sh` is written against this repository's compose stack. Two calls
-shell into services by name:
+run against services by name:
 
 ```bash
-docker compose exec -T db pg_dump ...          # the dump
-docker compose run --rm ... minio-init -c "mc mirror ..."   # the mirror
+docker compose exec -T db pg_dump ...                                 # the dump
+docker compose run --rm --no-deps -T ... --entrypoint aws s3-init ... # the object copy
 ```
 
-On a deployment that is not this compose project, a managed Postgres, a
-systemd unit, real S3, those two calls are what you replace: point the
-dump at your database directly, and run the `mc mirror` (or `aws s3 sync`)
-from the host or a cron container. There is no point pretending otherwise
-with a connection string that gets accepted and then ignored. A `PGURL`
-variable that was read here and never used has been removed for exactly that
-reason.
+On a deployment outside this compose project, such as managed Postgres, a
+systemd unit, or AWS S3, replace those two calls. Point `pg_dump` at your
+database directly, and run `aws s3 cp --recursive` (or `aws s3 sync`) from the
+host or a cron container. A `PGURL` variable that was read here and never used
+was removed so the script does not accept a connection string it ignores.
 
 ---
 
@@ -110,7 +109,7 @@ reason.
 
 The manifest will report success anyway, so this list matters:
 
-- Files on the local backend. The script mirrors the S3 bucket only. An
+- Files on the local backend. The script copies the S3 bucket only. An
   instance with any project on local storage is not fully backed up by this
   script, and needs those directories copied separately.
 - The encryption key (`settings.encryption_key`), see below.
@@ -145,13 +144,14 @@ script, not swapping two calls.
 2. Seed three files through the real TUS upload path, so what is backed up is
    what the application actually writes.
 3. Take a backup, with `BACKUP_MIDPOINT_HOOK` deleting and purging
-   `before-3.txt` between the dump and the mirror, the exact window the
+   `before-3.txt` between the dump and the object copy, the exact window the
    ordering exists to protect.
 4. Write two more files during the gap. These are expected to be lost. The
    point is to find out how, because a row without its object is worse than
    a clean absence.
 5. Destroy everything: `docker compose down -v`.
-6. Restore: recreate the database from the dump, mirror the objects back.
+6. Restore: recreate the database from the dump, then copy the objects back
+   with `aws s3 cp --recursive`.
 7. Verify: all three seeded files present and downloadable, zero rows
    without objects, zero gap rows left behind.
 
@@ -170,8 +170,8 @@ rather than logging and returning success.
     removes containers and volumes. It refuses to run against a project whose
     name does not contain `drill` unless `FILEMONK_DRILL_FORCE=1` is set.
 
-It runs on shifted ports (`docker-compose.drill.yml`: app on 8090, MinIO on
-9010, Postgres on 5442) so it never has to wait for the live stack. A drill
+It runs on shifted ports (`docker-compose.drill.yml`: app on 8090, SeaweedFS
+on 9010, Postgres on 5442) so it never has to wait for the live stack. A drill
 that requires an outage is a drill that gets skipped.
 
 Run it after any change to storage or backup configuration, and read the
@@ -188,12 +188,12 @@ an instance you care about. Read it before you need it.
 !!! danger "Both steps overwrite live data"
 
     `pg_restore --clean` drops and recreates every object in the target
-    database. `mc mirror --overwrite` replaces objects in the target bucket. If
-    you point either at the wrong database or bucket you will destroy the thing
-    you were trying to recover. Confirm `$BACKUP` and your target twice, and
-    take a fresh dump of the current state first even if you believe it is
-    broken. A corrupt database you still have is worth more than one you
-    overwrote.
+    database. `aws s3 cp --recursive` overwrites matching objects in the target
+    bucket. If you point either at the wrong database or bucket you will
+    destroy the thing you were trying to recover. Confirm `$BACKUP` and your
+    target twice, and take a fresh dump of the current state first even if you
+    believe it is broken. A corrupt database you still have is worth more than
+    one you overwrote.
 
 Stop the application first. Restoring underneath a running server gives it a
 database that changes shape mid-query, and its writes race yours.
@@ -217,27 +217,45 @@ docker compose exec -T db pg_restore \
   < "$BACKUP/filemonk.dump"
 ```
 
-Then the objects. Run it once without `--overwrite` to see what it intends to
-do, and only then for real:
+Then restore the objects. Run with `--dryrun` first to see what will upload,
+then run again without `--dryrun`. Because `--network host` uses the host
+network, point `S3_ALIAS_URL` at a host-reachable endpoint
+(`http://localhost:9000` for the local Compose stack). Omit `--endpoint-url`
+when restoring to AWS S3:
 
 ```bash
-# Dry run: lists what would transfer, changes nothing.
-docker run --rm -v "$BACKUP/objects:/restore:ro" --network host \
-  --entrypoint sh minio/mc -c \
-  "mc alias set dst '$S3_ALIAS_URL' '$S3_ACCESS_KEY' '$S3_SECRET_KEY' >/dev/null &&
-   mc mirror --dry-run /restore dst/$S3_BUCKET"
+S3_ALIAS_URL="${S3_ALIAS_URL:-http://localhost:9000}"
+S3_ACCESS_KEY="${S3_ACCESS_KEY:-filemonk}"
+S3_SECRET_KEY="${S3_SECRET_KEY:-devpassword}"
+S3_BUCKET="${S3_BUCKET:-filemonk}"
+S3_REGION="${S3_REGION:-us-east-1}"
+
+# Dry run: lists what would upload, changes nothing.
+docker run --rm --network host \
+  -v "$BACKUP/objects:/restore:ro" \
+  -e AWS_ACCESS_KEY_ID="$S3_ACCESS_KEY" \
+  -e AWS_SECRET_ACCESS_KEY="$S3_SECRET_KEY" \
+  -e AWS_DEFAULT_REGION="$S3_REGION" \
+  amazon/aws-cli:2.42.5 \
+  --endpoint-url "$S3_ALIAS_URL" \
+  s3 cp /restore/ "s3://$S3_BUCKET/" --recursive --dryrun
 
 # For real.
-docker run --rm -v "$BACKUP/objects:/restore:ro" --network host \
-  --entrypoint sh minio/mc -c \
-  "mc alias set dst '$S3_ALIAS_URL' '$S3_ACCESS_KEY' '$S3_SECRET_KEY' >/dev/null &&
-   mc mirror --overwrite /restore dst/$S3_BUCKET"
+docker run --rm --network host \
+  -v "$BACKUP/objects:/restore:ro" \
+  -e AWS_ACCESS_KEY_ID="$S3_ACCESS_KEY" \
+  -e AWS_SECRET_ACCESS_KEY="$S3_SECRET_KEY" \
+  -e AWS_DEFAULT_REGION="$S3_REGION" \
+  amazon/aws-cli:2.42.5 \
+  --endpoint-url "$S3_ALIAS_URL" \
+  s3 cp /restore/ "s3://$S3_BUCKET/" --recursive
 ```
 
-Note there is no `--remove`. Mirroring without it leaves objects the backup
-does not know about in place, which is the safe direction: an object with no
-row is invisible and gets collected later, while a row with no object is a file
-that lists and will not open.
+Note that `aws s3 cp --recursive` does not delete extra objects in the target
+bucket (unlike `aws s3 sync --delete`). Leaving objects the backup does not
+know about in place is the safe direction. An object with no row is invisible
+and gets collected later, while a row with no object is a file that lists and
+will not open.
 
 Start the server and verify before you let anyone in. `migrate` runs at boot,
 so a dump from an older release is brought forward automatically:
@@ -320,17 +338,18 @@ Deletion is queued, and object bytes (including retained versions in
 `file_revisions`) are held for the 2-hour grace period returned by the
 `object_deletion_grace()` SQL function before the reaper removes them. That
 window exists to cover this backup: it guarantees an object referenced by the
-dump is still present when the mirror runs, whatever the backup's own timing.
+dump is still present when the object copy runs, whatever the backup's own
+timing.
 
 !!! warning
     If your backup takes longer than two hours, raise the grace period.
     Past the window, an object purged early in the backup can be gone before
-    the mirror reaches it: the dump references bytes the copy does not hold,
-    and the restore hands back a file that lists and will not open. The
+    the object copy reaches it: the dump references bytes the copy does not
+    hold, and the restore hands back a file that lists and will not open. The
     failure is silent and only appears on the day someone needs the restore.
 
 The drill's midpoint deletion is this rule under test: `before-3.txt` is
-purged between the dump and the mirror and must still come back, which it
+purged between the dump and the object copy and must still come back, which it
 does precisely because its bytes outlive the backup.
 
 ---

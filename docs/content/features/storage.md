@@ -270,9 +270,9 @@ valid long enough for the browser to follow the redirect.
 ### `public_endpoint` vs `endpoint`
 
 `endpoint` is where *this process* reaches the store. `public_endpoint` is
-where a *browser* does, when that differs. The usual case is MinIO as a
-container on a private network. The server talks to `http://minio:9000`, a
-name only Docker can resolve. A URL signed against it is useless the moment
+where a *browser* does, when that differs. The usual case is SeaweedFS as a
+container on a private network. The server talks to `http://seaweedfs:9000`,
+a name only Docker can resolve. A URL signed against it is useless the moment
 it leaves the process.
 
 SigV4 signs the `Host` header, so the URL cannot be rewritten after the fact.

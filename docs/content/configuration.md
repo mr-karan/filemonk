@@ -235,7 +235,7 @@ boot for each disabled limiter. Per-address limits rely on
 | `bucket` | string | `""` | Required when the backend is used. |
 | `access_key_id` | string | `""` | Empty = ambient AWS credential chain (preferred). |
 | `secret_access_key` | string | `""` | |
-| `force_path_style` | bool | `false` | `true` for MinIO/RustFS. |
+| `force_path_style` | bool | `false` | `true` for SeaweedFS, MinIO, and RustFS. |
 | `disable_ssl` | bool | `false` | Reaches a scheme-less endpoint over plain HTTP. Ignored when the endpoint already has a scheme. |
 
 ### `log`
@@ -375,18 +375,18 @@ worth reading in one place.
 
 **`endpoint` stays empty on AWS.** The region picks the endpoint, and
 pinning `s3.amazonaws.com` sends every request to us-east-1 and collects a
-redirect for buckets that live anywhere else. Set the endpoint for MinIO,
-RustFS, R2 and friends. Leave it empty on AWS.
+redirect for buckets that live anywhere else. Set the endpoint for SeaweedFS,
+MinIO, RustFS, R2, and other S3-compatible stores. Leave it empty on AWS.
 
 **`public_endpoint` is for presigned URLs, not requests.** It names where a
 *browser* reaches the store when that differs from where the server does. A
-MinIO container on a private network is the usual case. SigV4 signs the
-`Host` header, so a URL built against `http://minio:9000` cannot be
+SeaweedFS container on a private network is the usual case. SigV4 signs the
+`Host` header, so a URL built against `http://seaweedfs:9000` cannot be
 rewritten after the fact. It has to be signed against the host the browser
 will actually send. Leave it empty when both paths are the same.
 
-**`force_path_style: true` for MinIO and RustFS.** They address buckets by
-path (`host/bucket`) rather than by subdomain (`bucket.host`).
+**`force_path_style: true` for SeaweedFS, MinIO, and RustFS.** They address
+buckets by path (`host/bucket`) rather than by subdomain (`bucket.host`).
 
 **Empty credentials use the ambient AWS chain.** That means environment
 variables, IRSA, or an instance profile, which is preferable to keys in a

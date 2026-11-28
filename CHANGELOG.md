@@ -152,8 +152,13 @@ without that permission keep Keep both. The control was a stacked form field
 that stood a row taller than the buttons beside it, and is now one inline
 control at button height.
 
-**Reset and dev workflow.** `just dev` starts MinIO and its bucket initializer
-alongside the database, which the default configuration expects.
+**Development compose stack and CI.** The development Docker Compose stack and
+CI now use SeaweedFS (`seaweedfs`, S3 API on `localhost:9000`) and
+`amazon/aws-cli` (`s3-init`) instead of MinIO and `mc`, because MinIO's Docker
+Hub images are no longer published. `just dev` starts SeaweedFS and `s3-init`
+alongside the database, and `scripts/backup.sh` and `scripts/restore-drill.sh`
+use the AWS CLI. Existing local MinIO volumes are not migrated. Run
+`docker compose down -v` to start fresh.
 
 **Documentation.** Every page was rewritten for plainer English and checked
 against the code. `docs/deploying.md` moved to `docs/content/deployment.md`, so

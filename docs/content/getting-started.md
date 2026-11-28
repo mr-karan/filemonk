@@ -64,13 +64,14 @@ can leave the file untouched.
 just dev
 ```
 
-This runs three things: `docker compose up -d db minio minio-init` (the
-database and the object store, with its bucket created once), an asset
-watcher (`just dev-assets`, rebuilding `ui/dist` on save), and the server
-(`just dev-backend`, `go run` with `config.huml`). Files land on the
-**local** backend under `data/storage`, per the sample config.
+This runs `docker compose up -d --wait db seaweedfs` and
+`docker compose run --rm --no-deps -T s3-init` (the database and the object
+store, with its bucket created once), an asset watcher (`just dev-assets`,
+rebuilding `ui/dist` on save), and the server (`just dev-backend`, `go run`
+with `config.huml`). Files land on the **local** backend under `data/storage`,
+per the sample config.
 
-MinIO must also be running, even on this path. See **The server starts,
+SeaweedFS must also be running, even on this path. See **The server starts,
 then stops, complaining about the S3 bucket** under First-run failure modes
 below for why, and what breaks if it is not.
 
@@ -96,11 +97,11 @@ This is `docker compose up -d` followed by `just seed`. The stack:
 | Service | What it is |
 |---|---|
 | `db` | PostgreSQL 17. |
-| `minio` | S3-compatible object store, console on `localhost:9001`. |
-| `minio-init` | Creates the bucket once, then exits. |
+| `seaweedfs` | SeaweedFS in `mini` mode, serving the S3 API on `localhost:9000` with credentials from the compose `seaweedfs_s3` config. |
+| `s3-init` | Runs `amazon/aws-cli` to wait for the S3 API, create the `filemonk` bucket once, and exit. |
 | `seed` | Runs migrations and creates the first administrator, then exits. |
 | `seed-outsider` | Creates a second account, `sam@example.com`, with no project membership, then exits. Browser tests use it to check authorization for someone outside a project. |
-| `api` | The server, built from the `Dockerfile`, on `localhost:8080`. Storage is S3 against MinIO on purpose. Local storage is what runs on a developer's machine, so this path needs something that exercises the S3 code. |
+| `api` | The server, built from the `Dockerfile`, on `localhost:8080`. Storage is S3 against SeaweedFS on purpose. Local storage is what runs on a developer's machine, so this path needs something that exercises the S3 code. |
 
 Pick this path when you want the closest thing to a deployed instance, when
 you are touching S3-specific behavior, or when you don't want Go and bun
@@ -185,7 +186,7 @@ just reseed
 `docker compose down -v`, rebuild, wait for health, then the full seed-dev.
 
 !!! warning "`reseed` destroys the database and the object store"
-    `down -v` deletes the Postgres and MinIO volumes. This is a development
+    `down -v` deletes the Postgres and SeaweedFS volumes. This is a development
     stack, so that is usually the point, but read the command before running
     it on anything you cared about.
 
@@ -202,7 +203,7 @@ just reseed
 | `just test` | `test-frontend-unit`, then `test-backend`, then `test-e2e-backend`, in that order. | The `db` container. Does not run `test-e2e-frontend`. |
 
 `test-backend` and `test-e2e-backend` both use `localhost:5432` by default.
-Set `TEST_DATABASE_URL` to point them elsewhere. Neither needs MinIO: they
+Set `TEST_DATABASE_URL` to point them elsewhere. Neither needs SeaweedFS. They
 run their storage tests against a local temp directory, not S3.
 
 ---
@@ -228,7 +229,7 @@ underscores. `/admin/settings` shows where each value came from.
 **The server starts, then stops, complaining about the S3 bucket.**
 The S3 backend checks that its bucket exists on startup and refuses to run
 without it. That is correct behavior, but a poor first run. The compose stack
-wires `minio-init`, which creates the bucket, to complete before `api`
+wires `s3-init`, which creates the bucket, to complete before `api`
 starts. That ordering is why the services exist. If you bring services up
 selectively on a fresh stack, for example `docker compose up -d api` alone,
 the bucket may not be there yet. Bring the stack up as a whole with
@@ -239,14 +240,14 @@ defaults to local storage, but Path A and Path B share the same Compose
 database. Once anything has seeded an S3 storage location there, for example
 an earlier `just dev-docker` run, every later server start checks that
 location and connects to it, no matter which backend is configured as
-default. `just dev` starts MinIO for exactly this reason. Bring it up
+default. `just dev` starts SeaweedFS for exactly this reason. Bring it up
 yourself first if you ever run the server without `just dev`, or it can exit
 at startup.
 
-**Port collisions on 5432 / 9000 / 9001.**
-Compose publishes the database and MinIO to the host. A local PostgreSQL or
-MinIO already holding those ports will collide. Stop it, or change the port
-mappings.
+**Port collisions on 5432 and 9000.**
+Compose publishes the database and SeaweedFS to the host. A local PostgreSQL
+or S3 service already holding either port will collide. Stop it, or change
+the port mappings.
 
 **The JWT secret error.**
 Covered above. The sample value is refused at startup. Generate one.
