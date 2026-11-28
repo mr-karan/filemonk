@@ -53,7 +53,7 @@ func serveDownload(w http.ResponseWriter, r *http.Request, file *model.File, dow
 	if mode != davDownload && r.URL.Query().Get("preview") == "1" && download.Content.MimeType == "application/pdf" {
 		w.Header().Set("Content-Disposition", mime.FormatMediaType("inline", map[string]string{"filename": download.Content.Name}))
 		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
-		w.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'self'; base-uri 'none'")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'self'; base-uri 'none'; sandbox allow-same-origin")
 	}
 	serveFileDownload(w, r, download.Content, reader)
 }
