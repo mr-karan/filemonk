@@ -62,3 +62,6 @@ rustfs_logs/
 
 # Personal Claude Code settings
 .claude/settings.local.json
+
+# GoReleaser output
+/dist/

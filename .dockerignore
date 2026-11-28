@@ -6,6 +6,7 @@
 config.huml
 data
 bin
+dist
 tmp
 coverage
 *.log

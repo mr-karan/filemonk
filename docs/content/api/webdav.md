@@ -81,7 +81,7 @@ curl -u 'you@example.com:fm_pat_…' \
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
-<D:multistatus xmlns:D="DAV:">
+<D:multistatus xmlns:D="DAV:" xmlns:FM="urn:filemonk">
   <D:response>
     <D:href>/dav/marketing/</D:href>
     <D:propstat>
@@ -123,7 +123,8 @@ curl -u 'you@example.com:fm_pat_…' \
 
 The response is always the full live-property set. The request body does not
 filter per-property. Beyond the standard properties, files carry
-`FM:resource-id` (the file's UUID) and `FM:sha256` (its upload digest).
+`FM:resource-id` (the file's UUID) and `FM:sha256` (its upload digest)
+in the `urn:filemonk` namespace.
 
 ETags: files get strong etags of the form
 `"{file-id}:{updated-at-unix}:{size}"`. Folders get weak ones,
@@ -276,10 +277,6 @@ Things worth knowing that are not obvious from the spec:
   saving in place (some Office workflows) and Finder's optimistic-move
   behaviour on shared mounts. Where it bites, save as a new file and delete
   the old one, or use rclone.
-- The `FM:` property prefix is not namespace-declared in PROPFIND output.
-  Lenient clients (rclone, Cyberduck, Finder) ignore unknown properties and
-  work fine. Strict XML validators may object. Standard `DAV:` properties are
-  properly declared.
 - Filenames are XML-escaped in listings by the encoder (`&`, `<`, `>` and
   friends) and percent-encoded in `<D:href>`, so names with `#`, `?`, `%`,
   spaces, or XML characters list and round-trip in Finder and rclone. Folders

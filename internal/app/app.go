@@ -427,6 +427,7 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 						uploadHandler.RegisterRoutes(r)
 					})
 
+					projectRoutes := r
 					r = r.With(bodyLimit)
 					r.Get("/", projectHandler.Get)
 					r.With(projectMW.RequireAction(authorization.ActionFileDownload)).Get("/download-zip", folderHandler.DownloadZIP)
@@ -473,7 +474,9 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 						})
 					})
 
-					r.Route("/files", func(r chi.Router) {
+					projectRoutes.Route("/files", func(r chi.Router) {
+						r.With(uploadTimeout, projectMW.RequireAction(authorization.ActionFileUpload)).Post("/", fileHandler.UploadFile)
+						r = r.With(bodyLimit)
 						r.With(projectMW.RequireAction(authorization.ActionFileRead)).Get("/{id}", fileHandler.Get)
 						r.With(projectMW.RequireAction(authorization.ActionFileRead)).Get("/{id}/revisions", fileHandler.Revisions)
 						r.With(projectMW.RequireAction(authorization.ActionFileDownload)).Get("/{id}/revisions/{revisionID}/download", fileHandler.DownloadRevision)

@@ -6,10 +6,13 @@ on:
     branches:
       - main
 
+env:
+  GO_VERSION: "1.26.11"
+
 jobs:
   backend:
     runs-on: ubuntu-latest
-    services:
+    services: &test_services
       # The e2e package in `go test ./...` expects a database at
       # TEST_DATABASE_URL and fails (does not skip) without one.
       postgres:
@@ -25,21 +28,25 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
-    env:
+    env: &test_environment
       TEST_DATABASE_URL: postgres://filemonk:devpassword@localhost:5432/filemonk_test?sslmode=disable
     steps:
-      - uses: actions/checkout@v4
-      - uses: extractions/setup-just@v2
-      - uses: oven-sh/setup-bun@v2
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v6
+      - uses: taiki-e/install-action@v2
         with:
-          go-version-file: go.mod
+          tool: just@1.59.0
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
       - name: Install frontend deps
         working-directory: ui
         run: bun install --frozen-lockfile
       - name: Generated code matches queries
         run: just sqlc-check
-      - name: Run backend tests
+      - name: Validate the OpenAPI document
+        run: bunx @redocly/cli@2.12.0 lint --extends minimal openapi.yaml
+      - name: Run backend tests and check OpenAPI routes
         run: go test ./...
       - name: Build production binary
         run: just build-prod
@@ -47,7 +54,7 @@ jobs:
   frontend:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - uses: oven-sh/setup-bun@v2
       - name: Install frontend deps
         working-directory: ui
@@ -62,7 +69,7 @@ jobs:
   frontend-e2e:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - uses: oven-sh/setup-bun@v2
       - name: Install frontend dependencies
         working-directory: ui
@@ -87,10 +94,10 @@ jobs:
   lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
         with:
-          go-version-file: go.mod
+          go-version: ${{ env.GO_VERSION }}
       - name: Formatting
         # golangci-lint's default set does not include gofmt, so a rename that
         # rewrites import paths can leave every import block unsorted without
@@ -102,16 +109,28 @@ jobs:
             echo "$unformatted"
             exit 1
           fi
-      - uses: golangci/golangci-lint-action@v8
+      - uses: golangci/golangci-lint-action@v9
         with:
-          version: latest
+          version: v2.15.0
 
   race:
     runs-on: ubuntu-latest
+    services: *test_services
+    env: *test_environment
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
         with:
-          go-version-file: go.mod
+          go-version: ${{ env.GO_VERSION }}
       - name: Run race-enabled backend coverage
-        run: go test -race ./internal/auth ./internal/handler ./internal/middleware ./internal/ratelimit ./internal/repository ./internal/service
+        run: go test -race ./internal/{auth,authorization,e2e,files,handler,jobs,middleware,ratelimit,repository,service,storage}
+
+  vulnerability-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - name: Scan reachable Go vulnerabilities
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...

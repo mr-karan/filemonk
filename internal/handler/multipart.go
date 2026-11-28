@@ -1,7 +1,9 @@
 package handler
 
 import (
+	"errors"
 	"io"
+	"math"
 	"mime/multipart"
 	"net/http"
 
@@ -9,9 +11,17 @@ import (
 )
 
 func multipartFile(w http.ResponseWriter, r *http.Request, limit int64) (multipart.File, *multipart.FileHeader, bool) {
-	r.Body = http.MaxBytesReader(w, r.Body, limit+files.MultipartSlack)
+	bodyLimit := int64(math.MaxInt64)
+	if limit > 0 && limit < bodyLimit-files.MultipartSlack {
+		bodyLimit = limit + files.MultipartSlack
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, bodyLimit)
 	if err := r.ParseMultipartForm(32 << 20); err != nil {
-		BadRequest(w, "invalid upload")
+		if _, tooLarge := errors.AsType[*http.MaxBytesError](err); tooLarge {
+			Error(w, http.StatusRequestEntityTooLarge, "upload too large")
+		} else {
+			BadRequest(w, "invalid upload")
+		}
 		return nil, nil, false
 	}
 	part, header, err := r.FormFile("file")
@@ -19,7 +29,7 @@ func multipartFile(w http.ResponseWriter, r *http.Request, limit int64) (multipa
 		BadRequest(w, "file is required")
 		return nil, nil, false
 	}
-	if header.Size > limit {
+	if limit > 0 && header.Size > limit {
 		_ = part.Close()
 		Error(w, http.StatusRequestEntityTooLarge, "file too large")
 		return nil, nil, false

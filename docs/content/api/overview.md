@@ -6,7 +6,8 @@ title: REST API
 
 FileMonk serves a JSON API, WebDAV and the web UI from one binary. This page
 documents the JSON API: how to authenticate, what responses look like, and
-every route under `/api/v1`. Details that matter, such as which role may call
+every route under `/api/v1`. The [OpenAPI 3.1 document](https://github.com/mr-karan/filemonk/blob/main/openapi.yaml)
+can be imported into API tools. Details that matter, such as which role may call
 what and which status a failure returns, come from the route table in
 `internal/app/app.go`. WebDAV is documented separately in
 [WebDAV](webdav.md). Resumable uploads are documented in [Uploads](../features/uploads.md).
@@ -25,7 +26,7 @@ The host is whatever `server.base_url` says in production. Anything listening
 on the port works in development. The `v1` prefix is the whole versioning
 story: no content negotiation, no other version. A `v2` would be mounted
 alongside, not instead. Bodies are JSON unless the endpoint says otherwise
-(`multipart` on the share-upload paths, `application/offset+octet-stream` for
+(`multipart` on the single-request upload paths, `application/offset+octet-stream` for
 TUS chunks). Routes match with and without a trailing slash: `/api/v1/projects`
 and `/api/v1/projects/` are the same call.
 
@@ -346,6 +347,30 @@ The browser keeps filters and pagination in the URL. Each active filter has a
 clear link, and **Clear all** returns to the current folder. The uploader field
 suggests up to 100 users with live files in this project and also accepts a UUID.
 Search results use the server's order. Folder listings retain local sorting.
+
+### Single-request upload
+
+`POST /projects/{slug}/files` accepts `multipart/form-data` and requires
+`file.upload`. Uploads are subject to the project's effective file size and
+storage limits.
+
+```bash
+curl --fail-with-body -H "Authorization: Bearer $FILEMONK_TOKEN" \
+  -F 'file=@report.pdf' -F 'conflict_policy=keep_both' \
+  https://files.example.com/api/v1/projects/marketing/files
+```
+
+Set `folder_id` to a destination folder UUID. Omit it to upload to the project
+root. The default `error` policy returns `409` with
+`Upload-Conflict: filename_conflict` on a collision. `skip` returns `409` with
+`Upload-Conflict: upload_skipped`. `keep_both` chooses an available numbered
+filename. `replace` updates an existing file in place and retains its old
+revision according to the project's version policy. Replacing a file also
+requires `file.delete`. A folder with the same name or a concurrent change to
+the replacement target returns `409`.
+
+A successful request returns `201` with the resulting file in `data`, including
+its ID, revision ID, and final name.
 
 ### Uploads (TUS)
 

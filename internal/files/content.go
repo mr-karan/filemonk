@@ -23,11 +23,12 @@ var (
 )
 
 type Upload struct {
-	FolderID uuid.UUID
-	Name     string
-	Size     int64
-	MimeType string
-	Body     io.Reader
+	FolderID       uuid.UUID
+	Name           string
+	Size           int64
+	MimeType       string
+	Body           io.Reader
+	ConflictPolicy model.UploadConflictPolicy
 }
 
 const (
@@ -35,8 +36,12 @@ const (
 	MultipartSlack     = 1 << 20
 )
 
+func (o *Operations) ProjectUploadLimit(ctx context.Context, projectID uuid.UUID) int64 {
+	return o.deps.Limits.ForProject(ctx, projectID).MaxFileSizeBytes
+}
+
 func (o *Operations) SharedUploadLimit(ctx context.Context, projectID uuid.UUID) int64 {
-	configured := o.deps.Limits.ForProject(ctx, projectID).MaxFileSizeBytes
+	configured := o.ProjectUploadLimit(ctx, projectID)
 	if configured <= 0 {
 		return shareUploadCeiling
 	}
@@ -95,7 +100,19 @@ func (o *Operations) Upload(ctx context.Context, actor Actor, project *model.Pro
 		ID: repository.NewUUID(), FolderID: input.FolderID, Name: input.Name, SizeBytes: input.Size,
 		MimeType: input.MimeType, StorageKey: storage.NewObjectKey(project.ID), Metadata: metadata, UploadedBy: uploader,
 	}
-	if err := o.writeNew(ctx, project, file, check, input.Body, "", nil); err != nil {
+	if input.ConflictPolicy == model.UploadConflictReplace {
+		current, err := o.deps.Tree.GetByNameInFolder(ctx, input.FolderID, input.Name)
+		if err != nil {
+			return nil, err
+		}
+		if current != nil {
+			return o.replace(ctx, actor, project, replacement{
+				fileID: current.ID, expected: current.RevisionID, next: file, body: input.Body,
+				action: action, metadata: model.JSONB{"name": input.Name, "size_bytes": input.Size},
+			})
+		}
+	}
+	if err := o.writeNew(ctx, project, file, check, input.Body, "", nil, input.ConflictPolicy); err != nil {
 		if actor.Access == LinkAccess && errors.Is(err, repository.ErrUploadFolderGone) {
 			return nil, ErrShareLinkNoLongerUsable
 		}
@@ -110,7 +127,7 @@ func (o *Operations) validateSize(ctx context.Context, actor Actor, projectID uu
 	if actor.Access == LinkAccess || actor.Access == SharedAccess {
 		limit = o.SharedUploadLimit(ctx, projectID)
 	} else {
-		limit = o.deps.Limits.ForProject(ctx, projectID).MaxFileSizeBytes
+		limit = o.ProjectUploadLimit(ctx, projectID)
 	}
 	if limit > 0 && size > limit {
 		return ErrFileTooLarge
@@ -118,14 +135,14 @@ func (o *Operations) validateSize(ctx context.Context, actor Actor, projectID uu
 	return nil
 }
 
-func (o *Operations) writeNew(ctx context.Context, project *model.Project, file *model.File, check authorization.FolderMutationCheck, body io.Reader, sourceKey string, replacement *repository.EntryMove) error {
+func (o *Operations) writeNew(ctx context.Context, project *model.Project, file *model.File, check authorization.FolderMutationCheck, body io.Reader, sourceKey string, replacement *repository.EntryMove, policy model.UploadConflictPolicy) error {
 	backend := o.deps.Storage.GetBackendForProject(project)
 	publish := func(ctx context.Context) error {
 		file.ExpiresAt = o.deps.Limits.ExpiresAt(ctx, project.ID, file.FolderID, nil)
 		if replacement != nil {
 			return o.deps.Tree.CreateFileReplacing(ctx, project.ID, file, check, *replacement)
 		}
-		return o.deps.Tree.CreateFileWithinQuota(ctx, project.ID, file, check)
+		return o.deps.Tree.CreateFileWithConflictPolicy(ctx, project.ID, file, check, policy)
 	}
 	if body != nil {
 		return putAndPublishObject(ctx, o.deps.Deletions, backend, project.StorageBackend, file, body, publish)
