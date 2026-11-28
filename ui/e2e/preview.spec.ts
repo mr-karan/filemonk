@@ -138,7 +138,16 @@ test.describe('File preview and download', () => {
     expect(response.headers()['x-frame-options']).toBe('SAMEORIGIN')
     expect(response.headers()['content-security-policy']).toContain("frame-ancestors 'self'")
     await expect(page.locator('iframe.preview-frame')).toBeVisible()
-    await expect.poll(() => page.frames().some(frame => frame.url() === response.url())).toBe(true)
+    await expect.poll(async () => {
+      const frame = page.frames().find(frame => frame.url() === response.url())
+      return frame?.evaluate(() => document.contentType)
+    }).toBe('application/pdf')
+
+    if (process.env.FILEMONK_STORAGE__DEFAULT_BACKEND === 's3') {
+      const direct = new URL(response.url())
+      direct.searchParams.delete('preview')
+      expect((await page.request.get(direct.toString(), { maxRedirects: 0 })).status()).toBe(307)
+    }
 
     await page.keyboard.press('Escape')
     await uploadFile(page, 'fake.pdf', '<script>document.title = "unsafe"</script>', 'text/html')
