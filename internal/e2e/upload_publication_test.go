@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/mr-karan/filemonk/internal/model"
+	"github.com/mr-karan/filemonk/internal/repository"
 	"github.com/mr-karan/filemonk/internal/storage"
 	"github.com/mr-karan/filemonk/internal/testutil"
 )
@@ -49,12 +51,19 @@ func TestPublicationOutlivesTheRequest(t *testing.T) {
 	env.AssertStatus(created, http.StatusCreated)
 	location := created.Header().Get("Location")
 
+	const clientIP, userAgent = "192.0.2.42", "filemonk-tus-test/1.0"
 	request := func(method string, body []byte) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(method, location, bytes.NewReader(body))
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		req := httptest.NewRequestWithContext(ctx, method, location, bytes.NewReader(body))
 		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set("Tus-Resumable", "1.0.0")
 		req.Header.Set("Upload-Offset", "0")
 		req.Header.Set("Content-Type", "application/offset+octet-stream")
+		if method == http.MethodPatch {
+			req.RemoteAddr = clientIP + ":12345"
+			req.Header.Set("User-Agent", userAgent)
+		}
 		rr := httptest.NewRecorder()
 		env.Router.ServeHTTP(rr, req)
 		return rr
@@ -93,5 +102,18 @@ func TestPublicationOutlivesTheRequest(t *testing.T) {
 	}
 	if puts := slow.Calls("Put"); puts != 2 {
 		t.Fatalf("expected one staged block and one assembly, got %d Puts", puts)
+	}
+	// Let publication enqueue the event, then drain the audit queue to disk.
+	env.UploadHandler.Wait()
+	env.AuditService.Start(t.Context())
+	env.AuditService.Stop()
+	logs, _, err := env.AuditRepo.List(t.Context(), project.ID, repository.AuditFilter{
+		Action: "file.upload", ResourceID: &files[0].ID, Limit: 10,
+	})
+	if err != nil || len(logs) != 1 {
+		t.Fatalf("upload audit entries = %d, want 1: %v", len(logs), err)
+	}
+	if logs[0].IPAddress != clientIP || logs[0].UserAgent != userAgent {
+		t.Fatalf("upload audit IP and user agent = %q, %q, want %q, %q", logs[0].IPAddress, logs[0].UserAgent, clientIP, userAgent)
 	}
 }

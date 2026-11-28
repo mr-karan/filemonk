@@ -41,7 +41,7 @@ func TestReconcilerFindsCorruptedBytes(t *testing.T) {
 	// The reconciler skips anything written in the last fifteen minutes, since
 	// a fresh upload may still be settling on an eventually-consistent store.
 	if _, err := env.DB.Pool.Exec(ctx,
-		`UPDATE files SET created_at = NOW() - INTERVAL '1 hour' WHERE folder_id = $1`, root.ID,
+		`UPDATE files SET created_at = NOW() - INTERVAL '1 hour', content_created_at = NOW() - INTERVAL '1 hour' WHERE folder_id = $1`, root.ID,
 	); err != nil {
 		t.Fatalf("failed to age the files: %v", err)
 	}

@@ -394,7 +394,11 @@ func (s *MailService) send(ctx context.Context, job mailJob) error {
 		_ = conn.Close()
 		return fmt.Errorf("relay handshake failed: %w", err)
 	}
-	defer func() { _ = c.Quit() }()
+	defer func() {
+		if err := c.Quit(); err != nil {
+			_ = c.Close()
+		}
+	}()
 
 	if cfg.TLSMode == repository.TLSStartTLS {
 		// Certificate verification is on. A relay with a self-signed

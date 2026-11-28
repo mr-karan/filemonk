@@ -12,10 +12,14 @@ RETURNING *;
 -- name: GetFileByID :one
 SELECT * FROM files
 WHERE id = $1 AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > NOW());
--- name: UpdateFile :one
+-- name: UpdateFileFields :one
 UPDATE files
-SET name = $2, folder_id = $3, metadata = $4, expires_at = $5, updated_at = NOW()
-WHERE id = $1 AND deleted_at IS NULL
+SET name = COALESCE(sqlc.narg('name'), name),
+    folder_id = COALESCE(sqlc.narg('folder_id'), folder_id),
+    metadata = COALESCE(sqlc.narg('metadata'), metadata),
+    expires_at = CASE WHEN sqlc.arg('clear_ttl')::boolean THEN NULL
+                      ELSE COALESCE(sqlc.narg('expires_at'), expires_at) END
+WHERE id = sqlc.arg('id') AND deleted_at IS NULL
 RETURNING *;
 -- name: DeleteFile :exec
 -- trash-exempt: hard delete.
@@ -96,22 +100,9 @@ SELECT v.storage_key FROM file_revisions v
 JOIN files f ON f.id = v.file_id JOIN folders fo ON fo.id = f.folder_id
 WHERE fo.project_id = $1;
 
--- name: GetFileForRenameForUpdate :one
--- The file's own row, locked, for a rename that must preserve everything except
--- the name. Locking the row serializes against a concurrent move of the file;
--- the caller takes the folder advisory lock as well, which serializes against a
--- move of the folder it sits in. Together those are the two ways a file can
--- leave the subtree a share grant covers.
--- No join, for the EvalPlanQual reason LockFileForTrash gives.
-SELECT folder_id FROM files
+-- name: GetFileForMutationForUpdate :one
+-- No join, so waiting on the file's row lock cannot invalidate a match
+-- merely because its parent changed. The caller checks the project separately.
+SELECT * FROM files
 WHERE id = $1 AND deleted_at IS NULL
 FOR UPDATE;
-
--- name: RenameFileInPlace :one
--- Name only. folder_id, metadata and expires_at are deliberately absent: a
--- rename must not move a file or reset its expiry, and writing back values read
--- before the transaction did both.
-UPDATE files
-SET name = $2, updated_at = NOW()
-WHERE id = $1 AND deleted_at IS NULL
-RETURNING updated_at;

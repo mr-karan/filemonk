@@ -362,7 +362,7 @@ func run() error {
 	projectHandler := handler.NewProjectHandler(projectRepo, memberRepo, folderRepo, userRepo, groupRepo, auditService, storageMgr, objectDeletionRepo, logger)
 	memberHandler := handler.NewMemberHandler(memberRepo, userRepo, auditService).WithRoles(authorizationRepo)
 	folderHandler := handler.NewFolderHandler(folderRepo, fileRepo, trashRepo, auditService)
-	fileHandler := handler.NewFileHandler(fileRepo, folderRepo, projectRepo, auditRepo, trashRepo, storageMgr, auditService, settingsService, objectDeletionRepo)
+	fileHandler := handler.NewFileHandler(fileRepo, projectRepo, auditRepo, trashRepo, storageMgr, auditService, settingsService, objectDeletionRepo)
 	trashHandler := handler.NewTrashHandler(trashRepo, storageMgr, auditService, objectDeletionRepo, logger)
 	searchHandler := handler.NewSearchHandler(fileRepo)
 	uploadHandler := handler.NewUploadHandler(fileRepo, folderRepo, projectRepo, uploadRepo, storageMgr, auditService, settingsService, authorizer, limitsService, uploadTTL, logger)
@@ -370,6 +370,7 @@ func run() error {
 	// so the limits live in one place and the handlers stay free of config.
 	rl := cfg.RateLimit
 	loginAttempts := ratelimit.New(rl.LoginAttempts, rl.LoginWindow)
+	resetAttempts := ratelimit.New(rl.PasswordResetRequests, rl.PasswordResetRequestWindow)
 	resetCooldown := ratelimit.New(rl.PasswordResets, rl.PasswordResetWindow)
 	dropLimiter := ratelimit.New(rl.AnonymousUploads, rl.AnonymousUploadWindow)
 
@@ -380,6 +381,7 @@ func run() error {
 		limit     int
 	}{
 		{"rate_limit.login_attempts", "password guessing is unbounded", rl.LoginAttempts},
+		{"rate_limit.password_reset_requests", "one client address can fill the password reset queue", rl.PasswordResetRequests},
 		{"rate_limit.password_resets", "one address can flood a colleague's mailbox", rl.PasswordResets},
 		{"rate_limit.anonymous_uploads", "a public file-drop link accepts uploads without a ceiling", rl.AnonymousUploads},
 	} {
@@ -388,9 +390,9 @@ func run() error {
 		}
 	}
 
-	shareHandler := handler.NewShareHandler(shareLinkRepo, fileRepo, folderRepo, projectRepo, storageMgr, auditService, settingsService, limitsService, dropLimiter, logger)
+	shareHandler := handler.NewShareHandler(shareLinkRepo, fileRepo, folderRepo, projectRepo, storageMgr, auditService, settingsService, limitsService, objectDeletionRepo, dropLimiter, logger)
 	shareGrantHandler := handler.NewShareGrantHandler(shareGrantRepo, fileRepo, folderRepo, userRepo, groupRepo, auditService).WithRoles(authorizationRepo)
-	sharedHandler := handler.NewSharedHandler(shareGrantRepo, fileRepo, folderRepo, projectRepo, storageMgr, auditService, trashRepo, limitsService, settingsService, authorizer)
+	sharedHandler := handler.NewSharedHandler(shareGrantRepo, fileRepo, folderRepo, projectRepo, storageMgr, auditService, trashRepo, limitsService, settingsService, authorizer, objectDeletionRepo)
 	// features.enable_registration decides one thing: whether an identity a
 	// provider vouches for but this instance has never seen may create its own
 	// account on first sign-in. That is the only self-service way in — there is
@@ -406,8 +408,9 @@ func run() error {
 	// finds itself throttling its own users (see auth.login_attempt_limit) can
 	// turn it off without a new binary.
 
-	authHandler := handler.NewAuthHandler(oidcMgr, jwtMgr, userRepo, tokenRepo, auditService, cfg.Server.BaseURL, loginAttempts, resetCooldown, mailService, logger).
+	authHandler := handler.NewAuthHandler(oidcMgr, jwtMgr, userRepo, tokenRepo, auditService, cfg.Server.BaseURL, loginAttempts, resetAttempts, resetCooldown, mailService, logger).
 		WithOIDCRegistration(cfg.Features.EnableRegistration)
+	defer authHandler.Close()
 	userHandler := handler.NewUserHandler(userRepo, cfg.Server.BaseURL, mailService).WithAuditService(auditService)
 	groupHandler := handler.NewGroupHandler(groupRepo, userRepo, teamRepo, projectRepo).WithRoles(authorizationRepo)
 	roleHandler := handler.NewRoleHandler(authorizationRepo, auditService)
@@ -419,7 +422,7 @@ func run() error {
 	webdavHandler := handler.NewWebDAVHandler(folderRepo, fileRepo, projectRepo, limitsService, trashRepo, storageMgr, auditService, settingsService, authorizer, objectDeletionRepo)
 
 	// ── Background jobs runner (needed by the admin jobs handler too) ─────
-	jobRunner := jobs.NewRunner(db.Pool, db.Queries, logger)
+	jobRunner := jobs.NewRunner(db.Queries, logger)
 	jobHandler := handler.NewJobHandler(jobRunner)
 
 	// ── Middleware ────────────────────────────────────────────────────────

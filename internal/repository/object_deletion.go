@@ -8,16 +8,18 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/mr-karan/filemonk/internal/database"
 	"github.com/mr-karan/filemonk/internal/database/sqlc"
 	"github.com/mr-karan/filemonk/internal/model"
 )
 
 // PendingObjectDeletion is one object waiting out its grace period.
 type PendingObjectDeletion struct {
-	ID         uuid.UUID
-	StorageKey string
-	Backend    model.StorageBackend
-	Attempts   int
+	ID          uuid.UUID
+	StorageKey  string
+	Backend     model.StorageBackend
+	Attempts    int
+	DeleteAfter time.Time
 }
 
 // ObjectDeletionRepository queues object deletions instead of performing them.
@@ -104,22 +106,47 @@ func (r *ObjectDeletionRepository) EnqueueAtTx(
 // Extend pushes a queued key's deadline out again while a long write to it is
 // still in flight, so the reaper cannot claim an object the writer is about to
 // publish. Only rows the reaper has never attempted are extended.
-func (r *ObjectDeletionRepository) Extend(ctx context.Context, key string) error {
-	if err := r.db.Queries.ExtendObjectDeletion(ctx, sqlc.ExtendObjectDeletionParams{StorageKey: key, DeleteAfter: time.Now().Add(ObjectDeletionGrace)}); err != nil {
+func (r *ObjectDeletionRepository) Extend(ctx context.Context, backend model.StorageBackend, key string) error {
+	updated, err := r.db.Queries.ExtendObjectDeletion(ctx, sqlc.ExtendObjectDeletionParams{
+		StorageBackend: string(backend), StorageKey: key, DeleteAfter: time.Now().Add(ObjectDeletionGrace),
+	})
+	if err != nil {
 		return fmt.Errorf("failed to extend an object deletion: %w", err)
+	}
+	if updated != 1 {
+		return fmt.Errorf("object %q is no longer eligible for publication", key)
+	}
+	return nil
+}
+
+func claimObjectForPublication(ctx context.Context, queries *sqlc.Queries, projectID uuid.UUID, key string) error {
+	cleared, err := queries.ClaimObjectForPublication(ctx, sqlc.ClaimObjectForPublicationParams{ProjectID: projectID, StorageKey: key})
+	if err != nil {
+		return fmt.Errorf("claiming object for publication: %w", err)
+	}
+	if cleared != 1 {
+		return ErrRevisionConflict
 	}
 	return nil
 }
 
 // Due returns objects whose grace period has passed.
-func (r *ObjectDeletionRepository) Due(ctx context.Context, limit int) ([]PendingObjectDeletion, error) {
-	rows, err := r.db.Queries.ListDueObjectDeletions(ctx, int32(limit))
+func (r *ObjectDeletionRepository) Due(ctx context.Context, cutoff time.Time, after *PendingObjectDeletion, limit int) ([]PendingObjectDeletion, error) {
+	params := sqlc.ListDueObjectDeletionsParams{Cutoff: cutoff, BatchSize: int32(limit)}
+	if after != nil {
+		params.AfterDeleteAfter = database.TimeToTimestamptz(after.DeleteAfter)
+		params.AfterID = database.UUIDToNullable(&after.ID)
+	}
+	rows, err := r.db.Queries.ListDueObjectDeletions(ctx, params)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list due object deletions: %w", err)
 	}
 	var out []PendingObjectDeletion
 	for _, row := range rows {
-		out = append(out, PendingObjectDeletion{ID: row.ID, StorageKey: row.StorageKey, Backend: model.StorageBackend(row.StorageBackend), Attempts: int(row.Attempts)})
+		out = append(out, PendingObjectDeletion{
+			ID: row.ID, StorageKey: row.StorageKey, Backend: model.StorageBackend(row.StorageBackend),
+			Attempts: int(row.Attempts), DeleteAfter: row.DeleteAfter,
+		})
 	}
 	return out, nil
 }

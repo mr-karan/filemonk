@@ -193,6 +193,7 @@ const (
 // ShareLink is a public, token-gated URL for a file or folder.
 type ShareLink struct {
 	ID            uuid.UUID    `json:"id"`
+	ProjectID     uuid.UUID    `json:"-"`
 	Token         string       `json:"token"`
 	ResourceType  ResourceType `json:"resource_type"`
 	ResourceID    uuid.UUID    `json:"resource_id"`

@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mr-karan/filemonk/internal/database"
@@ -106,9 +106,7 @@ func (j *ReconcilerJob) Run(ctx context.Context) (int, error) {
 		return missing + stalled, err
 	}
 
-	metrics.ReconcilerMissingObjects.Set(float64(missing))
 	metrics.ReconcilerStalledUploads.Set(float64(stalled))
-	metrics.ReconcilerChecksumMismatches.Set(float64(mismatched))
 
 	if missing > 0 || stalled > 0 {
 		j.logger.Warn("storage and database disagree",
@@ -140,20 +138,19 @@ func (j *ReconcilerJob) Run(ctx context.Context) (int, error) {
 // recover the file from a backup.
 func (j *ReconcilerJob) verifyChecksums(ctx context.Context) (int, error) {
 	const cursorName = "checksum"
+	position, err := j.getCursor(ctx, cursorName)
+	if err != nil {
+		return 0, err
+	}
 	rows, err := j.queries.ListFilesForChecksumReconciliation(ctx, sqlc.ListFilesForChecksumReconciliationParams{
-		CursorName: cursorName,
-		Before:     database.TimeToTimestamptz(time.Now().Add(-reconcilerGracePeriod)),
-		MaxSize:    reconcilerVerifyMaxBytes,
-		BatchSize:  ReconcilerVerifyBatch,
+		LastCreatedAt: position.LastCreatedAt,
+		LastID:        position.LastID,
+		Before:        time.Now().Add(-reconcilerGracePeriod),
+		MaxSize:       reconcilerVerifyMaxBytes,
+		BatchSize:     ReconcilerVerifyBatch,
 	})
 	if err != nil {
 		return 0, fmt.Errorf("failed to sample files for verification: %w", err)
-	}
-	if len(rows) == 0 {
-		if err := j.queries.ResetReconciliationCursor(ctx, cursorName); err != nil {
-			return 0, fmt.Errorf("failed to reset checksum reconciliation cursor: %w", err)
-		}
-		return 0, nil
 	}
 
 	type candidate struct {
@@ -218,11 +215,13 @@ func (j *ReconcilerJob) verifyChecksums(ctx context.Context) (int, error) {
 		)
 	}
 
-	last := rows[len(rows)-1]
-	if err := j.saveCursor(ctx, cursorName, last.CreatedAt, last.ID, len(rows) < ReconcilerVerifyBatch); err != nil {
-		return mismatched, err
+	cursor := sqlc.SaveReconciliationCursorParams{Name: cursorName, Findings: int64(mismatched)}
+	if len(rows) == ReconcilerVerifyBatch {
+		last := rows[len(rows)-1]
+		cursor.LastCreatedAt = database.TimeToTimestamptz(last.CreatedAt)
+		cursor.LastID = database.UUIDToNullable(&last.ID)
 	}
-	return mismatched, nil
+	return mismatched, j.saveCursor(ctx, cursor, metrics.ReconcilerChecksumMismatches.Set)
 }
 
 // fileRef is the minimum needed to check one file against storage.
@@ -246,19 +245,18 @@ type fileRef struct {
 // something already deleted.
 func (j *ReconcilerJob) findMissingObjects(ctx context.Context) (int, error) {
 	const cursorName = "missing_objects"
+	position, err := j.getCursor(ctx, cursorName)
+	if err != nil {
+		return 0, err
+	}
 	rows, err := j.queries.ListFilesForMissingObjectReconciliation(ctx, sqlc.ListFilesForMissingObjectReconciliationParams{
-		CursorName: cursorName,
-		Before:     database.TimeToTimestamptz(time.Now().Add(-reconcilerGracePeriod)),
-		BatchSize:  ReconcilerBatchSize,
+		LastCreatedAt: position.LastCreatedAt,
+		LastID:        position.LastID,
+		Before:        time.Now().Add(-reconcilerGracePeriod),
+		BatchSize:     ReconcilerBatchSize,
 	})
 	if err != nil {
 		return 0, fmt.Errorf("failed to list files for reconciliation: %w", err)
-	}
-	if len(rows) == 0 {
-		if err := j.queries.ResetReconciliationCursor(ctx, cursorName); err != nil {
-			return 0, fmt.Errorf("failed to reset missing-object reconciliation cursor: %w", err)
-		}
-		return 0, nil
 	}
 
 	refs := make([]fileRef, 0, len(rows))
@@ -301,11 +299,13 @@ func (j *ReconcilerJob) findMissingObjects(ctx context.Context) (int, error) {
 		}
 	}
 
-	last := rows[len(rows)-1]
-	if err := j.saveCursor(ctx, cursorName, last.CreatedAt, last.ID, len(rows) < ReconcilerBatchSize); err != nil {
-		return missing, err
+	cursor := sqlc.SaveReconciliationCursorParams{Name: cursorName, Findings: int64(missing)}
+	if len(rows) == ReconcilerBatchSize {
+		last := rows[len(rows)-1]
+		cursor.LastCreatedAt = database.TimeToTimestamptz(last.CreatedAt)
+		cursor.LastID = database.UUIDToNullable(&last.ID)
 	}
-	return missing, nil
+	return missing, j.saveCursor(ctx, cursor, metrics.ReconcilerMissingObjects.Set)
 }
 
 // findStalledUploads reports upload sessions that have made no progress well
@@ -346,23 +346,19 @@ func (j *ReconcilerJob) findStalledUploads(ctx context.Context) (int, error) {
 	return int(counts.Stalled), nil
 }
 
-func (j *ReconcilerJob) saveCursor(
-	ctx context.Context,
-	name string,
-	createdAt pgtype.Timestamptz,
-	id uuid.UUID,
-	cycleComplete bool,
-) error {
-	if cycleComplete {
-		if err := j.queries.ResetReconciliationCursor(ctx, name); err != nil {
-			return fmt.Errorf("failed to reset reconciliation cursor %q: %w", name, err)
-		}
-		return nil
+func (j *ReconcilerJob) getCursor(ctx context.Context, name string) (sqlc.GetReconciliationCursorRow, error) {
+	cursor, err := j.queries.GetReconciliationCursor(ctx, name)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return cursor, fmt.Errorf("failed to load reconciliation cursor %q: %w", name, err)
 	}
-	if err := j.queries.SaveReconciliationCursor(ctx, sqlc.SaveReconciliationCursorParams{
-		Name: name, LastCreatedAt: createdAt, LastID: database.UUIDToNullable(&id),
-	}); err != nil {
-		return fmt.Errorf("failed to save reconciliation cursor %q: %w", name, err)
+	return cursor, nil
+}
+
+func (j *ReconcilerJob) saveCursor(ctx context.Context, cursor sqlc.SaveReconciliationCursorParams, report func(float64)) error {
+	total, err := j.queries.SaveReconciliationCursor(ctx, cursor)
+	if err != nil {
+		return fmt.Errorf("failed to save reconciliation cursor %q: %w", cursor.Name, err)
 	}
+	report(float64(total))
 	return nil
 }

@@ -95,16 +95,7 @@ func (j *TTLReaperJob) Run(ctx context.Context) (int, error) {
 	return totalDeleted, nil
 }
 
-// purgeExpiredTrash destroys what has sat in the trash longer than the
-// administrator's retention window.
-//
-// This is the one place in the system that destroys a user's bytes, so it says
-// what it did rather than guessing. An object that
-// cannot be deleted is logged with its key — the row is already gone and the
-// key is the only remaining trace, so an unlogged failure here is storage
-// nobody can ever account for. It is not retried and does not abort the pass:
-// the rows are committed, and a storage outage must not stop the rest of the
-// trash from being emptied.
+// purgeExpiredTrash purges entries past retention and queues their objects for deletion.
 func (j *TTLReaperJob) purgeExpiredTrash(ctx context.Context) (int, error) {
 	cfg := j.settings.Get()
 	if cfg.TrashRetentionDays <= 0 {
@@ -114,55 +105,61 @@ func (j *TTLReaperJob) purgeExpiredTrash(ctx context.Context) (int, error) {
 
 	cutoff := time.Now().AddDate(0, 0, -cfg.TrashRetentionDays)
 
-	entries, err := j.trashRepo.ListExpired(ctx, cutoff, TTLReaperBatchSize)
-	if err != nil {
-		return 0, fmt.Errorf("failed to list expired trash: %w", err)
-	}
+	ctx, cancel := context.WithTimeout(ctx, reaperRunBudget)
+	defer cancel()
 
 	purged := 0
-	for _, entry := range entries {
-		if ctx.Err() != nil {
-			return purged, ctx.Err()
+	var after *repository.ExpiredTrashEntry
+	for {
+		entries, err := j.trashRepo.ListExpired(ctx, cutoff, after, TTLReaperBatchSize)
+		if err != nil {
+			return purged, err
 		}
 
-		keys, err := j.trashRepo.PurgeWithCleanup(
-			ctx, entry.ProjectID, entry.ID, entry.Kind, model.StorageBackend(entry.Backend), j.deletions,
-		)
-		if err != nil {
-			// Another purge may have taken it first — the API offers the same
-			// operation — which is not a failure of this pass.
-			if errors.Is(err, repository.ErrTrashEntryNotFound) {
+		for _, entry := range entries {
+			if ctx.Err() != nil {
+				return purged, ctx.Err()
+			}
+
+			keys, err := j.trashRepo.PurgeWithCleanup(
+				ctx, entry.ProjectID, entry.ID, entry.Kind, model.StorageBackend(entry.Backend), j.deletions,
+			)
+			if err != nil {
+				// Another purge may have taken it first — the API offers the same
+				// operation — which is not a failure of this pass.
+				if errors.Is(err, repository.ErrTrashEntryNotFound) {
+					continue
+				}
+				j.logger.Error("failed to purge expired trash entry",
+					"kind", entry.Kind,
+					"id", entry.ID,
+					"project_id", entry.ProjectID,
+					"error", err,
+				)
 				continue
 			}
-			j.logger.Error("failed to purge expired trash entry",
+
+			purged++
+
+			j.logger.Info("purged trash entry past retention",
 				"kind", entry.Kind,
-				"id", entry.ID,
-				"project_id", entry.ProjectID,
-				"error", err,
+				"original_path", entry.OriginalPath,
+				"deleted_at", entry.DeletedAt,
+				"objects", len(keys),
 			)
-			continue
 		}
 
-		purged++
-
-		j.logger.Info("purged trash entry past retention",
-			"kind", entry.Kind,
-			"original_path", entry.OriginalPath,
-			"deleted_at", entry.DeletedAt,
-			"objects", len(keys),
-		)
+		if len(entries) < TTLReaperBatchSize {
+			break
+		}
+		// Advance past the last attempted entry even if its purge failed.
+		after = entries[len(entries)-1]
 	}
 
-	return purged, nil
+	return purged, ctx.Err()
 }
 
-// processBatch moves files past their TTL into the trash.
-//
-// This used to destroy the row and then the object, in a transaction followed
-// by a fan-out of storage deletes — the two-phase shape that leaves debris when
-// the second phase fails. It is now one UPDATE. Everything that actually
-// destroys bytes lives in purgeExpiredTrash, which means there is exactly one
-// of those in the system rather than two that had drifted apart.
+// processBatch moves files past their TTL into the trash, where they stay recoverable.
 func (j *TTLReaperJob) processBatch(ctx context.Context) (int, error) {
 	trashed, err := j.trashRepo.TrashExpired(ctx, TTLReaperBatchSize)
 	if err != nil {

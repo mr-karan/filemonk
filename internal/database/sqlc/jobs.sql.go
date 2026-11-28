@@ -7,6 +7,7 @@ package sqlc
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -148,51 +149,86 @@ func (q *Queries) GetJob(ctx context.Context, id string) (BackgroundJob, error) 
 	return i, err
 }
 
+const getReconciliationCursor = `-- name: GetReconciliationCursor :one
+SELECT last_created_at, last_id
+FROM reconciliation_cursors
+WHERE name = $1
+`
+
+type GetReconciliationCursorRow struct {
+	LastCreatedAt pgtype.Timestamptz `db:"last_created_at" json:"last_created_at"`
+	LastID        pgtype.UUID        `db:"last_id" json:"last_id"`
+}
+
+func (q *Queries) GetReconciliationCursor(ctx context.Context, name string) (GetReconciliationCursorRow, error) {
+	row := q.db.QueryRow(ctx, getReconciliationCursor, name)
+	var i GetReconciliationCursorRow
+	err := row.Scan(&i.LastCreatedAt, &i.LastID)
+	return i, err
+}
+
 const listFilesForChecksumReconciliation = `-- name: ListFilesForChecksumReconciliation :many
-WITH objects AS (
-    SELECT f.id, f.id AS file_id, p.id AS project_id, f.name, f.storage_key, p.storage_backend, f.checksum_sha256, f.size_bytes, f.created_at
-    FROM files f JOIN folders fo ON fo.id = f.folder_id JOIN projects p ON p.id = fo.project_id
-    WHERE f.deleted_at IS NULL AND fo.deleted_at IS NULL
-    UNION ALL
-    SELECT v.id, f.id, p.id, v.name, v.storage_key, p.storage_backend, v.checksum_sha256, v.size_bytes, v.created_at
-    FROM file_revisions v JOIN files f ON f.id = v.file_id JOIN folders fo ON fo.id = f.folder_id JOIN projects p ON p.id = fo.project_id
-    WHERE f.deleted_at IS NULL AND fo.deleted_at IS NULL
-)
-SELECT f.id, f.file_id, f.project_id, f.name, f.storage_key, f.storage_backend, f.checksum_sha256, f.created_at
-FROM objects f
-LEFT JOIN reconciliation_cursors c ON c.name = $1
-WHERE f.created_at < $2
+(
+SELECT f.id, f.id AS file_id, p.id AS project_id, f.name, f.storage_key, p.storage_backend, f.checksum_sha256, f.content_created_at AS created_at
+FROM files f
+JOIN folders fo ON fo.id = f.folder_id JOIN projects p ON p.id = fo.project_id
+WHERE f.deleted_at IS NULL AND fo.deleted_at IS NULL
+  AND f.content_created_at < $2
+  AND (f.content_created_at, f.id) > (
+      COALESCE($3::timestamptz, '-infinity'),
+      COALESCE($4::uuid, '00000000-0000-0000-0000-000000000000')
+  )
   AND f.checksum_sha256 <> ''
-  AND f.size_bytes BETWEEN 1 AND $3
-  AND (c.last_created_at IS NULL OR (f.created_at, f.id) > (c.last_created_at, c.last_id))
-ORDER BY f.created_at, f.id
-LIMIT $4
+  AND f.size_bytes BETWEEN 1 AND $5
+ORDER BY f.content_created_at, f.id
+LIMIT $1
+)
+UNION ALL
+(
+SELECT v.id, f.id AS file_id, p.id AS project_id, v.name, v.storage_key, p.storage_backend, v.checksum_sha256, v.created_at AS created_at
+FROM file_revisions v JOIN files f ON f.id = v.file_id
+JOIN folders fo ON fo.id = f.folder_id JOIN projects p ON p.id = fo.project_id
+WHERE f.deleted_at IS NULL AND fo.deleted_at IS NULL
+  AND v.created_at < $2
+  AND (v.created_at, v.id) > (
+      COALESCE($3::timestamptz, '-infinity'),
+      COALESCE($4::uuid, '00000000-0000-0000-0000-000000000000')
+  )
+  AND v.checksum_sha256 <> ''
+  AND v.size_bytes BETWEEN 1 AND $5
+ORDER BY v.created_at, v.id
+LIMIT $1
+)
+ORDER BY created_at, id
+LIMIT $1
 `
 
 type ListFilesForChecksumReconciliationParams struct {
-	CursorName string             `db:"cursor_name" json:"cursor_name"`
-	Before     pgtype.Timestamptz `db:"before" json:"before"`
-	MaxSize    int64              `db:"max_size" json:"max_size"`
-	BatchSize  int32              `db:"batch_size" json:"batch_size"`
+	BatchSize     int32              `db:"batch_size" json:"batch_size"`
+	Before        time.Time          `db:"before" json:"before"`
+	LastCreatedAt pgtype.Timestamptz `db:"last_created_at" json:"last_created_at"`
+	LastID        pgtype.UUID        `db:"last_id" json:"last_id"`
+	MaxSize       int64              `db:"max_size" json:"max_size"`
 }
 
 type ListFilesForChecksumReconciliationRow struct {
-	ID             uuid.UUID          `db:"id" json:"id"`
-	FileID         uuid.UUID          `db:"file_id" json:"file_id"`
-	ProjectID      uuid.UUID          `db:"project_id" json:"project_id"`
-	Name           string             `db:"name" json:"name"`
-	StorageKey     string             `db:"storage_key" json:"storage_key"`
-	StorageBackend StorageBackend     `db:"storage_backend" json:"storage_backend"`
-	ChecksumSha256 string             `db:"checksum_sha256" json:"checksum_sha256"`
-	CreatedAt      pgtype.Timestamptz `db:"created_at" json:"created_at"`
+	ID             uuid.UUID      `db:"id" json:"id"`
+	FileID         uuid.UUID      `db:"file_id" json:"file_id"`
+	ProjectID      uuid.UUID      `db:"project_id" json:"project_id"`
+	Name           string         `db:"name" json:"name"`
+	StorageKey     string         `db:"storage_key" json:"storage_key"`
+	StorageBackend StorageBackend `db:"storage_backend" json:"storage_backend"`
+	ChecksumSha256 string         `db:"checksum_sha256" json:"checksum_sha256"`
+	CreatedAt      time.Time      `db:"created_at" json:"created_at"`
 }
 
 func (q *Queries) ListFilesForChecksumReconciliation(ctx context.Context, arg ListFilesForChecksumReconciliationParams) ([]ListFilesForChecksumReconciliationRow, error) {
 	rows, err := q.db.Query(ctx, listFilesForChecksumReconciliation,
-		arg.CursorName,
-		arg.Before,
-		arg.MaxSize,
 		arg.BatchSize,
+		arg.Before,
+		arg.LastCreatedAt,
+		arg.LastID,
+		arg.MaxSize,
 	)
 	if err != nil {
 		return nil, err
@@ -222,42 +258,61 @@ func (q *Queries) ListFilesForChecksumReconciliation(ctx context.Context, arg Li
 }
 
 const listFilesForMissingObjectReconciliation = `-- name: ListFilesForMissingObjectReconciliation :many
-WITH objects AS (
-    SELECT f.id, f.id AS file_id, p.id AS project_id, f.name, f.storage_key, p.storage_backend, f.created_at
-    FROM files f JOIN folders fo ON fo.id = f.folder_id JOIN projects p ON p.id = fo.project_id
-    WHERE f.deleted_at IS NULL AND fo.deleted_at IS NULL
-    UNION ALL
-    SELECT v.id, f.id, p.id, v.name, v.storage_key, p.storage_backend, v.created_at
-    FROM file_revisions v JOIN files f ON f.id = v.file_id JOIN folders fo ON fo.id = f.folder_id JOIN projects p ON p.id = fo.project_id
-    WHERE f.deleted_at IS NULL AND fo.deleted_at IS NULL
+(
+SELECT f.id, f.id AS file_id, p.id AS project_id, f.name, f.storage_key, p.storage_backend, f.content_created_at AS created_at
+FROM files f
+JOIN folders fo ON fo.id = f.folder_id JOIN projects p ON p.id = fo.project_id
+WHERE f.deleted_at IS NULL AND fo.deleted_at IS NULL
+  AND f.content_created_at < $2
+  AND (f.content_created_at, f.id) > (
+      COALESCE($3::timestamptz, '-infinity'),
+      COALESCE($4::uuid, '00000000-0000-0000-0000-000000000000')
+  )
+ORDER BY f.content_created_at, f.id
+LIMIT $1
 )
-SELECT f.id, f.file_id, f.project_id, f.name, f.storage_key, f.storage_backend, f.created_at
-FROM objects f
-LEFT JOIN reconciliation_cursors c ON c.name = $1
-WHERE f.created_at < $2
-  AND (c.last_created_at IS NULL OR (f.created_at, f.id) > (c.last_created_at, c.last_id))
-ORDER BY f.created_at, f.id
-LIMIT $3
+UNION ALL
+(
+SELECT v.id, f.id AS file_id, p.id AS project_id, v.name, v.storage_key, p.storage_backend, v.created_at AS created_at
+FROM file_revisions v JOIN files f ON f.id = v.file_id
+JOIN folders fo ON fo.id = f.folder_id JOIN projects p ON p.id = fo.project_id
+WHERE f.deleted_at IS NULL AND fo.deleted_at IS NULL
+  AND v.created_at < $2
+  AND (v.created_at, v.id) > (
+      COALESCE($3::timestamptz, '-infinity'),
+      COALESCE($4::uuid, '00000000-0000-0000-0000-000000000000')
+  )
+ORDER BY v.created_at, v.id
+LIMIT $1
+)
+ORDER BY created_at, id
+LIMIT $1
 `
 
 type ListFilesForMissingObjectReconciliationParams struct {
-	CursorName string             `db:"cursor_name" json:"cursor_name"`
-	Before     pgtype.Timestamptz `db:"before" json:"before"`
-	BatchSize  int32              `db:"batch_size" json:"batch_size"`
+	BatchSize     int32              `db:"batch_size" json:"batch_size"`
+	Before        time.Time          `db:"before" json:"before"`
+	LastCreatedAt pgtype.Timestamptz `db:"last_created_at" json:"last_created_at"`
+	LastID        pgtype.UUID        `db:"last_id" json:"last_id"`
 }
 
 type ListFilesForMissingObjectReconciliationRow struct {
-	ID             uuid.UUID          `db:"id" json:"id"`
-	FileID         uuid.UUID          `db:"file_id" json:"file_id"`
-	ProjectID      uuid.UUID          `db:"project_id" json:"project_id"`
-	Name           string             `db:"name" json:"name"`
-	StorageKey     string             `db:"storage_key" json:"storage_key"`
-	StorageBackend StorageBackend     `db:"storage_backend" json:"storage_backend"`
-	CreatedAt      pgtype.Timestamptz `db:"created_at" json:"created_at"`
+	ID             uuid.UUID      `db:"id" json:"id"`
+	FileID         uuid.UUID      `db:"file_id" json:"file_id"`
+	ProjectID      uuid.UUID      `db:"project_id" json:"project_id"`
+	Name           string         `db:"name" json:"name"`
+	StorageKey     string         `db:"storage_key" json:"storage_key"`
+	StorageBackend StorageBackend `db:"storage_backend" json:"storage_backend"`
+	CreatedAt      time.Time      `db:"created_at" json:"created_at"`
 }
 
 func (q *Queries) ListFilesForMissingObjectReconciliation(ctx context.Context, arg ListFilesForMissingObjectReconciliationParams) ([]ListFilesForMissingObjectReconciliationRow, error) {
-	rows, err := q.db.Query(ctx, listFilesForMissingObjectReconciliation, arg.CursorName, arg.Before, arg.BatchSize)
+	rows, err := q.db.Query(ctx, listFilesForMissingObjectReconciliation,
+		arg.BatchSize,
+		arg.Before,
+		arg.LastCreatedAt,
+		arg.LastID,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -451,36 +506,40 @@ func (q *Queries) RenewJobLease(ctx context.Context, arg RenewJobLeaseParams) (i
 	return result.RowsAffected(), nil
 }
 
-const resetReconciliationCursor = `-- name: ResetReconciliationCursor :exec
-INSERT INTO reconciliation_cursors (name, last_created_at, last_id)
-VALUES ($1, NULL, NULL)
-ON CONFLICT (name) DO UPDATE
-SET last_created_at = NULL, last_id = NULL, updated_at = NOW()
-`
-
-func (q *Queries) ResetReconciliationCursor(ctx context.Context, name string) error {
-	_, err := q.db.Exec(ctx, resetReconciliationCursor, name)
-	return err
-}
-
-const saveReconciliationCursor = `-- name: SaveReconciliationCursor :exec
-INSERT INTO reconciliation_cursors (name, last_created_at, last_id)
-VALUES ($1, $2, $3)
+const saveReconciliationCursor = `-- name: SaveReconciliationCursor :one
+INSERT INTO reconciliation_cursors (name, last_created_at, last_id, cycle_findings, last_cycle_findings)
+VALUES ($1, $2, $3,
+        CASE WHEN $2::timestamptz IS NULL THEN 0 ELSE $4::bigint END,
+        CASE WHEN $2::timestamptz IS NULL THEN $4::bigint ELSE 0 END)
 ON CONFLICT (name) DO UPDATE
 SET last_created_at = EXCLUDED.last_created_at,
     last_id = EXCLUDED.last_id,
+    cycle_findings = CASE WHEN EXCLUDED.last_created_at IS NULL THEN 0
+                          ELSE reconciliation_cursors.cycle_findings + EXCLUDED.cycle_findings END,
+    last_cycle_findings = CASE WHEN EXCLUDED.last_created_at IS NULL
+                               THEN reconciliation_cursors.cycle_findings + EXCLUDED.last_cycle_findings
+                               ELSE reconciliation_cursors.last_cycle_findings END,
     updated_at = NOW()
+RETURNING greatest(cycle_findings, last_cycle_findings)::bigint
 `
 
 type SaveReconciliationCursorParams struct {
 	Name          string             `db:"name" json:"name"`
 	LastCreatedAt pgtype.Timestamptz `db:"last_created_at" json:"last_created_at"`
 	LastID        pgtype.UUID        `db:"last_id" json:"last_id"`
+	Findings      int64              `db:"findings" json:"findings"`
 }
 
-func (q *Queries) SaveReconciliationCursor(ctx context.Context, arg SaveReconciliationCursorParams) error {
-	_, err := q.db.Exec(ctx, saveReconciliationCursor, arg.Name, arg.LastCreatedAt, arg.LastID)
-	return err
+func (q *Queries) SaveReconciliationCursor(ctx context.Context, arg SaveReconciliationCursorParams) (int64, error) {
+	row := q.db.QueryRow(ctx, saveReconciliationCursor,
+		arg.Name,
+		arg.LastCreatedAt,
+		arg.LastID,
+		arg.Findings,
+	)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const setJobEnabled = `-- name: SetJobEnabled :exec

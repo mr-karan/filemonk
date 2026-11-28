@@ -236,7 +236,7 @@ bypass project checks entirely.
 | GET | `/auth/providers` | Configured OIDC providers, or `[]` when none |
 | GET | `/auth/capabilities` | `{"password_reset": bool}`, whether a mail relay is configured |
 | POST | `/auth/login` | Email + password → JWT pair |
-| POST | `/auth/password-reset/request` | `{"email"}` → always `202`, same body and timing whether or not the address has an account |
+| POST | `/auth/password-reset/request` | `{"email"}` → generic `202` whether the request is accepted, throttled, or for an unknown address |
 | POST | `/auth/invite/redeem` | Single-use invitation or password-reset token + new password → JWT pair |
 | POST | `/auth/refresh` | Refresh token → new access token |
 | POST | `/auth/logout` | Revokes the refresh token, returns `204` |
@@ -515,16 +515,15 @@ deletion queue, not immediately.
 ## 8. Rate limiting and idempotency
 
 There is no general API rate limit. The limits that exist are on the
-endpoints anonymous traffic can reach:
+endpoints anonymous traffic can reach. The following limits apply by default.
 
+- Password reset requests: 10 per client IP per 5 minutes and 3 per account
+  per 15 minutes. Throttled requests return the same `202` as accepted requests.
 - Share-link passwords: 5 failed attempts per token per minute, then
   `429` until the window passes.
 - Anonymous file drops: 30 uploads per link per client IP per 10 minutes,
   then `429`. Drops through a password-protected link also pass the password
   check.
-
-Nothing else throttles, so a misbehaving authenticated client is a monitoring
-problem, not an API one.
 
 No endpoint takes an idempotency key. Retrying a create can produce a
 duplicate or a `409`. Name collisions are the guard. The two operations

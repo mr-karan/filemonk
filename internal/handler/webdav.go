@@ -10,8 +10,6 @@ package handler
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -27,7 +25,6 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/google/uuid"
 	"github.com/mr-karan/filemonk/internal/authorization"
 	"github.com/mr-karan/filemonk/internal/metrics"
 	"github.com/mr-karan/filemonk/internal/middleware"
@@ -464,7 +461,7 @@ func (h *WebDAVHandler) handlePropfind(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	baseHref := h.requestHref(r)
+	baseHref := r.URL.EscapedPath()
 	var responses []davResponse
 
 	switch result.Kind {
@@ -480,7 +477,7 @@ func (h *WebDAVHandler) handlePropfind(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			for _, child := range children {
-				childHref := strings.TrimSuffix(baseHref, "/") + "/" + child.Name + "/"
+				childHref := strings.TrimSuffix(baseHref, "/") + "/" + url.PathEscape(child.Name) + "/"
 				responses = append(responses, folderResponse(childHref, child))
 			}
 
@@ -491,7 +488,7 @@ func (h *WebDAVHandler) handlePropfind(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			for _, file := range files {
-				fileHref := strings.TrimSuffix(baseHref, "/") + "/" + file.Name
+				fileHref := strings.TrimSuffix(baseHref, "/") + "/" + url.PathEscape(file.Name)
 				responses = append(responses, fileResponse(fileHref, file))
 			}
 
@@ -605,69 +602,45 @@ func (h *WebDAVHandler) handlePut(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		newKey := buildStorageKey(project.ID, parentFolder.Path, uuid.New().String(), filename)
-		if err := h.deletions.Enqueue(r.Context(), project.StorageBackend, []string{newKey}); err != nil {
-			h.internalError(w, "failed to register replacement", err)
-			return
-		}
-
-		hasher := sha256.New()
-		body := &cleanupRefresher{Reader: r.Body, ctx: r.Context(), deletions: h.deletions, key: newKey, refreshed: time.Now()}
-		if err := backend.Put(r.Context(), newKey, io.TeeReader(body, hasher), contentLength, ct); err != nil {
-			h.internalError(w, "failed to store file", err)
-			metrics.WebDAVRequestsTotal.WithLabelValues("PUT", "500").Inc()
-			return
-		}
-
-		metrics.WebDAVBytesIn.AddInt64(contentLength)
-
-		// Re-checked inside the replacement transaction. The body above is as
-		// long as the client cares to make it, and overwriting a file needs the
-		// same authority as deleting it, so a file that left the caller's reach
-		// while the bytes were arriving must not be replaced.
-		next := &model.File{StorageKey: newKey, SizeBytes: contentLength, MimeType: ct, ChecksumSHA256: hex.EncodeToString(hasher.Sum(nil)), UploadedBy: user.ID}
+		newKey := buildStorageKey(project.ID, parentFolder.Path, repository.NewUUID().String(), filename)
+		next := &model.File{StorageKey: newKey, SizeBytes: contentLength, MimeType: ct, UploadedBy: user.ID}
 		principal := middleware.PrincipalFromUser(user)
-		err := h.projectRepo.ReplaceFileContentWithinQuotaChecked(r.Context(), project.ID, existing.ID, next, existing.RevisionID, h.settings.Get().FileVersionLimit,
-			authorization.AllFileMutationChecks(
-				h.authorizer.FileMutationCheck(principal, authorization.ActionFileUpload),
-				h.authorizer.FileMutationCheck(principal, authorization.ActionFileDelete),
-			))
+		err := putAndPublishObject(r.Context(), h.deletions, backend, project.StorageBackend, next, r.Body, func(ctx context.Context) error {
+			metrics.WebDAVBytesIn.AddInt64(contentLength)
+			// The file may have left the caller's reach while bytes arrived.
+			return h.projectRepo.ReplaceFileContentWithinQuotaChecked(ctx, project.ID, existing.ID, next, existing.RevisionID, h.settings.Get().FileVersionLimit,
+				authorization.AllFileMutationChecks(
+					h.authorizer.FileMutationCheck(principal, authorization.ActionFileUpload),
+					h.authorizer.FileMutationCheck(principal, authorization.ActionFileDelete),
+				))
+		})
 		h.finishDAVReplacement(w, r, project, user, existing.ID, err, model.JSONB{"name": existing.Name, "size_bytes": contentLength})
 		return
 	}
 
 	// ── New file ──
-	fileID := uuid.New()
+	fileID := repository.NewUUID()
 	storageKey := buildStorageKey(project.ID, parentFolder.Path, fileID.String(), filename)
 
-	hasher := sha256.New()
-	if err := backend.Put(r.Context(), storageKey, io.TeeReader(r.Body, hasher), contentLength, ct); err != nil {
-		h.internalError(w, "failed to store file", err)
-		metrics.WebDAVRequestsTotal.WithLabelValues("PUT", "500").Inc()
-		return
-	}
-
-	metrics.WebDAVBytesIn.AddInt64(contentLength)
-
 	file := &model.File{
-		ID:             fileID,
-		FolderID:       parentFolder.ID,
-		Name:           filename,
-		SizeBytes:      contentLength,
-		MimeType:       ct,
-		StorageKey:     storageKey,
-		ChecksumSHA256: hex.EncodeToString(hasher.Sum(nil)),
-		Metadata:       model.JSONB{},
-		UploadedBy:     user.ID,
-		ExpiresAt:      h.limits.ExpiresAt(r.Context(), project.ID, parentFolder.ID, nil),
+		ID:         fileID,
+		FolderID:   parentFolder.ID,
+		Name:       filename,
+		SizeBytes:  contentLength,
+		MimeType:   ct,
+		StorageKey: storageKey,
+		Metadata:   model.JSONB{},
+		UploadedBy: user.ID,
 	}
 
-	// The destination is re-checked inside the publication transaction: the body
-	// above arrives at whatever pace the client chooses, and the folder can be
-	// moved out of the caller's reach while it does.
-	if err := h.projectRepo.CreateFileWithinQuotaChecked(r.Context(), project.ID, file, h.fileRepo,
-		h.authorizer.FolderMutationCheck(middleware.PrincipalFromUser(user), authorization.ActionFileUpload)); err != nil {
-		_ = backend.Delete(context.Background(), storageKey)
+	err = putAndPublishObject(r.Context(), h.deletions, backend, project.StorageBackend, file, r.Body, func(ctx context.Context) error {
+		metrics.WebDAVBytesIn.AddInt64(contentLength)
+		file.ExpiresAt = h.limits.ExpiresAt(ctx, project.ID, parentFolder.ID, nil)
+		// The folder may have moved while bytes arrived.
+		return h.projectRepo.CreateFileWithinQuotaChecked(ctx, project.ID, file, h.fileRepo,
+			h.authorizer.FolderMutationCheck(middleware.PrincipalFromUser(user), authorization.ActionFileUpload))
+	})
+	if err != nil {
 		if h.writeDeniedError(w, "PUT", err) {
 			return
 		}
@@ -681,7 +654,7 @@ func (h *WebDAVHandler) handlePut(w http.ResponseWriter, r *http.Request) {
 			metrics.WebDAVRequestsTotal.WithLabelValues("PUT", "409").Inc()
 			return
 		}
-		h.internalError(w, "failed to create file record", err)
+		h.internalError(w, "failed to upload file", err)
 		metrics.WebDAVRequestsTotal.WithLabelValues("PUT", "500").Inc()
 		return
 	}
@@ -886,78 +859,94 @@ func (h *WebDAVHandler) handleMove(w http.ResponseWriter, r *http.Request) {
 
 	destPath, err := h.destinationPath(r, project)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		metrics.WebDAVRequestsTotal.WithLabelValues("MOVE", "400").Inc()
+		writeDAVMoveError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	if destPath == "" {
-		http.Error(w, "Destination header required", http.StatusBadRequest)
-		metrics.WebDAVRequestsTotal.WithLabelValues("MOVE", "400").Inc()
+		writeDAVMoveError(w, http.StatusBadRequest, "Destination header required")
 		return
 	}
 
 	overwrite := strings.ToUpper(r.Header.Get("Overwrite")) != "F"
-
-	src, err := h.pathResolver.Resolve(r.Context(), project, h.resourcePath(r), user.ID)
+	ctx := r.Context()
+	src, err := h.pathResolver.Resolve(ctx, project, h.resourcePath(r), user.ID)
 	if err != nil {
-		h.internalError(w, "failed to resolve source", err)
-		return
-	}
-	if src.Kind == service.ResourceNotFound {
-		http.Error(w, "source not found", http.StatusNotFound)
-		metrics.WebDAVRequestsTotal.WithLabelValues("MOVE", "404").Inc()
-		return
-	}
-	if src.Kind == service.ResourceRoot {
-		http.Error(w, "cannot move the project root", http.StatusForbidden)
-		metrics.WebDAVRequestsTotal.WithLabelValues("MOVE", "403").Inc()
+		writeDAVMoveError(w, http.StatusInternalServerError, "failed to resolve source")
 		return
 	}
 	switch src.Kind {
-	case service.ResourceFile:
-		if !h.authorize(w, r, user, authorization.ActionFileMove, authorization.FileResource(project.ID, src.File.ID)) {
-			return
-		}
-	case service.ResourceFolder:
-		if !h.authorize(w, r, user, authorization.ActionFolderMove, authorization.FolderResource(project.ID, src.Folder.ID)) {
-			return
-		}
+	case service.ResourceNotFound:
+		writeDAVMoveError(w, http.StatusNotFound, "source not found")
+		return
+	case service.ResourceRoot:
+		writeDAVMoveError(w, http.StatusForbidden, "cannot move the project root")
+		return
 	}
 
-	destParent, destName, err := h.pathResolver.ResolveParent(r.Context(), project, destPath, user.ID)
+	destParent, destName, err := h.pathResolver.ResolveParent(ctx, project, destPath, user.ID)
 	if err != nil {
-		h.internalError(w, "failed to resolve destination parent", err)
+		writeDAVMoveError(w, http.StatusInternalServerError, "failed to resolve destination parent")
 		return
 	}
 	if destParent == nil {
-		http.Error(w, "destination parent does not exist", http.StatusConflict)
-		metrics.WebDAVRequestsTotal.WithLabelValues("MOVE", "409").Inc()
+		writeDAVMoveError(w, http.StatusConflict, "destination parent does not exist")
 		return
 	}
-	if src.Kind == service.ResourceFile {
-		if !isValidFileName(destName) {
-			http.Error(w, "invalid destination filename", http.StatusBadRequest)
-			metrics.WebDAVRequestsTotal.WithLabelValues("MOVE", "400").Inc()
-			return
+	if !isValidFileName(destName) {
+		writeDAVMoveError(w, http.StatusBadRequest, "invalid destination name")
+		return
+	}
+
+	var resource authorization.Resource
+	var actions []authorization.Action
+	move := repository.EntryMove{ParentID: destParent.ID, ParentPath: destParent.Path, Name: destName}
+	switch src.Kind {
+	case service.ResourceFile:
+		resource = authorization.FileResource(project.ID, src.File.ID)
+		move.SourcePath = path.Join(src.Parent.Path, src.File.Name)
+		if destName != src.File.Name {
+			actions = append(actions, authorization.ActionFileRename)
 		}
-		if destName != src.File.Name && !h.uploadPolicy().Allows(destName) {
-			http.Error(w, "file type not allowed", http.StatusUnsupportedMediaType)
-			metrics.WebDAVRequestsTotal.WithLabelValues("MOVE", "415").Inc()
+		if destParent.ID != src.File.FolderID {
+			actions = append(actions, authorization.ActionFileMove)
+		}
+	case service.ResourceFolder:
+		resource = authorization.FolderResource(project.ID, src.Folder.ID)
+		move.SourcePath = src.Folder.Path
+		if destName != src.Folder.Name {
+			actions = append(actions, authorization.ActionFolderRename)
+		}
+		if src.Folder.ParentID == nil || destParent.ID != *src.Folder.ParentID {
+			actions = append(actions, authorization.ActionFolderMove)
+		}
+	}
+	if len(actions) == 0 {
+		if !overwrite {
+			writeDAVMoveError(w, http.StatusPreconditionFailed, "destination already exists")
+		} else {
+			writeDAVMoveError(w, http.StatusForbidden, "source and destination are the same entry")
+		}
+		return
+	}
+	for _, action := range actions {
+		if !h.authorize(w, r, user, action, resource) {
 			return
 		}
 	}
+	if src.Kind == service.ResourceFile && destName != src.File.Name && !h.uploadPolicy().Allows(destName) {
+		writeDAVMoveError(w, http.StatusUnsupportedMediaType, "file type not allowed")
+		return
+	}
 
-	dst, err := h.pathResolver.Resolve(r.Context(), project, destPath, user.ID)
+	dst, err := h.pathResolver.Resolve(ctx, project, destPath, user.ID)
 	if err != nil {
-		h.internalError(w, "failed to resolve destination", err)
+		writeDAVMoveError(w, http.StatusInternalServerError, "failed to resolve destination")
 		return
 	}
-
-	// Validate a file destination before this overwrite path can delete it.
+	principal := middleware.PrincipalFromUser(user)
 	if dst.Kind != service.ResourceNotFound {
 		if !overwrite {
-			http.Error(w, "destination already exists", http.StatusPreconditionFailed)
-			metrics.WebDAVRequestsTotal.WithLabelValues("MOVE", "412").Inc()
+			writeDAVMoveError(w, http.StatusPreconditionFailed, "destination already exists")
 			return
 		}
 		switch dst.Kind {
@@ -965,31 +954,34 @@ func (h *WebDAVHandler) handleMove(w http.ResponseWriter, r *http.Request) {
 			if !h.authorize(w, r, user, authorization.ActionFileDelete, authorization.FileResource(project.ID, dst.File.ID)) {
 				return
 			}
+			move.Replacement = &repository.MoveReplacement{
+				ID: dst.File.ID, DeletedBy: user.ID,
+				FileCheck: h.authorizer.FileMutationCheck(principal, authorization.ActionFileDelete),
+			}
 		case service.ResourceFolder:
 			if !h.authorize(w, r, user, authorization.ActionFolderDelete, authorization.FolderResource(project.ID, dst.Folder.ID)) {
 				return
 			}
-		}
-		if src.Kind == service.ResourceFile && dst.Kind == service.ResourceFile {
-			h.replaceDAVFile(w, r, project, user, src.File, dst.File)
-			return
-		}
-		if err := h.deleteResource(r.Context(), project, user, dst); err != nil {
-			h.writeDeleteError(w, "MOVE", "failed to remove destination", err)
-			return
+			move.Replacement = &repository.MoveReplacement{
+				ID: dst.Folder.ID, DeletedBy: user.ID, IsFolder: true,
+				FolderCheck: FolderDeleteCheck(h.authorizer, user),
+			}
 		}
 	}
 
-	created := dst.Kind == service.ResourceNotFound
-
 	switch src.Kind {
 	case service.ResourceFile:
-		file := src.File
-		file.FolderID = destParent.ID
-		file.Name = destName
-		if err := h.fileRepo.Update(r.Context(), project.ID, file); err != nil {
-			h.internalError(w, "failed to move file", err)
-			metrics.WebDAVRequestsTotal.WithLabelValues("MOVE", "500").Inc()
+		checks := make([]repository.FileMutationCheck, 0, len(actions))
+		for _, action := range actions {
+			checks = append(checks, h.authorizer.FileMutationCheck(principal, action))
+		}
+		if dst.Kind == service.ResourceFile {
+			h.replaceDAVFile(w, r, project, user, src.File, dst.File, checks...)
+			return
+		}
+		file, err := h.fileRepo.MoveWithin(ctx, project.ID, resource.ID, move, authorization.AllFileMutationChecks(checks...))
+		if err != nil {
+			h.writeDAVMoveMutationError(w, err, overwrite)
 			return
 		}
 		h.auditService.LogWithRequest(r, &service.AuditEntry{
@@ -1002,27 +994,17 @@ func (h *WebDAVHandler) handleMove(w http.ResponseWriter, r *http.Request) {
 		})
 
 	case service.ResourceFolder:
-		if !isValidFolderName(destName) {
-			http.Error(w, "invalid destination folder name", http.StatusBadRequest)
-			metrics.WebDAVRequestsTotal.WithLabelValues("MOVE", "400").Inc()
-			return
+		check := func(ctx context.Context, folder repository.FolderSnapshot, access repository.TxAccess) error {
+			for _, action := range actions {
+				if err := h.authorizer.FolderMutationCheck(principal, action)(ctx, folder, access); err != nil {
+					return err
+				}
+			}
+			return nil
 		}
-		folder := src.Folder
-		oldPath := folder.Path
-		newPath := path.Join(destParent.Path, destName)
-		if destParent.Path == "/" {
-			newPath = "/" + destName
-		}
-		folder.ParentID = &destParent.ID
-		folder.Name = destName
-		folder.Path = newPath
-
-		// One transaction, and it writes parent_id: the previous pair of calls
-		// could half-apply, and the folder update alone left the folder linked
-		// to its old parent while its path said otherwise.
-		if err := h.folderRepo.Relocate(r.Context(), folder.ProjectID, folder); err != nil {
-			h.internalError(w, "failed to move folder", err)
-			metrics.WebDAVRequestsTotal.WithLabelValues("MOVE", "500").Inc()
+		folder, err := h.folderRepo.MoveWithin(ctx, project.ID, resource.ID, move, check)
+		if err != nil {
+			h.writeDAVMoveMutationError(w, err, overwrite)
 			return
 		}
 		h.auditService.LogWithRequest(r, &service.AuditEntry{
@@ -1031,20 +1013,46 @@ func (h *WebDAVHandler) handleMove(w http.ResponseWriter, r *http.Request) {
 			ResourceType: "folder",
 			ResourceID:   folder.ID,
 			ProjectID:    project.ID,
-			Metadata:     model.JSONB{"from": oldPath, "to": newPath},
+			Metadata:     model.JSONB{"from": move.SourcePath, "to": folder.Path},
 		})
 	}
 
-	if created {
-		w.WriteHeader(http.StatusCreated)
-		metrics.WebDAVRequestsTotal.WithLabelValues("MOVE", "201").Inc()
-	} else {
-		w.WriteHeader(http.StatusNoContent)
-		metrics.WebDAVRequestsTotal.WithLabelValues("MOVE", "204").Inc()
+	status := http.StatusCreated
+	if move.Replacement != nil {
+		status = http.StatusNoContent
 	}
+	w.WriteHeader(status)
+	metrics.WebDAVRequestsTotal.WithLabelValues("MOVE", strconv.Itoa(status)).Inc()
 }
 
-// ─── COPY ────────────────────────────────────────────────────────────────────
+func writeDAVMoveError(w http.ResponseWriter, status int, message string) {
+	http.Error(w, message, status)
+	metrics.WebDAVRequestsTotal.WithLabelValues("MOVE", strconv.Itoa(status)).Inc()
+}
+
+func (h *WebDAVHandler) writeDAVMoveMutationError(w http.ResponseWriter, err error, overwrite bool) {
+	if h.writeDeniedError(w, "MOVE", err) {
+		return
+	}
+	switch {
+	case errors.Is(err, ErrFolderIsGrantRoot), errors.Is(err, repository.ErrModifyRoot):
+		writeDAVMoveError(w, http.StatusForbidden, err.Error())
+	case errors.Is(err, repository.ErrEntryNotFound):
+		writeDAVMoveError(w, http.StatusNotFound, "source not found")
+	case errors.Is(err, repository.ErrMovePathChanged):
+		writeDAVMoveError(w, http.StatusPreconditionFailed, err.Error())
+	case errors.Is(err, repository.ErrInvalidEntryParent), errors.Is(err, repository.ErrFolderMoveCycle):
+		writeDAVMoveError(w, http.StatusConflict, err.Error())
+	case isDuplicateError(err):
+		status := http.StatusConflict
+		if !overwrite {
+			status = http.StatusPreconditionFailed
+		}
+		writeDAVMoveError(w, status, "destination already exists")
+	default:
+		writeDAVMoveError(w, http.StatusInternalServerError, "failed to move resource")
+	}
+}
 
 func (h *WebDAVHandler) handleCopy(w http.ResponseWriter, r *http.Request) {
 	project, user := h.projectAndUser(w, r)
@@ -1153,16 +1161,10 @@ func (h *WebDAVHandler) handleCopy(w http.ResponseWriter, r *http.Request) {
 	}
 
 	srcFile := src.File
-	newFileID := uuid.New()
+	newFileID := repository.NewUUID()
 	newStorageKey := buildStorageKey(project.ID, destParent.Path, newFileID.String(), destName)
 
 	backend := h.storageManager.GetBackendForProject(project)
-	if err := backend.Copy(r.Context(), srcFile.StorageKey, newStorageKey); err != nil {
-		h.internalError(w, "failed to copy storage object", err)
-		metrics.WebDAVRequestsTotal.WithLabelValues("COPY", "500").Inc()
-		return
-	}
-
 	newFile := &model.File{
 		ID:             newFileID,
 		FolderID:       destParent.ID,
@@ -1173,18 +1175,14 @@ func (h *WebDAVHandler) handleCopy(w http.ResponseWriter, r *http.Request) {
 		ChecksumSHA256: srcFile.ChecksumSHA256,
 		Metadata:       model.JSONB{},
 		UploadedBy:     user.ID,
-		// A copy is a new file and gets the retention a new file gets. It was
-		// created with no expiry at all, so copying a file inside a mounted
-		// drive minted one that outlived the policy — and stripped an explicit
-		// TTL off the content in the process.
-		ExpiresAt: h.limits.ExpiresAt(r.Context(), project.ID, destParent.ID, nil),
 	}
 
-	// Re-checked for the same reason as PUT, with the object copy above as the
-	// window rather than the request body.
-	if err := h.projectRepo.CreateFileWithinQuotaChecked(r.Context(), project.ID, newFile, h.fileRepo,
-		h.authorizer.FolderMutationCheck(middleware.PrincipalFromUser(user), authorization.ActionFileUpload)); err != nil {
-		_ = backend.Delete(context.Background(), newStorageKey)
+	err = copyAndPublishObject(r.Context(), h.deletions, backend, project.StorageBackend, srcFile.StorageKey, newStorageKey, func(ctx context.Context) error {
+		newFile.ExpiresAt = h.limits.ExpiresAt(ctx, project.ID, destParent.ID, nil)
+		return h.projectRepo.CreateFileWithinQuotaChecked(ctx, project.ID, newFile, h.fileRepo,
+			h.authorizer.FolderMutationCheck(middleware.PrincipalFromUser(user), authorization.ActionFileUpload))
+	})
+	if err != nil {
 		if h.writeDeniedError(w, "COPY", err) {
 			return
 		}
@@ -1198,7 +1196,7 @@ func (h *WebDAVHandler) handleCopy(w http.ResponseWriter, r *http.Request) {
 			metrics.WebDAVRequestsTotal.WithLabelValues("COPY", "409").Inc()
 			return
 		}
-		h.internalError(w, "failed to create destination file record", err)
+		h.internalError(w, "failed to copy file", err)
 		metrics.WebDAVRequestsTotal.WithLabelValues("COPY", "500").Inc()
 		return
 	}
@@ -1301,12 +1299,6 @@ func (h *WebDAVHandler) resourcePath(r *http.Request) string {
 		return "/"
 	}
 	return rest
-}
-
-// requestHref builds the absolute href for the current request, including a
-// trailing slash for collections.
-func (h *WebDAVHandler) requestHref(r *http.Request) string {
-	return r.URL.Path
 }
 
 // destinationPath parses the Destination header and returns the path component

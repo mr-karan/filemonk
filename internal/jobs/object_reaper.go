@@ -14,6 +14,7 @@ const (
 	ObjectReaperJobID     = "object_reaper"
 	ObjectReaperSchedule  = "0 */5 * * * *"
 	ObjectReaperBatchSize = 500
+	reaperRunBudget       = time.Minute
 )
 
 // objectRetryBackoff is how long a failed deletion waits before being tried
@@ -55,56 +56,80 @@ func (j *ObjectReaperJob) Description() string {
 func (j *ObjectReaperJob) Schedule() string { return ObjectReaperSchedule }
 
 func (j *ObjectReaperJob) Run(ctx context.Context) (int, error) {
-	due, err := j.deletions.Due(ctx, ObjectReaperBatchSize)
-	if err != nil {
-		return 0, err
-	}
+	ctx, cancel := context.WithTimeout(ctx, reaperRunBudget)
+	defer cancel()
 
+	cutoff := time.Now()
 	deleted := 0
-	for _, item := range due {
-		if ctx.Err() != nil {
-			return deleted, ctx.Err()
+	var after *repository.PendingObjectDeletion
+	for {
+		due, err := j.deletions.Due(ctx, cutoff, after, ObjectReaperBatchSize)
+		if err != nil {
+			return deleted, err
 		}
 
-		backend := j.storageManager.GetBackend(item.Backend)
-		if backend == nil {
-			// Deliberately not falling back to the default backend: deleting
-			// this key from the wrong store would report success while leaving
-			// the real object in place forever.
-			j.logger.Error("cannot delete an object: its backend is not registered",
-				"storage_key", item.StorageKey,
-				"backend", item.Backend,
-			)
-			_ = j.deletions.Failed(ctx, item.ID, "backend not registered", time.Now().Add(objectRetryBackoff))
-			continue
+		for _, item := range due {
+			if err := ctx.Err(); err != nil {
+				return deleted, err
+			}
+			if j.deleteObject(ctx, item) {
+				deleted++
+			}
 		}
 
-		if err := backend.Delete(ctx, item.StorageKey); err != nil {
-			j.logger.Error("failed to delete an unreferenced object",
-				"storage_key", item.StorageKey,
-				"backend", item.Backend,
-				"attempts", item.Attempts+1,
-				"error", err,
-			)
-			_ = j.deletions.Failed(ctx, item.ID, err.Error(), time.Now().Add(objectRetryBackoff))
-			continue
+		if len(due) < ObjectReaperBatchSize {
+			break
 		}
-
-		if err := j.deletions.Done(ctx, item.ID); err != nil {
-			// The object is gone but the row remains. The next pass deletes an
-			// object that is already absent, which every backend treats as
-			// success, so this self-heals.
-			j.logger.Warn("deleted an object but could not clear its queue entry",
-				"storage_key", item.StorageKey, "error", err)
-			continue
-		}
-
-		deleted++
+		// A failed queue update can leave an attempted key at its original due time.
+		after = &due[len(due)-1]
 	}
 
 	if pending, err := j.deletions.Pending(ctx); err == nil {
 		metrics.PendingObjectDeletions.Set(float64(pending))
 	}
 
-	return deleted, nil
+	return deleted, ctx.Err()
+}
+
+func (j *ObjectReaperJob) deleteObject(ctx context.Context, item repository.PendingObjectDeletion) bool {
+	backend := j.storageManager.GetBackend(item.Backend)
+	if backend == nil {
+		// Deliberately not falling back to the default backend: deleting
+		// this key from the wrong store would report success while leaving
+		// the real object in place forever.
+		j.logger.Error("cannot delete an object: its backend is not registered",
+			"storage_key", item.StorageKey,
+			"backend", item.Backend,
+		)
+		j.retryObject(ctx, item, "backend not registered")
+		return false
+	}
+
+	if err := backend.Delete(ctx, item.StorageKey); err != nil {
+		j.logger.Error("failed to delete an unreferenced object",
+			"storage_key", item.StorageKey,
+			"backend", item.Backend,
+			"attempts", item.Attempts+1,
+			"error", err,
+		)
+		j.retryObject(ctx, item, err.Error())
+		return false
+	}
+
+	if err := j.deletions.Done(ctx, item.ID); err != nil {
+		// The object is gone but the row remains. The next pass deletes an
+		// object that is already absent, which every backend treats as
+		// success, so this self-heals.
+		j.logger.Warn("deleted an object but could not clear its queue entry",
+			"storage_key", item.StorageKey, "error", err)
+		return false
+	}
+
+	return true
+}
+
+func (j *ObjectReaperJob) retryObject(ctx context.Context, item repository.PendingObjectDeletion, reason string) {
+	if err := j.deletions.Failed(ctx, item.ID, reason, time.Now().Add(objectRetryBackoff)); err != nil {
+		j.logger.Warn("failed to schedule object deletion retry", "storage_key", item.StorageKey, "error", err)
+	}
 }

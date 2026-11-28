@@ -110,7 +110,7 @@ not a sign of health.
 | `filemonk_upload_bytes_total` | none | Bytes that landed as files |
 | `filemonk_share_access_total` | `result` | `success`, `not_found`, `invalid_password`, `rate_limited` |
 | `filemonk_share_password_attempts_total` | `result` | `success`, `failure`, `missing`, `rate_limited` |
-| `filemonk_auth_attempts_total` | `method`, `result` | Methods: `password`, `invite`, `password_reset`, `refresh`. Results: `success`, `failure`, `rate_limited`, `account_cooldown` |
+| `filemonk_auth_attempts_total` | `method`, `result` | Methods: `password`, `invite`, `password_reset`, `refresh`. Results: `success`, `failure`, `rate_limited`, `account_cooldown`, `queue_full` |
 
 ### Audit
 
@@ -325,18 +325,19 @@ and key. Never log or persist the signed URL itself, it is a bearer credential
 for that object. Downloads streamed through FileMonk (local backend, and share
 links that proxy) are observed end to end and do not have this caveat.
 
-Rate limiting keys on the client address. Every limiter, failed sign-ins,
-password resets, anonymous file-drop uploads, counts against the address from
-`middleware.ClientIPFromContext`, which is only truthful when
-`server.trusted_proxies` names the proxies in front. Behind a load balancer that
-is not listed, every request appears to come from the balancer: the whole
-instance shares one allowance, and a ceiling meant to stop one attacker locks
-everybody out.
+Failed sign-ins, password reset requests, and anonymous file-drop uploads count
+against separate allowances per client address. Set `server.trusted_proxies`
+to the proxies in front of FileMonk so each request uses the correct client
+address. If a load balancer is missing from the list, all of its clients share
+the same allowance.
 
-Watch `filemonk_auth_attempts_total{result="rate_limited"}`. A sustained rate
-there with no matching `failure` rate is that misconfiguration rather than an
-attack. Each limit can be set to `0` in the `rate_limit` config section to turn
-it off, and the server logs a warning at boot for each one that is.
+`rate_limit.password_reset_requests` and `rate_limit.password_reset_request_window`
+control the per-client allowance. Each account also has a separate cooldown to
+protect its mailbox. Watch `filemonk_auth_attempts_total{result="rate_limited"}`
+for rejected attempts and `filemonk_auth_attempts_total{method="password_reset",result="queue_full"}`
+for requests dropped while the reset worker is busy. Both password reset outcomes
+return the usual HTTP 202 response. Set a limit to `0` in the `rate_limit` config
+section to disable it. The server logs a warning at boot for each disabled limit.
 
 Mail is queued, not delivered. `filemonk_mail_deliveries_total{result}`
 records what the worker saw when it talked to the relay. A relay that accepts a

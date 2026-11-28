@@ -2,18 +2,11 @@ package handler
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"io"
-	"net/http"
-	"time"
-
+	"errors"
 	"fmt"
-	"github.com/go-chi/chi/v5"
+	"net/http"
 
 	"github.com/google/uuid"
-
-	"errors"
 
 	"github.com/mr-karan/filemonk/internal/metrics"
 	"github.com/mr-karan/filemonk/internal/middleware"
@@ -22,7 +15,7 @@ import (
 	"github.com/mr-karan/filemonk/internal/service"
 )
 
-// UploadToLink accepts an anonymous upload through a file-drop link.
+// uploadToLink accepts an anonymous upload through a file-drop link.
 //
 // This is a single bounded request rather than a resumable TUS session, on
 // purpose. The resumable path keeps server-side session state keyed by an
@@ -32,29 +25,7 @@ import (
 //
 // A drop link grants *write* only. It never lists or serves the folder, so
 // people who submit a file cannot read what anyone else submitted.
-func (h *ShareHandler) UploadToLink(w http.ResponseWriter, r *http.Request) {
-	if !h.settings.Get().ShareAllowUploadLinks {
-		NotFound(w, "share link not found")
-		return
-	}
-
-	token := chi.URLParam(r, "token")
-
-	share, err := h.shareRepo.GetByToken(r.Context(), token)
-	if err != nil {
-		InternalError(w, "failed to get share link")
-		return
-	}
-
-	// One response for every reason a drop is unavailable, so the endpoint
-	// can't be used to discover which tokens exist.
-	if share == nil || !share.IsActive || !share.AllowUpload ||
-		share.ResourceType != model.ResourceTypeFolder ||
-		(share.ExpiresAt != nil && time.Now().After(*share.ExpiresAt)) {
-		NotFound(w, "share link not found")
-		return
-	}
-
+func (h *ShareHandler) uploadToLink(w http.ResponseWriter, r *http.Request, share *model.ShareLink) {
 	if share.HasPassword && !h.validateSharePassword(w, r, share) {
 		return
 	}
@@ -79,7 +50,7 @@ func (h *ShareHandler) UploadToLink(w http.ResponseWriter, r *http.Request) {
 	// Both keys are needed: per-token alone lets a caller spread load across
 	// every link they can find, per-address alone is defeated by a botnet but
 	// still raises the cost of the single-host case.
-	if !h.dropLimiter.Allow("token:"+token) || !h.dropLimiter.Allow("addr:"+middleware.ClientIPFromContext(r.Context())) {
+	if !h.dropLimiter.Allow("token:"+share.Token) || !h.dropLimiter.Allow("addr:"+middleware.ClientIPFromContext(r.Context())) {
 		TooManyRequests(w, "too many uploads, try again later")
 		return
 	}
@@ -141,30 +112,21 @@ func (h *ShareHandler) UploadToLink(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	fileID := uuid.New()
+	fileID := repository.NewUUID()
 	storageKey := buildStorageKey(project.ID, folder.Path, fileID.String(), name)
-
-	hasher := sha256.New()
 	backend := h.storageManager.GetBackendForProject(project)
 
-	if err := backend.Put(r.Context(), storageKey, io.TeeReader(file, hasher), header.Size, header.Header.Get("Content-Type")); err != nil {
-		InternalError(w, "failed to store file")
-		return
-	}
-
 	record := &model.File{
-		ID:             fileID,
-		FolderID:       folder.ID,
-		Name:           name,
-		SizeBytes:      header.Size,
-		MimeType:       header.Header.Get("Content-Type"),
-		StorageKey:     storageKey,
-		ChecksumSHA256: hex.EncodeToString(hasher.Sum(nil)),
-		Metadata:       model.JSONB{"uploaded_via": "share_link"},
+		ID:         fileID,
+		FolderID:   folder.ID,
+		Name:       name,
+		SizeBytes:  header.Size,
+		MimeType:   header.Header.Get("Content-Type"),
+		StorageKey: storageKey,
+		Metadata:   model.JSONB{"uploaded_via": "share_link"},
 		// Attributed to whoever created the link: the uploader is anonymous,
 		// but the file still needs an owner who can be held accountable.
 		UploadedBy: share.CreatedBy,
-		ExpiresAt:  h.limits.ExpiresAt(r.Context(), folder.ProjectID, folder.ID, nil),
 	}
 
 	// Publishing decides the quota under a lock on the project rather than
@@ -176,11 +138,11 @@ func (h *ShareHandler) UploadToLink(w http.ResponseWriter, r *http.Request) {
 	// of the uploader's choosing arrived, and it can be revoked or expire in
 	// between. An anonymous drop has no principal to re-authorize, so the link
 	// is the authority and it is the thing to look at again.
-	if err := h.projectRepo.CreateFileWithinQuotaChecked(r.Context(), project.ID, record, h.fileRepo,
-		UploadLinkStillUsable(share.ID)); err != nil {
-		// Don't leave an orphaned object behind if the row can't be written.
-		_ = backend.Delete(context.Background(), storageKey)
-
+	err = putAndPublishObject(r.Context(), h.deletions, backend, project.StorageBackend, record, file, func(ctx context.Context) error {
+		record.ExpiresAt = h.limits.ExpiresAt(ctx, folder.ProjectID, folder.ID, nil)
+		return h.projectRepo.CreateFileWithinQuotaChecked(ctx, project.ID, record, h.fileRepo, UploadLinkStillUsable(share.ID))
+	})
+	if err != nil {
 		switch {
 		case errors.Is(err, ErrShareLinkNoLongerUsable):
 			NotFound(w, "share link not found")
@@ -189,7 +151,7 @@ func (h *ShareHandler) UploadToLink(w http.ResponseWriter, r *http.Request) {
 		case isDuplicateError(err):
 			UploadNameConflict(w, model.UploadConflictError)
 		default:
-			InternalError(w, "failed to record upload")
+			InternalError(w, "failed to upload file")
 		}
 		return
 	}

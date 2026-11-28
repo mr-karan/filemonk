@@ -71,57 +71,92 @@ UPDATE background_jobs
 SET lease_expires_at = NOW() + sqlc.arg('lease_ttl')::interval, updated_at = NOW()
 WHERE id = sqlc.arg('job_id') AND lease_owner = sqlc.arg('lease_owner');
 
+-- name: GetReconciliationCursor :one
+SELECT last_created_at, last_id
+FROM reconciliation_cursors
+WHERE name = $1;
+
 -- name: ListFilesForMissingObjectReconciliation :many
-WITH objects AS (
-    SELECT f.id, f.id AS file_id, p.id AS project_id, f.name, f.storage_key, p.storage_backend, f.created_at
-    FROM files f JOIN folders fo ON fo.id = f.folder_id JOIN projects p ON p.id = fo.project_id
-    WHERE f.deleted_at IS NULL AND fo.deleted_at IS NULL
-    UNION ALL
-    SELECT v.id, f.id, p.id, v.name, v.storage_key, p.storage_backend, v.created_at
-    FROM file_revisions v JOIN files f ON f.id = v.file_id JOIN folders fo ON fo.id = f.folder_id JOIN projects p ON p.id = fo.project_id
-    WHERE f.deleted_at IS NULL AND fo.deleted_at IS NULL
+(
+SELECT f.id, f.id AS file_id, p.id AS project_id, f.name, f.storage_key, p.storage_backend, f.content_created_at AS created_at
+FROM files f
+JOIN folders fo ON fo.id = f.folder_id JOIN projects p ON p.id = fo.project_id
+WHERE f.deleted_at IS NULL AND fo.deleted_at IS NULL
+  AND f.content_created_at < sqlc.arg('before')
+  AND (f.content_created_at, f.id) > (
+      COALESCE(sqlc.narg('last_created_at')::timestamptz, '-infinity'),
+      COALESCE(sqlc.narg('last_id')::uuid, '00000000-0000-0000-0000-000000000000')
+  )
+ORDER BY f.content_created_at, f.id
+LIMIT sqlc.arg('batch_size')
 )
-SELECT f.id, f.file_id, f.project_id, f.name, f.storage_key, f.storage_backend, f.created_at
-FROM objects f
-LEFT JOIN reconciliation_cursors c ON c.name = sqlc.arg('cursor_name')
-WHERE f.created_at < sqlc.arg('before')
-  AND (c.last_created_at IS NULL OR (f.created_at, f.id) > (c.last_created_at, c.last_id))
-ORDER BY f.created_at, f.id
+UNION ALL
+(
+SELECT v.id, f.id AS file_id, p.id AS project_id, v.name, v.storage_key, p.storage_backend, v.created_at AS created_at
+FROM file_revisions v JOIN files f ON f.id = v.file_id
+JOIN folders fo ON fo.id = f.folder_id JOIN projects p ON p.id = fo.project_id
+WHERE f.deleted_at IS NULL AND fo.deleted_at IS NULL
+  AND v.created_at < sqlc.arg('before')
+  AND (v.created_at, v.id) > (
+      COALESCE(sqlc.narg('last_created_at')::timestamptz, '-infinity'),
+      COALESCE(sqlc.narg('last_id')::uuid, '00000000-0000-0000-0000-000000000000')
+  )
+ORDER BY v.created_at, v.id
+LIMIT sqlc.arg('batch_size')
+)
+ORDER BY created_at, id
 LIMIT sqlc.arg('batch_size');
 
 -- name: ListFilesForChecksumReconciliation :many
-WITH objects AS (
-    SELECT f.id, f.id AS file_id, p.id AS project_id, f.name, f.storage_key, p.storage_backend, f.checksum_sha256, f.size_bytes, f.created_at
-    FROM files f JOIN folders fo ON fo.id = f.folder_id JOIN projects p ON p.id = fo.project_id
-    WHERE f.deleted_at IS NULL AND fo.deleted_at IS NULL
-    UNION ALL
-    SELECT v.id, f.id, p.id, v.name, v.storage_key, p.storage_backend, v.checksum_sha256, v.size_bytes, v.created_at
-    FROM file_revisions v JOIN files f ON f.id = v.file_id JOIN folders fo ON fo.id = f.folder_id JOIN projects p ON p.id = fo.project_id
-    WHERE f.deleted_at IS NULL AND fo.deleted_at IS NULL
-)
-SELECT f.id, f.file_id, f.project_id, f.name, f.storage_key, f.storage_backend, f.checksum_sha256, f.created_at
-FROM objects f
-LEFT JOIN reconciliation_cursors c ON c.name = sqlc.arg('cursor_name')
-WHERE f.created_at < sqlc.arg('before')
+(
+SELECT f.id, f.id AS file_id, p.id AS project_id, f.name, f.storage_key, p.storage_backend, f.checksum_sha256, f.content_created_at AS created_at
+FROM files f
+JOIN folders fo ON fo.id = f.folder_id JOIN projects p ON p.id = fo.project_id
+WHERE f.deleted_at IS NULL AND fo.deleted_at IS NULL
+  AND f.content_created_at < sqlc.arg('before')
+  AND (f.content_created_at, f.id) > (
+      COALESCE(sqlc.narg('last_created_at')::timestamptz, '-infinity'),
+      COALESCE(sqlc.narg('last_id')::uuid, '00000000-0000-0000-0000-000000000000')
+  )
   AND f.checksum_sha256 <> ''
   AND f.size_bytes BETWEEN 1 AND sqlc.arg('max_size')
-  AND (c.last_created_at IS NULL OR (f.created_at, f.id) > (c.last_created_at, c.last_id))
-ORDER BY f.created_at, f.id
+ORDER BY f.content_created_at, f.id
+LIMIT sqlc.arg('batch_size')
+)
+UNION ALL
+(
+SELECT v.id, f.id AS file_id, p.id AS project_id, v.name, v.storage_key, p.storage_backend, v.checksum_sha256, v.created_at AS created_at
+FROM file_revisions v JOIN files f ON f.id = v.file_id
+JOIN folders fo ON fo.id = f.folder_id JOIN projects p ON p.id = fo.project_id
+WHERE f.deleted_at IS NULL AND fo.deleted_at IS NULL
+  AND v.created_at < sqlc.arg('before')
+  AND (v.created_at, v.id) > (
+      COALESCE(sqlc.narg('last_created_at')::timestamptz, '-infinity'),
+      COALESCE(sqlc.narg('last_id')::uuid, '00000000-0000-0000-0000-000000000000')
+  )
+  AND v.checksum_sha256 <> ''
+  AND v.size_bytes BETWEEN 1 AND sqlc.arg('max_size')
+ORDER BY v.created_at, v.id
+LIMIT sqlc.arg('batch_size')
+)
+ORDER BY created_at, id
 LIMIT sqlc.arg('batch_size');
 
--- name: SaveReconciliationCursor :exec
-INSERT INTO reconciliation_cursors (name, last_created_at, last_id)
-VALUES ($1, $2, $3)
+-- name: SaveReconciliationCursor :one
+INSERT INTO reconciliation_cursors (name, last_created_at, last_id, cycle_findings, last_cycle_findings)
+VALUES (sqlc.arg('name'), sqlc.narg('last_created_at'), sqlc.narg('last_id'),
+        CASE WHEN sqlc.narg('last_created_at')::timestamptz IS NULL THEN 0 ELSE sqlc.arg('findings')::bigint END,
+        CASE WHEN sqlc.narg('last_created_at')::timestamptz IS NULL THEN sqlc.arg('findings')::bigint ELSE 0 END)
 ON CONFLICT (name) DO UPDATE
 SET last_created_at = EXCLUDED.last_created_at,
     last_id = EXCLUDED.last_id,
-    updated_at = NOW();
-
--- name: ResetReconciliationCursor :exec
-INSERT INTO reconciliation_cursors (name, last_created_at, last_id)
-VALUES ($1, NULL, NULL)
-ON CONFLICT (name) DO UPDATE
-SET last_created_at = NULL, last_id = NULL, updated_at = NOW();
+    cycle_findings = CASE WHEN EXCLUDED.last_created_at IS NULL THEN 0
+                          ELSE reconciliation_cursors.cycle_findings + EXCLUDED.cycle_findings END,
+    last_cycle_findings = CASE WHEN EXCLUDED.last_created_at IS NULL
+                               THEN reconciliation_cursors.cycle_findings + EXCLUDED.last_cycle_findings
+                               ELSE reconciliation_cursors.last_cycle_findings END,
+    updated_at = NOW()
+RETURNING greatest(cycle_findings, last_cycle_findings)::bigint;
 
 -- name: CountStalledUploads :one
 SELECT COUNT(*) FILTER (WHERE updated_at < sqlc.arg('stalled_before')) AS stalled,

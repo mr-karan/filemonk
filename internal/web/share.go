@@ -10,6 +10,7 @@ import (
 
 	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/model"
+	"github.com/mr-karan/filemonk/internal/service"
 )
 
 // shareView is the data for a public share link page.
@@ -42,34 +43,13 @@ type shareView struct {
 // entered: an unverified visitor sees only that a link exists, never the
 // file's name, size or type.
 func (s *Server) SharePage(w http.ResponseWriter, r *http.Request) {
-	// The same kill switch the API routes use. Without it, disabling share
-	// links still left every existing URL rendering the file's name, size,
-	// expiry and download allowance — the switch only stopped the download.
-	if !s.settings.Get().ShareLinksEnabled {
-		s.errorPage(w, r, http.StatusNotFound, "Link unavailable",
-			"This share link doesn't exist, has expired, or has been revoked.")
-		return
-	}
-
 	token := chi.URLParam(r, "token")
-
-	share, err := s.linkRepo.GetByToken(r.Context(), token)
+	share, err := service.ResolvePublicShareLink(r.Context(), s.linkRepo, s.settings.Get(), token, service.ShareLinkInfo)
 	if err != nil {
 		s.handleError(w, r, err)
 		return
 	}
-
-	// Every rejection reason renders the same page, so a probe can't tell a
-	// wrong token from an expired or exhausted one.
-	//
-	// The password requirement is one of those reasons. It used to bind only at
-	// creation, so switching it on left every existing passwordless link
-	// serving — the API enforces it on the public routes now, and this page has
-	// to agree or the switch is half-off again.
-	if share == nil || !share.IsActive ||
-		(s.settings.Get().ShareRequirePassword && share.PasswordHash == nil) ||
-		(share.ExpiresAt != nil && time.Now().After(*share.ExpiresAt)) ||
-		(share.MaxDownloads != nil && share.DownloadCount >= *share.MaxDownloads) {
+	if share == nil {
 		s.errorPage(w, r, http.StatusNotFound, "Link unavailable",
 			"This share link doesn't exist, has expired, or has been revoked.")
 		return
@@ -80,7 +60,7 @@ func (s *Server) SharePage(w http.ResponseWriter, r *http.Request) {
 		Token:         token,
 		IsFolder:      share.ResourceType == model.ResourceTypeFolder,
 		NeedsPassword: share.HasPassword,
-		AllowUpload:   share.AllowUpload && s.settings.Get().ShareAllowUploadLinks,
+		AllowUpload:   share.AllowUpload,
 		ExpiresAt:     share.ExpiresAt,
 	}
 
@@ -121,6 +101,10 @@ func (s *Server) SharePage(w http.ResponseWriter, r *http.Request) {
 			}
 			data.Name = folder.Name
 			data.Kind = "folder"
+
+			if share.AllowUpload {
+				break
+			}
 
 			folders, err := s.folderRepo.ListByParent(r.Context(), folder.ProjectID, &folder.ID)
 			if err != nil {

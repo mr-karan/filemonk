@@ -421,6 +421,12 @@ func (h *ProjectHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	NoContent(w)
 }
 
+var (
+	slugInvalidChars       = regexp.MustCompile(`[^a-z0-9-]`)
+	slugConsecutiveHyphens = regexp.MustCompile(`-+`)
+	validSlugPattern       = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*[a-z0-9]$|^[a-z0-9]$`)
+)
+
 // generateSlug generates a URL-safe slug from a name
 func generateSlug(name string) string {
 	// Convert to lowercase
@@ -431,12 +437,10 @@ func generateSlug(name string) string {
 	slug = strings.ReplaceAll(slug, "_", "-")
 
 	// Remove non-alphanumeric characters except hyphens
-	re := regexp.MustCompile(`[^a-z0-9-]`)
-	slug = re.ReplaceAllString(slug, "")
+	slug = slugInvalidChars.ReplaceAllString(slug, "")
 
 	// Remove consecutive hyphens
-	re = regexp.MustCompile(`-+`)
-	slug = re.ReplaceAllString(slug, "-")
+	slug = slugConsecutiveHyphens.ReplaceAllString(slug, "-")
 
 	// Trim hyphens from start and end
 	slug = strings.Trim(slug, "-")
@@ -449,8 +453,7 @@ func isValidSlug(slug string) bool {
 	if len(slug) < 1 || len(slug) > 100 {
 		return false
 	}
-	re := regexp.MustCompile(`^[a-z0-9][a-z0-9-]*[a-z0-9]$|^[a-z0-9]$`)
-	return re.MatchString(slug)
+	return validSlugPattern.MatchString(slug)
 }
 
 // validPositiveLimit reports whether a limit a caller supplied is usable.

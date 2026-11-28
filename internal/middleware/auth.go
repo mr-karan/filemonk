@@ -61,8 +61,7 @@ func bearerAuth(jwtMgr *auth.JWTManager, userRepo *repository.UserRepository, pa
 				return
 			}
 
-			claims, err := jwtMgr.ValidateAccessToken(token)
-			if err != nil {
+			if strings.HasPrefix(token, repository.PersonalAccessTokenPrefix) {
 				if patRepo != nil {
 					pat, patErr := patRepo.GetByToken(r.Context(), token)
 					if patErr == nil && pat != nil && pat.RevokedAt == nil && (pat.ExpiresAt == nil || pat.ExpiresAt.After(time.Now())) {
@@ -75,6 +74,12 @@ func bearerAuth(jwtMgr *auth.JWTManager, userRepo *repository.UserRepository, pa
 						}
 					}
 				}
+				writeJSONError(w, http.StatusUnauthorized, "unauthorized")
+				return
+			}
+
+			claims, err := jwtMgr.ValidateAccessToken(token)
+			if err != nil {
 				writeJSONError(w, http.StatusUnauthorized, "unauthorized")
 				return
 			}

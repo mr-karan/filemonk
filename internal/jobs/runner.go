@@ -11,7 +11,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/mr-karan/filemonk/internal/database"
 	"github.com/mr-karan/filemonk/internal/database/sqlc"
 	"github.com/mr-karan/filemonk/internal/metrics"
@@ -26,27 +25,22 @@ type Job interface {
 }
 
 type Runner struct {
-	queries *sqlc.Queries
-	// pool is used for the lease queries. They are written by hand rather than
-	// generated because regenerating the sqlc output against the current
-	// toolchain rewrites unrelated queries and changes nullability elsewhere —
-	// churn this change has no way to verify.
-	pool   *pgxpool.Pool
-	jobs   map[string]Job
-	cron   *cron.Cron
-	logger *slog.Logger
-	mu     sync.RWMutex
-	ctx    context.Context
-	cancel context.CancelFunc
+	queries    *sqlc.Queries
+	jobs       map[string]Job
+	cron       *cron.Cron
+	logger     *slog.Logger
+	mu         sync.RWMutex
+	ctx        context.Context
+	cancel     context.CancelFunc
+	manualRuns sync.WaitGroup
 
 	leaseTTL           time.Duration
 	leaseRenewInterval time.Duration
 }
 
-func NewRunner(pool *pgxpool.Pool, queries *sqlc.Queries, logger *slog.Logger) *Runner {
+func NewRunner(queries *sqlc.Queries, logger *slog.Logger) *Runner {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Runner{
-		pool:               pool,
 		queries:            queries,
 		jobs:               make(map[string]Job),
 		cron:               cron.New(cron.WithSeconds()),
@@ -113,21 +107,33 @@ func (r *Runner) Start() error {
 }
 
 func (r *Runner) Stop() {
+	r.mu.Lock()
 	r.cancel()
+	r.mu.Unlock()
+
 	ctx := r.cron.Stop()
 	<-ctx.Done()
+	r.manualRuns.Wait()
 }
 
 func (r *Runner) RunNow(ctx context.Context, jobID string) error {
 	r.mu.RLock()
 	job, exists := r.jobs[jobID]
-	r.mu.RUnlock()
+	defer r.mu.RUnlock()
 
 	if !exists {
 		return errors.New("job not found: " + jobID)
 	}
 
-	go r.runJob(job)
+	if err := r.ctx.Err(); err != nil {
+		return err
+	}
+
+	r.manualRuns.Add(1)
+	go func() {
+		defer r.manualRuns.Done()
+		r.runJob(job)
+	}()
 	return nil
 }
 
@@ -161,13 +167,14 @@ func (r *Runner) runJob(job Job) {
 
 	// Keep the lease alive while the job runs, so a job that legitimately takes
 	// longer than the lease is not stolen out from under itself.
-	stopRenewals := r.renewLeaseUntilDone(ctx, job.ID(), owner, logger, cancel)
-	defer stopRenewals()
-
 	// Release on every exit. The status is also set to idle by the success and
 	// failure updates below, but those leave lease_expires_at in the future —
 	// which would block the next scheduled run for the rest of the lease.
-	defer r.releaseLease(ctx, job.ID(), owner, logger)
+	stopRenewals := r.renewLeaseUntilDone(ctx, job.ID(), owner, logger, cancel)
+	defer func() {
+		stopRenewals()
+		r.releaseLease(ctx, job.ID(), owner, logger)
+	}()
 
 	runID := uuid.New()
 	startTime := time.Now()
@@ -332,17 +339,17 @@ func (r *Runner) releaseLease(ctx context.Context, jobID string, owner uuid.UUID
 // that stops doing so. lost is called if the lease is found to be held by
 // somebody else, which is the run's cue to stop.
 func (r *Runner) renewLeaseUntilDone(ctx context.Context, jobID string, owner uuid.UUID, logger *slog.Logger, lost func()) func() {
+	// Keep renewing during shutdown until the job and its reporting have finished.
+	ctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	done := make(chan struct{})
-	var once sync.Once
 
 	go func() {
+		defer close(done)
 		ticker := time.NewTicker(r.leaseRenewInterval)
 		defer ticker.Stop()
 
 		for {
 			select {
-			case <-done:
-				return
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
@@ -351,6 +358,9 @@ func (r *Runner) renewLeaseUntilDone(ctx context.Context, jobID string, owner uu
 					JobID:      jobID,
 					LeaseOwner: database.UUIDToNullable(&owner),
 				})
+				if ctx.Err() != nil {
+					return
+				}
 				if err != nil {
 					// Not conclusive: the database being unreachable says
 					// nothing about who owns the lease. Try again next tick.
@@ -374,7 +384,10 @@ func (r *Runner) renewLeaseUntilDone(ctx context.Context, jobID string, owner uu
 		}
 	}()
 
-	return func() { once.Do(func() { close(done) }) }
+	return func() {
+		cancel()
+		<-done
+	}
 }
 
 func (r *Runner) calculateNextRun(schedule string) *time.Time {

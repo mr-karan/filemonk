@@ -141,6 +141,34 @@ func TestRefreshTokenRotationAllowsConcurrentRetry(t *testing.T) {
 	}
 }
 
+func TestRefreshRotationSurvivesInitiatingRequestCancellation(t *testing.T) {
+	env := testutil.NewTestEnv(t)
+	defer env.Close()
+
+	user := env.CreateUser("rotation-cancel@test.com", "Rotation with cancellation", false)
+	first, expiry, err := env.JWTManager.GenerateRefreshToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.TokenRepo.Create(t.Context(), user.ID, first, expiry); err != nil {
+		t.Fatal(err)
+	}
+
+	requestCtx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	rotation, err := env.TokenRepo.RotateOrJoin(requestCtx, first, func() (string, time.Time, error) {
+		cancel()
+		return env.JWTManager.GenerateRefreshToken()
+	})
+	if err != nil {
+		t.Fatalf("initiating request canceled the shared refresh rotation: %v", err)
+	}
+	stored, err := env.TokenRepo.GetByToken(t.Context(), rotation.Token)
+	if err != nil || !stored.IsValid() {
+		t.Fatalf("replacement refresh token is unavailable: %v", err)
+	}
+}
+
 func TestRefreshTokenRotationCannotOutracePasswordReset(t *testing.T) {
 	env := testutil.NewTestEnv(t)
 	defer env.Close()

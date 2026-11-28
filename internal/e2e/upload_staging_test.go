@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strconv"
 	"testing"
 
@@ -54,6 +55,30 @@ func TestTUSStagedRecovery(t *testing.T) {
 		}
 		return rr.Header().Get("Location")
 	}
+	t.Run("single PATCH allocation stays bounded across blocks", func(t *testing.T) {
+		const size = 20<<20 + 123
+		data := bytes.Repeat([]byte("staged upload data"), size/len("staged upload data")+1)[:size]
+		url := create(t, "allocation.bin", size)
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		response := request(http.MethodPatch, url, token, data, 0, false)
+		runtime.ReadMemStats(&after)
+
+		if response.Code != http.StatusNoContent || response.Header().Get("X-File-Id") == "" {
+			t.Fatalf("PATCH did not publish the file: %d %s", response.Code, response.Body.String())
+		}
+		file, err := env.FileRepo.GetByNameInFolder(t.Context(), root.ID, "allocation.bin")
+		checksum := sha256.Sum256(data)
+		if err != nil || file == nil || file.SizeBytes != size || file.ChecksumSHA256 != hex.EncodeToString(checksum[:]) {
+			t.Fatalf("published file does not match uploaded bytes: %v, %v", file, err)
+		}
+		allocated := after.TotalAlloc - before.TotalAlloc
+		t.Logf("allocated %d bytes per upload", allocated)
+		// Leave 5 MiB for HTTP, database and storage overhead beyond the two block buffers.
+		if allocated > 15<<20 {
+			t.Fatalf("PATCH and publication allocated %d bytes, want at most %d", allocated, 15<<20)
+		}
+	})
 	t.Run("OPTIONS works without a version and HEAD requires one", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodOptions, endpoint, nil)
 		req.Header.Set("Authorization", "Bearer "+token)

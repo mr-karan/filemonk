@@ -52,7 +52,7 @@ func TestReconcilerDetectsDrift(t *testing.T) {
 
 		// Files are only checked once past the grace period, so backdate it.
 		if _, err := env.DB.Pool.Exec(ctx,
-			`UPDATE files SET created_at = NOW() - INTERVAL '1 hour' WHERE id = $1`, file.ID,
+			`UPDATE files SET created_at = NOW() - INTERVAL '1 hour', content_created_at = NOW() - INTERVAL '1 hour' WHERE id = $1`, file.ID,
 		); err != nil {
 			t.Fatalf("failed to backdate file: %v", err)
 		}
@@ -74,7 +74,7 @@ func TestReconcilerDetectsDrift(t *testing.T) {
 			t.Fatalf("failed to remove object: %v", err)
 		}
 		if _, err := env.DB.Pool.Exec(ctx,
-			`UPDATE files SET created_at = NOW() - INTERVAL '1 hour' WHERE id = $1`, file.ID,
+			`UPDATE files SET created_at = NOW() - INTERVAL '1 hour', content_created_at = NOW() - INTERVAL '1 hour' WHERE id = $1`, file.ID,
 		); err != nil {
 			t.Fatalf("failed to backdate file: %v", err)
 		}
@@ -111,7 +111,7 @@ func TestReconcilerDetectsDrift(t *testing.T) {
 		}
 
 		if _, err := env.DB.Pool.Exec(ctx,
-			`UPDATE files SET created_at = NOW() - INTERVAL '1 hour' WHERE id = $1`, file.ID,
+			`UPDATE files SET created_at = NOW() - INTERVAL '1 hour', content_created_at = NOW() - INTERVAL '1 hour' WHERE id = $1`, file.ID,
 		); err != nil {
 			t.Fatalf("failed to backdate file: %v", err)
 		}

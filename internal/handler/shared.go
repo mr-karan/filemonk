@@ -2,8 +2,6 @@ package handler
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,6 +28,7 @@ type SharedHandler struct {
 	storageManager *storage.Manager
 	auditService   *service.AuditService
 	trashRepo      *repository.TrashRepository
+	deletions      *repository.ObjectDeletionRepository
 	// limits resolves the ceiling and the retention default in force for the
 	// project, which a team may have set lower than the instance.
 	limits     *service.LimitsService
@@ -49,6 +48,7 @@ func NewSharedHandler(
 	limits *service.LimitsService,
 	settings *service.SettingsService,
 	authorizer *authorization.Evaluator,
+	deletions *repository.ObjectDeletionRepository,
 ) *SharedHandler {
 	return &SharedHandler{
 		shareRepo:      shareRepo,
@@ -58,6 +58,7 @@ func NewSharedHandler(
 		storageManager: storageManager,
 		auditService:   auditService,
 		trashRepo:      trashRepo,
+		deletions:      deletions,
 		limits:         limits,
 		settings:       settings,
 		authorizer:     authorizer,
@@ -453,30 +454,19 @@ func (h *SharedHandler) UploadFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	fileID := uuid.New()
+	fileID := repository.NewUUID()
 	storageKey := buildStorageKey(project.ID, folder.Path, fileID.String(), name)
-
-	hasher := sha256.New()
 	backend := h.storageManager.GetBackendForProject(project)
 
-	if err := backend.Put(r.Context(), storageKey, io.TeeReader(part, hasher), header.Size, header.Header.Get("Content-Type")); err != nil {
-		InternalError(w, "failed to store file")
-		return
-	}
-
 	record := &model.File{
-		ID:             fileID,
-		FolderID:       folder.ID,
-		Name:           name,
-		SizeBytes:      header.Size,
-		MimeType:       header.Header.Get("Content-Type"),
-		StorageKey:     storageKey,
-		ChecksumSHA256: hex.EncodeToString(hasher.Sum(nil)),
-		Metadata:       model.JSONB{"uploaded_via": "share_grant"},
-		UploadedBy:     user.ID,
-		// The folder's retention applies to whatever lands in it. A share is
-		// not a way around a project's lifetime policy.
-		ExpiresAt: h.limits.ExpiresAt(r.Context(), folder.ProjectID, folder.ID, nil),
+		ID:         fileID,
+		FolderID:   folder.ID,
+		Name:       name,
+		SizeBytes:  header.Size,
+		MimeType:   header.Header.Get("Content-Type"),
+		StorageKey: storageKey,
+		Metadata:   model.JSONB{"uploaded_via": "share_grant"},
+		UploadedBy: user.ID,
 	}
 
 	// Quota is decided under a lock on the project rather than by reading the
@@ -488,11 +478,12 @@ func (h *SharedHandler) UploadFile(w http.ResponseWriter, r *http.Request) {
 	// arrives between the permission check above and this write, and the caller
 	// decides how long that takes, so a folder moved out of the share meanwhile
 	// would otherwise still receive the upload.
-	if err := h.projectRepo.CreateFileWithinQuotaChecked(r.Context(), project.ID, record, h.fileRepo,
-		h.authorizer.FolderMutationCheck(middleware.PrincipalFromUser(user), authorization.ActionFileUpload)); err != nil {
-		// Don't leave an orphaned object behind if the row can't be written.
-		_ = backend.Delete(context.Background(), storageKey)
-
+	err = putAndPublishObject(r.Context(), h.deletions, backend, project.StorageBackend, record, part, func(ctx context.Context) error {
+		record.ExpiresAt = h.limits.ExpiresAt(ctx, folder.ProjectID, folder.ID, nil)
+		return h.projectRepo.CreateFileWithinQuotaChecked(ctx, project.ID, record, h.fileRepo,
+			h.authorizer.FolderMutationCheck(middleware.PrincipalFromUser(user), authorization.ActionFileUpload))
+	})
+	if err != nil {
 		var denied *authorization.DeniedError
 		if errors.As(err, &denied) {
 			Forbidden(w, "access denied")
@@ -505,7 +496,7 @@ func (h *SharedHandler) UploadFile(w http.ResponseWriter, r *http.Request) {
 		case isDuplicateError(err):
 			Conflict(w, "a file with that name already exists")
 		default:
-			InternalError(w, "failed to record upload")
+			InternalError(w, "failed to upload file")
 		}
 		return
 	}

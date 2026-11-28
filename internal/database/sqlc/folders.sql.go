@@ -189,29 +189,33 @@ func (q *Queries) GetFolderByPath(ctx context.Context, arg GetFolderByPathParams
 	return i, err
 }
 
-const getFolderForRenameForUpdate = `-- name: GetFolderForRenameForUpdate :one
-SELECT parent_id, path FROM folders
+const getFolderForMutationForUpdate = `-- name: GetFolderForMutationForUpdate :one
+SELECT id, project_id, parent_id, name, path, default_ttl_days, created_by, created_at, updated_at, deleted_at, deleted_by FROM folders
 WHERE id = $1 AND project_id = $2 AND deleted_at IS NULL
 FOR UPDATE
 `
 
-type GetFolderForRenameForUpdateParams struct {
+type GetFolderForMutationForUpdateParams struct {
 	ID        uuid.UUID `db:"id" json:"id"`
 	ProjectID uuid.UUID `db:"project_id" json:"project_id"`
 }
 
-type GetFolderForRenameForUpdateRow struct {
-	ParentID pgtype.UUID `db:"parent_id" json:"parent_id"`
-	Path     string      `db:"path" json:"path"`
-}
-
-// The folder's own row, locked, for a rename that must preserve everything
-// except the name: parent and retention come back as they are right now, not
-// as some caller loaded them before the transaction.
-func (q *Queries) GetFolderForRenameForUpdate(ctx context.Context, arg GetFolderForRenameForUpdateParams) (GetFolderForRenameForUpdateRow, error) {
-	row := q.db.QueryRow(ctx, getFolderForRenameForUpdate, arg.ID, arg.ProjectID)
-	var i GetFolderForRenameForUpdateRow
-	err := row.Scan(&i.ParentID, &i.Path)
+func (q *Queries) GetFolderForMutationForUpdate(ctx context.Context, arg GetFolderForMutationForUpdateParams) (Folder, error) {
+	row := q.db.QueryRow(ctx, getFolderForMutationForUpdate, arg.ID, arg.ProjectID)
+	var i Folder
+	err := row.Scan(
+		&i.ID,
+		&i.ProjectID,
+		&i.ParentID,
+		&i.Name,
+		&i.Path,
+		&i.DefaultTtlDays,
+		&i.CreatedBy,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.DeletedAt,
+		&i.DeletedBy,
+	)
 	return i, err
 }
 
@@ -473,35 +477,6 @@ func (q *Queries) LockProjectForFolderMutation(ctx context.Context, arg LockProj
 	return err
 }
 
-const renameFolderInPlace = `-- name: RenameFolderInPlace :one
-UPDATE folders
-SET name = $2, path = $3, updated_at = NOW()
-WHERE id = $1 AND project_id = $4 AND deleted_at IS NULL
-RETURNING updated_at
-`
-
-type RenameFolderInPlaceParams struct {
-	ID        uuid.UUID `db:"id" json:"id"`
-	Name      string    `db:"name" json:"name"`
-	Path      string    `db:"path" json:"path"`
-	ProjectID uuid.UUID `db:"project_id" json:"project_id"`
-}
-
-// Name and derived path only. parent_id and default_ttl_days are deliberately
-// absent: a rename must never relocate a folder or reset its retention, and
-// writing values read before the transaction did both.
-func (q *Queries) RenameFolderInPlace(ctx context.Context, arg RenameFolderInPlaceParams) (pgtype.Timestamptz, error) {
-	row := q.db.QueryRow(ctx, renameFolderInPlace,
-		arg.ID,
-		arg.Name,
-		arg.Path,
-		arg.ProjectID,
-	)
-	var updated_at pgtype.Timestamptz
-	err := row.Scan(&updated_at)
-	return updated_at, err
-}
-
 const updateDescendantFolderPaths = `-- name: UpdateDescendantFolderPaths :exec
 UPDATE folders
 SET path = $1::text || SUBSTRING(path FROM LENGTH($2::text) + 1), updated_at = NOW()
@@ -528,9 +503,9 @@ func (q *Queries) UpdateDescendantFolderPaths(ctx context.Context, arg UpdateDes
 
 const updateFolderPath = `-- name: UpdateFolderPath :one
 UPDATE folders
-SET name = $2, path = $3, parent_id = $4, default_ttl_days = $5, updated_at = NOW()
+SET name = $2, path = $3, parent_id = $4, default_ttl_days = $5
 WHERE id = $1 AND project_id = $6 AND deleted_at IS NULL
-RETURNING updated_at
+RETURNING id, project_id, parent_id, name, path, default_ttl_days, created_by, created_at, updated_at, deleted_at, deleted_by
 `
 
 type UpdateFolderPathParams struct {
@@ -542,7 +517,7 @@ type UpdateFolderPathParams struct {
 	ProjectID      uuid.UUID   `db:"project_id" json:"project_id"`
 }
 
-func (q *Queries) UpdateFolderPath(ctx context.Context, arg UpdateFolderPathParams) (pgtype.Timestamptz, error) {
+func (q *Queries) UpdateFolderPath(ctx context.Context, arg UpdateFolderPathParams) (Folder, error) {
 	row := q.db.QueryRow(ctx, updateFolderPath,
 		arg.ID,
 		arg.Name,
@@ -551,7 +526,19 @@ func (q *Queries) UpdateFolderPath(ctx context.Context, arg UpdateFolderPathPara
 		arg.DefaultTtlDays,
 		arg.ProjectID,
 	)
-	var updated_at pgtype.Timestamptz
-	err := row.Scan(&updated_at)
-	return updated_at, err
+	var i Folder
+	err := row.Scan(
+		&i.ID,
+		&i.ProjectID,
+		&i.ParentID,
+		&i.Name,
+		&i.Path,
+		&i.DefaultTtlDays,
+		&i.CreatedBy,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.DeletedAt,
+		&i.DeletedBy,
+	)
+	return i, err
 }

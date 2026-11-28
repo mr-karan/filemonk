@@ -609,10 +609,12 @@ type RbacRolePermission struct {
 }
 
 type ReconciliationCursor struct {
-	Name          string             `db:"name" json:"name"`
-	LastCreatedAt pgtype.Timestamptz `db:"last_created_at" json:"last_created_at"`
-	LastID        pgtype.UUID        `db:"last_id" json:"last_id"`
-	UpdatedAt     time.Time          `db:"updated_at" json:"updated_at"`
+	Name              string             `db:"name" json:"name"`
+	LastCreatedAt     pgtype.Timestamptz `db:"last_created_at" json:"last_created_at"`
+	LastID            pgtype.UUID        `db:"last_id" json:"last_id"`
+	UpdatedAt         time.Time          `db:"updated_at" json:"updated_at"`
+	CycleFindings     int64              `db:"cycle_findings" json:"cycle_findings"`
+	LastCycleFindings int64              `db:"last_cycle_findings" json:"last_cycle_findings"`
 }
 
 type RefreshToken struct {

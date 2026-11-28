@@ -131,6 +131,30 @@ func (f *storageFixture) actor() service.Actor {
 	return service.Actor{UserID: &id, Label: f.admin.Email}
 }
 
+func TestStorageCreateNotifiesWithResolvedCredentials(t *testing.T) {
+	f := newStorageFixture(t, &config.Config{})
+
+	var resolved *service.ResolvedLocation
+	var resolveErr error
+	f.svc.OnChange(func() {
+		resolved, resolveErr = f.svc.Resolve(t.Context(), model.StorageBackendS3)
+	})
+
+	f.createS3Location(t, "New S3", "new-bucket")
+	if resolveErr != nil {
+		t.Fatalf("resolve location during storage reload: %v", resolveErr)
+	}
+	if resolved == nil {
+		t.Fatal("storage reload did not run after creating the location")
+	}
+	if resolved.Location.Bucket != "new-bucket" {
+		t.Errorf("reloaded bucket = %q, want new-bucket", resolved.Location.Bucket)
+	}
+	if resolved.Credentials.AccessKeyID != probeAccessKey || resolved.Credentials.SecretAccessKey != probeSecretKey {
+		t.Error("reloaded location did not have its stored credentials")
+	}
+}
+
 // createS3Location makes a location with a stored credential, the way the API
 // does.
 func (f *storageFixture) createS3Location(t *testing.T, name, bucket string) *service.StorageLocationView {

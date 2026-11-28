@@ -48,8 +48,7 @@ func NewLocalBackend(rootDir, baseURL string) (*LocalBackend, error) {
 }
 
 // Put stores a file at the given key, creating intermediate directories as needed.
-// size and contentType are accepted for interface compatibility but not used by
-// the local backend.
+// A negative size means the length is unknown.
 func (b *LocalBackend) Put(_ context.Context, key string, reader io.Reader, size int64, _ string) error {
 	dest, err := b.keyPath(key)
 	if err != nil {
@@ -70,7 +69,7 @@ func (b *LocalBackend) Put(_ context.Context, key string, reader io.Reader, size
 	// checked rather than deferred: a silent close failure would record a file
 	// whose bytes never landed.
 	written, copyErr := io.Copy(f, reader)
-	sizeMismatch := size > 0 && written != size
+	sizeMismatch := size >= 0 && written != size
 	if copyErr == nil && !sizeMismatch {
 		copyErr = f.Sync()
 	}

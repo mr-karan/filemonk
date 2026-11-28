@@ -440,7 +440,7 @@ func (h *UploadHandler) Create(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	w.Header().Set("Upload-Filename", base64.StdEncoding.EncodeToString([]byte(plannedName)))
-	if err := h.checkQuotaFor(r.Context(), project, uploadLength); err != nil {
+	if err := h.checkUploadQuota(r.Context(), project, upload); err != nil {
 		h.respondUploadPublicationError(w, err)
 		return
 	}
@@ -470,18 +470,17 @@ func (h *UploadHandler) Create(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusCreated)
 }
 
-// checkQuotaFor is the advisory pre-check on the project's own quota, so a
-// hopeless upload is refused before any bytes move. Publication rechecks
-// under the lock, against the effective quota.
-func (h *UploadHandler) checkQuotaFor(ctx context.Context, project *model.Project, incoming int64) error {
-	if project.StorageQuotaBytes == nil {
+// checkUploadQuota is the advisory pre-check for new files. Publication
+// checks the effective quota under lock, after pruning any replaced versions.
+func (h *UploadHandler) checkUploadQuota(ctx context.Context, project *model.Project, upload *model.IncompleteUpload) error {
+	if upload.ReplaceFileID != nil || project.StorageQuotaBytes == nil {
 		return nil
 	}
 	used, err := h.projectRepo.GetStorageUsed(ctx, project.ID)
 	if err != nil {
 		return fmt.Errorf("checking storage quota: %w", err)
 	}
-	if used+incoming > *project.StorageQuotaBytes {
+	if used+upload.SizeBytes > *project.StorageQuotaBytes {
 		return repository.ErrQuotaExceeded
 	}
 	return nil

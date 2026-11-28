@@ -210,7 +210,9 @@ WITH RECURSIVE subtree AS (
     SELECT f.id FROM folders f JOIN subtree s ON f.parent_id = s.id
 )
 UPDATE files
-SET deleted_at = NULL, deleted_by = NULL, updated_at = NOW()
+SET deleted_at = NULL, deleted_by = NULL,
+    expires_at = CASE WHEN expires_at <= NOW() THEN NULL ELSE expires_at END,
+    updated_at = NOW()
 WHERE files.folder_id IN (SELECT id FROM subtree) AND files.deleted_at = $2;
 
 -- name: PurgeFile :one
@@ -242,7 +244,12 @@ SELECT 'folder' AS kind, fo.id, fo.name, fo.path AS original_path,
        p.id AS project_id, p.storage_backend AS backend
 FROM folders fo
 JOIN projects p ON p.id = fo.project_id
-WHERE fo.deleted_at IS NOT NULL AND fo.deleted_at <= $1
+WHERE fo.deleted_at IS NOT NULL AND fo.deleted_at <= sqlc.arg('cutoff')
+  AND (fo.deleted_at, fo.id, 'folder'::text) > (
+      COALESCE(sqlc.narg('after_deleted_at')::timestamptz, '-infinity'),
+      COALESCE(sqlc.narg('after_id')::uuid, '00000000-0000-0000-0000-000000000000'),
+      sqlc.arg('after_kind')::text
+  )
   AND NOT EXISTS (
       SELECT 1 FROM folders pa
       WHERE pa.id = fo.parent_id AND pa.deleted_at = fo.deleted_at
@@ -254,16 +261,18 @@ SELECT 'file', f.id, f.name,
 FROM files f
 JOIN folders fo ON fo.id = f.folder_id
 JOIN projects p ON p.id = fo.project_id
-WHERE f.deleted_at IS NOT NULL AND f.deleted_at <= $1
+WHERE f.deleted_at IS NOT NULL AND f.deleted_at <= sqlc.arg('cutoff')
+  AND (f.deleted_at, f.id, 'file'::text) > (
+      COALESCE(sqlc.narg('after_deleted_at')::timestamptz, '-infinity'),
+      COALESCE(sqlc.narg('after_id')::uuid, '00000000-0000-0000-0000-000000000000'),
+      sqlc.arg('after_kind')::text
+  )
   AND NOT EXISTS (
       SELECT 1 FROM folders pa
       WHERE pa.id = f.folder_id AND pa.deleted_at = f.deleted_at
   )
-ORDER BY deleted_at
-LIMIT $2;
+ORDER BY deleted_at, id, kind
+LIMIT sqlc.arg('batch_size');
 
 -- name: GetRootFolderID :one
 SELECT id FROM folders WHERE project_id = $1 AND path = '/' AND deleted_at IS NULL;
-
--- name: IsFolderPathTaken :one
-SELECT TRUE FROM folders WHERE project_id = $1 AND path = $2 AND deleted_at IS NULL;

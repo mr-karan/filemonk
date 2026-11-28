@@ -162,6 +162,8 @@ var (
 // a duplicate handled by another process receives a retryable conflict.
 const refreshTokenReuseGrace = 5 * time.Second
 
+const refreshRotationTimeout = 5 * time.Second
+
 // RefreshRotation is the immutable result shared by simultaneous calls to
 // RotateOrJoin. The plaintext exists only in process memory for the duration
 // of the coalesced calls; PostgreSQL continues to store only its hash.
@@ -176,6 +178,10 @@ type RefreshRotation struct {
 // multiple live branches while still making browser-tab races harmless.
 func (r *TokenRepository) RotateOrJoin(ctx context.Context, token string, generate func() (string, time.Time, error)) (*RefreshRotation, error) {
 	value, err, _ := r.rotations.Do(HashToken(token), func() (any, error) {
+		// Other callers can still need the result if the first request ends.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), refreshRotationTimeout)
+		defer cancel()
+
 		replacement, expiresAt, err := generate()
 		if err != nil {
 			return nil, fmt.Errorf("failed to generate refresh replacement: %w", err)

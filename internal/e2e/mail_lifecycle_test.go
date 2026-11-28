@@ -3,11 +3,13 @@ package e2e
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
+	"net/textproto"
 	"strconv"
 	"strings"
 	"sync"
@@ -234,6 +236,77 @@ func TestTestMessageReachesTheRelay(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("nothing reached the relay")
+	}
+}
+
+func TestMailClosesConnectionWhenRelayRejectsQuit(t *testing.T) {
+	env := testutil.NewTestEnv(t)
+	defer env.Close()
+
+	ln, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+
+	relayResult := make(chan error, 1)
+	go func() {
+		relayResult <- func() error {
+			conn, err := ln.AcceptTCP()
+			if err != nil {
+				return err
+			}
+			defer func() { _ = conn.Close() }()
+			if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+				return err
+			}
+			reader := bufio.NewReader(conn)
+			if _, err := io.WriteString(conn, "220 sink ESMTP\r\n"); err != nil {
+				return err
+			}
+			for _, exchange := range []struct{ command, reply string }{
+				{"EHLO ", "250 sink\r\n"},
+				{"MAIL FROM:", "550 sender refused\r\n"},
+				{"QUIT\r\n", "500 quit refused\r\n"},
+			} {
+				line, err := reader.ReadString('\n')
+				if err != nil {
+					return err
+				}
+				if !strings.HasPrefix(line, exchange.command) {
+					return fmt.Errorf("received %q, want command %q", line, exchange.command)
+				}
+				if _, err := io.WriteString(conn, exchange.reply); err != nil {
+					return err
+				}
+			}
+			if err := conn.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+				return err
+			}
+			if _, err := reader.ReadByte(); !errors.Is(err, io.EOF) {
+				return fmt.Errorf("client did not close after rejected QUIT (read error: %v)", err)
+			}
+			return nil
+		}()
+	}()
+
+	repo := repository.NewSMTPRepository(env.DB)
+	addr := ln.Addr().(*net.TCPAddr)
+	if err := repo.Save(t.Context(), &repository.SMTPConfig{
+		Host: addr.IP.String(), Port: addr.Port, FromAddress: "filemonk@example.test",
+		TLSMode: repository.TLSNone,
+	}); err != nil {
+		t.Fatalf("save relay config: %v", err)
+	}
+	mail := service.NewMailService(repo, nil, "https://files.example.test", slog.New(slog.DiscardHandler))
+	defer mail.Close()
+
+	var smtpErr *textproto.Error
+	if err := mail.SendTest(t.Context(), "boss@example.test"); !errors.As(err, &smtpErr) || smtpErr.Code != 550 {
+		t.Fatalf("SendTest error = %v, want sender refusal", err)
+	}
+	if err := <-relayResult; err != nil {
+		t.Fatal(err)
 	}
 }
 

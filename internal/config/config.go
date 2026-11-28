@@ -179,7 +179,7 @@ type S3StorageConfig struct {
 // LogConfig controls structured logging.
 // RateLimitConfig bounds how often one caller may attempt something.
 //
-// Every limit here keys on the client address reported by
+// Per-client limits use the address reported by
 // middleware.ClientIPFromContext, which is only truthful when
 // server.trusted_proxies names the proxies in front. Behind a load balancer
 // that is not listed, every request looks like it came from the balancer: the
@@ -199,6 +199,12 @@ type RateLimitConfig struct {
 	LoginAttempts int `koanf:"login_attempts"`
 	// LoginWindow is how long the sign-in allowance lasts (default 5m).
 	LoginWindow time.Duration `koanf:"login_window"`
+
+	// PasswordResetRequests bounds all reset requests per client address
+	// (default 10 per PasswordResetRequestWindow).
+	PasswordResetRequests int `koanf:"password_reset_requests"`
+	// PasswordResetRequestWindow is how long the per-client allowance lasts (default 5m).
+	PasswordResetRequestWindow time.Duration `koanf:"password_reset_request_window"`
 
 	// PasswordResets bounds reset requests per account, not per caller
 	// (default 3 per PasswordResetWindow). The cost of a reset falls on the
@@ -429,11 +435,13 @@ func (c *Config) SystemInfo() SystemInfo {
 		},
 		{
 			Title: "Rate limits",
-			Note: "Keyed on the client address, which is only truthful when " +
+			Note: "Client addresses are only accurate when " +
 				"server.trusted_proxies names the proxies in front. Zero turns a limiter off.",
 			Items: []SystemItem{
 				{Key: "rate_limit.login_attempts", Label: "Failed sign-ins",
 					Value: rateLimitLabel(c.RateLimit.LoginAttempts, c.RateLimit.LoginWindow, "client address")},
+				{Key: "rate_limit.password_reset_requests", Label: "Password reset requests",
+					Value: rateLimitLabel(c.RateLimit.PasswordResetRequests, c.RateLimit.PasswordResetRequestWindow, "client address")},
 				{Key: "rate_limit.password_resets", Label: "Password resets",
 					Value: rateLimitLabel(c.RateLimit.PasswordResets, c.RateLimit.PasswordResetWindow, "account")},
 				{Key: "rate_limit.anonymous_uploads", Label: "File-drop uploads",
@@ -588,6 +596,9 @@ func validate(cfg *Config) error {
 // defaultsProvider returns a koanf provider loaded with built-in defaults.
 func defaultsProvider() koanf.Provider {
 	return &mapProvider{m: map[string]interface{}{
+		"rate_limit.password_reset_requests":       10,
+		"rate_limit.password_reset_request_window": "5m",
+
 		"server.host":                        "0.0.0.0",
 		"server.port":                        8080,
 		"server.read_timeout":                "30s",

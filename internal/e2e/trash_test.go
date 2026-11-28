@@ -237,6 +237,81 @@ func TestRestoreSuffixesOnCollision(t *testing.T) {
 	}
 }
 
+func TestRestoreFolderSuffixesOnFileCollision(t *testing.T) {
+	env := testutil.NewTestEnv(t)
+	defer env.Close()
+
+	owner := env.CreateUser("folder-collision@test.com", "Owner", false)
+	project := env.CreateProject(owner, "Folder collision", "folder-collision")
+	root := env.GetRootFolder(project)
+	token := env.GetToken(owner)
+	folder := env.CreateFolder(project, owner, "report", &root.ID)
+	projectURL := "/api/v1/projects/" + project.Slug
+
+	rr := env.Request(http.MethodDelete, projectURL+"/folders/"+folder.ID.String(), nil, token)
+	env.AssertStatus(rr, http.StatusNoContent)
+
+	env.CreateFile(root, owner, "report", []byte("replacement"))
+	env.CreateFolder(project, owner, "report (1)", &root.ID)
+
+	rr = env.Request(http.MethodPost, projectURL+"/trash/"+folder.ID.String()+"/restore", nil, token)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("restoring folder returned %d, want 200: %s", rr.Code, rr.Body.String())
+	}
+
+	names := listRoot(t, env, project.Slug, token)
+	if !contains(names, "report") || !contains(names, "report (1)") || !contains(names, "report (2)") {
+		t.Errorf("root listing = %v, want report, report (1), and report (2)", names)
+	}
+}
+
+func TestRestoreFolderClearsOnlyElapsedFileExpiry(t *testing.T) {
+	env := testutil.NewTestEnv(t)
+	defer env.Close()
+
+	owner := env.CreateUser("folder-expiry@test.com", "Owner", false)
+	project := env.CreateProject(owner, "Folder expiry", "folder-expiry")
+	root := env.GetRootFolder(project)
+	token := env.GetToken(owner)
+	folder := env.CreateFolder(project, owner, "archive", &root.ID)
+	child := env.CreateFolder(project, owner, "reports", &folder.ID)
+	expired := env.CreateFile(child, owner, "expired.txt", []byte("elapsed TTL"))
+	future := env.CreateFile(child, owner, "future.txt", []byte("future TTL"))
+	projectURL := "/api/v1/projects/" + project.Slug
+
+	rr := env.Request(http.MethodDelete, projectURL+"/folders/"+folder.ID.String(), nil, token)
+	env.AssertStatus(rr, http.StatusNoContent)
+
+	ctx := context.Background()
+	futureExpiry := time.Now().UTC().Truncate(time.Second).Add(24 * time.Hour)
+	if _, err := env.DB.Pool.Exec(ctx, `UPDATE files SET expires_at = NOW() - INTERVAL '1 hour' WHERE id = $1`, expired.ID); err != nil {
+		t.Fatalf("failed to backdate the TTL: %v", err)
+	}
+	if _, err := env.DB.Pool.Exec(ctx, `UPDATE files SET expires_at = $2 WHERE id = $1`, future.ID, futureExpiry); err != nil {
+		t.Fatalf("failed to set the future TTL: %v", err)
+	}
+
+	rr = env.Request(http.MethodPost, projectURL+"/trash/"+folder.ID.String()+"/restore", nil, token)
+	env.AssertStatus(rr, http.StatusOK)
+
+	rr = env.Request(http.MethodGet, projectURL+"/files/"+expired.ID.String(), nil, token)
+	if rr.Code != http.StatusOK {
+		t.Errorf("fetching the restored file with an elapsed TTL returned %d, want 200: %s", rr.Code, rr.Body.String())
+	}
+
+	rr = env.Request(http.MethodGet, projectURL+"/files/"+future.ID.String(), nil, token)
+	env.AssertStatus(rr, http.StatusOK)
+	var out struct {
+		Data model.File `json:"data"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &out); err != nil {
+		t.Fatalf("failed to read restored file metadata: %v", err)
+	}
+	if out.Data.ExpiresAt == nil || !out.Data.ExpiresAt.Equal(futureExpiry) {
+		t.Errorf("restored file expiry = %v, want %v", out.Data.ExpiresAt, futureExpiry)
+	}
+}
+
 // TestFolderDeleteTrashesTheWholeSubtree checks that one delete takes the
 // whole tree and shows up as one thing to put back, rather than a page of
 // entries the user has to restore one at a time.

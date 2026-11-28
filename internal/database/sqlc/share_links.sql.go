@@ -100,15 +100,6 @@ func (q *Queries) GetShareLinkByToken(ctx context.Context, token string) (ShareL
 	return i, err
 }
 
-const incrementDownloadCount = `-- name: IncrementDownloadCount :exec
-UPDATE share_links SET download_count = download_count + 1 WHERE id = $1
-`
-
-func (q *Queries) IncrementDownloadCount(ctx context.Context, id uuid.UUID) error {
-	_, err := q.db.Exec(ctx, incrementDownloadCount, id)
-	return err
-}
-
 const listActiveShareLinksByProject = `-- name: ListActiveShareLinksByProject :many
 SELECT id, token, resource_type, resource_id, password_hash, expires_at, max_downloads, download_count, created_by, created_at, is_active, allow_upload, project_id FROM share_links
 WHERE is_active = TRUE AND project_id = $1
@@ -195,6 +186,8 @@ const tryIncrementShareLinkDownloadCount = `-- name: TryIncrementShareLinkDownlo
 UPDATE share_links
 SET download_count = download_count + 1
 WHERE id = $1
+  AND is_active = TRUE
+  AND (expires_at IS NULL OR expires_at > clock_timestamp())
   AND (max_downloads IS NULL OR download_count < max_downloads)
 RETURNING id
 `

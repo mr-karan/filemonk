@@ -83,8 +83,11 @@ rate_limit::
   login_attempts: 10
   login_window: "5m"
 
-  # Password resets per account, not per caller: the cost of a reset falls on
-  # the account's owner, whose mailbox receives it.
+  # Every password reset request counts against the client address.
+  password_reset_requests: 10
+  password_reset_request_window: "5m"
+
+  # A separate per-account allowance protects the recipient's mailbox.
   password_resets: 3
   password_reset_window: "15m"
 

@@ -36,6 +36,7 @@ type ShareHandler struct {
 	fileRepo        *repository.FileRepository
 	folderRepo      *repository.FolderRepository
 	projectRepo     *repository.ProjectRepository
+	deletions       *repository.ObjectDeletionRepository
 	storageManager  *storage.Manager
 	auditService    *service.AuditService
 	settings        *service.SettingsService
@@ -55,6 +56,7 @@ func NewShareHandler(
 	auditService *service.AuditService,
 	settings *service.SettingsService,
 	limits *service.LimitsService,
+	deletions *repository.ObjectDeletionRepository,
 	// dropLimiter bounds anonymous uploads through a public file-drop link.
 	// Built by the caller so every limit in the process comes from one place.
 	dropLimiter *ratelimit.Limiter,
@@ -65,6 +67,7 @@ func NewShareHandler(
 		fileRepo:        fileRepo,
 		folderRepo:      folderRepo,
 		projectRepo:     projectRepo,
+		deletions:       deletions,
 		storageManager:  storageManager,
 		auditService:    auditService,
 		settings:        settings,
@@ -90,85 +93,39 @@ func (h *ShareHandler) RegisterProjectRoutes(r chi.Router) {
 }
 
 // RegisterPublicRoutes registers the anonymous share-link routes.
-//
-// The policy switches are applied here rather than inside each handler: gating
-// five entry points individually means the sixth gets forgotten, and a
-// switch that leaves some paths live is not a switch.
 func (h *ShareHandler) RegisterPublicRoutes(r chi.Router) {
-	r.Group(func(r chi.Router) {
-		r.Use(h.requireLinkPolicy)
-
-		// Access reports only what the link points at, which a sender needs
-		// to know where their file is going.
-		r.Get("/{token}", h.Access)
-		r.Post("/{token}/verify", h.VerifyPassword)
-		r.Post("/{token}/upload", h.UploadToLink)
-
-		// Reading the linked resource is refused for a drop link.
-		r.Group(func(r chi.Router) {
-			r.Use(h.requireReadable)
-
-			r.Get("/{token}/download", h.Download)
-			r.Get("/{token}/contents", h.ListContents)
-			r.Get("/{token}/files/{id}/download", h.DownloadFile)
-		})
-	})
+	r.Get("/{token}", h.withPublicLink(service.ShareLinkInfo, h.accessLink))
+	r.With(h.limitPasswordVerification).Post("/{token}/verify", h.withPublicLink(service.ShareLinkInfo, h.verifyPassword))
+	r.Post("/{token}/upload", h.withPublicLink(service.ShareLinkUpload, h.uploadToLink))
+	r.Get("/{token}/download", h.withPublicLink(service.ShareLinkRead, h.downloadLink))
+	r.Get("/{token}/contents", h.withPublicLink(service.ShareLinkRead, h.listContents))
+	r.Get("/{token}/files/{id}/download", h.withPublicLink(service.ShareLinkRead, h.downloadFile))
 }
 
-// requireReadable refuses the read routes for a file-drop link.
-//
-// A drop is write-only: someone submitting a file must not be able to list
-// the folder or download what others have sent. Without this the UI's
-// promise ("they cannot see what is already in it") would be false.
-func (h *ShareHandler) requireReadable(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		share, err := h.shareRepo.GetByToken(r.Context(), chi.URLParam(r, "token"))
+func (h *ShareHandler) withPublicLink(mode service.PublicShareMode, next func(http.ResponseWriter, *http.Request, *model.ShareLink)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		link, err := service.ResolvePublicShareLink(r.Context(), h.shareRepo, h.settings.Get(), chi.URLParam(r, "token"), mode)
 		if err != nil {
 			InternalError(w, "failed to get share link")
 			return
 		}
-		if share != nil && share.AllowUpload {
+		if link == nil {
+			metrics.ShareAccess.WithLabelValues("not_found").Inc()
 			NotFound(w, "share link not found")
 			return
 		}
-		next.ServeHTTP(w, r)
-	})
+		next(w, r, link)
+	}
 }
 
-// requireLinkPolicy applies the instance's share policy to every public route,
-// so a link that policy no longer permits stops serving.
-//
-// Two switches, one place. ShareLinksEnabled turns the feature off and takes
-// existing links with it — the comment on linksEnabled says why a half-off
-// switch is not a switch. ShareRequirePassword was the counter-example: it
-// refused to *create* a passwordless link and left every existing one serving,
-// so switching it on secured nothing that already existed. The setting reads as
-// "links on this instance require a password", and it now means that.
-//
-// It costs a lookup on the public routes, which requireReadable already pays
-// for on the read half. The alternative is the same check at nine resolution
-// sites, which is how the ninth gets forgotten.
-func (h *ShareHandler) requireLinkPolicy(next http.Handler) http.Handler {
+func (h *ShareHandler) limitPasswordVerification(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !h.linksEnabled() {
-			NotFound(w, "share link not found")
+		// Rate-limit failed verification attempts before resolving the token.
+		if h.linksEnabled() && !h.passwordLimiter.Permitted(chi.URLParam(r, "token")) {
+			metrics.ShareAccess.WithLabelValues("rate_limited").Inc()
+			TooManyRequests(w, "too many password attempts, try again later")
 			return
 		}
-
-		if h.settings.Get().ShareRequirePassword {
-			share, err := h.shareRepo.GetByToken(r.Context(), chi.URLParam(r, "token"))
-			if err != nil {
-				InternalError(w, "failed to get share link")
-				return
-			}
-			// The same 404 every other rejection uses, so turning the policy on
-			// does not become a way to discover which tokens exist.
-			if share != nil && share.PasswordHash == nil {
-				NotFound(w, "share link not found")
-				return
-			}
-		}
-
 		next.ServeHTTP(w, r)
 	})
 }
@@ -342,31 +299,7 @@ func (h *ShareHandler) Revoke(w http.ResponseWriter, r *http.Request) {
 		InternalError(w, "failed to get share link")
 		return
 	}
-	if share == nil {
-		NotFound(w, "share link not found")
-		return
-	}
-
-	// Verify the share belongs to this project
-	var resourceProjectID uuid.UUID
-	switch share.ResourceType {
-	case model.ResourceTypeFile:
-		resourceProjectID, err = h.fileRepo.GetProjectIDForFile(r.Context(), share.ResourceID)
-		if err != nil {
-			InternalError(w, "failed to verify share resource")
-			return
-		}
-	case model.ResourceTypeFolder:
-		folder, err := h.folderRepo.GetByID(r.Context(), share.ResourceID)
-		if err != nil {
-			InternalError(w, "failed to verify share resource")
-			return
-		}
-		if folder != nil {
-			resourceProjectID = folder.ProjectID
-		}
-	}
-	if resourceProjectID == uuid.Nil || resourceProjectID != project.ID {
+	if share == nil || share.ProjectID != project.ID {
 		NotFound(w, "share link not found")
 		return
 	}
@@ -402,41 +335,12 @@ type ShareAccessResponse struct {
 	AllowUpload bool `json:"allow_upload"`
 }
 
-// Access accesses a shared resource
-func (h *ShareHandler) Access(w http.ResponseWriter, r *http.Request) {
-	token := chi.URLParam(r, "token")
-
-	share, err := h.shareRepo.GetByToken(r.Context(), token)
-	if err != nil {
-		InternalError(w, "failed to get share link")
-		return
-	}
-	if share == nil {
-		metrics.ShareAccess.WithLabelValues("not_found").Inc()
-		NotFound(w, "share link not found")
-		return
-	}
-
-	if !share.IsActive {
-		NotFound(w, "share link has been revoked")
-		return
-	}
-
-	if share.ExpiresAt != nil && time.Now().After(*share.ExpiresAt) {
-		NotFound(w, "share link has expired")
-		return
-	}
-
-	if share.MaxDownloads != nil && share.DownloadCount >= *share.MaxDownloads {
-		NotFound(w, "share link has reached maximum downloads")
-		return
-	}
-
+func (h *ShareHandler) accessLink(w http.ResponseWriter, r *http.Request, share *model.ShareLink) {
 	response := &ShareAccessResponse{
 		ResourceType: share.ResourceType,
 		RequireAuth:  share.HasPassword,
 		ExpiresAt:    share.ExpiresAt,
-		AllowUpload:  share.AllowUpload && h.settings.Get().ShareAllowUploadLinks,
+		AllowUpload:  share.AllowUpload,
 	}
 
 	if share.MaxDownloads != nil {
@@ -479,34 +383,7 @@ type VerifyPasswordRequest struct {
 	Password string `json:"password"`
 }
 
-// VerifyPassword verifies the password for a share link
-func (h *ShareHandler) VerifyPassword(w http.ResponseWriter, r *http.Request) {
-	token := chi.URLParam(r, "token")
-
-	// Rate limit before touching the database: this is the endpoint an
-	// attacker would hammer, and it was previously unthrottled while the
-	// limiter only guarded the download path.
-	if !h.passwordLimiter.Permitted(token) {
-		metrics.ShareAccess.WithLabelValues("rate_limited").Inc()
-		TooManyRequests(w, "too many password attempts, try again later")
-		return
-	}
-
-	share, err := h.shareRepo.GetByToken(r.Context(), token)
-	if err != nil {
-		InternalError(w, "failed to get share link")
-		return
-	}
-
-	// Same response for missing, revoked, expired and exhausted links, so
-	// the endpoint cannot be used to probe which tokens exist.
-	if share == nil || !share.IsActive ||
-		(share.ExpiresAt != nil && time.Now().After(*share.ExpiresAt)) ||
-		(share.MaxDownloads != nil && share.DownloadCount >= *share.MaxDownloads) {
-		NotFound(w, "share link not found")
-		return
-	}
-
+func (h *ShareHandler) verifyPassword(w http.ResponseWriter, r *http.Request, share *model.ShareLink) {
 	if share.PasswordHash == nil {
 		// No password required
 		Success(w, map[string]bool{"valid": true})
@@ -520,7 +397,7 @@ func (h *ShareHandler) VerifyPassword(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := bcrypt.CompareHashAndPassword([]byte(*share.PasswordHash), []byte(req.Password)); err != nil {
-		h.passwordLimiter.Record(token)
+		h.passwordLimiter.Record(share.Token)
 		metrics.ShareAccess.WithLabelValues("invalid_password").Inc()
 		Success(w, map[string]bool{"valid": false})
 		return
@@ -529,33 +406,13 @@ func (h *ShareHandler) VerifyPassword(w http.ResponseWriter, r *http.Request) {
 	Success(w, map[string]bool{"valid": true})
 }
 
-// Download downloads a shared file or folder
-func (h *ShareHandler) Download(w http.ResponseWriter, r *http.Request) {
-	token := chi.URLParam(r, "token")
-
-	share, err := h.shareRepo.GetByToken(r.Context(), token)
-	if err != nil {
-		InternalError(w, "failed to get share link")
-		return
-	}
-	if share == nil || !share.IsActive {
-		NotFound(w, "share link not found")
-		return
-	}
-
-	// Check expiration
-	if share.ExpiresAt != nil && time.Now().After(*share.ExpiresAt) {
-		NotFound(w, "share link has expired")
-		return
-	}
-
-	// Check password if required
+func (h *ShareHandler) downloadLink(w http.ResponseWriter, r *http.Request, share *model.ShareLink) {
 	if !h.validateSharePassword(w, r, share) {
 		return
 	}
 
 	if share.ResourceType == model.ResourceTypeFolder {
-		h.downloadFolder(w, r, share, token)
+		h.downloadFolder(w, r, share)
 		return
 	}
 
@@ -571,34 +428,11 @@ func (h *ShareHandler) Download(w http.ResponseWriter, r *http.Request) {
 	file := result.File
 	project := result.Project
 
-	h.serveSharedFile(w, r, share, token, file, project, "file", file.ID,
+	h.serveSharedFile(w, r, share, file, project, "file", file.ID,
 		model.JSONB{"file_name": file.Name})
 }
 
-// ListContents lists the contents of a shared folder
-func (h *ShareHandler) ListContents(w http.ResponseWriter, r *http.Request) {
-	token := chi.URLParam(r, "token")
-
-	share, err := h.shareRepo.GetByToken(r.Context(), token)
-	if err != nil {
-		InternalError(w, "failed to get share link")
-		return
-	}
-	if share == nil || !share.IsActive {
-		NotFound(w, "share link not found")
-		return
-	}
-
-	if share.ExpiresAt != nil && time.Now().After(*share.ExpiresAt) {
-		NotFound(w, "share link has expired")
-		return
-	}
-
-	if share.MaxDownloads != nil && share.DownloadCount >= *share.MaxDownloads {
-		NotFound(w, "share link has reached maximum downloads")
-		return
-	}
-
+func (h *ShareHandler) listContents(w http.ResponseWriter, r *http.Request, share *model.ShareLink) {
 	if share.ResourceType != model.ResourceTypeFolder {
 		BadRequest(w, "share link is not a folder")
 		return
@@ -634,28 +468,11 @@ func (h *ShareHandler) ListContents(w http.ResponseWriter, r *http.Request) {
 	Success(w, result)
 }
 
-// DownloadFile downloads a file from within a shared folder
-func (h *ShareHandler) DownloadFile(w http.ResponseWriter, r *http.Request) {
-	token := chi.URLParam(r, "token")
+func (h *ShareHandler) downloadFile(w http.ResponseWriter, r *http.Request, share *model.ShareLink) {
 	fileIDStr := chi.URLParam(r, "id")
 	fileID, err := uuid.Parse(fileIDStr)
 	if err != nil {
 		BadRequest(w, "invalid file id")
-		return
-	}
-
-	share, err := h.shareRepo.GetByToken(r.Context(), token)
-	if err != nil {
-		InternalError(w, "failed to get share link")
-		return
-	}
-	if share == nil || !share.IsActive {
-		NotFound(w, "share link not found")
-		return
-	}
-
-	if share.ExpiresAt != nil && time.Now().After(*share.ExpiresAt) {
-		NotFound(w, "share link has expired")
 		return
 	}
 
@@ -696,7 +513,7 @@ func (h *ShareHandler) DownloadFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.serveSharedFile(w, r, share, token, file, project, "file", file.ID,
+	h.serveSharedFile(w, r, share, file, project, "file", file.ID,
 		model.JSONB{"file_name": file.Name})
 }
 
@@ -730,7 +547,6 @@ func (h *ShareHandler) serveSharedFile(
 	w http.ResponseWriter,
 	r *http.Request,
 	share *model.ShareLink,
-	token string,
 	file *model.File,
 	project *model.Project,
 	resourceType string,
@@ -739,10 +555,6 @@ func (h *ShareHandler) serveSharedFile(
 ) {
 	backend := h.storageManager.GetBackendForProject(project)
 	if r.URL.Query().Get("archive") != "" {
-		if share.MaxDownloads != nil && share.DownloadCount >= *share.MaxDownloads {
-			NotFound(w, "share link has reached maximum downloads")
-			return
-		}
 		if serveArchive(w, r, file, backend, func(entry string) bool {
 			if !h.countDownload(w, r, share) {
 				return false
@@ -812,35 +624,21 @@ func (h *ShareHandler) serveSharedFile(
 	http.Redirect(w, r, url, http.StatusTemporaryRedirect)
 }
 
-// countDownload records one download against the link, refusing it if that
-// would exceed the limit. It writes the response and returns false when the
-// caller must stop.
+// countDownload reserves one download while the link is still usable. It writes
+// the response and returns false when the caller must stop.
 func (h *ShareHandler) countDownload(w http.ResponseWriter, r *http.Request, share *model.ShareLink) bool {
-	if share.MaxDownloads == nil {
-		// Deliberately does not fail the download. With no limit the count is
-		// reporting, not enforcement, and refusing to serve a file because a
-		// statistic could not be written would turn a database hiccup into an
-		// outage. It is logged rather than swallowed, so an operator reading
-		// download counts knows they can undercount and by roughly how much.
-		if err := h.shareRepo.IncrementDownloadCount(r.Context(), share.ID); err != nil {
-			h.logger.Error("failed to record a share download",
-				"trace_id", middleware.GetTraceID(r.Context()),
-				"share_id", share.ID,
-				"error", err,
-			)
-		}
-		return true
-	}
-
-	// Conditional on the current count, so two simultaneous requests on a
-	// one-download link cannot both pass.
 	ok, err := h.shareRepo.TryIncrementDownloadCount(r.Context(), share.ID)
 	if err != nil {
+		h.logger.Error("failed to reserve a share download",
+			"trace_id", middleware.GetTraceID(r.Context()),
+			"share_id", share.ID,
+			"error", err,
+		)
 		InternalError(w, "failed to process download")
 		return false
 	}
 	if !ok {
-		NotFound(w, "share link has reached maximum downloads")
+		NotFound(w, "share link not found")
 		return false
 	}
 	return true
@@ -864,7 +662,7 @@ func (h *ShareHandler) logShareAccess(
 	})
 }
 
-func (h *ShareHandler) downloadFolder(w http.ResponseWriter, r *http.Request, share *model.ShareLink, token string) {
+func (h *ShareHandler) downloadFolder(w http.ResponseWriter, r *http.Request, share *model.ShareLink) {
 	targetFolder, ok := h.resolveSharedFolder(w, r, share)
 	if !ok {
 		return
@@ -898,34 +696,32 @@ func (h *ShareHandler) downloadFolder(w http.ResponseWriter, r *http.Request, sh
 		zipName = "folder"
 	}
 
-	w.Header().Set("Content-Type", "application/zip")
-	w.Header().Set("Content-Disposition", storage.AttachmentDisposition(zipName+".zip"))
-
-	zipWriter := zip.NewWriter(w)
-	// Close flushes the central directory to a response whose headers are
-	// already sent: a failure truncates the archive, and the client's unzip
-	// will say so. There is nothing further this handler can do about it.
-	defer func() { _ = zipWriter.Close() }()
-
 	backend := h.storageManager.GetBackendForProject(project)
-	downloadCounted := false
+	var zipWriter *zip.Writer
 
-	for _, file := range files {
+	for i, file := range files {
 		reader, err := backend.Get(r.Context(), file.StorageKey)
 		if err != nil {
+			if i == 0 {
+				InternalError(w, "failed to get file")
+			}
 			return
 		}
 
-		// Count the whole archive as one download, once the first file is
-		// confirmed readable.
-		if !downloadCounted {
-			downloadCounted = true
+		if i == 0 {
 			if !h.countDownload(w, r, share) {
 				_ = reader.Close()
 				return
 			}
 			h.logShareAccess(r, share, project, "folder", targetFolder.ID,
 				model.JSONB{"folder_id": targetFolder.ID.String(), "folder_name": targetFolder.Name})
+
+			// Closing the ZIP writes to the response, so create it only after
+			// opening the first file and reserving a download.
+			w.Header().Set("Content-Type", "application/zip")
+			w.Header().Set("Content-Disposition", storage.AttachmentDisposition(zipName+".zip"))
+			zipWriter = zip.NewWriter(w)
+			defer func() { _ = zipWriter.Close() }()
 		}
 
 		relativeDir := strings.TrimPrefix(file.FolderPath, targetFolder.Path)

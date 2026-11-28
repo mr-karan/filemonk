@@ -190,23 +190,37 @@ func (q *Queries) GetFileByNameInFolder(ctx context.Context, arg GetFileByNameIn
 	return i, err
 }
 
-const getFileForRenameForUpdate = `-- name: GetFileForRenameForUpdate :one
-SELECT folder_id FROM files
+const getFileForMutationForUpdate = `-- name: GetFileForMutationForUpdate :one
+SELECT id, folder_id, name, size_bytes, mime_type, storage_key, checksum_sha256, metadata, expires_at, uploaded_by, created_at, updated_at, deleted_at, deleted_by, revision_id, revision_number, content_created_at FROM files
 WHERE id = $1 AND deleted_at IS NULL
 FOR UPDATE
 `
 
-// The file's own row, locked, for a rename that must preserve everything except
-// the name. Locking the row serializes against a concurrent move of the file;
-// the caller takes the folder advisory lock as well, which serializes against a
-// move of the folder it sits in. Together those are the two ways a file can
-// leave the subtree a share grant covers.
-// No join, for the EvalPlanQual reason LockFileForTrash gives.
-func (q *Queries) GetFileForRenameForUpdate(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {
-	row := q.db.QueryRow(ctx, getFileForRenameForUpdate, id)
-	var folder_id uuid.UUID
-	err := row.Scan(&folder_id)
-	return folder_id, err
+// No join, so waiting on the file's row lock cannot invalidate a match
+// merely because its parent changed. The caller checks the project separately.
+func (q *Queries) GetFileForMutationForUpdate(ctx context.Context, id uuid.UUID) (File, error) {
+	row := q.db.QueryRow(ctx, getFileForMutationForUpdate, id)
+	var i File
+	err := row.Scan(
+		&i.ID,
+		&i.FolderID,
+		&i.Name,
+		&i.SizeBytes,
+		&i.MimeType,
+		&i.StorageKey,
+		&i.ChecksumSha256,
+		&i.Metadata,
+		&i.ExpiresAt,
+		&i.UploadedBy,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.DeletedAt,
+		&i.DeletedBy,
+		&i.RevisionID,
+		&i.RevisionNumber,
+		&i.ContentCreatedAt,
+	)
+	return i, err
 }
 
 const getFileWithProject = `-- name: GetFileWithProject :one
@@ -473,50 +487,34 @@ func (q *Queries) ListProjectStorageKeys(ctx context.Context, projectID uuid.UUI
 	return items, nil
 }
 
-const renameFileInPlace = `-- name: RenameFileInPlace :one
+const updateFileFields = `-- name: UpdateFileFields :one
 UPDATE files
-SET name = $2, updated_at = NOW()
-WHERE id = $1 AND deleted_at IS NULL
-RETURNING updated_at
-`
-
-type RenameFileInPlaceParams struct {
-	ID   uuid.UUID `db:"id" json:"id"`
-	Name string    `db:"name" json:"name"`
-}
-
-// Name only. folder_id, metadata and expires_at are deliberately absent: a
-// rename must not move a file or reset its expiry, and writing back values read
-// before the transaction did both.
-func (q *Queries) RenameFileInPlace(ctx context.Context, arg RenameFileInPlaceParams) (pgtype.Timestamptz, error) {
-	row := q.db.QueryRow(ctx, renameFileInPlace, arg.ID, arg.Name)
-	var updated_at pgtype.Timestamptz
-	err := row.Scan(&updated_at)
-	return updated_at, err
-}
-
-const updateFile = `-- name: UpdateFile :one
-UPDATE files
-SET name = $2, folder_id = $3, metadata = $4, expires_at = $5, updated_at = NOW()
-WHERE id = $1 AND deleted_at IS NULL
+SET name = COALESCE($1, name),
+    folder_id = COALESCE($2, folder_id),
+    metadata = COALESCE($3, metadata),
+    expires_at = CASE WHEN $4::boolean THEN NULL
+                      ELSE COALESCE($5, expires_at) END
+WHERE id = $6 AND deleted_at IS NULL
 RETURNING id, folder_id, name, size_bytes, mime_type, storage_key, checksum_sha256, metadata, expires_at, uploaded_by, created_at, updated_at, deleted_at, deleted_by, revision_id, revision_number, content_created_at
 `
 
-type UpdateFileParams struct {
-	ID        uuid.UUID          `db:"id" json:"id"`
-	Name      string             `db:"name" json:"name"`
-	FolderID  uuid.UUID          `db:"folder_id" json:"folder_id"`
+type UpdateFileFieldsParams struct {
+	Name      *string            `db:"name" json:"name"`
+	FolderID  pgtype.UUID        `db:"folder_id" json:"folder_id"`
 	Metadata  []byte             `db:"metadata" json:"metadata"`
+	ClearTtl  bool               `db:"clear_ttl" json:"clear_ttl"`
 	ExpiresAt pgtype.Timestamptz `db:"expires_at" json:"expires_at"`
+	ID        uuid.UUID          `db:"id" json:"id"`
 }
 
-func (q *Queries) UpdateFile(ctx context.Context, arg UpdateFileParams) (File, error) {
-	row := q.db.QueryRow(ctx, updateFile,
-		arg.ID,
+func (q *Queries) UpdateFileFields(ctx context.Context, arg UpdateFileFieldsParams) (File, error) {
+	row := q.db.QueryRow(ctx, updateFileFields,
 		arg.Name,
 		arg.FolderID,
 		arg.Metadata,
+		arg.ClearTtl,
 		arg.ExpiresAt,
+		arg.ID,
 	)
 	var i File
 	err := row.Scan(

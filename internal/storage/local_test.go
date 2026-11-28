@@ -89,6 +89,24 @@ func TestLocalBackend_Put_SizeMismatch(t *testing.T) {
 	}
 }
 
+func TestLocalBackend_Put_ZeroSizeMismatch(t *testing.T) {
+	backend, err := NewLocalBackend(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const key = "test/file.txt"
+	if err := backend.Put(t.Context(), key, bytes.NewBufferString("hello"), 0, "text/plain"); err == nil {
+		t.Error("Put accepted a nonempty stream with declared size zero")
+	}
+	exists, err := backend.Exists(t.Context(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exists {
+		t.Error("file exists after size mismatch")
+	}
+}
+
 func TestLocalBackend_Get_NotFound(t *testing.T) {
 	backend, _ := NewLocalBackend(t.TempDir(), "")
 	ctx := context.Background()

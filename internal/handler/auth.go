@@ -67,15 +67,13 @@ type AuthHandler struct {
 	// address, turning this into one shared bucket for the internet.
 	attempts *ratelimit.Limiter
 
-	// resetCooldown bounds password resets per account rather than per caller.
-	//
-	// attempts is keyed on client address, which is the wrong key for this one
-	// endpoint: the cost of a reset falls on the account's owner, not on the
-	// caller, and an address is free to change. Without an account-keyed
-	// ceiling, anyone who knows a colleague's address can flood their mailbox
-	// from a handful of hosts, and — because each new token retires the last —
-	// keep them from ever holding a link that still works.
+	// Reset requests use a separate IP allowance so they cannot lock out sign-ins.
+	resetAttempts *ratelimit.Limiter
+	// A per-account cooldown bounds mail even when requests come from many IPs.
 	resetCooldown *ratelimit.Limiter
+	resetRequests chan string
+	cancelResets  context.CancelFunc
+	resetsDone    chan struct{}
 
 	// mail is nil when the instance has no relay. Everything that uses it
 	// checks first: mail is a convenience here, never a dependency — an
@@ -96,6 +94,7 @@ func NewAuthHandler(
 	// check behind a different door. One bucket, or using both doors doubles
 	// the allowance.
 	attempts *ratelimit.Limiter,
+	resetAttempts *ratelimit.Limiter,
 	// resetCooldown is keyed on the account rather than the caller, because the
 	// cost of a reset falls on the account's owner. Built by the caller so
 	// every limit in the process comes from one place.
@@ -103,9 +102,14 @@ func NewAuthHandler(
 	mailService *service.MailService,
 	logger *slog.Logger,
 ) *AuthHandler {
-	return &AuthHandler{
+	ctx, cancel := context.WithCancel(context.Background())
+	h := &AuthHandler{
 		attempts:      attempts,
+		resetAttempts: resetAttempts,
 		resetCooldown: resetCooldown,
+		resetRequests: make(chan string, resetQueueDepth),
+		cancelResets:  cancel,
+		resetsDone:    make(chan struct{}),
 		mail:          mailService,
 		logger:        logger.With("component", "auth_handler"),
 		oidcManager:   oidcManager,
@@ -115,6 +119,14 @@ func NewAuthHandler(
 		auditService:  auditService,
 		baseURL:       baseURL,
 	}
+	go h.runPasswordResets(ctx)
+	return h
+}
+
+// Close stops reset work and waits for the worker to release its dependencies.
+func (h *AuthHandler) Close() {
+	h.cancelResets()
+	<-h.resetsDone
 }
 
 // WithOIDCRegistration says whether an unknown provider identity may create an

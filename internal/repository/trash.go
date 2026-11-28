@@ -347,29 +347,37 @@ func (r *TrashRepository) trashFolder(ctx context.Context, projectID, folderID, 
 		}
 	}
 
+	if err := trashFolderSubtreeTx(ctx, sqlc.New(tx), folderID, userID); err != nil {
+		return err
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("failed to commit folder trash: %w", err)
+	}
+
+	return nil
+}
+
+func trashFolderSubtreeTx(ctx context.Context, q *sqlc.Queries, folderID, userID uuid.UUID) error {
 	// After the lock, not before: the transaction's own start time would take
 	// the whole wait off the retention window these rows are owed. One value for
 	// both statements, because restore matches the exact instant to find what
 	// was deleted together.
-	deletedAt, err := sqlc.New(tx).StatementNow(ctx)
+	deletedAt, err := q.StatementNow(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to read the database clock: %w", err)
 	}
 	stamp := database.TimeToTimestamptz(deletedAt)
 
-	if _, err := sqlc.New(tx).TrashFolderSubtree(ctx, sqlc.TrashFolderSubtreeParams{ID: folderID, DeletedBy: database.UUIDToNullable(&userID), DeletedAt: stamp}); err != nil {
+	if _, err := q.TrashFolderSubtree(ctx, sqlc.TrashFolderSubtreeParams{ID: folderID, DeletedBy: database.UUIDToNullable(&userID), DeletedAt: stamp}); err != nil {
 		return fmt.Errorf("failed to trash folder subtree: %w", err)
 	}
 
 	// Rows already in the trash keep their earlier stamp, so something deleted
 	// on its own last week stays its own trash entry rather than being
 	// absorbed into today's delete.
-	if _, err := sqlc.New(tx).TrashFolderFiles(ctx, sqlc.TrashFolderFilesParams{ID: folderID, DeletedBy: database.UUIDToNullable(&userID), DeletedAt: stamp}); err != nil {
+	if _, err := q.TrashFolderFiles(ctx, sqlc.TrashFolderFilesParams{ID: folderID, DeletedBy: database.UUIDToNullable(&userID), DeletedAt: stamp}); err != nil {
 		return fmt.Errorf("failed to trash folder contents: %w", err)
-	}
-
-	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("failed to commit folder trash: %w", err)
 	}
 
 	return nil
@@ -509,7 +517,7 @@ func (r *TrashRepository) RestoreFolder(ctx context.Context, projectID, folderID
 		return "", fmt.Errorf("failed to lock restore parent: %w", err)
 	}
 
-	name, newPath, err := r.freeFolderPath(ctx, tx, projectID, parentPath, name)
+	name, newPath, err := r.freeFolderPath(ctx, tx, *parentID, parentPath, name)
 	if err != nil {
 		return "", err
 	}
@@ -723,8 +731,14 @@ type ExpiredTrashEntry struct {
 // ListExpired returns trash entries deleted before cutoff, across every
 // project. Only roots: purging a folder takes its subtree with it, so listing
 // the subtree separately would have the sweep delete the same rows twice.
-func (r *TrashRepository) ListExpired(ctx context.Context, cutoff time.Time, limit int) ([]*ExpiredTrashEntry, error) {
-	rows, err := r.db.Queries.ListExpiredTrash(ctx, sqlc.ListExpiredTrashParams{DeletedAt: database.TimeToTimestamptz(cutoff), Limit: int32(limit)})
+func (r *TrashRepository) ListExpired(ctx context.Context, cutoff time.Time, after *ExpiredTrashEntry, limit int) ([]*ExpiredTrashEntry, error) {
+	params := sqlc.ListExpiredTrashParams{Cutoff: database.TimeToTimestamptz(cutoff), BatchSize: int32(limit)}
+	if after != nil {
+		params.AfterDeletedAt = database.TimeToTimestamptz(after.DeletedAt)
+		params.AfterID = database.UUIDToNullable(&after.ID)
+		params.AfterKind = after.Kind
+	}
+	rows, err := r.db.Queries.ListExpiredTrash(ctx, params)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list expired trash: %w", err)
 	}
@@ -760,21 +774,20 @@ func (r *TrashRepository) freeFileName(ctx context.Context, tx pgx.Tx, folderID 
 }
 
 // freeFolderPath returns the name and path a restored folder can take under
-// parentPath without colliding with a live folder.
-func (r *TrashRepository) freeFolderPath(ctx context.Context, tx pgx.Tx, projectID uuid.UUID, parentPath, name string) (string, string, error) {
+// its parent without colliding with a live file or folder.
+func (r *TrashRepository) freeFolderPath(ctx context.Context, tx pgx.Tx, parentID uuid.UUID, parentPath, name string) (string, string, error) {
+	queries := sqlc.New(tx)
 	for n := 0; n <= maxRestoreAttempts; n++ {
 		candidate := name
 		if n > 0 {
 			candidate = fmt.Sprintf("%s (%d)", name, n)
 		}
-		candidatePath := path.Join(parentPath, candidate)
-
-		exists, err := sqlc.New(tx).IsFolderPathTaken(ctx, sqlc.IsFolderPathTakenParams{ProjectID: projectID, Path: candidatePath})
-		if errors.Is(err, pgx.ErrNoRows) || (err == nil && !exists) {
-			return candidate, candidatePath, nil
-		}
+		taken, err := queries.IsEntryNameTaken(ctx, sqlc.IsEntryNameTakenParams{FolderID: parentID, EntryName: candidate})
 		if err != nil {
-			return "", "", fmt.Errorf("failed to check restored path: %w", err)
+			return "", "", fmt.Errorf("failed to check restored name: %w", err)
+		}
+		if !taken {
+			return candidate, path.Join(parentPath, candidate), nil
 		}
 	}
 

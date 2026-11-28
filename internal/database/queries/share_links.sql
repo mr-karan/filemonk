@@ -1,6 +1,3 @@
--- name: IncrementDownloadCount :exec
-UPDATE share_links SET download_count = download_count + 1 WHERE id = $1;
-
 -- name: CreateShareLink :one
 INSERT INTO share_links (
     id, token, resource_type, resource_id, password_hash, expires_at,
@@ -53,5 +50,7 @@ UPDATE share_links SET is_active = FALSE WHERE token = $1 RETURNING id;
 UPDATE share_links
 SET download_count = download_count + 1
 WHERE id = $1
+  AND is_active = TRUE
+  AND (expires_at IS NULL OR expires_at > clock_timestamp())
   AND (max_downloads IS NULL OR download_count < max_downloads)
 RETURNING id;

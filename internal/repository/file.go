@@ -97,106 +97,107 @@ func (r *FileRepository) GetFileWithProject(ctx context.Context, fileID uuid.UUI
 	return &FileWithProject{File: file, Project: project}, nil
 }
 
-// RenameWithin changes a file's name and nothing else.
-//
-// Update is the general writer and sets folder_id, metadata and expires_at from
-// whatever its caller loaded beforehand, which reverts a concurrent move or
-// expiry change. At share scope it does worse: writing back a stale folder_id
-// pulls a file that has been moved out of the grant back inside it.
-//
-// check re-establishes the caller's authority inside the transaction. Both
-// locks are held first, the file row and the folder advisory lock, because a
-// file leaves a grant's reach either by moving itself or by its folder moving.
+var ErrFileNameNotAllowed = errors.New("file name not allowed")
+
+// FileChanges contains only the fields a caller intends to change.
+type FileChanges struct {
+	Name        *string
+	FolderID    *uuid.UUID
+	Metadata    model.JSONB
+	ExpiresAt   *time.Time
+	ClearTTL    bool
+	NameAllowed func(string) bool
+}
+
+// RenameWithin changes a file's name while preserving its placement and metadata.
 func (r *FileRepository) RenameWithin(ctx context.Context, projectID, fileID uuid.UUID, newName string, check FileMutationCheck) (time.Time, error) {
+	file, err := r.UpdateWithin(ctx, projectID, fileID, FileChanges{Name: &newName}, check)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return file.UpdatedAt, nil
+}
+
+func (r *FileRepository) UpdateWithin(ctx context.Context, projectID, fileID uuid.UUID, changes FileChanges, check FileMutationCheck) (*model.File, error) {
+	return r.updateWithin(ctx, projectID, fileID, changes, check, nil)
+}
+
+func (r *FileRepository) MoveWithin(ctx context.Context, projectID, fileID uuid.UUID, move EntryMove, check FileMutationCheck) (*model.File, error) {
+	return r.updateWithin(ctx, projectID, fileID, FileChanges{Name: &move.Name, FolderID: &move.ParentID}, check, &move)
+}
+
+func (r *FileRepository) updateWithin(ctx context.Context, projectID, fileID uuid.UUID, changes FileChanges, check FileMutationCheck, move *EntryMove) (*model.File, error) {
 	tx, err := r.db.Pool.Begin(ctx)
 	if err != nil {
-		return time.Time{}, fmt.Errorf("failed to begin file rename: %w", err)
+		return nil, fmt.Errorf("failed to begin file update: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	q := r.db.Queries.WithTx(tx)
-
 	if err := q.LockProjectForFolderMutation(ctx, sqlc.LockProjectForFolderMutationParams{PgAdvisoryXactLock: AdvisoryLockFolderMutation, Column2: projectID.String()}); err != nil {
-		return time.Time{}, fmt.Errorf("failed to lock project for file rename: %w", err)
+		return nil, fmt.Errorf("failed to lock project for file update: %w", err)
 	}
 
-	folderID, err := q.GetFileForRenameForUpdate(ctx, fileID)
+	current, err := q.GetFileForMutationForUpdate(ctx, fileID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrEntryNotFound
+	}
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return time.Time{}, fmt.Errorf("file not found")
-		}
-		return time.Time{}, fmt.Errorf("failed to lock file for rename: %w", err)
+		return nil, fmt.Errorf("failed to lock file: %w", err)
 	}
 
-	// Scope, re-established after the join-free lock. Without it this would
-	// rename a file in another project under this project's lock.
-	owner, err := q.GetFolderProject(ctx, folderID)
-	if err != nil || owner != projectID {
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return time.Time{}, fmt.Errorf("failed to resolve file project: %w", err)
-		}
-		return time.Time{}, fmt.Errorf("file not found")
+	sourceParent, err := q.GetParentPathForUpdate(ctx, sqlc.GetParentPathForUpdateParams{ID: current.FolderID, ProjectID: projectID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrEntryNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to lock source folder: %w", err)
 	}
 
 	if check != nil {
-		snapshot := FileSnapshot{ID: fileID, ProjectID: projectID, FolderID: folderID}
+		snapshot := FileSnapshot{ID: fileID, ProjectID: projectID, FolderID: current.FolderID}
 		if err := check(ctx, snapshot, newTxAccess(r.db, tx)); err != nil {
-			return time.Time{}, err
+			return nil, err
 		}
 	}
 
-	updatedAt, err := q.RenameFileInPlace(ctx, sqlc.RenameFileInPlaceParams{ID: fileID, Name: newName})
-	if err != nil {
-		return time.Time{}, fmt.Errorf("failed to rename file: %w", err)
+	if changes.Name != nil && *changes.Name != current.Name && changes.NameAllowed != nil && !changes.NameAllowed(*changes.Name) {
+		return nil, ErrFileNameNotAllowed
 	}
 
-	if err := tx.Commit(ctx); err != nil {
-		return time.Time{}, fmt.Errorf("failed to commit file rename: %w", err)
+	if changes.FolderID != nil {
+		destination, err := q.GetParentPathForUpdate(ctx, sqlc.GetParentPathForUpdateParams{ID: *changes.FolderID, ProjectID: projectID})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrInvalidEntryParent
+		}
+		if err != nil {
+			return nil, fmt.Errorf("failed to lock destination folder: %w", err)
+		}
+		if move != nil {
+			if move.SourcePath != entryPath(sourceParent, current.Name) || move.ParentPath != destination {
+				return nil, ErrMovePathChanged
+			}
+			if err := move.replace(ctx, tx, projectID); err != nil {
+				return nil, err
+			}
+		}
 	}
 
-	return database.TimestamptzToTime(updatedAt), nil
-}
-
-// Update writes a file's name, folder, metadata and expiry.
-//
-// projectID is here for the advisory lock, not for scoping. Changing folder_id
-// moves the file, and the entry-name trigger then locks the destination folder,
-// so without taking the folder mutation lock first this deadlocks against a
-// trash of that folder, which locks the folder and then reaches its files.
-// Taking the lock first puts every entry-placing path in the same order.
-func (r *FileRepository) Update(ctx context.Context, projectID uuid.UUID, file *model.File) error {
-	tx, err := r.db.Pool.Begin(ctx)
-	if err != nil {
-		return fmt.Errorf("failed to begin file update: %w", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	queries := r.db.Queries.WithTx(tx)
-	if err := queries.LockProjectForFolderMutation(ctx, sqlc.LockProjectForFolderMutationParams{PgAdvisoryXactLock: AdvisoryLockFolderMutation, Column2: projectID.String()}); err != nil {
-		return fmt.Errorf("failed to lock project for file update: %w", err)
-	}
-
-	result, err := queries.UpdateFile(ctx, sqlc.UpdateFileParams{
-		ID:        file.ID,
-		Name:      file.Name,
-		FolderID:  file.FolderID,
-		Metadata:  database.JSONBToBytes(file.Metadata),
-		ExpiresAt: database.TimePtrToTimestamptz(file.ExpiresAt),
+	result, err := q.UpdateFileFields(ctx, sqlc.UpdateFileFieldsParams{
+		ID:        fileID,
+		Name:      changes.Name,
+		FolderID:  database.UUIDToNullable(changes.FolderID),
+		Metadata:  database.JSONBToBytes(changes.Metadata),
+		ExpiresAt: database.TimePtrToTimestamptz(changes.ExpiresAt),
+		ClearTtl:  changes.ClearTTL,
 	})
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return fmt.Errorf("file not found")
-		}
-		return fmt.Errorf("failed to update file: %w", err)
+		return nil, fmt.Errorf("failed to update file: %w", err)
 	}
-
 	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("failed to commit file update: %w", err)
+		return nil, fmt.Errorf("failed to commit file update: %w", err)
 	}
-
-	file.UpdatedAt = database.TimestamptzToTime(result.UpdatedAt)
-	file.ExpiresAt = database.TimestamptzToTimePtr(result.ExpiresAt)
-	return nil
+	return database.FileToModel(result), nil
 }
 
 func (r *FileRepository) ListByFolder(ctx context.Context, folderID uuid.UUID) ([]*model.File, error) {

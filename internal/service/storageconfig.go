@@ -585,6 +585,7 @@ func (s *StorageConfigService) Create(ctx context.Context, in StorageLocationInp
 		return nil, err
 	}
 	s.logger.Info("storage location created", "location", loc.Name, "type", loc.Type, "mode", loc.CredentialMode)
+	s.notifyChanged()
 	return &view, nil
 }
 

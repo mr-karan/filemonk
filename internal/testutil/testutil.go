@@ -41,11 +41,14 @@ type TestEnv struct {
 	JWTManager     *auth.JWTManager
 	StorageManager *storage.Manager
 	Settings       *service.SettingsService
+	AuditService   *service.AuditService
 	JobRunner      *jobs.Runner
 	StoragePath    string
 	// UploadHandler is exposed so tests can shorten how long requests wait on
 	// a background publication.
 	UploadHandler *handler.UploadHandler
+	authHandler   *handler.AuthHandler
+	mailService   *service.MailService
 
 	UserRepo           *repository.UserRepository
 	ProjectRepo        *repository.ProjectRepository
@@ -131,6 +134,7 @@ func NewTestEnv(t *testing.T) *TestEnv {
 
 	// One bucket shared by the JSON login endpoint and the HTML form.
 	loginAttempts := ratelimit.New(10, 5*time.Minute)
+	resetAttempts := ratelimit.New(10, 5*time.Minute)
 	resetCooldown := ratelimit.New(3, 15*time.Minute)
 	dropLimiter := ratelimit.New(30, 10*time.Minute)
 
@@ -147,7 +151,7 @@ func NewTestEnv(t *testing.T) *TestEnv {
 	projectMiddleware := middleware.NewProjectMiddleware(projectRepo, authorizer)
 
 	healthHandler := handler.NewHealthHandler(db, storageManager, "test")
-	authHandler := handler.NewAuthHandler(nil, jwtManager, userRepo, tokenRepo, auditService, "http://localhost:8080", loginAttempts, resetCooldown, mailService, logger)
+	authHandler := handler.NewAuthHandler(nil, jwtManager, userRepo, tokenRepo, auditService, "http://localhost:8080", loginAttempts, resetAttempts, resetCooldown, mailService, logger)
 	userHandler := handler.NewUserHandler(userRepo, testBaseURL, mailService)
 	groupHandler := handler.NewGroupHandler(groupRepo, userRepo, teamRepo, projectRepo).WithRoles(authorizationRepo)
 	roleHandler := handler.NewRoleHandler(authorizationRepo, auditService)
@@ -164,16 +168,16 @@ func NewTestEnv(t *testing.T) *TestEnv {
 		panic(fmt.Sprintf("failed to init settings service: %v", err))
 	}
 	userRepo.WithEmailPolicy(settingsService.EmailPolicy())
-	fileHandler := handler.NewFileHandler(fileRepo, folderRepo, projectRepo, auditRepo, trashRepo, storageManager, auditService, settingsService, objectDeletionRepo)
+	fileHandler := handler.NewFileHandler(fileRepo, projectRepo, auditRepo, trashRepo, storageManager, auditService, settingsService, objectDeletionRepo)
 	limitsService := service.NewLimitsService(projectRepo, folderRepo, settingsService, logger)
 	webdavHandler := handler.NewWebDAVHandler(folderRepo, fileRepo, projectRepo, limitsService, trashRepo, storageManager, auditService, settingsService, authorizer, objectDeletionRepo)
-	shareHandler := handler.NewShareHandler(shareLinkRepo, fileRepo, folderRepo, projectRepo, storageManager, auditService, settingsService, limitsService, dropLimiter, logger)
-	sharedHandler := handler.NewSharedHandler(shareGrantRepo, fileRepo, folderRepo, projectRepo, storageManager, auditService, trashRepo, limitsService, settingsService, authorizer)
+	shareHandler := handler.NewShareHandler(shareLinkRepo, fileRepo, folderRepo, projectRepo, storageManager, auditService, settingsService, limitsService, objectDeletionRepo, dropLimiter, logger)
+	sharedHandler := handler.NewSharedHandler(shareGrantRepo, fileRepo, folderRepo, projectRepo, storageManager, auditService, trashRepo, limitsService, settingsService, authorizer, objectDeletionRepo)
 	uploadHandler := handler.NewUploadHandler(fileRepo, folderRepo, projectRepo, uploadRepo, storageManager, auditService, settingsService, authorizer, limitsService, 24*time.Hour, logger)
 	patHandler := handler.NewPersonalAccessTokenHandler(patRepo)
 	serviceAccountHandler := handler.NewServiceAccountHandler(userRepo, patRepo)
 
-	jobRunner := jobs.NewRunner(db.Pool, db.Queries, logger)
+	jobRunner := jobs.NewRunner(db.Queries, logger)
 	jobHandler := handler.NewJobHandler(jobRunner)
 	smtpHandler := handler.NewSMTPHandler(repository.NewSMTPRepository(db), userRepo, mailService, auditService)
 
@@ -398,7 +402,10 @@ func NewTestEnv(t *testing.T) *TestEnv {
 		JWTManager:         jwtManager,
 		StorageManager:     storageManager,
 		Settings:           settingsService,
+		AuditService:       auditService,
 		UploadHandler:      uploadHandler,
+		authHandler:        authHandler,
+		mailService:        mailService,
 		JobRunner:          jobRunner,
 		StoragePath:        storagePath,
 		UserRepo:           userRepo,
@@ -422,6 +429,8 @@ func NewTestEnv(t *testing.T) *TestEnv {
 }
 
 func (e *TestEnv) Close() {
+	e.authHandler.Close()
+	e.mailService.Close()
 	if e.DB != nil {
 		e.DB.Close()
 	}
@@ -440,7 +449,7 @@ func cleanDatabase(ctx context.Context, db *repository.DB) {
 		files, folders, project_members, projects,
 		group_members, groups, personal_access_tokens,
 		refresh_tokens, audit_logs, users,
-		job_runs, background_jobs
+		job_runs, background_jobs, reconciliation_cursors, pending_object_deletions
 		RESTART IDENTITY CASCADE`)
 	_, _ = db.Pool.Exec(ctx, `DELETE FROM rbac_roles WHERE is_builtin = FALSE`)
 }

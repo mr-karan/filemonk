@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/mr-karan/filemonk/internal/metrics"
+	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
 	"github.com/mr-karan/filemonk/internal/service"
@@ -20,6 +21,8 @@ import (
 // because a handover happens over chat and may wait for the next working day;
 // a reset is something someone is doing right now.
 const resetTTL = 45 * time.Minute
+
+const resetQueueDepth = 16
 
 // PasswordResetRequest is the address to send a reset to.
 type PasswordResetRequest struct {
@@ -34,13 +37,10 @@ type PasswordResetRequest struct {
 // company's addresses have accounts, which is the first half of a targeted
 // phish.
 //
-// The work happens after the response for the same reason: a lookup that takes
-// longer for a real account than a missing one says the same thing the body
-// refuses to.
+// Database work is queued after writing the response so lookup time cannot
+// reveal whether the account exists.
 func (h *AuthHandler) RequestPasswordReset(w http.ResponseWriter, r *http.Request) {
-	if h.throttled(w, r, "password_reset") {
-		return
-	}
+	allowed := h.resetAttempts.Allow(middleware.ClientIPFromContext(r.Context()))
 
 	var req PasswordResetRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -48,24 +48,38 @@ func (h *AuthHandler) RequestPasswordReset(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	email := strings.ToLower(strings.TrimSpace(req.Email))
-
-	// Answer first, work second.
-	w.WriteHeader(http.StatusAccepted)
-	_ = json.NewEncoder(w).Encode(map[string]any{
-		"data": map[string]string{
+	JSON(w, http.StatusAccepted, Response{
+		Data: map[string]string{
 			"message": "If that address has an account, a reset link is on its way.",
 		},
 	})
 
+	if !allowed {
+		metrics.AuthAttempts.WithLabelValues("password_reset", "rate_limited").Inc()
+		return
+	}
+	email := strings.ToLower(strings.TrimSpace(req.Email))
 	if email == "" {
 		return
 	}
 
-	// Detached from the request: the client has its answer, and cancelling
-	// this because they closed the connection would make delivery depend on
-	// whether they waited.
-	go h.issuePasswordReset(context.WithoutCancel(r.Context()), email)
+	select {
+	case h.resetRequests <- email:
+	default:
+		metrics.AuthAttempts.WithLabelValues("password_reset", "queue_full").Inc()
+	}
+}
+
+func (h *AuthHandler) runPasswordResets(ctx context.Context) {
+	defer close(h.resetsDone)
+	for ctx.Err() == nil {
+		select {
+		case <-ctx.Done():
+			return
+		case email := <-h.resetRequests:
+			h.issuePasswordReset(ctx, email)
+		}
+	}
 }
 
 func (h *AuthHandler) issuePasswordReset(ctx context.Context, email string) {

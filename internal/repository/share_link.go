@@ -87,15 +87,8 @@ func (r *ShareRepository) Revoke(ctx context.Context, token string) error {
 	return nil
 }
 
-// IncrementDownloadCount atomically increments the download counter.
-func (r *ShareRepository) IncrementDownloadCount(ctx context.Context, id uuid.UUID) error {
-	if err := r.db.Queries.IncrementDownloadCount(ctx, id); err != nil {
-		return fmt.Errorf("failed to increment download count: %w", err)
-	}
-	return nil
-}
-
-// TryIncrementDownloadCount increments the counter only if max_downloads has not been reached.
+// TryIncrementDownloadCount increments the counter only while the link is active,
+// unexpired and below its download limit.
 func (r *ShareRepository) TryIncrementDownloadCount(ctx context.Context, id uuid.UUID) (bool, error) {
 	_, err := r.db.Queries.TryIncrementShareLinkDownloadCount(ctx, id)
 	if errors.Is(err, pgx.ErrNoRows) {

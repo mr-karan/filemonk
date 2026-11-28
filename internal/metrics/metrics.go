@@ -54,17 +54,12 @@ var (
 
 	AuditLogWriteErrors = newCounter("filemonk_audit_log_write_errors_total")
 
-	// Both should sit at zero. A non-zero value means the database and the
-	// object store disagree about what exists, which is worth alerting on:
-	// the first shows as data loss to a user, the second as unexplained
-	// storage growth.
+	// Reconciliation gauges retain the last completed scan's total until the
+	// next scan completes, and rise sooner if the current scan finds more.
 	ReconcilerMissingObjects = newGauge("filemonk_reconciler_missing_objects", nil)
 
 	ReconcilerStalledUploads = newGauge("filemonk_reconciler_stalled_uploads", nil)
 
-	// ReconcilerChecksumMismatches counts sampled files whose stored bytes do
-	// not hash to the digest recorded when they were uploaded. Any non-zero
-	// value is a corrupt file that still looks healthy in every listing.
 	ReconcilerChecksumMismatches = newGauge("filemonk_reconciler_checksum_mismatches", nil)
 
 	// PendingObjectDeletions is the queue of unreferenced objects waiting out

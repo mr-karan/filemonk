@@ -10,7 +10,35 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 )
+
+const claimObjectForPublication = `-- name: ClaimObjectForPublication :execrows
+WITH locked AS MATERIALIZED (
+    SELECT pending.id, pending.delete_after, pending.attempts FROM pending_object_deletions AS pending
+    WHERE pending.storage_key = $1
+      AND pending.storage_backend = (SELECT p.storage_backend::text FROM projects AS p WHERE p.id = $2)
+    FOR UPDATE
+)
+DELETE FROM pending_object_deletions AS d
+USING locked
+WHERE d.id = locked.id AND locked.attempts = 0 AND locked.delete_after > clock_timestamp()
+`
+
+type ClaimObjectForPublicationParams struct {
+	StorageKey string    `db:"storage_key" json:"storage_key"`
+	ProjectID  uuid.UUID `db:"project_id" json:"project_id"`
+}
+
+// Check the deadline after locking the queue row. Once it is due the reaper
+// can have selected the object, even if its first attempt has yet to finish.
+func (q *Queries) ClaimObjectForPublication(ctx context.Context, arg ClaimObjectForPublicationParams) (int64, error) {
+	result, err := q.db.Exec(ctx, claimObjectForPublication, arg.StorageKey, arg.ProjectID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
 
 const countPendingObjectDeletions = `-- name: CountPendingObjectDeletions :one
 SELECT COUNT(*) FROM pending_object_deletions
@@ -49,20 +77,30 @@ func (q *Queries) EnqueueObjectDeletions(ctx context.Context, arg EnqueueObjectD
 	return err
 }
 
-const extendObjectDeletion = `-- name: ExtendObjectDeletion :exec
-UPDATE pending_object_deletions
+const extendObjectDeletion = `-- name: ExtendObjectDeletion :execrows
+WITH locked AS MATERIALIZED (
+    SELECT pending.id, pending.delete_after, pending.attempts FROM pending_object_deletions AS pending
+    WHERE pending.storage_backend = $2 AND pending.storage_key = $3
+    FOR UPDATE
+)
+UPDATE pending_object_deletions AS d
 SET delete_after = $1
-WHERE storage_key = $2 AND attempts = 0 AND delete_after > NOW()
+FROM locked
+WHERE d.id = locked.id AND locked.attempts = 0 AND locked.delete_after > clock_timestamp()
 `
 
 type ExtendObjectDeletionParams struct {
-	DeleteAfter time.Time `db:"delete_after" json:"delete_after"`
-	StorageKey  string    `db:"storage_key" json:"storage_key"`
+	DeleteAfter    time.Time `db:"delete_after" json:"delete_after"`
+	StorageBackend string    `db:"storage_backend" json:"storage_backend"`
+	StorageKey     string    `db:"storage_key" json:"storage_key"`
 }
 
-func (q *Queries) ExtendObjectDeletion(ctx context.Context, arg ExtendObjectDeletionParams) error {
-	_, err := q.db.Exec(ctx, extendObjectDeletion, arg.DeleteAfter, arg.StorageKey)
-	return err
+func (q *Queries) ExtendObjectDeletion(ctx context.Context, arg ExtendObjectDeletionParams) (int64, error) {
+	result, err := q.db.Exec(ctx, extendObjectDeletion, arg.DeleteAfter, arg.StorageBackend, arg.StorageKey)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const failPendingObjectDeletion = `-- name: FailPendingObjectDeletion :exec
@@ -83,22 +121,40 @@ func (q *Queries) FailPendingObjectDeletion(ctx context.Context, arg FailPending
 }
 
 const listDueObjectDeletions = `-- name: ListDueObjectDeletions :many
-SELECT id, storage_key, storage_backend, attempts
+SELECT id, storage_key, storage_backend, attempts, delete_after
 FROM pending_object_deletions
-WHERE delete_after <= NOW()
-ORDER BY delete_after
-LIMIT $1
+WHERE delete_after <= LEAST(NOW(), $1::timestamptz)
+  AND (delete_after, id) > (
+      COALESCE($2::timestamptz, '-infinity'),
+      COALESCE($3::uuid, '00000000-0000-0000-0000-000000000000')
+  )
+ORDER BY delete_after, id
+LIMIT $4
+FOR UPDATE SKIP LOCKED
 `
+
+type ListDueObjectDeletionsParams struct {
+	Cutoff           time.Time          `db:"cutoff" json:"cutoff"`
+	AfterDeleteAfter pgtype.Timestamptz `db:"after_delete_after" json:"after_delete_after"`
+	AfterID          pgtype.UUID        `db:"after_id" json:"after_id"`
+	BatchSize        int32              `db:"batch_size" json:"batch_size"`
+}
 
 type ListDueObjectDeletionsRow struct {
 	ID             uuid.UUID `db:"id" json:"id"`
 	StorageKey     string    `db:"storage_key" json:"storage_key"`
 	StorageBackend string    `db:"storage_backend" json:"storage_backend"`
 	Attempts       int32     `db:"attempts" json:"attempts"`
+	DeleteAfter    time.Time `db:"delete_after" json:"delete_after"`
 }
 
-func (q *Queries) ListDueObjectDeletions(ctx context.Context, limit int32) ([]ListDueObjectDeletionsRow, error) {
-	rows, err := q.db.Query(ctx, listDueObjectDeletions, limit)
+func (q *Queries) ListDueObjectDeletions(ctx context.Context, arg ListDueObjectDeletionsParams) ([]ListDueObjectDeletionsRow, error) {
+	rows, err := q.db.Query(ctx, listDueObjectDeletions,
+		arg.Cutoff,
+		arg.AfterDeleteAfter,
+		arg.AfterID,
+		arg.BatchSize,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -111,6 +167,7 @@ func (q *Queries) ListDueObjectDeletions(ctx context.Context, limit int32) ([]Li
 			&i.StorageKey,
 			&i.StorageBackend,
 			&i.Attempts,
+			&i.DeleteAfter,
 		); err != nil {
 			return nil, err
 		}

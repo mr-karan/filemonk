@@ -104,10 +104,15 @@ func (h *UploadHandler) uploadStaged(w http.ResponseWriter, r *http.Request, pro
 		return false
 	}
 	var received int64
+	var buffer []byte
 	for upload.OffsetBytes < upload.SizeBytes {
 		base := upload.OffsetBytes / uploadBlockSize * uploadBlockSize
 		tail := upload.OffsetBytes - base
-		buffer := make([]byte, min(uploadBlockSize, upload.SizeBytes-base))
+		size := min(uploadBlockSize, upload.SizeBytes-base)
+		if buffer == nil {
+			buffer = make([]byte, size)
+		}
+		buffer = buffer[:size]
 		if tail > 0 {
 			block, err := h.uploadRepo.GetBlock(ctx, upload.ID, base)
 			if err != nil || block == nil || block.Size != tail {
@@ -239,13 +244,13 @@ type publication struct {
 // It owns the lease from here: the goroutine releases it when done. Only one
 // publication per upload runs in this process; the lease keeps other
 // processes out.
-func (h *UploadHandler) publish(project *model.Project, upload *model.IncompleteUpload, lease uuid.UUID, backend storage.Backend) *publication {
+func (h *UploadHandler) publish(ctx context.Context, project *model.Project, upload *model.IncompleteUpload, lease uuid.UUID, backend storage.Backend) *publication {
 	pub := &publication{done: make(chan struct{})}
 	h.publications.Store(upload.ID, pub)
 	h.background.Add(1)
 	go func() {
 		defer h.background.Done()
-		ctx, cancel := context.WithTimeout(context.Background(), publishTimeout)
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), publishTimeout)
 		defer cancel()
 		pub.file, pub.err = h.publishStagedUpload(ctx, project, upload, lease, backend)
 		if pub.err != nil && !expectedPublicationError(pub.err) {
@@ -261,13 +266,12 @@ func (h *UploadHandler) publish(project *model.Project, upload *model.Incomplete
 // awaitPublication starts publishing a fully staged upload and waits up to
 // publishWait for it. A nil file with a nil error means it is still running.
 func (h *UploadHandler) awaitPublication(r *http.Request, project *model.Project, upload *model.IncompleteUpload, lease uuid.UUID, backend storage.Backend) (*model.File, error) {
-	// Permission is decided on the request's principal; the publication itself
-	// runs without one.
+	// Authorize the replacement before handing the lease to the background worker.
 	if err := h.authorizeReplacement(r.Context(), project, upload); err != nil {
 		_ = h.uploadRepo.ReleaseLease(context.Background(), upload.ID, lease)
 		return nil, err
 	}
-	return h.waitPublication(r.Context(), h.publish(project, upload, lease, backend))
+	return h.waitPublication(r.Context(), h.publish(r.Context(), project, upload, lease, backend))
 }
 
 // joinPublication publishes a complete upload from HEAD, or waits on the
@@ -320,7 +324,8 @@ type stagedUploadReader struct {
 	upload  *model.IncompleteUpload
 	lease   uuid.UUID
 	offset  int64
-	buffer  *bytes.Reader
+	buffer  []byte
+	pending bytes.Reader
 }
 
 func (r *stagedUploadReader) Read(p []byte) (int, error) {
@@ -330,7 +335,7 @@ func (r *stagedUploadReader) Read(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
-	if r.buffer == nil || r.buffer.Len() == 0 {
+	if r.pending.Len() == 0 {
 		if r.offset == r.upload.SizeBytes {
 			return 0, io.EOF
 		}
@@ -344,14 +349,17 @@ func (r *stagedUploadReader) Read(p []byte) (int, error) {
 		if block == nil || block.Size != min(uploadBlockSize, r.upload.SizeBytes-r.offset) {
 			return 0, fmt.Errorf("staged upload block is missing or incomplete")
 		}
-		buffer := make([]byte, block.Size)
+		if r.buffer == nil {
+			r.buffer = make([]byte, block.Size)
+		}
+		buffer := r.buffer[:block.Size]
 		if err := readUploadBlock(r.ctx, r.backend, block, buffer); err != nil {
 			return 0, err
 		}
-		r.buffer = bytes.NewReader(buffer)
+		r.pending.Reset(buffer)
 		r.offset += block.Size
 	}
-	return r.buffer.Read(p)
+	return r.pending.Read(p)
 }
 
 // publishStagedUpload assembles the staged blocks into the final object and
@@ -366,7 +374,7 @@ func (h *UploadHandler) publishStagedUpload(ctx context.Context, project *model.
 			return nil, err
 		}
 	}
-	if err := h.checkQuotaFor(ctx, project, upload.SizeBytes); err != nil {
+	if err := h.checkUploadQuota(ctx, project, upload); err != nil {
 		return nil, err
 	}
 	hasher, err := h.checksumHasher(upload.ChecksumState)

@@ -13,21 +13,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const cancelRevisionObjectCleanup = `-- name: CancelRevisionObjectCleanup :execrows
-DELETE FROM pending_object_deletions
-WHERE storage_key = $1 AND delete_after > NOW() AND attempts = 0
-`
-
-// The reaper only touches due rows and a failed attempt may already have
-// removed the object, so an undue, never-attempted row is the only safe claim.
-func (q *Queries) CancelRevisionObjectCleanup(ctx context.Context, storageKey string) (int64, error) {
-	result, err := q.db.Exec(ctx, cancelRevisionObjectCleanup, storageKey)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const getFileRevisionObject = `-- name: GetFileRevisionObject :one
 SELECT v.storage_key, v.name, v.size_bytes, v.mime_type, v.checksum_sha256, v.created_at
 FROM file_revisions v JOIN files f ON f.id = v.file_id JOIN folders fo ON fo.id = f.folder_id

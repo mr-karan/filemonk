@@ -20,7 +20,6 @@ import (
 // FileHandler handles file endpoints
 type FileHandler struct {
 	fileRepo       *repository.FileRepository
-	folderRepo     *repository.FolderRepository
 	projectRepo    *repository.ProjectRepository
 	auditRepo      *repository.AuditRepository
 	trashRepo      *repository.TrashRepository
@@ -33,7 +32,6 @@ type FileHandler struct {
 // NewFileHandler creates a new FileHandler
 func NewFileHandler(
 	fileRepo *repository.FileRepository,
-	folderRepo *repository.FolderRepository,
 	projectRepo *repository.ProjectRepository,
 	auditRepo *repository.AuditRepository,
 	trashRepo *repository.TrashRepository,
@@ -44,7 +42,6 @@ func NewFileHandler(
 ) *FileHandler {
 	return &FileHandler{
 		fileRepo:       fileRepo,
-		folderRepo:     folderRepo,
 		projectRepo:    projectRepo,
 		auditRepo:      auditRepo,
 		trashRepo:      trashRepo,
@@ -204,50 +201,30 @@ func (h *FileHandler) update(w http.ResponseWriter, r *http.Request, mode fileUp
 
 	oldName := file.Name
 
-	if req.Name != nil {
-		if !isValidFileName(*req.Name) {
-			BadRequest(w, "invalid file name")
-			return
-		}
-		if *req.Name != file.Name {
-			policy := h.settings.UploadPolicy()
-			if !policy.Allows(*req.Name) {
-				FileTypeNotAllowed(w, *req.Name, policy)
-				return
-			}
-		}
-		file.Name = *req.Name
+	if req.Name != nil && !isValidFileName(*req.Name) {
+		BadRequest(w, "invalid file name")
+		return
 	}
 
-	if req.FolderID != nil {
-		// Verify destination folder exists and belongs to project
-		destFolder, err := h.folderRepo.GetByID(r.Context(), *req.FolderID)
-		if err != nil {
-			InternalError(w, "failed to get destination folder")
-			return
-		}
-		if destFolder == nil || destFolder.ProjectID != project.ID {
-			BadRequest(w, "invalid destination folder")
-			return
-		}
-		file.FolderID = *req.FolderID
-	}
-
-	if req.Metadata != nil {
-		file.Metadata = req.Metadata
-	}
-
-	if req.ClearTTL {
-		file.ExpiresAt = nil
-	} else if req.ExpiresAt != nil {
-		file.ExpiresAt = req.ExpiresAt
-	}
-
-	if err := h.fileRepo.Update(r.Context(), project.ID, file); err != nil {
-		if isDuplicateError(err) {
-			Conflict(w, "file with this name already exists in the destination folder")
-			return
-		}
+	policy := h.settings.UploadPolicy()
+	file, err = h.fileRepo.UpdateWithin(r.Context(), project.ID, id, repository.FileChanges{
+		Name: req.Name, FolderID: req.FolderID, Metadata: req.Metadata,
+		ExpiresAt: req.ExpiresAt, ClearTTL: req.ClearTTL, NameAllowed: policy.Allows,
+	}, nil)
+	switch {
+	case errors.Is(err, repository.ErrEntryNotFound):
+		NotFound(w, "file not found")
+		return
+	case errors.Is(err, repository.ErrInvalidEntryParent):
+		BadRequest(w, "invalid destination folder")
+		return
+	case errors.Is(err, repository.ErrFileNameNotAllowed):
+		FileTypeNotAllowed(w, *req.Name, policy)
+		return
+	case isDuplicateError(err):
+		Conflict(w, "file with this name already exists in the destination folder")
+		return
+	case err != nil:
 		InternalError(w, "failed to update file")
 		return
 	}
@@ -436,7 +413,7 @@ func (h *SearchHandler) Search(w http.ResponseWriter, r *http.Request) {
 	Success(w, result)
 }
 
-// isValidFileName checks if a file name is valid
+// isValidFileName checks the name rules shared by files and folders.
 func isValidFileName(name string) bool {
 	if len(name) == 0 || len(name) > 255 {
 		return false

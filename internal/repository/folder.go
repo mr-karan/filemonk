@@ -340,19 +340,6 @@ func (r *FolderRepository) GetAncestorDetails(ctx context.Context, projectID uui
 	return database.FoldersToModels(rows), nil
 }
 
-// Relocate renames or moves a folder and rewrites its descendants' paths in
-// one transaction.
-//
-// The new path is derived here, from the destination parent's path and the
-// final name, rather than being supplied by the caller. A caller that set
-// name and parent but forgot to recompute the path left this function seeing
-// no path change at all — so it skipped the descendant rewrite and wrote the
-// stale path back, leaving name and path disagreeing. Deriving it removes
-// that whole class of mistake.
-//
-// The folder, its destination parent and its descendants are locked in the
-// transaction, so a concurrent rename of an ancestor cannot interleave and
-// leave a child pointing at a path its parent no longer has.
 // AdvisoryLockFolderMutation namespaces the advisory lock every path-writing
 // operation takes — relocation, creation and trashing alike — so it cannot
 // collide with any other use of the advisory lock space. The value is
@@ -364,143 +351,127 @@ func (r *FolderRepository) GetAncestorDetails(ctx context.Context, projectID uui
 // name the same domain, and a second copy of the number would drift.
 const AdvisoryLockFolderMutation = 4271
 
+var (
+	ErrEntryNotFound      = errors.New("entry not found")
+	ErrInvalidEntryParent = errors.New("destination folder not found")
+	ErrFolderMoveCycle    = errors.New("cannot move a folder into itself or its descendant")
+	ErrModifyRoot         = errors.New("cannot modify root folder")
+)
+
+// FolderChanges contains only the fields a caller intends to change.
+type FolderChanges struct {
+	Name           *string
+	ParentID       *uuid.UUID
+	DefaultTTLDays *int
+	ClearTTL       bool
+
+	setParent bool // Relocate can explicitly set a nil parent.
+}
+
 func (r *FolderRepository) Relocate(ctx context.Context, projectID uuid.UUID, folder *model.Folder) error {
+	current, err := r.UpdateWithin(ctx, projectID, folder.ID, FolderChanges{
+		Name: &folder.Name, ParentID: folder.ParentID, setParent: true,
+		DefaultTTLDays: folder.DefaultTTLDays, ClearTTL: folder.DefaultTTLDays == nil,
+	}, nil)
+	if err != nil {
+		return err
+	}
+	*folder = *current
+	return nil
+}
+
+func (r *FolderRepository) RenameWithin(ctx context.Context, projectID, folderID uuid.UUID, newName string, check FolderMutationCheck) (string, time.Time, error) {
+	folder, err := r.UpdateWithin(ctx, projectID, folderID, FolderChanges{Name: &newName}, check)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	return folder.Path, folder.UpdatedAt, nil
+}
+
+func (r *FolderRepository) UpdateWithin(ctx context.Context, projectID, folderID uuid.UUID, changes FolderChanges, check FolderMutationCheck) (*model.Folder, error) {
+	return r.updateWithin(ctx, projectID, folderID, changes, check, nil)
+}
+
+func (r *FolderRepository) MoveWithin(ctx context.Context, projectID, folderID uuid.UUID, move EntryMove, check FolderMutationCheck) (*model.Folder, error) {
+	return r.updateWithin(ctx, projectID, folderID, FolderChanges{Name: &move.Name, ParentID: &move.ParentID}, check, &move)
+}
+
+func (r *FolderRepository) updateWithin(ctx context.Context, projectID, folderID uuid.UUID, changes FolderChanges, check FolderMutationCheck, move *EntryMove) (*model.Folder, error) {
 	tx, err := r.db.Pool.Begin(ctx)
 	if err != nil {
-		return fmt.Errorf("failed to begin folder relocate: %w", err)
+		return nil, fmt.Errorf("failed to begin folder update: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	// Serialize relocations within a project.
-	//
-	// Row locks alone keep the tree consistent but deadlock readily: renaming a
-	// folder locks the folder and its destination parent, then rewrites every
-	// descendant, and two renames on the same branch grab those rows in
-	// opposite orders. Postgres breaks the cycle by aborting one of them, so
-	// concurrent renames failed at random with a 500 that told the user nothing
-	// and that retrying was the only answer to.
-	//
-	// There is no lock ordering to impose instead — the descendant rewrite
-	// touches an unbounded set discovered mid-transaction. Renames are rare and
-	// already contend on row locks, so taking one lock per project up front
-	// costs nothing in practice and removes the cycle entirely. The lock is
-	// transaction-scoped, so it is released on commit or rollback without any
-	// unlock path to get wrong.
-	if err := r.db.Queries.WithTx(tx).LockProjectForFolderMutation(ctx, sqlc.LockProjectForFolderMutationParams{PgAdvisoryXactLock: AdvisoryLockFolderMutation, Column2: projectID.String()}); err != nil {
-		return fmt.Errorf("failed to lock project for relocate: %w", err)
+	q := r.db.Queries.WithTx(tx)
+	if err := q.LockProjectForFolderMutation(ctx, sqlc.LockProjectForFolderMutationParams{PgAdvisoryXactLock: AdvisoryLockFolderMutation, Column2: projectID.String()}); err != nil {
+		return nil, fmt.Errorf("failed to lock project for folder update: %w", err)
 	}
 
-	// Re-read the folder under a lock: its path may have moved since the
-	// handler loaded it, and the rewrite below must start from the truth.
-	var oldPath string
-	oldPath, err = r.db.Queries.WithTx(tx).GetParentPathForUpdate(ctx, sqlc.GetParentPathForUpdateParams{ID: folder.ID, ProjectID: projectID})
+	row, err := q.GetFolderForMutationForUpdate(ctx, sqlc.GetFolderForMutationForUpdateParams{ID: folderID, ProjectID: projectID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrEntryNotFound
+	}
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return fmt.Errorf("folder not found")
+		return nil, fmt.Errorf("failed to lock folder: %w", err)
+	}
+	if row.Path == "/" {
+		return nil, ErrModifyRoot
+	}
+
+	folder := database.FolderToModel(row)
+	if check != nil {
+		snapshot := FolderSnapshot{ID: folderID, ProjectID: projectID, ParentID: folder.ParentID, Path: folder.Path}
+		if err := check(ctx, snapshot, newTxAccess(r.db, tx)); err != nil {
+			return nil, err
 		}
-		return fmt.Errorf("failed to lock folder: %w", err)
+	}
+
+	if changes.Name != nil {
+		folder.Name = *changes.Name
+	}
+	if changes.ParentID != nil || changes.setParent {
+		folder.ParentID = changes.ParentID
+	}
+	if changes.ClearTTL {
+		folder.DefaultTTLDays = nil
+	} else if changes.DefaultTTLDays != nil {
+		folder.DefaultTTLDays = changes.DefaultTTLDays
 	}
 
 	newPath, err := r.derivePath(ctx, tx, projectID, folder)
 	if err != nil {
-		return err
+		return nil, err
+	}
+	if strings.HasPrefix(newPath, row.Path+"/") {
+		return nil, ErrFolderMoveCycle
 	}
 
-	// Moving a folder beneath itself would detach the subtree from the tree.
-	// Checked here, inside the lock, because an earlier check in the handler
-	// can go stale.
-	if newPath == oldPath+"/" || strings.HasPrefix(newPath, oldPath+"/") {
-		return fmt.Errorf("cannot move a folder into its own descendant")
+	if move != nil {
+		if move.SourcePath != row.Path || entryPath(move.ParentPath, move.Name) != newPath {
+			return nil, ErrMovePathChanged
+		}
+		if err := move.replace(ctx, tx, projectID); err != nil {
+			return nil, err
+		}
 	}
 
-	updatedAt, err := r.db.Queries.WithTx(tx).UpdateFolderPath(ctx, sqlc.UpdateFolderPathParams{ID: folder.ID, Name: folder.Name, Path: newPath, ParentID: database.UUIDToNullable(folder.ParentID), DefaultTtlDays: database.IntPtrToInt32(folder.DefaultTTLDays), ProjectID: projectID})
+	result, err := q.UpdateFolderPath(ctx, sqlc.UpdateFolderPathParams{ID: folderID, Name: folder.Name, Path: newPath, ParentID: database.UUIDToNullable(folder.ParentID), DefaultTtlDays: database.IntPtrToInt32(folder.DefaultTTLDays), ProjectID: projectID})
 	if err != nil {
-		return fmt.Errorf("failed to update folder: %w", err)
+		return nil, fmt.Errorf("failed to update folder: %w", err)
 	}
 
-	if newPath != oldPath {
-		// Trashed descendants move too — no deleted_at predicate here. A
-		// trashed subtree still hangs off this folder by parent_id, and leaving
-		// its paths behind would restore it later into a path its parent chain
-		// no longer has. The partial unique index only covers live rows, so
-		// dragging trashed ones along can never collide.
-		if err := r.db.Queries.WithTx(tx).UpdateDescendantFolderPaths(ctx, sqlc.UpdateDescendantFolderPathsParams{NewPath: newPath, OldPath: oldPath, ProjectID: projectID, OldPathEscaped: escapeLike(oldPath)}); err != nil {
-			return fmt.Errorf("failed to update descendant paths: %w", err)
+	if newPath != row.Path {
+		// Trashed descendants still follow their parent on restore.
+		if err := q.UpdateDescendantFolderPaths(ctx, sqlc.UpdateDescendantFolderPathsParams{NewPath: newPath, OldPath: row.Path, ProjectID: projectID, OldPathEscaped: escapeLike(row.Path)}); err != nil {
+			return nil, fmt.Errorf("failed to update descendant paths: %w", err)
 		}
 	}
 
 	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("failed to commit folder relocate: %w", err)
+		return nil, fmt.Errorf("failed to commit folder update: %w", err)
 	}
-
-	folder.Path = newPath
-	folder.UpdatedAt = database.TimestamptzToTime(updatedAt)
-
-	return nil
-}
-
-// RenameWithin changes a folder's name and nothing else.
-//
-// Everything it needs it reads inside the transaction, under the same lock
-// Relocate takes. Relocate is the general mover and writes back the parent and
-// retention its caller loaded beforehand, which silently reverts a concurrent
-// move or retention edit. A rename has no business doing either, so this keeps
-// the current parent and derives the new path from it.
-//
-// check, when set, re-establishes the caller's authority over the folder from
-// inside this transaction, against the tree as it is under the lock rather than
-// as it was when the request arrived. It runs after the folder is read and
-// before anything is written, and any error it returns aborts the rename.
-func (r *FolderRepository) RenameWithin(ctx context.Context, projectID, folderID uuid.UUID, newName string, check FolderMutationCheck) (string, time.Time, error) {
-	tx, err := r.db.Pool.Begin(ctx)
-	if err != nil {
-		return "", time.Time{}, fmt.Errorf("failed to begin folder rename: %w", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	if err := r.db.Queries.WithTx(tx).LockProjectForFolderMutation(ctx, sqlc.LockProjectForFolderMutationParams{PgAdvisoryXactLock: AdvisoryLockFolderMutation, Column2: projectID.String()}); err != nil {
-		return "", time.Time{}, fmt.Errorf("failed to lock project for rename: %w", err)
-	}
-
-	current, err := r.db.Queries.WithTx(tx).GetFolderForRenameForUpdate(ctx, sqlc.GetFolderForRenameForUpdateParams{ID: folderID, ProjectID: projectID})
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return "", time.Time{}, fmt.Errorf("folder not found")
-		}
-		return "", time.Time{}, fmt.Errorf("failed to lock folder for rename: %w", err)
-	}
-
-	parentID := database.NullableToUUIDPtr(current.ParentID)
-
-	if check != nil {
-		snapshot := FolderSnapshot{ID: folderID, ProjectID: projectID, ParentID: parentID, Path: current.Path}
-		if err := check(ctx, snapshot, newTxAccess(r.db, tx)); err != nil {
-			return "", time.Time{}, err
-		}
-	}
-
-	newPath, err := r.derivePath(ctx, tx, projectID, &model.Folder{ParentID: parentID, Name: newName})
-	if err != nil {
-		return "", time.Time{}, err
-	}
-
-	updatedAt, err := r.db.Queries.WithTx(tx).RenameFolderInPlace(ctx, sqlc.RenameFolderInPlaceParams{ID: folderID, Name: newName, Path: newPath, ProjectID: projectID})
-	if err != nil {
-		return "", time.Time{}, fmt.Errorf("failed to rename folder: %w", err)
-	}
-
-	if newPath != current.Path {
-		// Trashed descendants move too, for the reason Relocate gives.
-		if err := r.db.Queries.WithTx(tx).UpdateDescendantFolderPaths(ctx, sqlc.UpdateDescendantFolderPathsParams{NewPath: newPath, OldPath: current.Path, ProjectID: projectID, OldPathEscaped: escapeLike(current.Path)}); err != nil {
-			return "", time.Time{}, fmt.Errorf("failed to update descendant paths: %w", err)
-		}
-	}
-
-	if err := tx.Commit(ctx); err != nil {
-		return "", time.Time{}, fmt.Errorf("failed to commit folder rename: %w", err)
-	}
-
-	return newPath, database.TimestamptzToTime(updatedAt), nil
+	return database.FolderToModel(result), nil
 }
 
 // derivePath computes where a folder will live, from its destination parent
@@ -513,14 +484,10 @@ func (r *FolderRepository) derivePath(ctx context.Context, tx pgx.Tx, projectID 
 	parentPath, err := r.db.Queries.WithTx(tx).GetParentPathForUpdate(ctx, sqlc.GetParentPathForUpdateParams{ID: *folder.ParentID, ProjectID: projectID})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return "", fmt.Errorf("parent folder not found")
+			return "", ErrInvalidEntryParent
 		}
 		return "", fmt.Errorf("failed to lock parent folder: %w", err)
 	}
 
-	if parentPath == "/" {
-		return "/" + folder.Name, nil
-	}
-
-	return parentPath + "/" + folder.Name, nil
+	return entryPath(parentPath, folder.Name), nil
 }

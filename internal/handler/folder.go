@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -339,55 +338,32 @@ func (h *FolderHandler) update(w http.ResponseWriter, r *http.Request, mode fold
 	oldPath := folder.Path
 	oldName := folder.Name
 
-	if req.Name != nil {
-		if !isValidFolderName(*req.Name) {
-			BadRequest(w, "invalid folder name")
-			return
-		}
-		folder.Name = *req.Name
+	if req.Name != nil && !isValidFolderName(*req.Name) {
+		BadRequest(w, "invalid folder name")
+		return
+	}
+	if !req.ClearTTL && req.DefaultTTLDays != nil && *req.DefaultTTLDays <= 0 {
+		BadRequest(w, "default_ttl_days must be greater than 0")
+		return
 	}
 
-	if req.ParentID != nil {
-		// Verify new parent exists
-		parent, err := h.folderRepo.GetByID(r.Context(), *req.ParentID)
-		if err != nil {
-			InternalError(w, "failed to get parent folder")
-			return
-		}
-		if parent == nil || parent.ProjectID != project.ID {
-			BadRequest(w, "invalid parent folder")
-			return
-		}
-		// Prevent moving folder into itself
-		if *req.ParentID == folder.ID {
-			BadRequest(w, "cannot move folder into itself")
-			return
-		}
-		// Prevent moving folder into its descendants (would create cycle)
-		if strings.HasPrefix(parent.Path, folder.Path+"/") {
-			BadRequest(w, "cannot move folder into its descendant")
-			return
-		}
-		folder.ParentID = req.ParentID
-	}
-
-	if req.ClearTTL {
-		folder.DefaultTTLDays = nil
-	} else if req.DefaultTTLDays != nil {
-		if *req.DefaultTTLDays <= 0 {
-			BadRequest(w, "default_ttl_days must be greater than 0")
-			return
-		}
-		folder.DefaultTTLDays = req.DefaultTTLDays
-	}
-
-	// One transaction: renaming the folder and rewriting its descendants'
-	// paths must both land, or neither.
-	if err := h.folderRepo.Relocate(r.Context(), project.ID, folder); err != nil {
-		if isDuplicateError(err) {
-			Conflict(w, "folder with this name already exists")
-			return
-		}
+	folder, err = h.folderRepo.UpdateWithin(r.Context(), project.ID, id, repository.FolderChanges{
+		Name: req.Name, ParentID: req.ParentID, DefaultTTLDays: req.DefaultTTLDays, ClearTTL: req.ClearTTL,
+	}, nil)
+	switch {
+	case errors.Is(err, repository.ErrEntryNotFound):
+		NotFound(w, "folder not found")
+		return
+	case errors.Is(err, repository.ErrInvalidEntryParent):
+		BadRequest(w, "invalid parent folder")
+		return
+	case errors.Is(err, repository.ErrFolderMoveCycle), errors.Is(err, repository.ErrModifyRoot):
+		BadRequest(w, err.Error())
+		return
+	case isDuplicateError(err):
+		Conflict(w, "folder with this name already exists")
+		return
+	case err != nil:
 		InternalError(w, "failed to update folder")
 		return
 	}
@@ -489,22 +465,8 @@ func (h *FolderHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	NoContent(w)
 }
 
-// isValidFolderName checks if a folder name is valid
 func isValidFolderName(name string) bool {
-	if len(name) == 0 || len(name) > 255 {
-		return false
-	}
-	// Disallow path separators and special characters
-	for _, c := range name {
-		if c == '/' || c == '\\' || c == '\x00' {
-			return false
-		}
-	}
-	// Disallow names that are only dots
-	if name == "." || name == ".." {
-		return false
-	}
-	return true
+	return isValidFileName(name)
 }
 
 // isDuplicateError reports whether err means a name that already exists.

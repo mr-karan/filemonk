@@ -1,0 +1,127 @@
+package e2e
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/mr-karan/filemonk/internal/database/sqlc"
+	"github.com/mr-karan/filemonk/internal/handler"
+	"github.com/mr-karan/filemonk/internal/middleware"
+	"github.com/mr-karan/filemonk/internal/ratelimit"
+	"github.com/mr-karan/filemonk/internal/repository"
+	"github.com/mr-karan/filemonk/internal/service"
+	"github.com/mr-karan/filemonk/internal/testutil"
+)
+
+func TestPasswordResetChargesEveryRequestPerClientIP(t *testing.T) {
+	env := testutil.NewTestEnv(t)
+	defer env.Close()
+
+	synctest.Test(t, func(t *testing.T) {
+		var lookups atomic.Int32
+		h, closeHandler := newPasswordResetHandler(env, 2, func(context.Context) {
+			lookups.Add(1)
+		})
+		defer closeHandler()
+
+		var firstBody string
+		for i, ip := range []string{"192.0.2.1", "192.0.2.1", "192.0.2.1", "192.0.2.2"} {
+			body := requestPasswordReset(t, h, ip, i)
+			if i == 0 {
+				firstBody = body
+			} else if body != firstBody {
+				t.Fatalf("request %d response changed after throttling", i+1)
+			}
+		}
+		synctest.Wait()
+		if got := lookups.Load(); got != 3 {
+			t.Fatalf("reset work reached the database %d times, want 3 (two requests from the first IP and one from the second)", got)
+		}
+	})
+}
+
+func TestPasswordResetBoundsConcurrentWorkAndWaitsAtShutdown(t *testing.T) {
+	env := testutil.NewTestEnv(t)
+	defer env.Close()
+
+	synctest.Test(t, func(t *testing.T) {
+		var started, finished atomic.Int32
+		release := make(chan struct{})
+		h, closeHandler := newPasswordResetHandler(env, 0, func(ctx context.Context) {
+			started.Add(1)
+			select {
+			case <-ctx.Done():
+			case <-release:
+			}
+			finished.Add(1)
+		})
+		defer closeHandler()
+		defer close(release)
+
+		for i := range 4 {
+			requestPasswordReset(t, h, "192.0.2.1", i)
+		}
+		synctest.Wait()
+		if got := started.Load(); got != 1 {
+			t.Fatalf("%d concurrent reset lookups reached the database, want 1", got)
+		}
+		closeHandler()
+		if got := finished.Load(); got != 1 {
+			t.Fatalf("shutdown returned after %d reset lookups finished, want 1", got)
+		}
+		if got := started.Load(); got != 1 {
+			t.Fatalf("shutdown started queued work: %d reset lookups, want 1", got)
+		}
+	})
+}
+
+func newPasswordResetHandler(env *testutil.TestEnv, reqLimit int, onLookup func(context.Context)) (*handler.AuthHandler, func()) {
+	// Pause or count the SMTP lookup at the database boundary. Returning no
+	// configuration removes the need for a relay or socket I/O in synctest.
+	db := &repository.DB{Pool: env.DB.Pool, Queries: sqlc.New(queryRowHook{
+		DBTX: env.DB.Pool,
+		queryRow: func(ctx context.Context, sql string, args ...any) pgx.Row {
+			if strings.HasPrefix(sql, "-- name: GetSMTPConfig ") {
+				onLookup(ctx)
+				return unconfiguredSMTPRow{}
+			}
+			return env.DB.Pool.QueryRow(ctx, sql, args...)
+		},
+	})}
+	logger := slog.New(slog.DiscardHandler)
+	const baseURL = "http://localhost:8080"
+	mail := service.NewMailService(repository.NewSMTPRepository(db), nil, baseURL, logger)
+	h := handler.NewAuthHandler(nil, env.JWTManager, env.UserRepo, env.TokenRepo, nil, baseURL,
+		ratelimit.New(10, time.Minute), ratelimit.New(reqLimit, time.Minute), ratelimit.New(3, time.Minute), mail, logger)
+	return h, func() {
+		h.Close()
+		mail.Close()
+	}
+}
+
+type unconfiguredSMTPRow struct{}
+
+func (unconfiguredSMTPRow) Scan(...any) error { return pgx.ErrNoRows }
+
+func requestPasswordReset(t *testing.T, h *handler.AuthHandler, ip string, n int) string {
+	t.Helper()
+	body := strings.NewReader(fmt.Sprintf(`{"email":"reset-%d@test.com"}`, n))
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/password-reset/request", body)
+	req.RemoteAddr = ip + ":1234"
+	rr := httptest.NewRecorder()
+	middleware.RequestInfo(http.HandlerFunc(h.RequestPasswordReset)).ServeHTTP(rr, req)
+	if rr.Code != http.StatusAccepted {
+		t.Fatalf("request %d returned %d, want 202", n+1, rr.Code)
+	}
+	return rr.Body.String()
+}

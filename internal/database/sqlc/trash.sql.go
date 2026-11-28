@@ -184,29 +184,18 @@ func (q *Queries) GetTrashedFolderForRestore(ctx context.Context, arg GetTrashed
 	return i, err
 }
 
-const isFolderPathTaken = `-- name: IsFolderPathTaken :one
-SELECT TRUE FROM folders WHERE project_id = $1 AND path = $2 AND deleted_at IS NULL
-`
-
-type IsFolderPathTakenParams struct {
-	ProjectID uuid.UUID `db:"project_id" json:"project_id"`
-	Path      string    `db:"path" json:"path"`
-}
-
-func (q *Queries) IsFolderPathTaken(ctx context.Context, arg IsFolderPathTakenParams) (bool, error) {
-	row := q.db.QueryRow(ctx, isFolderPathTaken, arg.ProjectID, arg.Path)
-	var column_1 bool
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
 const listExpiredTrash = `-- name: ListExpiredTrash :many
 SELECT 'folder' AS kind, fo.id, fo.name, fo.path AS original_path,
        0::bigint AS size_bytes, fo.deleted_at,
        p.id AS project_id, p.storage_backend AS backend
 FROM folders fo
 JOIN projects p ON p.id = fo.project_id
-WHERE fo.deleted_at IS NOT NULL AND fo.deleted_at <= $1
+WHERE fo.deleted_at IS NOT NULL AND fo.deleted_at <= $2
+  AND (fo.deleted_at, fo.id, 'folder'::text) > (
+      COALESCE($3::timestamptz, '-infinity'),
+      COALESCE($4::uuid, '00000000-0000-0000-0000-000000000000'),
+      $5::text
+  )
   AND NOT EXISTS (
       SELECT 1 FROM folders pa
       WHERE pa.id = fo.parent_id AND pa.deleted_at = fo.deleted_at
@@ -218,18 +207,26 @@ SELECT 'file', f.id, f.name,
 FROM files f
 JOIN folders fo ON fo.id = f.folder_id
 JOIN projects p ON p.id = fo.project_id
-WHERE f.deleted_at IS NOT NULL AND f.deleted_at <= $1
+WHERE f.deleted_at IS NOT NULL AND f.deleted_at <= $2
+  AND (f.deleted_at, f.id, 'file'::text) > (
+      COALESCE($3::timestamptz, '-infinity'),
+      COALESCE($4::uuid, '00000000-0000-0000-0000-000000000000'),
+      $5::text
+  )
   AND NOT EXISTS (
       SELECT 1 FROM folders pa
       WHERE pa.id = f.folder_id AND pa.deleted_at = f.deleted_at
   )
-ORDER BY deleted_at
-LIMIT $2
+ORDER BY deleted_at, id, kind
+LIMIT $1
 `
 
 type ListExpiredTrashParams struct {
-	DeletedAt pgtype.Timestamptz `db:"deleted_at" json:"deleted_at"`
-	Limit     int32              `db:"limit" json:"limit"`
+	BatchSize      int32              `db:"batch_size" json:"batch_size"`
+	Cutoff         pgtype.Timestamptz `db:"cutoff" json:"cutoff"`
+	AfterDeletedAt pgtype.Timestamptz `db:"after_deleted_at" json:"after_deleted_at"`
+	AfterID        pgtype.UUID        `db:"after_id" json:"after_id"`
+	AfterKind      string             `db:"after_kind" json:"after_kind"`
 }
 
 type ListExpiredTrashRow struct {
@@ -244,7 +241,13 @@ type ListExpiredTrashRow struct {
 }
 
 func (q *Queries) ListExpiredTrash(ctx context.Context, arg ListExpiredTrashParams) ([]ListExpiredTrashRow, error) {
-	rows, err := q.db.Query(ctx, listExpiredTrash, arg.DeletedAt, arg.Limit)
+	rows, err := q.db.Query(ctx, listExpiredTrash,
+		arg.BatchSize,
+		arg.Cutoff,
+		arg.AfterDeletedAt,
+		arg.AfterID,
+		arg.AfterKind,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -550,7 +553,9 @@ WITH RECURSIVE subtree AS (
     SELECT f.id FROM folders f JOIN subtree s ON f.parent_id = s.id
 )
 UPDATE files
-SET deleted_at = NULL, deleted_by = NULL, updated_at = NOW()
+SET deleted_at = NULL, deleted_by = NULL,
+    expires_at = CASE WHEN expires_at <= NOW() THEN NULL ELSE expires_at END,
+    updated_at = NOW()
 WHERE files.folder_id IN (SELECT id FROM subtree) AND files.deleted_at = $2
 `
 

@@ -38,12 +38,6 @@ DELETE FROM file_revisions WHERE id IN (
     OFFSET sqlc.arg(retained)::bigint
 );
 
--- The reaper only touches due rows and a failed attempt may already have
--- removed the object, so an undue, never-attempted row is the only safe claim.
--- name: CancelRevisionObjectCleanup :execrows
-DELETE FROM pending_object_deletions
-WHERE storage_key = sqlc.arg(storage_key) AND delete_after > NOW() AND attempts = 0;
-
 -- name: TrashRevisionMoveSource :execrows
 UPDATE files f SET deleted_at = NOW(), deleted_by = sqlc.arg(deleted_by), updated_at = NOW()
 FROM folders fo

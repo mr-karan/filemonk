@@ -17,23 +17,20 @@ var ErrQuotaExceeded = errors.New("storage quota exceeded")
 var ErrRevisionConflict = errors.New("file version changed; reload the file before replacing it")
 
 func (r *ProjectRepository) CreateFileWithinQuota(ctx context.Context, projectID uuid.UUID, file *model.File, fileRepo *FileRepository) error {
-	return r.createFileWithinQuota(ctx, projectID, file, fileRepo, nil, 0, nil, nil)
+	return r.createFileWithinQuota(ctx, projectID, file, fileRepo, nil, 0, nil, false)
 }
 
-// CreateFileWithinQuotaChecked is CreateFileWithinQuota for a caller whose
-// authority over the destination folder depends on where that folder sits.
-//
-// An upload is a write to its destination, and the body arrives between the
-// permission check and this transaction, which is a window the caller controls
-// entirely. destination runs against the folder as it stands under the lock.
+// CreateFileWithinQuotaChecked publishes an object registered in the deletion
+// queue. It re-checks the destination under lock and claims the object in the
+// transaction that creates the file.
 func (r *ProjectRepository) CreateFileWithinQuotaChecked(ctx context.Context, projectID uuid.UUID, file *model.File, fileRepo *FileRepository, destination FolderMutationCheck) error {
-	return r.createFileWithinQuota(ctx, projectID, file, fileRepo, nil, 0, destination, nil)
+	return r.createFileWithinQuota(ctx, projectID, file, fileRepo, nil, 0, destination, true)
 }
 
 // PublishUpload turns a fully staged upload into a file. versionLimit applies
 // when the upload replaces an existing file.
 func (r *ProjectRepository) PublishUpload(ctx context.Context, projectID uuid.UUID, file *model.File, fileRepo *FileRepository, lease uuid.UUID, versionLimit int) error {
-	return r.createFileWithinQuota(ctx, projectID, file, fileRepo, &lease, versionLimit, nil, nil)
+	return r.createFileWithinQuota(ctx, projectID, file, fileRepo, &lease, versionLimit, nil, false)
 }
 
 // lockProjectQuota takes the project row lock that serializes every write
@@ -74,7 +71,7 @@ func checkQuotaTx(ctx context.Context, tx pgx.Tx, projectID uuid.UUID, limit *in
 	return nil
 }
 
-func (r *ProjectRepository) createFileWithinQuota(ctx context.Context, projectID uuid.UUID, file *model.File, fileRepo *FileRepository, lease *uuid.UUID, versionLimit int, destination FolderMutationCheck, target FileMutationCheck) error {
+func (r *ProjectRepository) createFileWithinQuota(ctx context.Context, projectID uuid.UUID, file *model.File, fileRepo *FileRepository, lease *uuid.UUID, versionLimit int, destination FolderMutationCheck, claimQueuedObject bool) error {
 	tx, err := r.db.Pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("beginning upload publication: %w", err)
@@ -110,7 +107,7 @@ func (r *ProjectRepository) createFileWithinQuota(ctx context.Context, projectID
 		replaceID, expected = database.NullableToUUIDPtr(upload.ReplaceFileID), database.NullableToUUIDPtr(upload.ExpectedRevisionID)
 	}
 	if replaceID != nil {
-		if err := replaceContentTx(ctx, tx, projectID, *replaceID, *expected, file, limit, versionLimit, target); err != nil {
+		if err := replaceContentTx(ctx, tx, projectID, *replaceID, *expected, file, limit, versionLimit, nil); err != nil {
 			return err
 		}
 	} else {
@@ -139,6 +136,11 @@ func (r *ProjectRepository) createFileWithinQuota(ctx context.Context, projectID
 			return err
 		}
 		if err := fileRepo.createTx(ctx, tx, file); err != nil {
+			return err
+		}
+	}
+	if claimQueuedObject {
+		if err := claimObjectForPublication(ctx, queries, projectID, file.StorageKey); err != nil {
 			return err
 		}
 	}
@@ -179,7 +181,11 @@ func (r *ProjectRepository) ReplaceFileByMove(ctx context.Context, projectID uui
 // ReplaceFileByMoveChecked re-checks the caller's authority over the
 // destination file inside the transaction that replaces it.
 func (r *ProjectRepository) ReplaceFileByMoveChecked(ctx context.Context, projectID uuid.UUID, destination, source *model.File, key string, userID uuid.UUID, versionLimit int, target, sourceCheck FileMutationCheck) error {
-	next := &model.File{StorageKey: key, SizeBytes: source.SizeBytes, MimeType: source.MimeType, ChecksumSHA256: source.ChecksumSHA256, UploadedBy: userID}
+	next := &model.File{
+		FolderID: destination.FolderID, Name: destination.Name,
+		StorageKey: key, SizeBytes: source.SizeBytes, MimeType: source.MimeType,
+		ChecksumSHA256: source.ChecksumSHA256, UploadedBy: userID,
+	}
 	return r.replaceFileContentWithinQuota(ctx, projectID, destination.ID, next, destination.RevisionID, versionLimit, source, target, sourceCheck)
 }
 
@@ -238,12 +244,8 @@ func (r *ProjectRepository) replaceFileContentWithinQuota(ctx context.Context, p
 	if err := replaceContentTx(ctx, tx, projectID, fileID, expected, next, limit, versionLimit, target); err != nil {
 		return err
 	}
-	cleared, err := queries.CancelRevisionObjectCleanup(ctx, next.StorageKey)
-	if err != nil {
-		return fmt.Errorf("claiming replacement object: %w", err)
-	}
-	if cleared != 1 {
-		return ErrRevisionConflict
+	if err := claimObjectForPublication(ctx, queries, projectID, next.StorageKey); err != nil {
+		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("committing content replacement: %w", err)

@@ -102,17 +102,12 @@ func (h *FileHandler) RestoreRevision(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
 	defer cancel()
 	key := revisionStorageKey(project)
-	if err := h.deletions.Enqueue(ctx, project.StorageBackend, []string{key}); err != nil {
-		InternalError(w, "failed to register restore")
-		return
-	}
 	backend := h.storageManager.GetBackendForProject(project)
-	if err := backend.Copy(ctx, file.StorageKey, key); err != nil {
-		InternalError(w, "failed to copy version")
-		return
-	}
 	next := &model.File{StorageKey: key, SizeBytes: file.SizeBytes, MimeType: file.MimeType, ChecksumSHA256: file.ChecksumSHA256, UploadedBy: user.ID}
-	if err := h.projectRepo.ReplaceFileContentWithinQuota(ctx, project.ID, file.ID, next, input.ExpectedRevisionID, h.settings.Get().FileVersionLimit); err != nil {
+	err := copyAndPublishObject(ctx, h.deletions, backend, project.StorageBackend, file.StorageKey, key, func(ctx context.Context) error {
+		return h.projectRepo.ReplaceFileContentWithinQuota(ctx, project.ID, file.ID, next, input.ExpectedRevisionID, h.settings.Get().FileVersionLimit)
+	})
+	if err != nil {
 		if !respondReplacementError(w, err) {
 			InternalError(w, "failed to restore version")
 		}
