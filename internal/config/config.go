@@ -2,9 +2,12 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
+	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -14,6 +17,9 @@ import (
 	file "github.com/knadh/koanf/providers/file"
 	koanf "github.com/knadh/koanf/v2"
 )
+
+// AdminPasswordEnv is consumed by the bootstrap command, outside Config.
+const AdminPasswordEnv = "FILEMONK_ADMIN_PASSWORD"
 
 type Config struct {
 	Server ServerConfig `koanf:"server"`
@@ -239,6 +245,30 @@ func Defaults() (*Config, error) {
 // All variables must be prefixed with FILEMONK_ (e.g.
 // FILEMONK_SERVER__PORT=9000).
 func Load(configPath string) (*Config, error) {
+	cfg, err := load(configPath)
+	if err != nil {
+		return nil, err
+	}
+	if err := validate(cfg); err != nil {
+		return nil, fmt.Errorf("invalid config: %w", err)
+	}
+	return cfg, nil
+}
+
+// LoadDatabase loads the migration command's configuration. The command only
+// connects to PostgreSQL and needs no HTTP server identity or JWT secret.
+func LoadDatabase(configPath string) (DatabaseConfig, error) {
+	cfg, err := load(configPath)
+	if err != nil {
+		return DatabaseConfig{}, err
+	}
+	if cfg.Database.URL == "" {
+		return DatabaseConfig{}, fmt.Errorf("invalid config: database.url is required")
+	}
+	return cfg.Database, nil
+}
+
+func load(configPath string) (*Config, error) {
 	k := koanf.New(".")
 
 	if err := k.Load(defaultsProvider(), nil); err != nil {
@@ -247,11 +277,10 @@ func Load(configPath string) (*Config, error) {
 
 	loadedFile := ""
 	if configPath != "" {
-		if _, err := os.Stat(configPath); err == nil {
-			if err := k.Load(file.Provider(configPath), huml.Parser()); err != nil {
-				return nil, fmt.Errorf("failed to load config file %q: %w", configPath, err)
-			}
+		if err := k.Load(file.Provider(configPath), huml.Parser()); err == nil {
 			loadedFile = configPath
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("failed to load config file %q: %w", configPath, err)
 		}
 	}
 
@@ -266,15 +295,27 @@ func Load(configPath string) (*Config, error) {
 
 	// A double underscore marks each level of nesting: FILEMONK_SERVER__PORT
 	// sets server.port.
+	var unknown []string
+	configType := reflect.TypeFor[Config]()
 	if err := k.Load(env.Provider(".", env.Opt{
 		Prefix: "FILEMONK_",
 		TransformFunc: func(key, value string) (string, any) {
-			key = strings.ToLower(strings.TrimPrefix(key, "FILEMONK_"))
-			key = strings.ReplaceAll(key, "__", ".")
-			return key, value
+			if key == AdminPasswordEnv {
+				return "", nil
+			}
+			parts := strings.Split(strings.ToLower(strings.TrimPrefix(key, "FILEMONK_")), "__")
+			if strings.Contains(key, ".") || !configLeaf(configType, parts) {
+				unknown = append(unknown, key)
+				return "", nil
+			}
+			return strings.Join(parts, "."), value
 		},
 	}), nil); err != nil {
 		return nil, fmt.Errorf("failed to load environment variables: %w", err)
+	}
+	if len(unknown) != 0 {
+		slices.Sort(unknown)
+		return nil, fmt.Errorf("unknown FileMonk environment variable(s): %s (use a double underscore between config levels)", strings.Join(unknown, ", "))
 	}
 
 	cfg, err := decode(k)
@@ -292,11 +333,28 @@ func Load(configPath string) (*Config, error) {
 		}
 	}
 
-	if err := validate(cfg); err != nil {
-		return nil, fmt.Errorf("invalid config: %w", err)
-	}
-
 	return cfg, nil
+}
+
+func configLeaf(typ reflect.Type, path []string) bool {
+	if len(path) == 0 {
+		return typ.Kind() != reflect.Struct && typ.Kind() != reflect.Map
+	}
+	if path[0] == "" {
+		return false
+	}
+	switch typ.Kind() {
+	case reflect.Struct:
+		for field := range typ.Fields() {
+			if field.Tag.Get("koanf") == path[0] {
+				return configLeaf(field.Type, path[1:])
+			}
+		}
+	case reflect.Map:
+		// OIDC provider names come from the operator. Validate their fields.
+		return configLeaf(typ.Elem(), path[1:])
+	}
+	return false
 }
 
 func decode(k *koanf.Koanf) (*Config, error) {

@@ -1,9 +1,34 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func TestEnvironmentOverridesHUML(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.huml")
+	if err := os.WriteFile(path, []byte(`
+database::
+  url: "postgres://db/filemonk"
+auth::
+  jwt_secret: "a-secret-long-enough-to-pass-validation-32"
+server::
+  base_url: "https://files.example.com"
+  port: 8081
+`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FILEMONK_SERVER__PORT", "9123")
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Server.Port != 9123 || cfg.Server.BaseURL != "https://files.example.com" || cfg.Database.URL != "postgres://db/filemonk" {
+		t.Fatal("the environment must override only the keys it supplies")
+	}
+}
 
 // TestEnvironmentVariablesActuallyApply covers configuration that silently did
 // nothing.
