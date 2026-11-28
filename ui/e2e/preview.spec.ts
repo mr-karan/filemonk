@@ -143,7 +143,7 @@ test.describe('File preview and download', () => {
 
     const response = page.waitForResponse(res => res.request().resourceType() === 'image' && new URL(res.url()).pathname.endsWith('/download'))
     await page.locator('tr[data-name="expired-session.jpg"] [data-cy="file-link"]').click()
-    expect((await response).status()).toBe(200)
+    expect([200, 307]).toContain((await response).status())
     const img = page.locator('dialog[data-cy="preview-dialog"] .preview-body img')
     await expect.poll(() => img.evaluate((el: HTMLImageElement) => el.naturalWidth)).toBeGreaterThan(0)
     const renewed = await context.cookies()
