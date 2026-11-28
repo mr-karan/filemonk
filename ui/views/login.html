@@ -1,0 +1,132 @@
+{{ define "page-login" }}
+{{ template "bare-header" . }}
+
+<div class="centered-page">
+	<div class="panel">
+		<div class="align-center mb-6">
+			<a href="/" class="brand">
+				<span class="brand-mark">FM</span>
+				FileMonk
+			</a>
+		</div>
+
+		<article class="card" x-data="loginView">
+			<header>
+				<h1 class="card-title" x-text="resetOpen ? 'Reset your password' : 'Sign in'">Sign in</h1>
+			</header>
+
+			{{ with .Error }}
+				<div role="alert" data-variant="error" class="mb-4">{{ . }}</div>
+			{{ end }}
+
+			{{/* x-show without x-cloak, deliberately. Signing in is a plain form
+			     POST so that it works before any JavaScript has run — cloaking it
+			     would mean a failed Alpine load hides the sign-in form completely,
+			     which is a worse failure than the reset panel being unreachable. */}}
+			<form method="post" action="/login" data-cy="login-form" x-show="!resetOpen">
+				<input type="hidden" name="next" value="{{ .Next }}" />
+
+				<label data-field>
+					Email
+					{{/* name and value are what make this work with no JavaScript.
+					     x-model is what lets "forgot your password?" carry the
+					     address across instead of asking for it twice.
+
+					     x-init seeds the state from the field rather than the
+					     other way round, and that direction matters: Alpine
+					     loads deferred, so binding a value into the input on
+					     init would wipe whatever was typed — or pasted by a
+					     password manager — in the moment before it booted. */}}
+					<input
+						type="email"
+						name="email"
+						value="{{ .Email }}"
+						x-init="email = $el.value"
+						x-model="email"
+						autocomplete="username"
+						required
+						autofocus
+						data-cy="email" />
+				</label>
+
+				<label data-field>
+					Password
+					<input
+						type="password"
+						name="password"
+						autocomplete="current-password"
+						required
+						data-cy="password" />
+				</label>
+
+				<button type="submit" class="w-100" data-cy="btn-login">
+					Sign in
+				</button>
+
+				{{/* Only when a relay exists. Offering a reset that cannot be
+				     delivered sends somebody to wait for a mail that will never
+				     arrive; where mail is not configured, an administrator
+				     re-inviting is the way back in and they should ask. */}}
+				{{ if .PasswordResetAvailable }}
+					<div class="align-center" style="margin-top: var(--space-4);">
+						<button type="button" class="ghost small" @click="openReset" data-cy="btn-forgot">
+							Forgot your password?
+						</button>
+					</div>
+				{{ end }}
+			</form>
+
+			{{ if .PasswordResetAvailable }}
+				{{/* Replaces the sign-in form rather than sitting under it: two
+				     email fields on one panel is a guess about which one to
+				     fill in. */}}
+				<div x-show="resetOpen" x-cloak data-cy="reset-panel">
+					<div x-show="!resetSent" x-cloak>
+						<p class="section-hint">
+							Enter your address and we will send a link to choose a new password. The link
+							works once and expires in 45 minutes.
+						</p>
+
+						<label data-field>
+							Email
+							<input type="email" x-model="resetEmail" autocomplete="username"
+								@keydown.enter.prevent="requestReset" data-cy="reset-email" />
+						</label>
+
+						<button type="button" class="w-100" @click="requestReset" data-spinner="small"
+							:aria-busy="isLoading('reset')"
+							:disabled="isLoading('reset') || !resetEmail.trim()" data-cy="btn-send-reset">
+							Send the link
+						</button>
+					</div>
+
+					{{/* The same words whatever the address turns out to be.
+					     Saying "no account with that address" would answer,
+					     for anyone who asks, which of a company's addresses
+					     have accounts here. */}}
+					<div x-show="resetSent" x-cloak>
+						<div role="alert" data-variant="success" data-cy="reset-sent">
+							<strong>Check your mail.</strong>
+							<div x-text="resetMessage"></div>
+						</div>
+						<p class="section-hint">
+							Nothing arriving? It may have been filtered, or there may be no account on
+							this address &mdash; we do not say which. Ask an administrator to re-invite you.
+						</p>
+					</div>
+
+					<div class="align-center" style="margin-top: var(--space-4);">
+						<button type="button" class="ghost small" @click="closeReset" data-cy="btn-back-to-login">
+							Back to sign in
+						</button>
+					</div>
+				</div>
+			{{ end }}
+		</article>
+	</div>
+</div>
+
+<script type="module" src="/static/js/views/login.js?v={{ AssetVersion }}" defer></script>
+
+{{ template "bare-footer" . }}
+{{ end }}

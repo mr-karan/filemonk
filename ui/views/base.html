@@ -1,0 +1,166 @@
+{{ define "head" }}
+	<meta charset="utf-8" />
+	<meta name="viewport" content="width=device-width, initial-scale=1" />
+	<title>{{ .Title }} · FileMonk</title>
+
+	<link rel="icon" href="/static/favicon.svg" type="image/svg+xml" />
+	<link rel="stylesheet" href="/static/vendor/oat.min.css?v={{ AssetVersion }}" />
+	<link rel="stylesheet" href="/static/style.css?v={{ AssetVersion }}" />
+
+	{{/* Apply the stored theme before first paint so there's no flash. */}}
+	<script>
+		try {
+			var t = localStorage.getItem('fm-theme');
+			if (t) document.documentElement.setAttribute('data-theme', t);
+		} catch (e) {}
+	</script>
+
+	<script>window._FM_CONFIG = {{ ToJSON (dict "baseURL" BaseURL "limits" Limits "uploadPolicy" UploadPolicy "uploadHint" (UploadHint UploadPolicy)) }};</script>
+	<style>
+		.skip-link { position: absolute; inset-inline-start: -9999px; z-index: 1000; padding: var(--space-2) var(--space-4); background: var(--background); color: var(--foreground); }
+		.skip-link:focus { inset-inline-start: var(--space-4); inset-block-start: var(--space-4); }
+	</style>
+	<script src="/static/vendor/oat.min.js?v={{ AssetVersion }}" defer></script>
+{{ end }}
+
+
+{{/* ------------------------------------------------------------------
+     The application shell: topnav + sidebar + main. Pages open with
+     {{ template "header" . }} and close with {{ template "footer" . }}.
+     ------------------------------------------------------------------ */}}
+{{ define "header" }}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+	{{ template "head" . }}
+</head>
+<body x-data="app">
+	<a href="#main-content" class="skip-link">Skip to content</a>
+	<div data-sidebar-layout="always">
+		<nav data-topnav>
+			<button data-sidebar-toggle type="button" class="ghost small" aria-label="Toggle sidebar">
+				{{ Icon "menu" }}
+			</button>
+
+			<a href="/" class="brand">
+				<span class="brand-mark">FM</span>
+				<span class="hide-sm">FileMonk</span>
+			</a>
+
+			<div class="spacer"></div>
+
+			{{ template "theme-switcher" . }}
+
+			{{ with .User }}
+				<ot-dropdown>
+					<button popovertarget="user-menu" type="button" class="ghost small user-trigger" data-cy="user-menu">
+						<span class="user-avatar">
+							{{ with .AvatarURL }}<img src="{{ . }}" alt="" />{{ else }}{{ Initials $.User.Name }}{{ end }}
+						</span>
+						<span class="user-label hide-sm">{{ .Name }}</span>
+					</button>
+					<menu popover id="user-menu">
+						<li class="menu-ident">
+							<strong>{{ .Name }}</strong>
+							<small>{{ .Email }}</small>
+						</li>
+						<hr />
+						<a href="/account" role="menuitem" class="button ghost">{{ Icon "user" }} Account</a>
+						{{ if .IsAdmin }}
+							<a href="/admin/users" role="menuitem" class="button ghost">{{ Icon "shield-check" }} Administration</a>
+						{{ end }}
+						<hr />
+						<form method="post" action="/logout">
+							<button type="submit" role="menuitem" class="ghost w-100" data-cy="btn-logout">
+								{{ Icon "log-out" }} Sign out
+							</button>
+						</form>
+					</menu>
+				</ot-dropdown>
+			{{ end }}
+		</nav>
+
+		<aside data-sidebar>
+			{{ template "sidebar" . }}
+		</aside>
+
+		<main id="main-content" tabindex="-1">
+			<div class="container">
+{{ end }}
+
+
+{{ define "footer" }}
+			</div>
+		</main>
+	</div>
+
+	{{/* Cloned by utils.confirm() for every confirmation prompt. */}}
+	<template id="confirm-dialog-template">
+		<dialog closedby="any">
+			<form method="dialog">
+				<header><h3>Please confirm</h3></header>
+				<p data-confirm-message></p>
+				<footer class="hstack justify-end gap-2">
+					<button type="button" class="outline" data-confirm-cancel>Cancel</button>
+					<button type="button" data-variant="danger" data-confirm-ok>Confirm</button>
+				</footer>
+			</form>
+		</dialog>
+	</template>
+
+	<script type="module" src="/static/js/main.js?v={{ AssetVersion }}" defer></script>
+	<script src="/static/vendor/alpinejs.min.js?v={{ AssetVersion }}" defer></script>
+</body>
+</html>
+{{ end }}
+
+
+{{ define "bare-header" }}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+	{{ template "head" . }}
+</head>
+<body class="bare-shell" x-data="app">
+	<a href="#main-content" class="skip-link">Skip to content</a>
+	<main id="main-content" tabindex="-1">
+{{ end }}
+
+{{ define "bare-footer" }}
+	</main>
+	<footer class="bare-footer">
+		{{ template "source-info" }}
+	</footer>
+	<script type="module" src="/static/js/main.js?v={{ AssetVersion }}" defer></script>
+	<script src="/static/vendor/alpinejs.min.js?v={{ AssetVersion }}" defer></script>
+</body>
+</html>
+{{ end }}
+
+
+{{ define "source-info" }}
+<div class="source-info" data-cy="source-info">
+	<a href="https://github.com/mr-karan/filemonk">Source</a>
+	<span>{{ Version }}</span>
+</div>
+{{ end }}
+
+
+{{ define "theme-switcher" }}
+<ot-dropdown>
+	<button popovertarget="theme-menu" type="button" class="ghost small" aria-label="Change theme" title="Change theme">
+		{{ Icon "sun" }}
+	</button>
+	<menu popover id="theme-menu">
+		<button type="button" role="menuitem" class="ghost" @click="setTheme('light')" :aria-current="theme === 'light' ? 'true' : null">
+			{{ Icon "sun" }} Light
+		</button>
+		<button type="button" role="menuitem" class="ghost" @click="setTheme('dark')" :aria-current="theme === 'dark' ? 'true' : null">
+			{{ Icon "moon" }} Dark
+		</button>
+		<button type="button" role="menuitem" class="ghost" @click="setTheme('system')" :aria-current="theme === 'system' ? 'true' : null">
+			{{ Icon "monitor" }} System
+		</button>
+	</menu>
+</ot-dropdown>
+{{ end }}

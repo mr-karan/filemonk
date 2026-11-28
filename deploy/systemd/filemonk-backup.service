@@ -1,0 +1,33 @@
+# Take a backup. Paired with filemonk-backup.timer.
+#
+# Install:
+#   sudo cp deploy/systemd/filemonk-backup.* /etc/systemd/system/
+#   sudo systemctl enable --now filemonk-backup.timer
+#
+# Adjust WorkingDirectory, User and the destination for your deployment.
+# scripts/backup.sh uses this Compose project's `db`, `s3-init` and `api` services.
+# For other deployments, replace the Docker Compose calls in the script.
+[Unit]
+Description=FileMonk backup
+Documentation=file:///opt/filemonk/docs/content/deployment.md
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+User=filemonk
+WorkingDirectory=/opt/filemonk
+UMask=0077
+
+# Reuse the S3 mirror. The script dates the snapshots inside this directory.
+ExecStart=/opt/filemonk/scripts/backup.sh /var/backups/filemonk
+
+# A backup that fails silently is worse than none. Route failures somewhere a
+# person sees — this is the hook for it.
+# OnFailure=notify-admin@%n.service
+
+Nice=10
+IOSchedulingClass=idle
+
+[Install]
+WantedBy=multi-user.target

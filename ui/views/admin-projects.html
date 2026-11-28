@@ -1,0 +1,212 @@
+{{ define "page-admin-projects" }}
+{{ template "header" . }}
+
+<section x-data="adminProjectsView({ teams: {{ ToJSON .Teams }} })">
+	<header class="page-header">
+		<div>
+			<h1 class="page-title">Projects <span>({{ .Total }})</span></h1>
+			<p class="page-subtitle">Storage usage and quotas across every project, fullest first.</p>
+		</div>
+		<div class="page-actions">
+			<form method="get" class="search-form">
+				<fieldset class="group">
+					<input type="search" name="q" value="{{ .Query }}" placeholder="Search name, slug or owner" aria-label="Search projects" data-cy="search" />
+					<button type="submit" class="outline" aria-label="Search">{{ Icon "search" }}</button>
+				</fieldset>
+			</form>
+		</div>
+	</header>
+
+	{{ template "admin-nav" . }}
+
+	{{ if .Rows }}
+		<div class="card page-content has-table" {{ if eq .Page.Pages 1 }}x-data="table()"{{ end }}>
+			{{ if eq .Page.Pages 1 }}
+			<div class="table-toolbar">
+				<input type="search" placeholder="Filter by project, owner or team" aria-label="Filter projects"
+					data-cy="admin-project-filter" x-model="query" @keydown.escape="resetFilters()" />
+				<span class="table-count" x-cloak x-show="filtered" x-text="`${matches} of ${total}`"></span>
+			</div>
+			{{ end }}
+			<table>
+				<thead>
+					<tr>
+						<th>{{ template "sort-label" dict "Key" "name" "Label" "Project" "Page" .Page }}</th>
+						<th class="hide-md">{{ template "sort-label" dict "Key" "owner" "Label" "Owner" "Page" .Page }}</th>
+						<th class="hide-md">{{ template "sort-label" dict "Key" "team" "Label" "Team" "Page" .Page }}</th>
+						<th class="hide-sm">{{ template "sort-label" dict "Key" "backend" "Label" "Backend" "Page" .Page }}</th>
+						<th class="hide-sm align-right">{{ template "sort-label" dict "Key" "files" "Label" "Files" "Page" .Page }}</th>
+						<th class="usage-col">{{ template "sort-label" dict "Key" "used" "Label" "Storage" "Page" .Page }}</th>
+						<th class="actions"><span class="sr-only">Actions</span></th>
+					</tr>
+				</thead>
+				<tbody>
+					{{ range .Rows }}
+						<tr data-cy="admin-project-row"
+							data-slug="{{ .Slug }}"
+							data-search="{{ .Name }} {{ .Slug }} {{ .OwnerName }} {{ .OwnerEmail }} {{ .TeamName }}"
+							data-name="{{ .Name }}"
+							data-owner="{{ .OwnerName }}"
+							data-team="{{ .TeamName }}"
+							data-backend="{{ .StorageBackend }}"
+							data-files="{{ .FileCount }}"
+							data-used="{{ .StorageUsed }}">
+							<td>
+								<div class="entry">
+									<span class="entry-icon" data-type="folder">{{ Icon "folder" }}</span>
+									<div>
+										<a href="/p/{{ .Slug }}" class="entry-name">{{ .Name }}</a>
+										<div class="entry-meta mono">{{ .Slug }}</div>
+									</div>
+								</div>
+							</td>
+							<td class="hide-md">
+								{{ if .OwnerName }}
+									<div>{{ .OwnerName }}</div>
+									<div class="entry-meta">{{ .OwnerEmail }}</div>
+								{{ else }}
+									<span class="text-light">—</span>
+								{{ end }}
+							</td>
+							<td class="hide-md" data-cy="owning-team">
+								{{ if .TeamName }}
+									<a href="/admin/groups/{{ .OwnerGroupID }}" class="badge outline">{{ Icon "users" }} {{ .TeamName }}</a>
+								{{ else }}
+									<span class="text-light">No team</span>
+								{{ end }}
+							</td>
+							<td class="hide-sm">
+								<span class="badge outline">
+									{{ if eq .StorageBackend "s3" }}{{ Icon "database" }} S3{{ else }}{{ Icon "hard-drive" }} Local{{ end }}
+								</span>
+							</td>
+							<td class="hide-sm align-right num">{{ .FileCount }}</td>
+							<td class="usage-col">
+								{{ if .EffectiveQuota }}
+									<div class="usage" data-cy="usage">
+										<span class="num">{{ FormatBytes .StorageUsed }} of {{ .QuotaHuman }}</span>
+										<meter min="0" max="100" low="70" high="90" optimum="1"
+											value="{{ .PercentUsed }}"
+											aria-label="{{ .PercentUsed }}% of quota used"></meter>
+										{{ if .InheritedQuota }}
+											<span class="entry-meta" data-cy="inherited-quota">From the team</span>
+										{{ end }}
+									</div>
+								{{ else }}
+									<div class="usage" data-cy="usage">
+										<span class="num">{{ FormatBytes .StorageUsed }}</span>
+										<span class="entry-meta">No quota</span>
+									</div>
+								{{ end }}
+							</td>
+							<td class="actions">
+								<div class="row-actions">
+									<button type="button" class="ghost small" data-cy="btn-edit-storage"
+										@click="openEdit({
+											slug: {{ ToJSON .Slug }},
+											name: {{ ToJSON .Name }},
+											quota: {{ ToJSON .StorageQuotaBytes }},
+											used: {{ ToJSON (FormatBytes .StorageUsed) }},
+											files: {{ ToJSON .FileCount }},
+											backend: {{ ToJSON .StorageBackend }},
+											team: {{ ToJSON .OwnerGroupID }}
+										})">
+										{{ Icon "pencil" }} Settings
+									</button>
+									<button type="button" class="ghost small" data-variant="danger" data-cy="btn-delete-project"
+										@click="deleteProject({{ ToJSON .Slug }}, {{ ToJSON .Name }})">
+										{{ Icon "trash-2" }} Delete
+									</button>
+								</div>
+							</td>
+						</tr>
+					{{ end }}
+					{{ if eq .Page.Pages 1 }}
+					<tr class="table-no-matches" data-table-skip x-cloak x-show="matches === 0">
+						<td colspan="7">
+							No project matches this filter.
+							<button type="button" class="ghost small" @click="resetFilters()">Clear</button>
+						</td>
+					</tr>
+					{{ end }}
+				</tbody>
+			</table>
+		</div>
+	{{ else }}
+		<div class="card">
+			<div class="empty">
+				{{ Icon "database" }}
+				<h2>{{ if .Query }}No matches{{ else }}No projects yet{{ end }}</h2>
+				<p>
+					{{ if .Query }}
+						No project matches “{{ .Query }}”.
+					{{ else }}
+						Projects appear here as soon as anyone creates one, with their storage usage and quota.
+					{{ end }}
+				</p>
+			</div>
+		</div>
+	{{ end }}
+
+	{{/* Administrative settings for one project. Storage is instance-wide. */}}
+	<dialog x-ref="dialog" closedby="any">
+		<form @submit.prevent="submit">
+			<header><h3>Settings for “<span x-text="target.name"></span>”</h3></header>
+			<div>
+				<p class="text-light" style="font-size: var(--text-7);">
+					Currently using <strong class="num" x-text="target.used"></strong>
+					across <span x-text="target.files === 1 ? '1 file' : `${target.files} files`"></span>.
+				</p>
+
+				<label data-field>
+					Storage quota
+					<div class="hstack gap-2">
+						<input type="number" x-model="quotaValue" min="0" step="any" style="max-width: 8rem;"
+							:placeholder="target.quota === null ? 'none' : ''" data-cy="quota-value" />
+						<select x-model="quotaUnit" style="max-width: 6rem;" aria-label="Quota unit" data-cy="quota-unit">
+							<option value="MiB">MiB</option>
+							<option value="GiB">GiB</option>
+							<option value="TiB">TiB</option>
+						</select>
+					</div>
+					<small data-hint x-show="target.quota === null">
+						No quota is set. Once one is set it can be raised or lowered, but not removed, so
+						size it generously rather than provisionally.
+					</small>
+					<small data-hint x-show="target.quota !== null">
+						Uploads that would take the project past this are refused. Lowering it below current
+						usage does not delete anything — it just stops further uploads.
+					</small>
+				</label>
+
+				<label data-field>
+					Owning team
+					<select x-model="team" data-cy="owning-team-select">
+						<option value="">No team</option>
+						<template x-for="t in teams" :key="t.id">
+							<option :value="t.id" x-text="t.name"></option>
+						</template>
+					</select>
+					<small data-hint>
+						The team accountable for this project. Its limits apply here, and it cannot be deleted
+						while it still owns projects.
+					</small>
+				</label>
+
+			</div>
+			<footer class="hstack justify-end gap-2">
+				<button type="button" class="outline" @click="$refs.dialog.close()">Cancel</button>
+				<button type="submit" data-spinner="small"
+					:aria-busy="isLoading('storage')" :disabled="isLoading('storage')" data-cy="btn-save-storage">
+					Save
+				</button>
+			</footer>
+		</form>
+	</dialog>
+	{{ template "pager" .Page }}
+</section>
+
+<script type="module" src="/static/js/views/admin-projects.js?v={{ AssetVersion }}" defer></script>
+
+{{ template "footer" . }}
+{{ end }}

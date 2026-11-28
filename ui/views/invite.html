@@ -1,0 +1,69 @@
+{{ define "page-invite" }}
+{{ template "bare-header" . }}
+
+<div class="centered-page">
+	<div class="panel">
+		<div class="align-center mb-6">
+			<a href="/" class="brand">
+				<span class="brand-mark">FM</span>
+				FileMonk
+			</a>
+		</div>
+
+		<article class="card" x-data="inviteView">
+			<header>
+				<h1 class="card-title">{{ if .IsReset }}Choose a new password{{ else }}Join FileMonk{{ end }}</h1>
+				<p class="section-hint">
+					{{ if .IsReset }}
+						Opening this link signs out every device currently using the account.
+					{{ else }}
+						Choose a password to finish setting up your account.
+					{{ end }}
+				</p>
+			</header>
+
+			<form @submit.prevent="submit" data-cy="invite-form">
+				<!--
+					Hidden when the link carried the token, which is the normal
+					case: it arrives in the URL fragment and the page fills this
+					in. Shown when it did not, so a token pasted by hand still
+					works — which is the whole reason invitations do not need
+					mail to be configured.
+				-->
+				<label data-field x-show="!fromLink" x-cloak>
+					{{ if .IsReset }}Reset token{{ else }}Invitation token{{ end }}
+					<input type="text" class="mono" x-model="token" :required="!fromLink"
+						placeholder="{{ if .IsReset }}fm_rst_{{ else }}fm_inv_{{ end }}…"
+						autocomplete="off" spellcheck="false" data-cy="redeem-token" />
+				</label>
+
+				<label data-field>
+					Password
+					<input type="password" x-model="password" required minlength="8"
+						autocomplete="new-password" data-cy="redeem-password" />
+					<small data-hint>At least 8 characters. Only you will ever know it.</small>
+				</label>
+
+				<label data-field>
+					Confirm password
+					<input type="password" x-model="confirm" required
+						autocomplete="new-password" data-cy="redeem-confirm" />
+				</label>
+
+				<button type="submit" class="w-100" data-spinner="small"
+					:aria-busy="isLoading('invite')" :disabled="isLoading('invite')" data-cy="btn-redeem">
+					{{ if .IsReset }}Set new password &amp; sign in{{ else }}Set password &amp; join{{ end }}
+				</button>
+			</form>
+
+			<p class="section-hint mt-4">
+				Already have an account? <a href="/login">Sign in</a>.
+			</p>
+		</article>
+	</div>
+</div>
+
+<script type="module" src="/static/js/views/invite.js?v={{ AssetVersion }}" defer></script>
+
+{{ template "bare-footer" . }}
+{{ end }}

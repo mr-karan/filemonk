@@ -1,0 +1,31 @@
+{{/* Sub-navigation for the admin section. This is the only navigation
+     between admin pages — the sidebar links to the section, not to each
+     page inside it. Param: the page view. */}}
+{{ define "admin-nav" }}
+<nav class="subnav" aria-label="Administration">
+	<a href="/admin/users" {{ IsNav .PageID "admin.users" }} data-cy="subnav-users">
+		{{ Icon "users" }} Users
+	</a>
+	<a href="/admin/groups" {{ IsNav .PageID "admin.groups" }} data-cy="subnav-groups">
+		{{ Icon "user-plus" }} Groups
+	</a>
+	<a href="/admin/service-accounts" {{ IsNav .PageID "admin.service-accounts" }} data-cy="subnav-service-accounts">
+		{{ Icon "key-round" }} Service accounts
+	</a>
+	<a href="/admin/projects" {{ IsNav .PageID "admin.projects" }} data-cy="subnav-projects">
+		{{ Icon "database" }} Projects
+	</a>
+	<a href="/admin/roles" {{ IsNav .PageID "admin.roles" }} data-cy="subnav-roles">
+		{{ Icon "shield-check" }} Roles
+	</a>
+	<a href="/admin/settings/files" {{ IsNavSection .PageID "admin.settings" }} data-cy="subnav-settings">
+		{{ Icon "settings" }} Settings
+	</a>
+	<a href="/admin/audit" {{ IsNav .PageID "admin.audit" }} data-cy="subnav-audit">
+		{{ Icon "clock" }} Audit log
+	</a>
+	<a href="/admin/jobs" {{ IsNav .PageID "admin.jobs" }} data-cy="subnav-jobs">
+		{{ Icon "activity" }} Jobs
+	</a>
+</nav>
+{{ end }}

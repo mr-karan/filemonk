@@ -1,0 +1,1963 @@
+openapi: 3.1.0
+info:
+  title: FileMonk API
+  version: "1.0"
+  license:
+    name: GNU Affero General Public License v3.0
+    identifier: AGPL-3.0-only
+  description: REST API for FileMonk. A bearer token can be a JWT or a FileMonk personal access token.
+servers:
+  - url: /
+security:
+  - bearerAuth: []
+  - sessionCookie: []
+paths:
+  /api/v1/admin/jobs:
+    get:
+      operationId: getAdminJobs
+      summary: List background jobs
+      responses:
+        '200': { $ref: '#/components/responses/JSON' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/admin/jobs/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    get:
+      operationId: getAdminJobsById
+      summary: Get a background job
+      responses:
+        '200': { $ref: '#/components/responses/JSON' }
+        'default': { $ref: '#/components/responses/Error' }
+    patch:
+      operationId: patchAdminJobsById
+      summary: Enable or disable a background job
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [enabled]
+              properties:
+                enabled: { type: boolean }
+      responses:
+        '200': { $ref: '#/components/responses/JSON' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/admin/jobs/{id}/run:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    post:
+      operationId: postAdminJobsByIdRun
+      summary: Trigger a background job
+      responses:
+        '200': { $ref: '#/components/responses/JSON' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/admin/jobs/{id}/runs:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    get:
+      operationId: getAdminJobsByIdRuns
+      summary: List runs of a background job
+      parameters:
+        - { name: limit, in: query, schema: { type: integer } }
+        - { name: offset, in: query, schema: { type: integer } }
+      responses:
+        '200': { $ref: '#/components/responses/Paginated' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/admin/roles:
+    get:
+      operationId: getAdminRoles
+      summary: List built-in and custom roles
+      parameters:
+        - { name: scope, in: query, required: false, schema: { type: string, enum: [project, share] } }
+      responses:
+        '200': { $ref: '#/components/responses/JSON' }
+        'default': { $ref: '#/components/responses/Error' }
+    post:
+      operationId: postAdminRoles
+      summary: Create a custom role
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [slug, scope, display_name, permissions]
+              properties:
+                slug: { type: string }
+                scope: { type: string }
+                display_name: { type: string }
+                description: { type: string }
+                permissions: { type: array, items: { type: string } }
+      responses:
+        '201': { $ref: '#/components/responses/Created' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/admin/roles/permissions:
+    get:
+      operationId: getAdminRolesPermissions
+      summary: List permission codes for a role scope
+      parameters:
+        - { name: scope, in: query, required: true, schema: { type: string, enum: [project, share] } }
+      responses:
+        '200': { $ref: '#/components/responses/JSON' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/admin/roles/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    delete:
+      operationId: deleteAdminRolesById
+      summary: Delete a custom role
+      responses:
+        '204': { description: Request succeeded }
+        'default': { $ref: '#/components/responses/Error' }
+    patch:
+      operationId: patchAdminRolesById
+      summary: Update a custom role
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                display_name: { type: string }
+                description: { type: string }
+                permissions: { type: array, items: { type: string } }
+      responses:
+        '200': { $ref: '#/components/responses/JSON' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/admin/settings:
+    get:
+      operationId: getAdminSettings
+      summary: Read runtime settings
+      responses:
+        '200': { $ref: '#/components/responses/JSON' }
+        'default': { $ref: '#/components/responses/Error' }
+    put:
+      operationId: putAdminSettings
+      summary: Update runtime settings
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200': { $ref: '#/components/responses/JSON' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/admin/settings/smtp:
+    delete:
+      operationId: deleteAdminSettingsSmtp
+      summary: Remove the mail relay configuration
+      responses:
+        '204': { description: Request succeeded }
+        'default': { $ref: '#/components/responses/Error' }
+    get:
+      operationId: getAdminSettingsSmtp
+      summary: Read redacted mail relay configuration
+      responses:
+        '200': { $ref: '#/components/responses/JSON' }
+        'default': { $ref: '#/components/responses/Error' }
+    put:
+      operationId: putAdminSettingsSmtp
+      summary: Configure the mail relay
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [host, port, from_address]
+              properties:
+                host: { type: string }
+                port: { type: integer }
+                username: { type: string }
+                from_address: { type: string, format: email }
+                from_name: { type: string }
+                tls_mode: { type: string }
+                password: { type: string, format: password }
+      responses:
+        '200': { $ref: '#/components/responses/JSON' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/admin/settings/smtp/recipients:
+    get:
+      operationId: getAdminSettingsSmtpRecipients
+      summary: List candidate recipients for a test email
+      responses:
+        '200': { $ref: '#/components/responses/JSON' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/admin/settings/smtp/test:
+    post:
+      operationId: postAdminSettingsSmtpTest
+      summary: Send a test email through the configured relay
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                to: { type: string, format: email }
+      responses:
+        '200': { $ref: '#/components/responses/JSON' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/admin/settings/storage:
+    get:
+      operationId: getAdminSettingsStorage
+      summary: List storage locations
+      responses:
+        '200': { $ref: '#/components/responses/JSON' }
+        'default': { $ref: '#/components/responses/Error' }
+    post:
+      operationId: postAdminSettingsStorage
+      summary: Create a storage location
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '201': { $ref: '#/components/responses/Created' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/admin/settings/storage/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    put:
+      operationId: putAdminSettingsStorageById
+      summary: Update a storage location
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200': { $ref: '#/components/responses/JSON' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/admin/settings/storage/{id}/credentials:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    put:
+      operationId: putAdminSettingsStorageByIdCredentials
+      summary: Rotate credentials for a storage location
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200': { $ref: '#/components/responses/JSON' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/admin/settings/system:
+    get:
+      operationId: getAdminSettingsSystem
+      summary: Read redacted bootstrap configuration
+      responses:
+        '200': { $ref: '#/components/responses/JSON' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/auth/callback/{provider}:
+    parameters:
+      - { name: provider, in: path, required: true, schema: { type: string } }
+    get:
+      operationId: getAuthCallbackByProvider
+      summary: Complete browser authentication with an OAuth provider when enabled
+      security: []
+      parameters:
+        - { name: code, in: query, required: true, schema: { type: string } }
+        - { name: state, in: query, required: true, schema: { type: string } }
+      responses:
+        '303': { $ref: '#/components/responses/Redirect' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/auth/capabilities:
+    get:
+      operationId: getAuthCapabilities
+      summary: Discover enabled authentication features
+      security: []
+      responses:
+        '200': { $ref: '#/components/responses/JSON' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/auth/invite/redeem:
+    post:
+      operationId: postAuthInviteRedeem
+      summary: Redeem an invitation or reset token
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token, password]
+              properties:
+                token: { type: string }
+                password: { type: string, format: password }
+      responses:
+        '200': { $ref: '#/components/responses/AuthTokens' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/auth/login:
+    post:
+      operationId: loginWithPassword
+      summary: Authenticate with email and password
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string, format: email }
+                password: { type: string, format: password }
+      responses:
+        '200': { $ref: '#/components/responses/AuthTokens' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/auth/login/{provider}:
+    parameters:
+      - { name: provider, in: path, required: true, schema: { type: string } }
+    get:
+      operationId: getAuthLoginByProvider
+      summary: Start browser authentication with an OAuth provider when enabled
+      security: []
+      responses:
+        '307': { $ref: '#/components/responses/Redirect' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/auth/logout:
+    post:
+      operationId: postAuthLogout
+      summary: Revoke a refresh token
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [refresh_token]
+              properties:
+                refresh_token: { type: string }
+      responses:
+        '204': { description: Request succeeded }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/auth/password-reset/request:
+    post:
+      operationId: postAuthPasswordResetRequest
+      summary: Request a password reset
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email: { type: string, format: email }
+      responses:
+        '202': { $ref: '#/components/responses/Accepted' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/auth/providers:
+    get:
+      operationId: getAuthProviders
+      summary: List configured authentication providers
+      security: []
+      responses:
+        '200': { $ref: '#/components/responses/JSON' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/auth/refresh:
+    post:
+      operationId: postAuthRefresh
+      summary: Exchange a refresh token for a new token pair
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [refresh_token]
+              properties:
+                refresh_token: { type: string }
+      responses:
+        '200': { $ref: '#/components/responses/AuthTokens' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/auth/session:
+    post:
+      operationId: refreshBrowserSession
+      summary: Renew a browser session
+      description: Send the request from the configured server origin.
+      security:
+        - sessionCookie: []
+        - refreshCookie: []
+      responses:
+        '204':
+          description: Session is valid. If renewed, the response sets fresh session and refresh cookies.
+          headers:
+            Set-Cookie: { schema: { type: string } }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '409':
+          description: Another request is rotating the refresh token.
+          headers:
+            Retry-After: { schema: { type: integer, const: 1 } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Failure' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/groups:
+    get:
+      operationId: getGroups
+      summary: List groups
+      parameters:
+        - { name: limit, in: query, schema: { type: integer } }
+        - { name: offset, in: query, schema: { type: integer } }
+      responses:
+        '200': { $ref: '#/components/responses/Paginated' }
+        'default': { $ref: '#/components/responses/Error' }
+    post:
+      operationId: postGroups
+      summary: Create a group
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string }
+                description: { type: string }
+      responses:
+        '201': { $ref: '#/components/responses/Created' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/groups/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    delete:
+      operationId: deleteGroupsById
+      summary: Delete a group
+      responses:
+        '204': { description: Request succeeded }
+        'default': { $ref: '#/components/responses/Error' }
+    get:
+      operationId: getGroupsById
+      summary: Get a group
+      responses:
+        '200': { $ref: '#/components/responses/JSON' }
+        'default': { $ref: '#/components/responses/Error' }
+    patch:
+      operationId: patchGroupsById
+      summary: Update a group
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string }
+                description: { type: string }
+      responses:
+        '200': { $ref: '#/components/responses/JSON' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/groups/{id}/limits:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    put:
+      operationId: putGroupsByIdLimits
+      summary: Set or clear the group upload and storage limits
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                storage_quota_bytes: { type: [integer, "null"] }
+                max_file_size_bytes: { type: [integer, "null"] }
+                default_ttl_days: { type: [integer, "null"] }
+      responses:
+        '200': { $ref: '#/components/responses/JSON' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/groups/{id}/members:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      operationId: getGroupsByIdMembers
+      summary: List group members
+      responses:
+        '200': { $ref: '#/components/responses/JSON' }
+        'default': { $ref: '#/components/responses/Error' }
+    post:
+      operationId: postGroupsByIdMembers
+      summary: Add a user to a group
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [user_id]
+              properties:
+                user_id: { type: string, format: uuid }
+      responses:
+        '204': { description: Request succeeded }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/groups/{id}/members/{user_id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: user_id, in: path, required: true, schema: { type: string, format: uuid } }
+    delete:
+      operationId: deleteGroupsByIdMembersByUserId
+      summary: Remove a user from a group
+      responses:
+        '204': { description: Request succeeded }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/groups/{id}/projects:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: postGroupsByIdProjects
+      summary: Grant a group access to a project
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [project_id]
+              properties:
+                project_id: { type: string, format: uuid }
+                role: { type: string }
+                role_id: { type: string, format: uuid }
+      responses:
+        '204': { description: Request succeeded }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/groups/{id}/projects/{project_id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: project_id, in: path, required: true, schema: { type: string, format: uuid } }
+    delete:
+      operationId: deleteGroupsByIdProjectsByProjectId
+      summary: Revoke a group project grant
+      responses:
+        '204': { description: Request succeeded }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/projects:
+    get:
+      operationId: listProjects
+      summary: List accessible projects
+      parameters:
+        - { name: limit, in: query, schema: { type: integer } }
+        - { name: offset, in: query, schema: { type: integer } }
+      responses:
+        '200': { $ref: '#/components/responses/Paginated' }
+        'default': { $ref: '#/components/responses/Error' }
+    post:
+      operationId: createProject
+      summary: Create a project
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string }
+                slug: { type: string }
+                description: { type: string }
+                storage_backend: { type: string }
+                storage_quota_bytes: { type: integer }
+      responses:
+        '201': { $ref: '#/components/responses/Created' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/projects/{slug}:
+    parameters:
+      - { name: slug, in: path, required: true, schema: { type: string } }
+    delete:
+      operationId: deleteProjectsBySlug
+      summary: Delete a project
+      responses:
+        '204': { description: Request succeeded }
+        'default': { $ref: '#/components/responses/Error' }
+    get:
+      operationId: getProjectsBySlug
+      summary: Get a project and its storage usage
+      responses:
+        '200': { $ref: '#/components/responses/JSON' }
+        'default': { $ref: '#/components/responses/Error' }
+    patch:
+      operationId: patchProjectsBySlug
+      summary: Update a project
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string }
+                description: { type: string }
+                storage_backend: { type: string }
+                storage_quota_bytes: { type: integer }
+                owner_group_id: { type: string, format: uuid }
+      responses:
+        '200': { $ref: '#/components/responses/JSON' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/projects/{slug}/audit:
+    parameters:
+      - { name: slug, in: path, required: true, schema: { type: string } }
+    get:
+      operationId: getProjectsBySlugAudit
+      summary: List project audit events
+      parameters:
+        - { name: action, in: query, required: false, schema: { type: string } }
+        - { name: user_id, in: query, required: false, schema: { type: string, format: uuid } }
+        - { name: from, in: query, required: false, schema: { type: string, format: date-time } }
+        - { name: to, in: query, required: false, schema: { type: string, format: date-time } }
+        - { name: limit, in: query, required: false, schema: { type: integer } }
+        - { name: offset, in: query, required: false, schema: { type: integer } }
+      responses:
+        '200':
+          description: A page of project audit events
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AuditPage' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/projects/{slug}/download-zip:
+    parameters:
+      - { name: slug, in: path, required: true, schema: { type: string } }
+    get:
+      operationId: downloadProjectZIP
+      summary: Download selected project files and folders as a ZIP archive
+      parameters:
+        - $ref: '#/components/parameters/ZIPItems'
+      responses:
+        '200': { $ref: '#/components/responses/ZIP' }
+        '422': { description: "ZIP exceeded the entry, size, or preparation limit" }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/projects/{slug}/files:
+    parameters:
+      - { name: slug, in: path, required: true, schema: { type: string } }
+    post:
+      operationId: uploadProjectFile
+      summary: Upload a complete file in one request
+      requestBody: { $ref: '#/components/requestBodies/ProjectUpload' }
+      responses:
+        '201': { $ref: '#/components/responses/FileCreated' }
+        '400': { description: "Invalid multipart form, filename, folder ID or conflict policy" }
+        '401': { description: Authentication required }
+        '403': { description: Upload or replacement is forbidden }
+        '404': { description: Project or destination folder is unavailable }
+        '409': { $ref: '#/components/responses/UploadConflict' }
+        '413': { description: Upload exceeds the effective size limit }
+        '415': { description: File type is forbidden by the upload policy }
+        '507': { description: Project storage quota exceeded }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/projects/{slug}/files/{id}:
+    parameters:
+      - { name: slug, in: path, required: true, schema: { type: string } }
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    delete:
+      operationId: deleteProjectsBySlugFilesById
+      summary: Move a file to trash
+      responses:
+        '204': { description: Request succeeded }
+        'default': { $ref: '#/components/responses/Error' }
+    get:
+      operationId: getProjectsBySlugFilesById
+      summary: Get file metadata
+      responses:
+        '200': { $ref: '#/components/responses/File' }
+        'default': { $ref: '#/components/responses/Error' }
+    patch:
+      operationId: patchProjectsBySlugFilesById
+      summary: Update file name, destination, metadata or expiry
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string }
+                folder_id: { type: string, format: uuid }
+                metadata: { type: object }
+                expires_at: { type: string, format: date-time }
+                clear_ttl: { type: boolean }
+      responses:
+        '200': { $ref: '#/components/responses/File' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/projects/{slug}/files/{id}/activity:
+    parameters:
+      - { name: slug, in: path, required: true, schema: { type: string } }
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      operationId: getProjectsBySlugFilesByIdActivity
+      summary: List audit events for a file
+      parameters:
+        - { name: limit, in: query, schema: { type: integer } }
+        - { name: offset, in: query, schema: { type: integer } }
+      responses:
+        '200': { $ref: '#/components/responses/Paginated' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/projects/{slug}/files/{id}/download:
+    parameters:
+      - { name: slug, in: path, required: true, schema: { type: string } }
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      operationId: downloadProjectFile
+      summary: Download the current file
+      parameters:
+        - $ref: '#/components/parameters/Preview'
+        - { name: Range, in: header, required: false, schema: { type: string } }
+      responses:
+        '200': { $ref: '#/components/responses/Binary' }
+        '206': { $ref: '#/components/responses/Binary' }
+        '307': { $ref: '#/components/responses/Redirect' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/projects/{slug}/files/{id}/metadata:
+    parameters:
+      - { name: slug, in: path, required: true, schema: { type: string } }
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    patch:
+      operationId: patchProjectsBySlugFilesByIdMetadata
+      summary: Update file metadata or expiry
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                metadata: { type: object }
+                expires_at: { type: string, format: date-time }
+                clear_ttl: { type: boolean }
+      responses:
+        '200': { $ref: '#/components/responses/File' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/projects/{slug}/files/{id}/move:
+    parameters:
+      - { name: slug, in: path, required: true, schema: { type: string } }
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    patch:
+      operationId: patchProjectsBySlugFilesByIdMove
+      summary: Move a file to a different folder
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [folder_id]
+              properties:
+                folder_id: { type: string, format: uuid }
+      responses:
+        '200': { $ref: '#/components/responses/File' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/projects/{slug}/files/{id}/name:
+    parameters:
+      - { name: slug, in: path, required: true, schema: { type: string } }
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    patch:
+      operationId: patchProjectsBySlugFilesByIdName
+      summary: Rename a file
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string }
+      responses:
+        '200': { $ref: '#/components/responses/File' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/projects/{slug}/files/{id}/revisions:
+    parameters:
+      - { name: slug, in: path, required: true, schema: { type: string } }
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      operationId: getProjectsBySlugFilesByIdRevisions
+      summary: List recorded file revisions
+      responses:
+        '200': { $ref: '#/components/responses/JSON' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/projects/{slug}/files/{id}/revisions/{revisionID}/download:
+    parameters:
+      - { name: slug, in: path, required: true, schema: { type: string } }
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: revisionID, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      operationId: getProjectsBySlugFilesByIdRevisionsByRevisionIdDownload
+      summary: Download a specific file revision
+      parameters:
+        - $ref: '#/components/parameters/Preview'
+        - { name: Range, in: header, required: false, schema: { type: string } }
+      responses:
+        '200': { $ref: '#/components/responses/Binary' }
+        '206': { $ref: '#/components/responses/Binary' }
+        '307': { $ref: '#/components/responses/Redirect' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/projects/{slug}/files/{id}/revisions/{revisionID}/restore:
+    parameters:
+      - { name: slug, in: path, required: true, schema: { type: string } }
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: revisionID, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: postProjectsBySlugFilesByIdRevisionsByRevisionIdRestore
+      summary: Publish a retained revision as the current file
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expected_revision_id]
+              properties:
+                expected_revision_id: { type: string, format: uuid }
+      responses:
+        '200': { $ref: '#/components/responses/File' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/projects/{slug}/folders:
+    parameters:
+      - { name: slug, in: path, required: true, schema: { type: string } }
+    get:
+      operationId: getProjectsBySlugFolders
+      summary: List the root folder contents
+      responses:
+        '200': { $ref: '#/components/responses/JSON' }
+        'default': { $ref: '#/components/responses/Error' }
+    post:
+      operationId: postProjectsBySlugFolders
+      summary: Create a folder
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string }
+                parent_id: { type: string, format: uuid }
+                default_ttl_days: { type: integer }
+      responses:
+        '201': { $ref: '#/components/responses/Created' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/projects/{slug}/folders/tree:
+    parameters:
+      - { name: slug, in: path, required: true, schema: { type: string } }
+    get:
+      operationId: getProjectsBySlugFoldersTree
+      summary: Get the project folder tree
+      responses:
+        '200': { $ref: '#/components/responses/JSON' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/projects/{slug}/folders/{id}:
+    parameters:
+      - { name: slug, in: path, required: true, schema: { type: string } }
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    delete:
+      operationId: deleteProjectsBySlugFoldersById
+      summary: Move a folder subtree to trash
+      responses:
+        '204': { description: Request succeeded }
+        'default': { $ref: '#/components/responses/Error' }
+    get:
+      operationId: getProjectsBySlugFoldersById
+      summary: Get a folder and list its contents
+      responses:
+        '200': { $ref: '#/components/responses/JSON' }
+        'default': { $ref: '#/components/responses/Error' }
+    patch:
+      operationId: patchProjectsBySlugFoldersById
+      summary: Update a folder name, parent or default retention
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string }
+                parent_id: { type: string, format: uuid }
+                default_ttl_days: { type: integer }
+                clear_ttl: { type: boolean }
+      responses:
+        '200': { $ref: '#/components/responses/JSON' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/projects/{slug}/folders/{id}/move:
+    parameters:
+      - { name: slug, in: path, required: true, schema: { type: string } }
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    patch:
+      operationId: patchProjectsBySlugFoldersByIdMove
+      summary: Move a folder to a different parent
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [parent_id]
+              properties:
+                parent_id: { type: string, format: uuid }
+      responses:
+        '200': { $ref: '#/components/responses/JSON' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/projects/{slug}/folders/{id}/name:
+    parameters:
+      - { name: slug, in: path, required: true, schema: { type: string } }
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    patch:
+      operationId: patchProjectsBySlugFoldersByIdName
+      summary: Rename a folder
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string }
+      responses:
+        '200': { $ref: '#/components/responses/JSON' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/projects/{slug}/folders/{id}/retention:
+    parameters:
+      - { name: slug, in: path, required: true, schema: { type: string } }
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    patch:
+      operationId: patchProjectsBySlugFoldersByIdRetention
+      summary: Set or clear default folder retention
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                default_ttl_days: { type: integer }
+                clear_ttl: { type: boolean }
+      responses:
+        '200': { $ref: '#/components/responses/JSON' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/projects/{slug}/members:
+    parameters:
+      - { name: slug, in: path, required: true, schema: { type: string } }
+    get:
+      operationId: getProjectsBySlugMembers
+      summary: List project members
+      responses:
+        '200': { $ref: '#/components/responses/JSON' }
+        'default': { $ref: '#/components/responses/Error' }
+    post:
+      operationId: postProjectsBySlugMembers
+      summary: Add a project member
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email: { type: string, format: email }
+                role: { type: string }
+                role_id: { type: string, format: uuid }
+      responses:
+        '201': { $ref: '#/components/responses/Created' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/projects/{slug}/members/{user_id}:
+    parameters:
+      - { name: slug, in: path, required: true, schema: { type: string } }
+      - { name: user_id, in: path, required: true, schema: { type: string, format: uuid } }
+    delete:
+      operationId: deleteProjectsBySlugMembersByUserId
+      summary: Remove a project member
+      responses:
+        '204': { description: Request succeeded }
+        'default': { $ref: '#/components/responses/Error' }
+    patch:
+      operationId: patchProjectsBySlugMembersByUserId
+      summary: Change a project member's role
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                role: { type: string }
+                role_id: { type: string, format: uuid }
+      responses:
+        '200': { $ref: '#/components/responses/JSON' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/projects/{slug}/search:
+    parameters:
+      - { name: slug, in: path, required: true, schema: { type: string } }
+    get:
+      operationId: searchProject
+      summary: Search live project files and folders
+      parameters:
+        - { name: q, in: query, required: false, schema: { type: string } }
+        - { name: type, in: query, required: false, schema: { type: string } }
+        - { name: mime, in: query, required: false, schema: { type: string } }
+        - { name: uploader, in: query, required: false, schema: { type: string, format: uuid } }
+        - { name: modified_from, in: query, required: false, schema: { type: string, format: date } }
+        - { name: modified_to, in: query, required: false, schema: { type: string, format: date } }
+        - { name: min_size, in: query, required: false, schema: { type: integer } }
+        - { name: max_size, in: query, required: false, schema: { type: integer } }
+        - { name: folder_id, in: query, required: false, schema: { type: string, format: uuid } }
+        - { name: search, in: query, required: false, schema: { type: integer } }
+        - { name: limit, in: query, required: false, schema: { type: integer } }
+        - { name: offset, in: query, required: false, schema: { type: integer } }
+      responses:
+        '200': { $ref: '#/components/responses/JSON' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/projects/{slug}/search/uploaders:
+    parameters:
+      - { name: slug, in: path, required: true, schema: { type: string } }
+    get:
+      operationId: getProjectsBySlugSearchUploaders
+      summary: List uploaders with live files
+      responses:
+        '200': { $ref: '#/components/responses/JSON' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/projects/{slug}/share-links:
+    parameters:
+      - { name: slug, in: path, required: true, schema: { type: string } }
+    get:
+      operationId: getProjectsBySlugShareLinks
+      summary: List public share links
+      responses:
+        '200': { $ref: '#/components/responses/JSON' }
+        'default': { $ref: '#/components/responses/Error' }
+    post:
+      operationId: postProjectsBySlugShareLinks
+      summary: Create a public share link
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [resource_type, resource_id]
+              properties:
+                resource_type: { type: string }
+                resource_id: { type: string, format: uuid }
+                password: { type: string, format: password }
+                expires_at: { type: string, format: date-time }
+                max_downloads: { type: integer }
+                allow_upload: { type: boolean }
+      responses:
+        '201': { $ref: '#/components/responses/Created' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/projects/{slug}/share-links/{token}:
+    parameters:
+      - { name: slug, in: path, required: true, schema: { type: string } }
+      - { name: token, in: path, required: true, schema: { type: string } }
+    delete:
+      operationId: deleteProjectsBySlugShareLinksByToken
+      summary: Revoke a public share link
+      responses:
+        '204': { description: Request succeeded }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/projects/{slug}/shares:
+    parameters:
+      - { name: slug, in: path, required: true, schema: { type: string } }
+    get:
+      operationId: getProjectsBySlugShares
+      summary: List direct resource grants
+      responses:
+        '200': { $ref: '#/components/responses/JSON' }
+        'default': { $ref: '#/components/responses/Error' }
+    post:
+      operationId: postProjectsBySlugShares
+      summary: Create direct resource grants
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [resource_type, resource_id, subjects]
+              properties:
+                resource_type: { type: string }
+                resource_id: { type: string, format: uuid }
+                role: { type: string }
+                role_id: { type: string, format: uuid }
+                subjects: { type: array, items: { $ref: '#/components/schemas/ShareGrantSubject' } }
+      responses:
+        '201': { $ref: '#/components/responses/Created' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/projects/{slug}/shares/{id}:
+    parameters:
+      - { name: slug, in: path, required: true, schema: { type: string } }
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    delete:
+      operationId: deleteProjectsBySlugSharesById
+      summary: Revoke a direct resource grant
+      responses:
+        '204': { description: Request succeeded }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/projects/{slug}/trash:
+    parameters:
+      - { name: slug, in: path, required: true, schema: { type: string } }
+    get:
+      operationId: getProjectsBySlugTrash
+      summary: List recoverable trash entries
+      responses:
+        '200': { $ref: '#/components/responses/JSON' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/projects/{slug}/trash/{id}:
+    parameters:
+      - { name: slug, in: path, required: true, schema: { type: string } }
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    delete:
+      operationId: deleteProjectsBySlugTrashById
+      summary: Permanently purge a trash entry
+      responses:
+        '204': { description: Request succeeded }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/projects/{slug}/trash/{id}/restore:
+    parameters:
+      - { name: slug, in: path, required: true, schema: { type: string } }
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: postProjectsBySlugTrashByIdRestore
+      summary: Restore a file or folder from trash
+      responses:
+        '200': { $ref: '#/components/responses/JSON' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/projects/{slug}/upload:
+    parameters:
+      - { name: slug, in: path, required: true, schema: { type: string } }
+    options:
+      operationId: optionsProjectsBySlugUpload
+      summary: Discover TUS versions, extensions and the upload size limit
+      responses:
+        '204':
+          description: Supported upload protocol and size limit
+          headers:
+            Tus-Resumable: { schema: { type: string, const: '1.0.0' } }
+            Tus-Version: { schema: { type: string } }
+            Tus-Extension: { schema: { type: string } }
+            Tus-Max-Size: { schema: { type: integer } }
+        default: { description: Upload request failed }
+    post:
+      operationId: postProjectsBySlugUpload
+      summary: Create a resumable TUS upload
+      parameters:
+        - { name: Tus-Resumable, in: header, required: true, schema: { type: string, const: "1.0.0" } }
+        - { name: Upload-Length, in: header, required: true, schema: { type: integer, minimum: 0 } }
+        - { name: Upload-Metadata, in: header, required: true, schema: { type: string } }
+      responses:
+        '201':
+          description: Upload session created
+          headers:
+            Tus-Resumable: { schema: { type: string, const: '1.0.0' } }
+            Location: { schema: { type: string } }
+            X-File-Id: { schema: { type: string, format: uuid } }
+        default: { description: Upload request failed }
+  /api/v1/projects/{slug}/upload/{id}:
+    parameters:
+      - { name: slug, in: path, required: true, schema: { type: string } }
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    delete:
+      operationId: deleteProjectsBySlugUploadById
+      summary: Cancel a resumable TUS upload
+      parameters:
+        - { name: Tus-Resumable, in: header, required: true, schema: { type: string, const: "1.0.0" } }
+      responses:
+        '204':
+          description: Upload canceled
+          headers:
+            Tus-Resumable: { schema: { type: string, const: '1.0.0' } }
+        default: { description: Upload request failed }
+    head:
+      operationId: headProjectsBySlugUploadById
+      summary: Get the persisted TUS upload offset and retry publication when fully staged
+      parameters:
+        - { name: Tus-Resumable, in: header, required: true, schema: { type: string, const: "1.0.0" } }
+      responses:
+        '200':
+          description: Upload progress
+          headers:
+            Tus-Resumable: { schema: { type: string, const: '1.0.0' } }
+            Upload-Offset: { schema: { type: integer } }
+            Upload-Length: { schema: { type: integer } }
+            X-File-Id: { schema: { type: string, format: uuid } }
+        '403': { description: Upload permission is missing or the token is read-only }
+    options:
+      operationId: optionsProjectsBySlugUploadById
+      summary: Discover TUS versions and extensions for an upload
+      responses:
+        '204':
+          description: Supported upload protocol and size limit
+          headers:
+            Tus-Resumable: { schema: { type: string, const: '1.0.0' } }
+            Tus-Version: { schema: { type: string } }
+            Tus-Extension: { schema: { type: string } }
+            Tus-Max-Size: { schema: { type: integer } }
+        default: { description: Upload request failed }
+    patch:
+      operationId: patchProjectsBySlugUploadById
+      summary: Append bytes to a resumable TUS upload
+      parameters:
+        - { name: Tus-Resumable, in: header, required: true, schema: { type: string, const: "1.0.0" } }
+        - { name: Upload-Offset, in: header, required: true, schema: { type: integer, minimum: 0 } }
+      requestBody:
+        required: true
+        content:
+          application/offset+octet-stream:
+            schema: { type: string, format: binary }
+      responses:
+        '204':
+          description: Chunk accepted
+          headers:
+            Tus-Resumable: { schema: { type: string, const: '1.0.0' } }
+            Upload-Offset: { schema: { type: integer } }
+            X-File-Id: { schema: { type: string, format: uuid } }
+        default: { description: Upload request failed }
+  /api/v1/s/{token}:
+    parameters:
+      - { name: token, in: path, required: true, schema: { type: string } }
+    get:
+      operationId: getSByToken
+      summary: Get public share information
+      security:
+        - {}
+        - shareUnlockCookie: []
+        - sharePassword: []
+      responses:
+        '200': { $ref: '#/components/responses/JSON' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/s/{token}/contents:
+    parameters:
+      - { name: token, in: path, required: true, schema: { type: string } }
+    get:
+      operationId: getSByTokenContents
+      summary: List public folder share contents
+      security:
+        - {}
+        - shareUnlockCookie: []
+        - sharePassword: []
+      parameters:
+        - { name: folder_id, in: query, schema: { type: string, format: uuid } }
+      responses:
+        '200': { $ref: '#/components/responses/JSON' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/s/{token}/download:
+    parameters:
+      - { name: token, in: path, required: true, schema: { type: string } }
+    get:
+      operationId: getSByTokenDownload
+      summary: Download a public file or ZIP a shared folder
+      security:
+        - {}
+        - shareUnlockCookie: []
+        - sharePassword: []
+      parameters:
+        - $ref: '#/components/parameters/Preview'
+        - name: folder_id
+          in: query
+          schema: { type: string, format: uuid }
+          description: For folder links, ZIP this descendant folder. Defaults to the linked folder.
+        - { name: Range, in: header, required: false, schema: { type: string } }
+      responses:
+        '200': { $ref: '#/components/responses/Binary' }
+        '206': { $ref: '#/components/responses/Binary' }
+        '307': { $ref: '#/components/responses/Redirect' }
+        '422': { description: "ZIP exceeded the entry, size, or preparation limit" }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/s/{token}/files/{id}/download:
+    parameters:
+      - { name: token, in: path, required: true, schema: { type: string } }
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      operationId: getSByTokenFilesByIdDownload
+      summary: Download a file within a folder share
+      security:
+        - {}
+        - shareUnlockCookie: []
+        - sharePassword: []
+      parameters:
+        - $ref: '#/components/parameters/Preview'
+        - { name: Range, in: header, required: false, schema: { type: string } }
+      responses:
+        '200': { $ref: '#/components/responses/Binary' }
+        '206': { $ref: '#/components/responses/Binary' }
+        '307': { $ref: '#/components/responses/Redirect' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/s/{token}/upload:
+    parameters:
+      - { name: token, in: path, required: true, schema: { type: string } }
+    post:
+      operationId: postSByTokenUpload
+      summary: Upload to a public file-drop folder
+      security:
+        - {}
+        - shareUnlockCookie: []
+        - sharePassword: []
+      requestBody: { $ref: '#/components/requestBodies/MultipartFile' }
+      responses:
+        '201': { $ref: '#/components/responses/Created' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/s/{token}/verify:
+    parameters:
+      - { name: token, in: path, required: true, schema: { type: string } }
+    post:
+      operationId: postSByTokenVerify
+      summary: Verify a public share link password and unlock the link
+      security: []
+      requestBody:
+        description: Required for password-protected links.
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [password]
+              properties:
+                password: { type: string, format: password }
+      responses:
+        '200':
+          description: Password check result
+          headers:
+            Set-Cookie:
+              description: Sets the HttpOnly fm_share_unlock cookie for this link for 15 minutes when its password matches.
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [valid]
+                    properties:
+                      valid: { type: boolean }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/service-accounts:
+    get:
+      operationId: getServiceAccounts
+      summary: List service accounts
+      parameters:
+        - { name: limit, in: query, schema: { type: integer } }
+        - { name: offset, in: query, schema: { type: integer } }
+      responses:
+        '200': { $ref: '#/components/responses/Paginated' }
+        'default': { $ref: '#/components/responses/Error' }
+    post:
+      operationId: postServiceAccounts
+      summary: Create a service account
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string }
+      responses:
+        '201': { $ref: '#/components/responses/Created' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/service-accounts/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    delete:
+      operationId: deleteServiceAccountsById
+      summary: Delete a service account
+      responses:
+        '204': { description: Request succeeded }
+        'default': { $ref: '#/components/responses/Error' }
+    get:
+      operationId: getServiceAccountsById
+      summary: Get a service account
+      responses:
+        '200': { $ref: '#/components/responses/JSON' }
+        'default': { $ref: '#/components/responses/Error' }
+    patch:
+      operationId: patchServiceAccountsById
+      summary: Rename a service account
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string }
+      responses:
+        '200': { $ref: '#/components/responses/JSON' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/service-accounts/{id}/tokens:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: postServiceAccountsByIdTokens
+      summary: Mint a service account personal access token
+      description: Omit admin or set it to false for a service account.
+      requestBody: { $ref: '#/components/requestBodies/CreatePAT' }
+      responses:
+        '201': { $ref: '#/components/responses/PersonalAccessToken' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/shared:
+    get:
+      operationId: getShared
+      summary: List resources shared with the current user
+      parameters:
+        - { name: limit, in: query, schema: { type: integer } }
+        - { name: offset, in: query, schema: { type: integer } }
+      responses:
+        '200': { $ref: '#/components/responses/JSON' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/shared/download-zip:
+    get:
+      operationId: downloadSharedZIP
+      summary: Download selected files and folders from share grants as a ZIP archive
+      parameters:
+        - $ref: '#/components/parameters/ZIPItems'
+      responses:
+        '200': { $ref: '#/components/responses/ZIP' }
+        '422': { description: "ZIP exceeded the entry, size, or preparation limit" }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/shared/files/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    delete:
+      operationId: deleteSharedFilesById
+      summary: Move a shared file to trash
+      responses:
+        '204': { description: Request succeeded }
+        'default': { $ref: '#/components/responses/Error' }
+    get:
+      operationId: getSharedFilesById
+      summary: Get a shared file
+      responses:
+        '200': { $ref: '#/components/responses/File' }
+        'default': { $ref: '#/components/responses/Error' }
+    patch:
+      operationId: patchSharedFilesById
+      summary: Rename a shared file
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string }
+      responses:
+        '200': { $ref: '#/components/responses/File' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/shared/files/{id}/download:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      operationId: getSharedFilesByIdDownload
+      summary: Download a shared file
+      parameters:
+        - $ref: '#/components/parameters/Preview'
+        - { name: Range, in: header, required: false, schema: { type: string } }
+      responses:
+        '200': { $ref: '#/components/responses/Binary' }
+        '206': { $ref: '#/components/responses/Binary' }
+        '307': { $ref: '#/components/responses/Redirect' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/shared/folders/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    delete:
+      operationId: deleteSharedFoldersById
+      summary: Move a shared folder subtree to trash
+      responses:
+        '204': { description: Request succeeded }
+        'default': { $ref: '#/components/responses/Error' }
+    get:
+      operationId: getSharedFoldersById
+      summary: Get a shared folder and list its contents
+      responses:
+        '200': { $ref: '#/components/responses/JSON' }
+        'default': { $ref: '#/components/responses/Error' }
+    patch:
+      operationId: patchSharedFoldersById
+      summary: Rename a shared folder
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string }
+      responses:
+        '200': { $ref: '#/components/responses/JSON' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/shared/folders/{id}/files:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: postSharedFoldersByIdFiles
+      summary: Upload a file through a folder grant
+      requestBody: { $ref: '#/components/requestBodies/MultipartFile' }
+      responses:
+        '201': { $ref: '#/components/responses/FileCreated' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/shared/folders/{id}/folders:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: postSharedFoldersByIdFolders
+      summary: Create a subfolder through a folder grant
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string }
+      responses:
+        '201': { $ref: '#/components/responses/Created' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/tokens:
+    get:
+      operationId: getTokens
+      summary: List the current user's personal access tokens
+      parameters:
+        - { name: limit, in: query, schema: { type: integer } }
+        - { name: offset, in: query, schema: { type: integer } }
+      responses:
+        '200':
+          description: A page of token metadata
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PATPage' }
+        'default': { $ref: '#/components/responses/Error' }
+    post:
+      operationId: createPersonalAccessToken
+      summary: Mint a personal access token
+      description: Authenticate with a JWT or browser session to manage your tokens.
+      requestBody: { $ref: '#/components/requestBodies/CreatePAT' }
+      responses:
+        '201': { $ref: '#/components/responses/PersonalAccessToken' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/tokens/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    delete:
+      operationId: deleteTokensById
+      summary: Revoke a personal access token
+      responses:
+        '204': { description: Request succeeded }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/users:
+    get:
+      operationId: getUsers
+      summary: List users
+      parameters:
+        - { name: limit, in: query, schema: { type: integer } }
+        - { name: offset, in: query, schema: { type: integer } }
+      responses:
+        '200': { $ref: '#/components/responses/Paginated' }
+        'default': { $ref: '#/components/responses/Error' }
+    post:
+      operationId: postUsers
+      summary: Create a user and issue an invitation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, name]
+              properties:
+                email: { type: string, format: email }
+                name: { type: string }
+                is_admin: { type: boolean }
+      responses:
+        '201': { $ref: '#/components/responses/Created' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/users/me:
+    get:
+      operationId: getUsersMe
+      summary: Get the current user
+      responses:
+        '200': { $ref: '#/components/responses/JSON' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/users/me/password:
+    put:
+      operationId: changeCurrentUserPassword
+      summary: Change the current user's local password
+      description: Authenticate with a JWT or browser session. The change invalidates other sessions.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [current_password, new_password]
+              properties:
+                current_password: { type: string, format: password }
+                new_password:
+                  type: string
+                  format: password
+                  description: Must be 8 to 72 bytes.
+      responses:
+        '204': { description: Password changed }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/users/search:
+    get:
+      operationId: getUsersSearch
+      summary: Find users by name or email
+      parameters:
+        - { name: limit, in: query, schema: { type: integer } }
+        - { name: offset, in: query, schema: { type: integer } }
+        - { name: q, in: query, required: true, schema: { type: string } }
+      responses:
+        '200': { $ref: '#/components/responses/Paginated' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/users/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    delete:
+      operationId: deleteUsersById
+      summary: Delete a user
+      responses:
+        '204': { description: Request succeeded }
+        'default': { $ref: '#/components/responses/Error' }
+    get:
+      operationId: getUsersById
+      summary: Get a user
+      responses:
+        '200': { $ref: '#/components/responses/JSON' }
+        'default': { $ref: '#/components/responses/Error' }
+    patch:
+      operationId: patchUsersById
+      summary: Update a user's name or administrator status
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string }
+                is_admin: { type: boolean }
+      responses:
+        '200': { $ref: '#/components/responses/JSON' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/users/{id}/invite:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: postUsersByIdInvite
+      summary: Issue a new invitation or reset token
+      responses:
+        '201': { $ref: '#/components/responses/Created' }
+        'default': { $ref: '#/components/responses/Error' }
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: fm_session
+      description: Browser session. Mutating browser requests must use the configured server origin.
+    refreshCookie:
+      type: apiKey
+      in: cookie
+      name: fm_refresh
+    shareUnlockCookie:
+      type: apiKey
+      in: cookie
+      name: fm_share_unlock
+      description: Cookie issued after a successful share password check.
+    sharePassword:
+      type: apiKey
+      in: header
+      name: X-Share-Password
+  parameters:
+    ZIPItems:
+      name: item
+      in: query
+      required: true
+      style: form
+      explode: true
+      description: Repeat the parameter for each file or folder to include. Use file:<uuid> or folder:<uuid>.
+      schema:
+        type: array
+        minItems: 1
+        maxItems: 200
+        items: { type: string }
+      example: ['file:23bf37c3-31b9-4a3b-91ae-3a944007072d', 'folder:275db4a2-f107-4c6e-b1e3-7fa3cb15875f']
+    Preview:
+      name: preview
+      in: query
+      schema: { type: string, const: '1' }
+      description: Stream file bytes from FileMonk and display PDFs inline.
+  requestBodies:
+    CreatePAT:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [name]
+            properties:
+              name: { type: string, minLength: 1, maxLength: 255 }
+              expires_at: { type: string, format: date-time, description: Future timestamp }
+              project_slug: { type: string, description: Restrict the token to this project }
+              read_only: { type: boolean, default: true }
+              admin:
+                type: boolean
+                default: false
+                description: Only for an instance administrator's token without a project scope.
+    MultipartFile:
+      required: true
+      content:
+        multipart/form-data:
+          schema:
+            type: object
+            required: [file]
+            properties:
+              file: { type: string, format: binary }
+    ProjectUpload:
+      required: true
+      content:
+        multipart/form-data:
+          schema:
+            type: object
+            required: [file]
+            properties:
+              file: { type: string, format: binary }
+              folder_id:
+                type: string
+                format: uuid
+                description: Destination folder in this project. Omit for the project root.
+              conflict_policy:
+                type: string
+                enum: [error, skip, keep_both, replace]
+                default: error
+                description: >-
+                  error rejects a name collision. skip rejects it with the upload_skipped
+                  outcome. keep_both chooses a numbered filename. replace updates the
+                  current revision of an existing file and requires file.delete on it.
+                  A folder with the same name cannot be replaced.
+  responses:
+    JSON:
+      description: Request succeeded
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Envelope' }
+    Paginated:
+      description: A page of results
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [data]
+            properties:
+              data:
+                type: object
+                required: [data, total, limit, offset]
+                properties:
+                  data: { type: [array, "null"], items: {} }
+                  total: { type: integer }
+                  limit: { type: integer }
+                  offset: { type: integer }
+    Created:
+      description: Resource created
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Envelope' }
+    Accepted:
+      description: Request accepted
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Envelope' }
+    Error:
+      description: API error
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Failure' }
+    UploadConflict:
+      description: The upload was skipped or could not be published to the destination.
+      headers:
+        Upload-Conflict:
+          schema:
+            type: string
+            enum: [filename_conflict, upload_skipped, revision_conflict]
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Failure' }
+    File:
+      description: File metadata
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/FileEnvelope' }
+    FileCreated:
+      description: Uploaded file metadata, including the final name and current revision.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/FileEnvelope' }
+    AuthTokens:
+      description: An access token and a refresh token
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [data]
+            properties:
+              data:
+                type: object
+                required: [access_token, expires_in, user]
+                properties:
+                  access_token: { type: string }
+                  refresh_token: { type: string }
+                  expires_in: { type: integer, description: Access token lifetime in seconds }
+                  user: { type: object }
+    PersonalAccessToken:
+      description: Token created. This response is the only time the token value is returned.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [data]
+            properties:
+              data:
+                type: object
+                required: [token, pat]
+                properties:
+                  token: { type: string }
+                  pat: { $ref: '#/components/schemas/PAT' }
+    Redirect:
+      description: Follow the URL in the Location header
+      headers:
+        Location: { schema: { type: string, format: uri-reference } }
+    ZIP:
+      description: ZIP archive
+      headers:
+        Content-Disposition: { schema: { type: string } }
+      content:
+        application/zip:
+          schema: { type: string, format: binary }
+    Binary:
+      description: File or archive bytes with the media type of the download
+      content:
+        '*/*':
+          schema: { type: string, format: binary }
+  schemas:
+    Envelope:
+      type: object
+      properties:
+        data: {}
+    Failure:
+      type: object
+      required: [error]
+      properties:
+        error: { type: string }
+        code: { type: string }
+    PAT:
+      type: object
+      required: [id, user_id, name, read_only, admin, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        user_id: { type: string, format: uuid }
+        name: { type: string }
+        project_id: { type: string, format: uuid }
+        project_slug: { type: string }
+        read_only: { type: boolean }
+        admin: { type: boolean }
+        created_at: { type: string, format: date-time }
+        expires_at: { type: string, format: date-time }
+        last_used_at: { type: string, format: date-time }
+        revoked_at: { type: string, format: date-time }
+    PATPage:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: object
+          required: [data, total, limit, offset]
+          properties:
+            data:
+              type: [array, "null"]
+              items: { $ref: '#/components/schemas/PAT' }
+            total: { type: integer }
+            limit: { type: integer }
+            offset: { type: integer }
+    AuditEvent:
+      type: object
+      required: [id, action, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        project_id: { type: string, format: uuid }
+        project_label: { type: string }
+        user_id: { type: string, format: uuid }
+        actor_label: { type: string }
+        action: { type: string }
+        resource_type: { type: string }
+        resource_id: { type: string, format: uuid }
+        ip_address: { type: string }
+        user_agent: { type: string }
+        metadata: { type: object }
+        created_at: { type: string, format: date-time }
+    AuditPage:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: object
+          required: [data, total, limit, offset]
+          properties:
+            data:
+              type: [array, "null"]
+              items: { $ref: '#/components/schemas/AuditEvent' }
+            total: { type: integer }
+            limit: { type: integer }
+            offset: { type: integer }
+    FileEnvelope:
+      type: object
+      required: [data]
+      properties:
+        data: { $ref: '#/components/schemas/File' }
+    File:
+      type: object
+      required: [id, folder_id, revision_id, revision_number, name, size_bytes, mime_type]
+      properties:
+        id: { type: string, format: uuid }
+        folder_id: { type: string, format: uuid }
+        revision_id: { type: string, format: uuid }
+        revision_number: { type: integer }
+        content_created_at: { type: string, format: date-time }
+        name: { type: string }
+        size_bytes: { type: integer, minimum: 0 }
+        mime_type: { type: string }
+        checksum_sha256: { type: string }
+        metadata: { type: object }
+        expires_at: { type: string, format: date-time }
+        uploaded_by: { type: string, format: uuid }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    ShareGrantSubject:
+      type: object
+      required: [type, id]
+      properties:
+        type: { type: string, enum: [user, group] }
+        id: { type: string, format: uuid }

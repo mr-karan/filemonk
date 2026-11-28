@@ -1,0 +1,46 @@
+{{ define "page-settings-system" }}
+{{ template "header" . }}
+
+<section>
+	{{ template "settings-header" . }}
+
+	<div class="settings">
+	<article class="card settings-section" data-cy="system-section">
+		<header>
+			<h2 class="card-title">{{ Icon "monitor" }} System</h2>
+			<p class="section-hint">
+				Read-only. These have to be known before the database is reachable, so they live in
+				<span class="mono">config.huml</span> or the environment and change with a restart.
+				Secrets are shown as configured or not, and where they came from — never as values.
+			</p>
+		</header>
+
+		{{ range .Sections }}
+			<div>
+				<h3 class="card-title">{{ .Title }}</h3>
+				{{ with .Note }}<p class="section-hint">{{ . }}</p>{{ end }}
+				<table class="settings-summary">
+					<tbody>
+						{{ range .Items }}
+							<tr>
+								<th scope="row">
+									<span>{{ .Label }}</span>
+									<div class="entry-meta mono">{{ .Key }}</div>
+								</th>
+								<td>
+									<span class="mono">{{ .Value }}</span>
+									{{ if .Source }}<div class="entry-meta">from {{ .Source }}</div>
+									{{ else if .Secret }}<div class="entry-meta">set nowhere</div>{{ end }}
+								</td>
+							</tr>
+						{{ end }}
+					</tbody>
+				</table>
+			</div>
+		{{ end }}
+	</article>
+	</div>
+</section>
+
+{{ template "footer" . }}
+{{ end }}

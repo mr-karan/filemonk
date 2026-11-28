@@ -1,0 +1,158 @@
+{{ define "entry-row" }}
+{{- $e := .Entry -}}
+{{- $project := eq .Surface "project" -}}
+{{- $public := eq .Surface "public" -}}
+{{- $index := .SharedIndex -}}
+{{- $menu := or $project $e.CanRename $e.CanDelete -}}
+<tr data-cy="{{ if $index }}shared-row{{ else }}entry-row{{ end }}"
+	data-name="{{ $e.Name }}"
+	{{ if $project }}
+	data-file-id="{{ $e.ID }}" data-revision-id="{{ $e.RevisionID }}"
+	data-group="{{ if $e.IsFolder }}0{{ else }}1{{ end }}"
+	data-kind="{{ if $e.IsFolder }}folder{{ else }}file{{ end }}"
+	data-size="{{ if not $e.IsFolder }}{{ $e.Size }}{{ end }}"
+	data-modified="{{ SortDate $e.Modified }}"
+	{{ end }}>
+	{{ if not $public }}
+	<td class="col-check">
+		{{ if or $e.CanDelete $e.CanMove $e.CanDownload $e.ZIPURL }}
+		<label class="check-hit">
+			<input type="checkbox" name="id" value="{{ $e.ID }}" aria-label="Select {{ $e.Name }}"
+				data-kind="{{ if $e.IsFolder }}folder{{ else }}file{{ end }}" data-move="{{ $e.CanMove }}" data-delete="{{ $e.CanDelete }}" data-zip="{{ or $e.CanDownload (ne $e.ZIPURL "") }}" />
+		</label>
+		{{ end }}
+	</td>
+	{{ end }}
+	<td>
+		<div class="entry">
+			<span class="entry-icon" data-type="{{ if $public }}{{ FileKindIcon $e.Kind }}{{ else }}{{ $e.Kind }}{{ end }}">{{ Icon (FileKindIcon $e.Kind) }}</span>
+			<div>
+				{{ if $public }}
+					{{ if $e.IsFolder }}
+					<button type="button" class="entry-name entry-action" @click="open({{ ToJSON $e.ID }}, {{ ToJSON $e.Name }})" data-cy="folder-link" aria-label="Open {{ $e.Name }}">{{ $e.Name }}</button>
+					{{ else }}
+					<a href="{{ $e.URL }}" class="entry-name" data-cy="file-link" aria-label="Download {{ $e.Name }}">{{ $e.Name }}</a>
+					{{ end }}
+				{{ else }}
+					<a href="{{ $e.URL }}" class="entry-name"
+						{{ if not $e.IsFolder }}
+						data-preview data-id="{{ $e.ID }}" data-name="{{ $e.Name }}"
+						data-size="{{ $e.Size }}" data-preview-kind="{{ PreviewKind $e.Name $e.MimeType }}" data-preview-meta="{{ PreviewMeta $e }}"
+						@click.prevent="openPreview($event.currentTarget)"
+						{{ end }}
+						data-cy="{{ if $e.IsFolder }}folder-link{{ else }}file-link{{ end }}">{{ $e.Name }}</a>
+				{{ end }}
+				{{ with $e.ExpiresAt }}
+					<div class="entry-meta" role="note" title="Deleted {{ NiceDateTime . }}">
+						{{ Icon "clock" }} Expires {{ TimeUntil . }}
+					</div>
+				{{ end }}
+				{{ with $e.TTLDays }}
+					<div class="entry-meta" role="note" title="New files here are kept for {{ . }} days">
+						{{ Icon "clock" }} {{ Pluralize . "day" "days" }} lifetime
+					</div>
+				{{ end }}
+			</div>
+		</div>
+	</td>
+
+	{{ if $index }}
+	<td class="hide-sm"><span class="badge outline">{{ Icon "folder" }} {{ $index.ProjectName }}</span></td>
+	<td class="hide-md mono entry-meta">{{ Default "/" $index.FolderPath }}</td>
+	{{ end }}
+
+	<td class="hide-sm align-right num">
+		{{ if $e.IsFolder }}—{{ else }}{{ FormatBytes $e.Size }}{{ end }}
+	</td>
+
+	{{ if $index }}
+	<td><span class="badge">{{ $index.RoleName }}</span></td>
+	{{ else if $public }}
+	<td class="hide-md num">{{ if not $e.IsFolder }}{{ NiceDate $e.Modified }}{{ end }}</td>
+	{{ else }}
+	<td class="hide-md num" title="{{ NiceDateTime $e.Modified }}">{{ TimeAgo $e.Modified }}</td>
+	{{ end }}
+
+	<td class="actions">
+		<div class="row-actions">
+			{{ if $public }}
+				{{ if $e.IsFolder }}
+					<button type="button" class="ghost small" aria-label="Open {{ $e.Name }}"
+						@click="open({{ ToJSON $e.ID }}, {{ ToJSON $e.Name }})">{{ Icon "folder-open" }} Open</button>
+				{{ else if $e.CanDownload }}
+					<a class="button ghost small" href="{{ $e.URL }}" data-cy="btn-download-file" aria-label="Download {{ $e.Name }}">{{ Icon "download" }} Download</a>
+				{{ end }}
+			{{ else if $e.IsFolder }}
+				{{ if $e.ZIPURL }}<a href="{{ $e.ZIPURL }}" class="button ghost small" aria-label="Download {{ $e.Name }} as ZIP" data-cy="btn-folder-zip">{{ Icon "download" }}</a>{{ end }}
+				{{ if not $project }}<a href="{{ $e.URL }}" class="button ghost small">{{ Icon "folder-open" }} Open</a>{{ end }}
+			{{ else if $e.CanDownload }}
+				<button type="button" class="ghost small" data-spinner="small"
+					:aria-busy="rowBusy[{{ ToJSON $e.ID }}] || null" :disabled="rowBusy[{{ ToJSON $e.ID }}] || null"
+					@click="downloadRow({{ ToJSON $e.ID }}, {{ ToJSON $e.URL }}, {{ ToJSON $e.Name }})"
+					aria-label="Download {{ $e.Name }}" data-cy="btn-download">
+					{{ Icon "download" }}{{ if $index }} Download{{ end }}
+				</button>
+			{{ end }}
+			{{ if $menu }}
+			<ot-dropdown>
+				<button popovertarget="entry-menu-{{ $e.ID }}" type="button" class="ghost small" aria-label="Actions for {{ $e.Name }}">
+					{{ Icon "more-vertical" }}
+				</button>
+				<menu popover id="entry-menu-{{ $e.ID }}">
+					{{ if $e.IsFolder }}
+						{{ if $project }}<a href="{{ $e.URL }}" role="menuitem" class="button ghost">{{ Icon "folder-open" }} Open</a>{{ end }}
+					{{ else }}
+						{{ if $e.VersionsURL }}
+							<a href="{{ $e.VersionsURL }}" role="menuitem" class="button ghost" data-cy="btn-versions">{{ Icon "clock" }} Version history</a>
+						{{ end }}
+						<button type="button" role="menuitem" class="ghost"
+							@click="openPreview({{ ToJSON $e.ID }})" data-cy="btn-preview">
+							{{ Icon "eye" }} Preview
+						</button>
+						{{ if $e.CanDownload }}
+							<button type="button" role="menuitem" class="ghost"
+								@click="downloadRow({{ ToJSON $e.ID }}, {{ ToJSON $e.URL }}, {{ ToJSON $e.Name }})"
+								data-cy="btn-menu-download">{{ Icon "download" }} Download</button>
+						{{ end }}
+					{{ end }}
+
+					{{ if $e.CanRename }}
+						<button type="button" role="menuitem" class="ghost"
+							{{ if and $e.IsFolder (not $project) }}data-cy="btn-rename-folder"{{ end }}
+							@click="openRename({{ ToJSON $e.ID }}, {{ ToJSON $e.Name }}, {{ ToJSON $e.IsFolder }})">
+							{{ Icon "pencil" }} Rename
+						</button>
+					{{ end }}
+
+					{{ if $e.CanMove }}
+						<button type="button" role="menuitem" class="ghost" @click="openMove([{{ ToJSON $e.ID }}])" data-cy="btn-move">
+							{{ Icon "folder-open" }} Move
+						</button>
+					{{ end }}
+					{{ if $e.CanEditTTL }}
+						<button type="button" role="menuitem" class="ghost"
+							@click="openExpiry({{ ToJSON $e.ID }}, {{ ToJSON $e.Name }}, {{ ToJSON $e.IsFolder }}, {{ ToJSON $e.TTLDays }}, {{ ToJSON $e.ExpiresAt }})"
+							data-cy="btn-expiry">{{ Icon "clock" }} {{ if $e.IsFolder }}Set folder lifetime{{ else }}Set expiry{{ end }}</button>
+					{{ end }}
+
+					{{ if $e.CanShare }}
+						<button type="button" role="menuitem" class="ghost"
+							@click="openShare({{ ToJSON $e.ID }}, {{ ToJSON $e.Name }}, {{ ToJSON $e.IsFolder }})"
+							data-cy="btn-share">{{ Icon "share-2" }} Share</button>
+					{{ end }}
+
+					{{ if $e.CanDelete }}
+						{{ if or $project (not $e.IsFolder) $e.CanRename }}<hr />{{ end }}
+						<button type="button" role="menuitem" class="ghost" data-variant="danger"
+							@click="remove({{ ToJSON $e.ID }}, {{ ToJSON $e.Name }}, {{ ToJSON $e.IsFolder }})"
+							data-cy="{{ if and $e.IsFolder (not $project) }}btn-delete-folder{{ else }}btn-delete{{ end }}">
+							{{ Icon "trash-2" }} Delete
+						</button>
+					{{ end }}
+				</menu>
+			</ot-dropdown>
+			{{ end }}
+		</div>
+	</td>
+</tr>
+{{ end }}

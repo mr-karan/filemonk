@@ -1,0 +1,25 @@
+{{ define "folder-table" }}
+{{- $project := eq .Viewer.Surface "project" -}}
+<table>
+			<thead>
+				<tr>
+					{{ if ne .Viewer.Surface "public" }}
+					<th class="col-check">
+						<label class="check-hit">
+							<input type="checkbox" aria-label="Select all" />
+						</label>
+					</th>
+					{{ end }}
+					<th>{{ if or (not $project) .SearchActive }}Name{{ else }}<button type="button" data-sort="name" @click="sortBy('name')">Name</button>{{ end }}</th>
+					<th class="hide-sm align-right">{{ if or (not $project) .SearchActive }}Size{{ else }}<button type="button" data-sort="size" @click="sortBy('size')">Size</button>{{ end }}</th>
+					<th class="hide-md">{{ if or (not $project) .SearchActive }}Modified{{ else }}<button type="button" data-sort="modified" @click="sortBy('modified')">Modified</button>{{ end }}</th>
+					<th class="actions"><span class="sr-only">Actions</span></th>
+				</tr>
+			</thead>
+			<tbody>
+				{{ range .Entries }}
+					{{ template "entry-row" dict "Entry" . "Surface" $.Viewer.Surface }}
+				{{ end }}
+			</tbody>
+		</table>
+{{ end }}

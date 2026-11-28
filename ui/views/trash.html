@@ -1,0 +1,146 @@
+{{ define "page-trash" }}
+{{ template "header" . }}
+{{- $p := .Project -}}
+{{- $perms := .Perms -}}
+
+<section x-data="trashView({ slug: {{ ToJSON $p.Slug }} })">
+	<header class="page-header">
+		<div>
+			<h1 class="page-title">Trash</h1>
+			<p class="page-subtitle">
+				{{ Pluralize (len .Entries) "item" "items" }}
+				{{ if .RetentionDays }}
+					· deleted items are removed for good after {{ Pluralize .RetentionDays "day" "days" }}
+				{{ else }}
+					· deleted items are kept until someone removes them here
+				{{ end }}
+			</p>
+		</div>
+		<div class="page-actions">
+			<a href="/p/{{ $p.Slug }}" class="button outline" data-cy="btn-back-to-files">
+				{{ Icon "folder-open" }} Back to files
+			</a>
+		</div>
+	</header>
+
+	<div class="card page-content has-table">
+		{{ if .Entries }}
+			<div x-data="table({ sort: 'deleted', dir: 'desc', group: 'group' })" @change="onChange($event)">
+				<div class="hstack justify-between mb-4" x-cloak x-show="numSelected > 0">
+					<span class="text-light" role="status" aria-live="polite">
+						<span x-text="numSelected"></span> selected
+					</span>
+					<div class="page-actions">
+						{{ if $perms.CanRestoreTrash }}
+							<button type="button" class="outline small" @click="restoreSelected(selected)"
+								:disabled="bulkBusy" data-cy="btn-restore-selected">
+								{{ Icon "refresh-cw" }} Restore selected
+							</button>
+						{{ end }}
+						{{ if $perms.CanPurgeTrash }}
+							<button type="button" class="ghost small" data-variant="danger" @click="purgeSelected(selected)"
+								:disabled="bulkBusy" data-cy="btn-empty-trash">
+								{{ Icon "trash-2" }} <span x-text="numSelected === {{ len .Entries }} ? 'Empty trash' : 'Delete selected'"></span>
+							</button>
+						{{ end }}
+					</div>
+				</div>
+				<div class="table-toolbar">
+					<input type="search" placeholder="Filter by name or original folder" aria-label="Filter trash"
+						data-cy="trash-filter" x-model="query" @keydown.escape="resetFilters()" />
+					<span class="table-count" x-cloak x-show="filtered"
+						x-text="`${matches} of ${total}`"></span>
+				</div>
+				<table>
+				<thead>
+					<tr>
+						<th><input type="checkbox" aria-label="Select all trash items" /></th>
+						<th><button type="button" data-sort="name" @click="sortBy('name')">Name</button></th>
+						<th class="hide-sm align-right"><button type="button" data-sort="size" @click="sortBy('size')">Size</button></th>
+						<th class="hide-md"><button type="button" data-sort="deletedby" @click="sortBy('deletedby')">Deleted by</button></th>
+						<th class="hide-sm"><button type="button" data-sort="deleted" @click="sortBy('deleted')">Deleted</button></th>
+						<th class="actions"><span class="sr-only">Actions</span></th>
+					</tr>
+				</thead>
+				<tbody>
+					{{ range .Entries }}
+						<tr data-cy="trash-row"
+							data-name="{{ .Name }}"
+							data-search="{{ .Name }} {{ .OriginalPath }} {{ .DeletedByName }}"
+							data-group="{{ if .IsFolder }}0{{ else }}1{{ end }}"
+							data-size="{{ if .IsFolder }}{{ else }}{{ .Size }}{{ end }}"
+							data-deletedby="{{ .DeletedByName }}"
+							data-deleted="{{ SortDate .DeletedAt }}">
+							<td><input type="checkbox" name="id" value="{{ .ID }}" aria-label="Select {{ .Name }}" /></td>
+							<td>
+								<div class="entry">
+									<span class="entry-icon" data-type="{{ .Kind }}">
+										{{ Icon (FileKindIcon .Kind) }}
+									</span>
+									<div>
+										<span class="entry-name">{{ .Name }}</span>
+										{{/* Where it came from is the only way to tell two
+										     deleted files of the same name apart. */}}
+										<div class="entry-meta" role="note" title="Original location">
+											{{ Icon "folder" }} {{ .OriginalPath }}
+										</div>
+									</div>
+								</div>
+							</td>
+
+							<td class="hide-sm align-right num">
+								{{ if .IsFolder }}—{{ else }}{{ FormatBytes .Size }}{{ end }}
+							</td>
+
+							<td class="hide-md">{{ .DeletedByName }}</td>
+
+							<td class="hide-sm num" title="{{ NiceDateTime .DeletedAt }}">{{ TimeAgo .DeletedAt }}</td>
+
+							<td class="actions">
+								<div class="row-actions">
+									{{ if $perms.CanRestoreTrash }}
+										<button type="button" class="ghost small" data-spinner="small"
+											:aria-busy="rowBusy[{{ ToJSON .ID }}] || null" :disabled="rowBusy[{{ ToJSON .ID }}] || null"
+											@click="restore({{ ToJSON .ID }}, {{ ToJSON .Name }})"
+											aria-label="Restore {{ .Name }}" data-cy="btn-restore">
+											{{ Icon "refresh-cw" }} Restore
+										</button>
+									{{ end }}
+									{{ if $perms.CanPurgeTrash }}
+										<button type="button" class="ghost small" data-variant="danger" data-spinner="small"
+											:aria-busy="rowBusy[{{ ToJSON .ID }}] || null" :disabled="rowBusy[{{ ToJSON .ID }}] || null"
+											@click="purge({{ ToJSON .ID }}, {{ ToJSON .Name }}, {{ ToJSON .IsFolder }})"
+											aria-label="Delete {{ .Name }} permanently" data-cy="btn-purge">
+											{{ Icon "trash-2" }} Delete for good
+										</button>
+									{{ end }}
+								</div>
+							</td>
+						</tr>
+					{{ end }}
+					<tr class="table-no-matches" data-table-skip x-cloak x-show="matches === 0">
+						<td colspan="6">
+							Nothing in the trash matches this filter.
+							<button type="button" class="ghost small" @click="resetFilters()">Clear</button>
+						</td>
+					</tr>
+					</tbody>
+				</table>
+			</div>
+		{{ else }}
+			<div class="empty">
+				{{ Icon "trash-2" }}
+				<h2>The trash is empty</h2>
+				<p>Deleted files and folders land here first, so a mistake can be undone.</p>
+				<div class="page-actions">
+					<a href="/p/{{ $p.Slug }}" class="button outline">{{ Icon "folder-open" }} Back to files</a>
+				</div>
+			</div>
+		{{ end }}
+	</div>
+</section>
+
+<script type="module" src="/static/js/views/trash.js?v={{ AssetVersion }}" defer></script>
+
+{{ template "footer" . }}
+{{ end }}

@@ -1,0 +1,120 @@
+{{ define "page-settings-accounts" }}
+{{ template "header" . }}
+
+<section x-data="settingsAccounts({
+		settings: {{ ToJSON .Settings }},
+		fields: ['allowed_email_domains']
+	})">
+	{{ template "settings-header" . }}
+
+	<div class="settings">
+	<form class="settings" @submit.prevent="save">
+		<article class="card settings-section" data-cy="allowlist-section">
+			<header>
+				<h2 class="card-title">{{ Icon "shield-check" }} Email domains</h2>
+				<p class="section-hint">Which addresses may hold an account here.</p>
+			</header>
+
+			{{/* Settings.normaliseDomains accepts an address or domain and returns
+			     the bare domain on save. */}}
+			<label data-field>
+				Domains
+				<ot-taginput x-ref="domains" x-init="$el.value = form.allowed_email_domains || []"
+					@input="form.allowed_email_domains = $event.detail" data-cy="allowlist-input">
+					<input placeholder="example.com" autocomplete="off" />
+				</ot-taginput>
+				<small data-hint>Enter or a comma adds one. An address works too — the domain is kept.</small>
+			</label>
+
+			{{/* The empty state is the one that needs explaining: it looks like
+			     a restriction that is not working. */}}
+			<div role="alert" data-variant="warning"
+				x-show="!form.allowed_email_domains || form.allowed_email_domains.length === 0" x-cloak
+				data-cy="allowlist-empty">
+				<strong>No restriction.</strong>
+				Any address can hold an account. That is the right default for an instance nobody has
+				decided about yet &mdash; the alternative is locking out the person setting it up &mdash; but
+				on a company instance it means a typo in an invitation creates a real account at a real
+				outside address.
+			</div>
+
+			<small data-hint>
+				Bare domains, without the <span class="mono">@</span>. Checked on every path that creates an
+				account &mdash; an administrator inviting somebody, and a first sign-in through an identity
+				provider.
+				<br /><br />
+				This is not authentication. That an address ends in your domain does not prove the person
+				holding the invitation is who it belongs to; the handover does that. It stops a typo, or a
+				stranger's address, becoming an account.
+				<br /><br />
+				Existing accounts are not affected. This governs creation, not access &mdash; so adding a
+				domain here does not remove anyone already outside it. Check
+				<a href="/admin/users">Users</a> if you need to know who that is.
+			</small>
+		</article>
+
+		{{ template "settings-savebar" . }}
+	</form>
+
+	{{/* Changing the first value requires a restart. The other two are compiled in. */}}
+	<article class="card settings-section" data-cy="account-flow-section">
+		<header>
+			<h2 class="card-title">{{ Icon "user-plus" }} How accounts are created</h2>
+			<p class="section-hint">Read-only. Configured before the database is reachable, or compiled in.</p>
+		</header>
+
+		<table class="settings-summary">
+			<tbody>
+				<tr>
+					<th scope="row">
+						Self-registration
+						<div class="entry-meta mono">features.enable_registration</div>
+					</th>
+					<td>
+						{{ if .RegistrationEnabled }}
+							<span class="badge" data-variant="warning">on</span>
+							<div class="entry-meta">
+								Anyone your identity provider will authenticate can create an account on
+								first sign-in, subject to the domains above. Change it in
+								<span class="mono">config.huml</span> and restart.
+							</div>
+						{{ else }}
+							<span class="badge" data-variant="success">off</span>
+							<div class="entry-meta">
+								Every account is invited by an administrator. Nobody can create one for
+								themselves.
+							</div>
+						{{ end }}
+					</td>
+				</tr>
+				<tr>
+					<th scope="row">Invitation lifetime</th>
+					<td>
+						<span class="mono">7 days</span>
+						<div class="entry-meta">
+							Single use. A handover can wait for the next working day; past that, issue
+							another from <a href="/admin/users">Users</a>.
+						</div>
+					</td>
+				</tr>
+				<tr>
+					<th scope="row">Password reset lifetime</th>
+					<td>
+						<span class="mono">45 minutes</span>
+						<div class="entry-meta">
+							Shorter because a reset is something somebody is doing right now. Needs a
+							<a href="/admin/settings/mail">mail relay</a> &mdash; without one the sign-in page
+							does not offer a reset, and re-inviting is the way back in.
+						</div>
+					</td>
+				</tr>
+			</tbody>
+		</table>
+	</article>
+	</div>
+</section>
+
+<script type="module" src="/static/js/views/settings.js?v={{ AssetVersion }}" defer></script>
+
+{{ template "footer" . }}
+{{ end }}

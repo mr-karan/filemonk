@@ -1,0 +1,74 @@
+package e2e
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/mr-karan/filemonk/internal/testutil"
+)
+
+func TestTUSReplacementQuotaAfterPruning(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		quotaAtCreate int
+		size          int
+		want          int
+	}{
+		{"quota in effect at creation", 100, 80, http.StatusNoContent},
+		{"quota reduced before publication", 200, 80, http.StatusNoContent},
+		{"replacement exceeds quota after pruning", 100, 101, http.StatusInsufficientStorage},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := testutil.NewTestEnv(t)
+			defer env.Close()
+			owner := env.CreateUser("replacement-quota@test.com", "Owner", false)
+			project := env.CreateProject(owner, "Replacement quota", "replacement-quota")
+			file := env.CreateFile(env.GetRootFolder(project), owner, "replace.bin", []byte(strings.Repeat("x", 80)))
+			settings := env.Settings.Get()
+			settings.FileVersionLimit = 1
+			if err := env.Settings.Save(t.Context(), settings, owner.ID); err != nil {
+				t.Fatal(err)
+			}
+			setQuota := func(quota int) {
+				t.Helper()
+				if _, err := env.DB.Pool.Exec(t.Context(), `UPDATE projects SET storage_quota_bytes = $2 WHERE id = $1`, project.ID, quota); err != nil {
+					t.Fatal(err)
+				}
+			}
+			setQuota(tc.quotaAtCreate)
+			token := env.GetToken(owner)
+			request := func(req *http.Request, want int) *httptest.ResponseRecorder {
+				t.Helper()
+				req.Header.Set("Authorization", "Bearer "+token)
+				req.Header.Set("Tus-Resumable", "1.0.0")
+				rr := httptest.NewRecorder()
+				env.Router.ServeHTTP(rr, req)
+				if rr.Code != want {
+					t.Fatalf("%s returned %d, want %d: %s", req.Method, rr.Code, want, rr.Body.String())
+				}
+				return rr
+			}
+			create := httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+project.Slug+"/upload/", nil)
+			create.Header.Set("Upload-Length", strconv.Itoa(tc.size))
+			create.Header.Set("Upload-Metadata", tusMetadata(map[string]string{
+				"filename": file.Name, "conflict_policy": "replace", "replace_file_id": file.ID.String(), "expected_revision_id": file.RevisionID.String(),
+			}))
+			location := request(create, http.StatusCreated).Header().Get("Location")
+			setQuota(100)
+			patch := httptest.NewRequest(http.MethodPatch, location, strings.NewReader(strings.Repeat("y", tc.size)))
+			patch.Header.Set("Upload-Offset", "0")
+			patch.Header.Set("Content-Type", "application/offset+octet-stream")
+			published := request(patch, tc.want)
+			if tc.want == http.StatusNoContent && published.Header().Get("X-File-Id") != file.ID.String() {
+				t.Fatal("replacement did not publish under the original file ID")
+			}
+			used, err := env.ProjectRepo.GetStorageUsed(t.Context(), project.ID)
+			if err != nil || used != 80 {
+				t.Fatalf("project storage usage = %d, want 80: %v", used, err)
+			}
+		})
+	}
+}

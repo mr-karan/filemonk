@@ -1,0 +1,124 @@
+package service
+
+import (
+	"context"
+	"log/slog"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/mr-karan/filemonk/internal/model"
+	"github.com/mr-karan/filemonk/internal/repository"
+)
+
+// Limits are the limits in force for a project, fully resolved: every field
+// holds a concrete value, and 0 means unlimited — the same convention the
+// instance settings use, so a call site that switches to these does not also
+// have to change what zero means.
+type Limits struct {
+	StorageQuotaBytes int64
+	MaxFileSizeBytes  int64
+	DefaultTTLDays    int
+}
+
+// LimitsService answers "what limit applies here" for the four tiers:
+// project override → owning team (most restrictive where teams disagree) →
+// instance setting → built-in default.
+//
+// It is a read for display and for the ceilings an upload is checked against
+// before the bytes are accepted. The storage quota is *also* resolved a second
+// time inside CreateFileWithinQuota, under the project's row lock, and that is
+// the copy an insert trusts; anything read here is already stale by the time it
+// is used.
+type LimitsService struct {
+	projects *repository.ProjectRepository
+	folders  *repository.TreeStore
+	settings *SettingsService
+	logger   *slog.Logger
+}
+
+func NewLimitsService(projects *repository.ProjectRepository, folders *repository.TreeStore, settings *SettingsService, logger *slog.Logger) *LimitsService {
+	return &LimitsService{projects: projects, folders: folders, settings: settings, logger: logger}
+}
+
+// ForProject falls back to instance settings on lookup failure. Quota
+// enforcement resolves the quota again under the project row lock.
+func (s *LimitsService) ForProject(ctx context.Context, projectID uuid.UUID) Limits {
+	resolved, err := s.projects.ResolveLimits(ctx, projectID)
+	if err != nil {
+		s.logger.Warn("failed to resolve project limits, using instance settings",
+			"project", projectID, "error", err)
+		resolved = repository.Limits{}
+	}
+	return s.effectiveLimits(resolved)
+}
+
+// A project or team override wins even when it raises the instance limit.
+func (s *LimitsService) effectiveLimits(overrides repository.Limits) Limits {
+	instance := s.settings.Get()
+	limits := Limits{
+		MaxFileSizeBytes: instance.MaxFileSizeBytes,
+		DefaultTTLDays:   instance.DefaultTTLDays,
+	}
+	if overrides.StorageQuotaBytes != nil {
+		limits.StorageQuotaBytes = *overrides.StorageQuotaBytes
+	}
+	if overrides.MaxFileSizeBytes != nil {
+		limits.MaxFileSizeBytes = *overrides.MaxFileSizeBytes
+	}
+	if overrides.DefaultTTLDays != nil {
+		limits.DefaultTTLDays = *overrides.DefaultTTLDays
+	}
+	return limits
+}
+
+// ExpiresAt resolves TTL from the upload, the nearest folder default, then
+// the project's effective default. An explicit zero means keep indefinitely
+// and stops the search.
+func (s *LimitsService) ExpiresAt(ctx context.Context, projectID, folderID uuid.UUID, uploadTTLDays *int) *time.Time {
+	days := uploadTTLDays
+	if days != nil && *days == 0 {
+		return nil
+	}
+
+	if days == nil {
+		// A folder lookup failure falls through to the project default rather
+		// than to "keep forever": losing the policy is the worse outcome.
+		if inherited, err := s.folders.GetInheritedTTL(ctx, folderID); err == nil {
+			days = inherited
+		} else {
+			s.logger.Warn("failed to resolve inherited TTL, using project default",
+				"folder", folderID, "error", err)
+		}
+	}
+
+	if days == nil || *days <= 0 {
+		if d := s.ForProject(ctx, projectID).DefaultTTLDays; d > 0 {
+			days = &d
+		}
+	}
+
+	if days == nil || *days <= 0 {
+		return nil
+	}
+
+	at := time.Now().AddDate(0, 0, *days)
+	return &at
+}
+
+// ForGroup resolves the limits a team's projects inherit from it: the team's
+// own values where it has them, the instance settings where it does not.
+//
+// This is the "effective limits" an administrator sees on a team's page. A
+// project of that team can still end up stricter — its own override, or another
+// team it is shared with — so this is what the team contributes, not a promise.
+func (s *LimitsService) ForGroup(group *model.Group) Limits {
+	if group == nil {
+		return s.effectiveLimits(repository.Limits{})
+	}
+	return s.effectiveLimits(repository.Limits{
+		StorageQuotaBytes: group.StorageQuotaBytes,
+		MaxFileSizeBytes:  group.MaxFileSizeBytes,
+		DefaultTTLDays:    group.DefaultTTLDays,
+	})
+}

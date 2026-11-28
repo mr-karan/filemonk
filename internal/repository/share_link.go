@@ -1,0 +1,96 @@
+package repository
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/mr-karan/filemonk/internal/database/sqlc"
+	"github.com/mr-karan/filemonk/internal/model"
+)
+
+type ShareRepository struct{ db *DB }
+
+func NewShareRepository(db *DB) *ShareRepository { return &ShareRepository{db: db} }
+
+// Create derives the project from the shared resource to keep links in their owning project.
+func (r *ShareRepository) Create(ctx context.Context, share *model.ShareLink) error {
+	if share.ID == uuid.Nil {
+		share.ID = NewUUID()
+	}
+	var expiresAt pgtype.Timestamptz
+	if share.ExpiresAt != nil {
+		expiresAt = pgtype.Timestamptz{Time: *share.ExpiresAt, Valid: true}
+	}
+	row, err := r.db.Queries.CreateShareLink(ctx, sqlc.CreateShareLinkParams{
+		ID:           share.ID,
+		Token:        share.Token,
+		ResourceType: sqlc.ResourceType(share.ResourceType),
+		ResourceID:   share.ResourceID,
+		PasswordHash: share.PasswordHash,
+		ExpiresAt:    expiresAt,
+		MaxDownloads: IntPtrToInt32(share.MaxDownloads),
+		CreatedBy:    share.CreatedBy,
+		AllowUpload:  share.AllowUpload,
+	})
+	if err != nil {
+		return fmt.Errorf("failed to create share link: %w", err)
+	}
+	*share = *shareLinkToModel(row)
+	return nil
+}
+
+// GetByToken retrieves a share link by its public token. Returns (nil, nil) if not found.
+func (r *ShareRepository) GetByToken(ctx context.Context, token string) (*model.ShareLink, error) {
+	return shareLinkByToken(ctx, r.db.Queries, token)
+}
+
+func shareLinkByToken(ctx context.Context, queries *sqlc.Queries, token string) (*model.ShareLink, error) {
+	row, err := queries.GetShareLinkByToken(ctx, token)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to get share link: %w", err)
+	}
+	link := shareLinkToModel(row)
+	return link, nil
+}
+
+func (r *ShareRepository) ListByProject(ctx context.Context, projectID uuid.UUID) ([]*model.ShareLink, error) {
+	rows, err := r.db.Queries.ListActiveShareLinksByProject(ctx, projectID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list share links: %w", err)
+	}
+	links := make([]*model.ShareLink, 0, len(rows))
+	for _, row := range rows {
+		link := shareLinkToModel(row)
+		links = append(links, link)
+	}
+	return links, nil
+}
+
+func (r *ShareRepository) Revoke(ctx context.Context, token string) error {
+	if _, err := r.db.Queries.RevokeShareLink(ctx, token); errors.Is(err, pgx.ErrNoRows) {
+		return ErrShareLinkNotFound
+	} else if err != nil {
+		return fmt.Errorf("failed to revoke share link: %w", err)
+	}
+	return nil
+}
+
+// TryIncrementDownloadCount increments the counter only while the link is active,
+// unexpired and below its download limit.
+func (r *ShareRepository) TryIncrementDownloadCount(ctx context.Context, id uuid.UUID) (bool, error) {
+	_, err := r.db.Queries.TryIncrementShareLinkDownloadCount(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("failed to try increment download count: %w", err)
+	}
+	return true, nil
+}

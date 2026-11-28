@@ -1,0 +1,500 @@
+// Package config provides server configuration loading from HUML files and environment variables.
+package config
+
+import (
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"reflect"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/knadh/koanf/maps"
+	huml "github.com/knadh/koanf/parsers/huml"
+	env "github.com/knadh/koanf/providers/env/v2"
+	file "github.com/knadh/koanf/providers/file"
+	koanf "github.com/knadh/koanf/v2"
+)
+
+// AdminPasswordEnv is consumed by the bootstrap command, outside Config.
+const AdminPasswordEnv = "FILEMONK_ADMIN_PASSWORD"
+
+type Config struct {
+	Server ServerConfig `koanf:"server"`
+
+	Database DatabaseConfig `koanf:"database"`
+
+	Auth AuthConfig `koanf:"auth"`
+
+	RateLimit RateLimitConfig `koanf:"rate_limit"`
+
+	Storage StorageConfig `koanf:"storage"`
+
+	Log LogConfig `koanf:"log"`
+
+	Features FeaturesConfig `koanf:"features"`
+
+	// Settings holds the bootstrap half of the database-backed settings —
+	// currently the key that the stored ones are encrypted under.
+	Settings SettingsConfig `koanf:"settings"`
+
+	// origins records where a tracked key's value came from, so the System
+	// section can say "environment" or "config file" about a secret whose
+	// value it must never show. Populated by Load; see Origin.
+	origins map[string]string
+}
+
+// SettingsConfig holds what the settings service needs before it can read the
+// database.
+type SettingsConfig struct {
+	// EncryptionKey is 32 bytes, base64-encoded, used to encrypt stored
+	// storage credentials (AES-256-GCM). Required only once a credential is
+	// stored — an instance whose storage credentials all come from the
+	// environment never needs one.
+	//
+	// It must live outside PostgreSQL and be backed up separately from the
+	// database, because that separation is the entire protection: it covers
+	// stolen dumps, read-only SQL compromise, leaked replicas and support
+	// bundles, and nothing else.
+	EncryptionKey string `koanf:"encryption_key"`
+	// PreviousEncryptionKey is accepted for decryption but never for
+	// encryption, so a key can be rotated without a flag day and a restored
+	// backup still opens.
+	PreviousEncryptionKey string `koanf:"previous_encryption_key"`
+}
+
+type ServerConfig struct {
+	// Host to bind on (default "0.0.0.0")
+	Host string `koanf:"host"`
+	// Port to listen on (default 8080)
+	Port int `koanf:"port"`
+	// BaseURL is the externally reachable URL, used for share links, etc.
+	BaseURL string `koanf:"base_url"`
+	// ReadTimeout bounds HTTP request headers and ordinary bodies (default 30s).
+	// Streamed uploads use it as an idle timeout and transfer-rate grace period.
+	ReadTimeout time.Duration `koanf:"read_timeout"`
+	// IdleTimeout for HTTP keep-alive connections (default 120s)
+	IdleTimeout time.Duration `koanf:"idle_timeout"`
+	// MaxRequestBodyBytes caps ordinary request bodies (default 1 MiB).
+	// TUS, WebDAV, and upload endpoints use their route-specific limits so a
+	// small global API-body limit cannot break resumable or mounted uploads.
+	MaxRequestBodyBytes int64 `koanf:"max_request_body_bytes"`
+	// TrustedProxies is a list of CIDR blocks whose X-Forwarded-For headers are trusted.
+	TrustedProxies []string `koanf:"trusted_proxies"`
+}
+
+const defaultReadTimeout = 30 * time.Second
+
+const DefaultS3Region = "us-east-1"
+
+// ReadHeaderTimeout keeps request headers bounded when the body timeout is disabled.
+func (c ServerConfig) ReadHeaderTimeout() time.Duration {
+	if c.ReadTimeout == 0 {
+		return defaultReadTimeout
+	}
+	return c.ReadTimeout
+}
+
+type DatabaseConfig struct {
+	// URL is the full connection string, e.g. postgres://user:pass@host:5432/db
+	URL string `koanf:"url"`
+	// MaxConns is the maximum pool size (default 20)
+	MaxConns int `koanf:"max_conns"`
+	// AutoMigrate runs migrations on startup when true (default false)
+	AutoMigrate bool `koanf:"auto_migrate"`
+}
+
+type AuthConfig struct {
+	// JWTSecret is the HMAC secret for signing access tokens. Required.
+	JWTSecret string `koanf:"jwt_secret"`
+	// AccessTokenExpiry (default 15m)
+	AccessTokenExpiry time.Duration `koanf:"access_token_expiry"`
+	// RefreshTokenExpiry (default 7d)
+	RefreshTokenExpiry time.Duration `koanf:"refresh_token_expiry"`
+	// OIDC contains optional OAuth/OIDC provider configuration keyed by provider name.
+	OIDC map[string]OIDCProviderConfig `koanf:"oidc"`
+}
+
+type OIDCProviderConfig struct {
+	ClientID     string `koanf:"client_id"`
+	ClientSecret string `koanf:"client_secret"`
+	IssuerURL    string `koanf:"issuer_url"`
+}
+
+type StorageConfig struct {
+	// DefaultBackend selects which backend is used when a project has no explicit setting ("local" or "s3")
+	DefaultBackend string             `koanf:"default_backend"`
+	Local          LocalStorageConfig `koanf:"local"`
+	S3             S3StorageConfig    `koanf:"s3"`
+}
+
+type LocalStorageConfig struct {
+	// RootDir is where the local backend keeps its files. Relative paths are
+	// resolved against the working directory at startup and stored absolute,
+	// because this value is written into storage_locations on first boot and a
+	// path that means different things from different directories is not a
+	// location.
+	RootDir string `koanf:"root_dir"`
+}
+
+type S3StorageConfig struct {
+	// Endpoint overrides the default AWS endpoint (used for MinIO / R2).
+	// Leave empty for AWS so the region's own endpoint is used. A bare host is
+	// accepted and gets a scheme from disable_ssl.
+	Endpoint string `koanf:"endpoint"`
+	// PublicEndpoint is where a browser reaches the store, when that differs
+	// from where the server does — a container on a private network being the
+	// usual case. Presigned URLs are signed against it. Leave empty when they
+	// are the same.
+	PublicEndpoint string `koanf:"public_endpoint"`
+	// Region is the AWS region (default "us-east-1")
+	Region string `koanf:"region"`
+	// Bucket is the S3 bucket name. Required when default_backend = "s3".
+	Bucket          string `koanf:"bucket"`
+	AccessKeyID     string `koanf:"access_key_id"`
+	SecretAccessKey string `koanf:"secret_access_key"`
+	// ForcePathStyle uses path-style addressing (required for MinIO)
+	ForcePathStyle bool `koanf:"force_path_style"`
+	// DisableSSL reaches a scheme-less endpoint over plain HTTP instead of
+	// HTTPS (useful for local MinIO). Ignored when endpoint already has a scheme.
+	DisableSSL bool `koanf:"disable_ssl"`
+}
+
+// RateLimitConfig bounds how often one caller may attempt something.
+//
+// Per-client limits use the address reported by
+// middleware.ClientIPFromContext, which is only truthful when
+// server.trusted_proxies names the proxies in front. Behind a load balancer
+// that is not listed, every request looks like it came from the balancer: the
+// whole instance shares one allowance, and a ceiling meant to stop one attacker
+// locks out everybody.
+//
+// **Any limit set to zero turns that limiter off.** That escape hatch exists
+// for exactly the situation above, and for deployments already rate-limited at
+// the edge. Turning one off is rarely the right long-term answer and is often
+// the right answer at three in the morning, so it must not require a new
+// binary.
+type RateLimitConfig struct {
+	// LoginAttempts is how many *failed* sign-ins one client address may make
+	// per LoginWindow (default 10). A successful sign-in never spends the
+	// allowance, which is what lets this be sized for an address shared by a
+	// whole office rather than by one person.
+	LoginAttempts int `koanf:"login_attempts"`
+	// LoginWindow is how long the sign-in allowance lasts (default 5m).
+	LoginWindow time.Duration `koanf:"login_window"`
+
+	// PasswordResetRequests bounds all reset requests per client address
+	// (default 10 per PasswordResetRequestWindow).
+	PasswordResetRequests int `koanf:"password_reset_requests"`
+	// PasswordResetRequestWindow is how long the per-client allowance lasts (default 5m).
+	PasswordResetRequestWindow time.Duration `koanf:"password_reset_request_window"`
+
+	// PasswordResets bounds reset requests per account, not per caller
+	// (default 3 per PasswordResetWindow). The cost of a reset falls on the
+	// account's owner: without this, anyone who knows a colleague's address can
+	// flood their mailbox and — because each new token retires the last — keep
+	// them from ever holding a link that still works.
+	PasswordResets int `koanf:"password_resets"`
+	// PasswordResetWindow is how long the reset allowance lasts (default 15m).
+	PasswordResetWindow time.Duration `koanf:"password_reset_window"`
+
+	// AnonymousUploads bounds uploads through a public file-drop link, by link
+	// and by address (default 30 per AnonymousUploadWindow). Unlike the others
+	// this counts every attempt: there is no such thing as a failed anonymous
+	// upload to throttle, and the resource being spent is the successful path.
+	AnonymousUploads int `koanf:"anonymous_uploads"`
+	// AnonymousUploadWindow is how long the file-drop allowance lasts
+	// (default 10m).
+	AnonymousUploadWindow time.Duration `koanf:"anonymous_upload_window"`
+
+	SharePasswordFailures int           `koanf:"share_password_failures"`
+	SharePasswordWindow   time.Duration `koanf:"share_password_window"`
+}
+
+type LogConfig struct {
+	// Level is one of "debug", "info", "warn", "error" (default "info")
+	Level string `koanf:"level"`
+	// Format is "json" or "text" (default "json")
+	Format string `koanf:"format"`
+}
+
+type FeaturesConfig struct {
+	// EnableRegistration allows new users to self-register (default false)
+	EnableRegistration bool `koanf:"enable_registration"`
+	// EnableOIDC enables OIDC/OAuth2 login (default false)
+	EnableOIDC bool `koanf:"enable_oidc"`
+	// EnableMetrics exposes a Prometheus /metrics endpoint (default true)
+	EnableMetrics bool `koanf:"enable_metrics"`
+	// MetricsPath is the path for the metrics endpoint (default "/metrics")
+	MetricsPath string `koanf:"metrics_path"`
+}
+
+// Defaults returns the built-in configuration without reading files or the environment.
+func Defaults() (*Config, error) {
+	k := koanf.New(".")
+	if err := k.Load(defaultsProvider(), nil); err != nil {
+		return nil, fmt.Errorf("failed to load defaults: %w", err)
+	}
+	return decode(k)
+}
+
+// Load reads configuration from an optional file and environment variables.
+// Environment variables take precedence over the file.
+// All variables must be prefixed with FILEMONK_ (e.g.
+// FILEMONK_SERVER__PORT=9000).
+func Load(configPath string) (*Config, error) {
+	cfg, err := load(configPath)
+	if err != nil {
+		return nil, err
+	}
+	if err := validate(cfg); err != nil {
+		return nil, fmt.Errorf("invalid config: %w", err)
+	}
+	return cfg, nil
+}
+
+// LoadDatabase loads the migration command's configuration. The command only
+// connects to PostgreSQL and needs no HTTP server identity or JWT secret.
+func LoadDatabase(configPath string) (DatabaseConfig, error) {
+	cfg, err := load(configPath)
+	if err != nil {
+		return DatabaseConfig{}, err
+	}
+	if cfg.Database.URL == "" {
+		return DatabaseConfig{}, fmt.Errorf("invalid config: database.url is required")
+	}
+	return cfg.Database, nil
+}
+
+func load(configPath string) (*Config, error) {
+	k := koanf.New(".")
+
+	if err := k.Load(defaultsProvider(), nil); err != nil {
+		return nil, fmt.Errorf("failed to load defaults: %w", err)
+	}
+
+	loadedFile := ""
+	if configPath != "" {
+		if err := k.Load(file.Provider(configPath), huml.Parser()); err == nil {
+			loadedFile = configPath
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("failed to load config file %q: %w", configPath, err)
+		}
+	}
+
+	// Note which tracked keys the file supplied, before the environment layer
+	// makes the two indistinguishable. The System section reports the source of
+	// a secret it is not allowed to show, and "where did this come from" is the
+	// only useful thing it can say about one.
+	fromFile := make(map[string]bool, len(trackedKeys))
+	for _, key := range trackedKeys {
+		fromFile[key] = k.Exists(key)
+	}
+
+	// A double underscore marks each level of nesting: FILEMONK_SERVER__PORT
+	// sets server.port.
+	var unknown []string
+	configType := reflect.TypeFor[Config]()
+	if err := k.Load(env.Provider(".", env.Opt{
+		Prefix: "FILEMONK_",
+		TransformFunc: func(key, value string) (string, any) {
+			if key == AdminPasswordEnv {
+				return "", nil
+			}
+			parts := strings.Split(strings.ToLower(strings.TrimPrefix(key, "FILEMONK_")), "__")
+			if strings.Contains(key, ".") || !configLeaf(configType, parts) {
+				unknown = append(unknown, key)
+				return "", nil
+			}
+			return strings.Join(parts, "."), value
+		},
+	}), nil); err != nil {
+		return nil, fmt.Errorf("failed to load environment variables: %w", err)
+	}
+	if len(unknown) != 0 {
+		slices.Sort(unknown)
+		return nil, fmt.Errorf("unknown FileMonk environment variable(s): %s (use a double underscore between config levels)", strings.Join(unknown, ", "))
+	}
+
+	cfg, err := decode(k)
+	if err != nil {
+		return nil, err
+	}
+
+	cfg.origins = make(map[string]string, len(trackedKeys))
+	for _, key := range trackedKeys {
+		switch {
+		case os.Getenv(envNameFor(key)) != "":
+			cfg.origins[key] = "environment (" + envNameFor(key) + ")"
+		case fromFile[key]:
+			cfg.origins[key] = "config file (" + loadedFile + ")"
+		}
+	}
+
+	return cfg, nil
+}
+
+func configLeaf(typ reflect.Type, path []string) bool {
+	if len(path) == 0 {
+		return typ.Kind() != reflect.Struct && typ.Kind() != reflect.Map
+	}
+	if path[0] == "" {
+		return false
+	}
+	switch typ.Kind() {
+	case reflect.Struct:
+		for field := range typ.Fields() {
+			if field.Tag.Get("koanf") == path[0] {
+				return configLeaf(field.Type, path[1:])
+			}
+		}
+	case reflect.Map:
+		// OIDC provider names come from the operator. Validate their fields.
+		return configLeaf(typ.Elem(), path[1:])
+	}
+	return false
+}
+
+func decode(k *koanf.Koanf) (*Config, error) {
+	var cfg Config
+	if err := k.UnmarshalWithConf("", &cfg, koanf.UnmarshalConf{Tag: "koanf"}); err != nil {
+		return nil, fmt.Errorf("failed to unmarshal config: %w", err)
+	}
+
+	// These bootstrap settings previously treated explicit empty or zero
+	// values as absent. Keep that behavior without defining defaults twice.
+	cfg.Auth.AccessTokenExpiry = valueOrDefault(cfg.Auth.AccessTokenExpiry, defaultAccessTokenExpiry)
+	cfg.Auth.RefreshTokenExpiry = valueOrDefault(cfg.Auth.RefreshTokenExpiry, defaultRefreshTokenExpiry)
+	cfg.Server.IdleTimeout = valueOrDefault(cfg.Server.IdleTimeout, defaultIdleTimeout)
+	cfg.Storage.S3.Region = valueOrDefault(cfg.Storage.S3.Region, DefaultS3Region)
+	cfg.Features.MetricsPath = valueOrDefault(cfg.Features.MetricsPath, defaultMetricsPath)
+
+	return &cfg, nil
+}
+
+func valueOrDefault[T comparable](value, fallback T) T {
+	var empty T
+	if value == empty {
+		return fallback
+	}
+	return value
+}
+
+// trackedKeys are the keys whose provenance the System section reports. All of
+// them are secret or decide where a secret comes from; for everything else the
+// value itself is shown, which says more than its source would.
+var trackedKeys = []string{
+	"auth.jwt_secret",
+	"settings.encryption_key",
+	"settings.previous_encryption_key",
+	"storage.s3.secret_access_key",
+	"database.url",
+}
+
+func envNameFor(key string) string {
+	return "FILEMONK_" + strings.ToUpper(strings.ReplaceAll(key, ".", "__"))
+}
+
+// Origin says where a tracked key's value came from, or "" when nothing set it.
+func (c *Config) Origin(key string) string { return c.origins[key] }
+
+// sampleJWTSecret is the value config.sample.huml ships with. It is refused
+// rather than warned about: a warning scrolls past, and this one string is
+// enough to impersonate anybody on the instance.
+const sampleJWTSecret = "change-this-in-production"
+
+func validate(cfg *Config) error {
+	if cfg.Database.URL == "" {
+		return fmt.Errorf("database.url is required")
+	}
+	if cfg.Auth.JWTSecret == "" {
+		return fmt.Errorf("auth.jwt_secret is required")
+	}
+
+	// The sample secret is public. Anyone holding it can mint a token for any
+	// account on the instance.
+	if cfg.Auth.JWTSecret == sampleJWTSecret {
+		return fmt.Errorf(
+			"auth.jwt_secret is still the sample value from config.sample.huml, which is " +
+				"published in this repository — anyone could sign a token for any account. " +
+				"Generate one with `openssl rand -base64 48`. If you set it by environment " +
+				"variable, note that each level of nesting takes a double underscore: " +
+				"FILEMONK_AUTH__JWT_SECRET")
+	}
+
+	if len(cfg.Auth.JWTSecret) < 32 {
+		return fmt.Errorf(
+			"auth.jwt_secret is %d characters; use at least 32 so it cannot be brute-forced "+
+				"(`openssl rand -base64 48`)", len(cfg.Auth.JWTSecret))
+	}
+
+	// Required because CSRF protection is defined against it: with no base URL
+	// there is no origin to compare a request against, and the check would
+	// silently pass everything. A security control that cannot function must
+	// stop the server, not wave traffic through.
+	if cfg.Server.BaseURL == "" {
+		return fmt.Errorf("server.base_url is required (CSRF protection is enforced against it)")
+	}
+	if u, err := url.Parse(cfg.Server.BaseURL); err != nil || u.Scheme == "" || u.Host == "" {
+		return fmt.Errorf("server.base_url must be an absolute URL such as https://files.example.com, got %q", cfg.Server.BaseURL)
+	}
+	return nil
+}
+
+const (
+	defaultAccessTokenExpiry  = 15 * time.Minute
+	defaultRefreshTokenExpiry = 7 * 24 * time.Hour
+	defaultIdleTimeout        = 120 * time.Second
+	defaultMetricsPath        = "/metrics"
+)
+
+func defaultsProvider() koanf.Provider {
+	return &mapProvider{m: map[string]interface{}{
+		"rate_limit.password_reset_requests":       10,
+		"rate_limit.password_reset_request_window": "5m",
+
+		"server.host":                   "0.0.0.0",
+		"server.port":                   8080,
+		"server.read_timeout":           defaultReadTimeout,
+		"server.idle_timeout":           defaultIdleTimeout,
+		"auth.access_token_expiry":      defaultAccessTokenExpiry,
+		"auth.refresh_token_expiry":     defaultRefreshTokenExpiry,
+		"server.max_request_body_bytes": int64(1 << 20),
+		"database.max_conns":            20,
+		"database.auto_migrate":         false,
+
+		"rate_limit.login_attempts":          10,
+		"rate_limit.login_window":            "5m",
+		"rate_limit.password_resets":         3,
+		"rate_limit.password_reset_window":   "15m",
+		"rate_limit.anonymous_uploads":       30,
+		"rate_limit.anonymous_upload_window": "10m",
+		"rate_limit.share_password_failures": 5,
+		"rate_limit.share_password_window":   "1m",
+		"storage.default_backend":            "local",
+		"storage.local.root_dir":             "data/storage",
+		"storage.s3.region":                  DefaultS3Region,
+		"log.level":                          "info",
+		"log.format":                         "json",
+		// Invite-only by default. An identity known only to the OIDC provider
+		// cannot create an account on first sign-in.
+		"features.enable_registration": false,
+		"features.enable_metrics":      true,
+		"features.metrics_path":        defaultMetricsPath,
+	}}
+}
+
+type mapProvider struct {
+	m map[string]interface{}
+}
+
+// ReadBytes is unused; we use Read() with a nil parser.
+func (m *mapProvider) ReadBytes() ([]byte, error) { return nil, nil }
+
+// Read returns a nested map built from the flat dot-delimited defaults map.
+// For example {"server.port": 8080} becomes {"server": {"port": 8080}}.
+func (m *mapProvider) Read() (map[string]interface{}, error) {
+	return maps.Unflatten(m.m, "."), nil
+}

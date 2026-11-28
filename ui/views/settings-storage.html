@@ -1,0 +1,130 @@
+{{ define "page-settings-storage" }}
+{{ template "header" . }}
+
+<section>
+	{{ template "settings-header" . }}
+
+	<div class="settings">
+	{{ range .Locations }}
+		<article class="card settings-section" data-cy="storage-location" x-data="settingsStorage({{ ToJSON . }})">
+			<header>
+				<h2 class="card-title">{{ Icon "hard-drive" }} <span x-text="loc.name">{{ .Name }}</span></h2>
+				<p class="section-hint">
+					<span class="mono">{{ .Type }}</span> —
+					{{ if .HoldsData }}
+					<span>
+						already holds data, so where it points is fixed. Copying files between locations is
+						machinery that does not exist yet, and repointing a live bucket strands in-flight
+						uploads and presigned links. Credentials can still be rotated.
+					</span>
+					{{ else }}nothing stored here yet, so it can still be repointed.{{ end }}
+				</p>
+			</header>
+
+			<label data-field>
+				Name
+				<input type="text" x-model="loc.name" value="{{ .Name }}" data-cy="loc-name" />
+			</label>
+
+			{{ if eq .Type "s3" }}
+				<div>
+					<div class="form-row">
+						<label data-field>
+							Endpoint
+							<input type="text" x-model="loc.endpoint" value="{{ .Endpoint }}" {{ if .HoldsData }}disabled{{ end }}
+								placeholder="https://s3.eu-central-1.amazonaws.com" data-cy="loc-endpoint" />
+							<small data-hint>Empty for AWS, where the region resolves its own.</small>
+						</label>
+						<label data-field>
+							Public endpoint
+							<input type="text" x-model="loc.public_endpoint" value="{{ .PublicEndpoint }}" />
+							<small data-hint>Where a browser reaches the store, when that differs. Presigned URLs are signed against it.</small>
+						</label>
+					</div>
+
+					<div class="form-row">
+						<label data-field>
+							Bucket
+							<input type="text" x-model="loc.bucket" value="{{ .Bucket }}" {{ if .HoldsData }}disabled{{ end }} data-cy="loc-bucket" />
+						</label>
+						<label data-field>
+							Region
+							<input type="text" x-model="loc.region" value="{{ .Region }}" />
+						</label>
+						<label data-field>
+							Addressing
+							<select x-model="loc.addressing" {{ if .HoldsData }}disabled{{ end }}>
+								<option value="virtual" {{ if eq .Addressing "virtual" }}selected{{ end }}>Virtual-hosted (AWS)</option>
+								<option value="path" {{ if eq .Addressing "path" }}selected{{ end }}>Path-style (MinIO and most others)</option>
+							</select>
+						</label>
+					</div>
+				</div>
+			{{ end }}
+
+			{{ if eq .Type "local" }}
+				<label data-field>
+					Root directory
+					<input type="text" x-model="loc.root" value="{{ .Root }}" {{ if .HoldsData }}disabled{{ end }} data-cy="loc-root" />
+				</label>
+			{{ end }}
+
+			<div class="hstack gap-2">
+				<button type="button" @click="saveLocation(loc)" data-spinner="small"
+					:aria-busy="isLoading('storage')" :disabled="isLoading('storage')" data-cy="btn-save-location">
+					{{ Icon "check" }} Save location
+				</button>
+			</div>
+
+			{{ if eq .Type "s3" }}
+				<div>
+					<h3 class="card-title">{{ Icon "key-round" }} Credentials</h3>
+					<p class="section-hint">
+						{{ if eq .CredentialMode "stored" }}
+						<span>
+							Stored here, encrypted at rest. The value is never shown again — not here, not
+							through the API, not in a log.
+						</span>
+						{{ else }}
+						<span>
+							Coming from outside the database: this deployment's configuration, or the AWS
+							default chain — environment, IRSA, instance profile.
+						</span>
+						{{ end }}
+					</p>
+
+					<div class="form-row">
+						<label data-field>
+							Access key ID
+							<input type="text" autocomplete="off" x-model="creds.access_key_id"
+								data-cy="loc-access-key" />
+						</label>
+						<label data-field>
+							Secret access key
+							<input type="password" autocomplete="new-password"
+								x-model="creds.secret_access_key" data-cy="loc-secret-key" />
+							<small data-hint>Checked against the bucket before it is saved.</small>
+						</label>
+					</div>
+
+					<div class="hstack gap-2">
+						<button type="button" @click="storeCredentials(loc)" data-spinner="small"
+							:aria-busy="isLoading('creds')" :disabled="isLoading('creds')" data-cy="btn-store-credentials">
+							{{ Icon "lock" }} Store encrypted
+						</button>
+						<button type="button" class="outline" @click="useExternalCredentials(loc)"
+							:disabled="isLoading('creds') || loc.credential_mode === 'external'">
+							Use external credentials
+						</button>
+					</div>
+				</div>
+			{{ end }}
+		</article>
+	{{ end }}
+	</div>
+</section>
+
+<script type="module" src="/static/js/views/settings.js?v={{ AssetVersion }}" defer></script>
+
+{{ template "footer" . }}
+{{ end }}

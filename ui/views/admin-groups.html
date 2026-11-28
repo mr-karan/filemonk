@@ -1,0 +1,205 @@
+{{ define "page-admin-groups" }}
+{{ template "header" . }}
+
+<section x-data="groupsView">
+	<header class="page-header">
+		<div>
+			<h1 class="page-title">Groups <span>({{ .Total }})</span></h1>
+			<p class="page-subtitle">Share with several people at once by granting access to a group.</p>
+		</div>
+		<div class="page-actions">
+			<form method="get" class="search-form">
+				<fieldset class="group">
+					<input type="search" name="q" value="{{ .Query }}" placeholder="Search groups" aria-label="Search groups" />
+					<button type="submit" class="outline" aria-label="Search">{{ Icon "search" }}</button>
+				</fieldset>
+			</form>
+			<button type="button" @click="openNew" data-cy="btn-new-group">
+				{{ Icon "plus" }} New group
+			</button>
+		</div>
+	</header>
+
+	{{ template "admin-nav" . }}
+
+	{{ if .Groups }}
+		<div class="card page-content has-table" {{ if eq .Page.Pages 1 }}x-data="table({ sort: 'name' })"{{ end }}>
+			{{ if eq .Page.Pages 1 }}
+			<div class="table-toolbar">
+				<input type="search" placeholder="Filter groups" aria-label="Filter groups"
+					data-cy="group-filter" x-model="query" @keydown.escape="resetFilters()" />
+				<span class="table-count" x-cloak x-show="filtered" x-text="`${matches} of ${total}`"></span>
+			</div>
+			{{ end }}
+			<table>
+				<thead>
+					<tr>
+						<th>{{ template "sort-label" dict "Key" "name" "Label" "Group" "Page" .Page }}</th>
+						<th>{{ template "sort-label" dict "Key" "members" "Label" "Members" "Page" .Page }}</th>
+						<th class="hide-md">{{ template "sort-label" dict "Key" "created" "Label" "Created" "Page" .Page }}</th>
+						<th class="actions"><span class="sr-only">Actions</span></th>
+					</tr>
+				</thead>
+				<tbody>
+					{{ range .Groups }}
+						<tr data-cy="group-row"
+							data-search="{{ .Name }} {{ .Description }}"
+							data-name="{{ .Name }}"
+							data-members="{{ len .Members }}"
+							data-created="{{ SortDate .CreatedAt }}">
+							<td>
+								<div class="entry">
+									<span class="entry-icon">{{ Icon "users" }}</span>
+									<div>
+										<a href="/admin/groups/{{ .ID }}" class="entry-name" data-cy="group-link">{{ .Name }}</a>
+										{{ with .Description }}<div class="entry-meta">{{ . }}</div>{{ end }}
+									</div>
+								</div>
+							</td>
+							<td>
+								{{ if .Members }}
+									<div class="hstack gap-1">
+										{{ range .Members }}
+											<span class="badge outline" title="{{ .Email }}">{{ .Name }}</span>
+										{{ end }}
+									</div>
+								{{ else }}
+									<span class="text-lighter">No members</span>
+								{{ end }}
+							</td>
+							<td class="hide-md num">{{ NiceDate .CreatedAt }}</td>
+							<td class="actions">
+								<div class="row-actions">
+									<ot-dropdown>
+										<button popovertarget="group-menu-{{ .ID }}" type="button" class="ghost small" aria-label="Actions for {{ .Name }}">
+											{{ Icon "more-vertical" }}
+										</button>
+										<menu popover id="group-menu-{{ .ID }}">
+											<button type="button" role="menuitem" class="ghost"
+												@click="openMembers({{ ToJSON .ID }}, {{ ToJSON .Name }}, {{ ToJSON .Members }})">
+												{{ Icon "user-plus" }} Manage members
+											</button>
+											<button type="button" role="menuitem" class="ghost"
+												@click="openEdit({{ ToJSON .ID }}, {{ ToJSON .Name }}, {{ ToJSON .Description }})">
+												{{ Icon "pencil" }} Edit
+											</button>
+											<hr />
+											<button type="button" role="menuitem" class="ghost" data-variant="danger"
+												@click="remove({{ ToJSON .ID }}, {{ ToJSON .Name }})">
+												{{ Icon "trash-2" }} Delete
+											</button>
+										</menu>
+									</ot-dropdown>
+								</div>
+							</td>
+						</tr>
+					{{ end }}
+					{{ if eq .Page.Pages 1 }}
+					<tr class="table-no-matches" data-table-skip x-cloak x-show="matches === 0">
+						<td colspan="4">
+							No group matches this filter.
+							<button type="button" class="ghost small" @click="resetFilters()">Clear</button>
+						</td>
+					</tr>
+					{{ end }}
+				</tbody>
+			</table>
+		</div>
+	{{ else }}
+		<div class="card">
+			<div class="empty">
+				{{ Icon "users" }}
+				<h2>{{ if .Query }}No matches{{ else }}No groups yet{{ end }}</h2>
+				<p>
+					{{ if .Query }}
+						No group matches “{{ .Query }}”.
+					{{ else }}
+						Groups let you grant a whole team access to a folder in one step, instead of adding people one by one.
+					{{ end }}
+				</p>
+				{{ if not .Query }}
+					<div class="page-actions">
+						<button type="button" @click="openNew">{{ Icon "plus" }} New group</button>
+					</div>
+				{{ end }}
+			</div>
+		</div>
+	{{ end }}
+
+	<dialog x-ref="dialog" closedby="any">
+		<form @submit.prevent="submit">
+			<header><h3 x-text="editing ? 'Edit group' : 'New group'"></h3></header>
+			<div>
+				<label data-field>
+					Name
+					<input type="text" x-model="form.name" required maxlength="255" data-cy="group-name" />
+				</label>
+
+				<label data-field>
+					Description <small data-hint>Optional</small>
+					<textarea x-model="form.description" rows="2" maxlength="1000"></textarea>
+				</label>
+			</div>
+			<footer class="hstack justify-end gap-2">
+				<button type="button" class="outline" @click="$refs.dialog.close()">Cancel</button>
+				<button type="submit" data-spinner="small"
+					:aria-busy="isLoading('groups')" :disabled="isLoading('groups')" data-cy="btn-save-group">
+					<span x-text="editing ? 'Save' : 'Create group'"></span>
+				</button>
+			</footer>
+		</form>
+	</dialog>
+
+	<dialog x-ref="membersDialog" closedby="any">
+		<header><h3>Members of “<span x-text="memberTarget.name"></span>”</h3></header>
+
+		{{/* Oat only pads p/div/section dialog children, so the body needs
+		     this wrapper or the list would sit flush against the edge. */}}
+		<div>
+			<p class="text-light" role="status" aria-live="polite" x-show="membersLoading">Refreshing members…</p>
+			<template x-if="memberTarget.members.length === 0">
+				<p class="text-light">Nobody is in this group yet.</p>
+			</template>
+
+			<ul class="unstyled share-list" x-show="memberTarget.members.length > 0" data-cy="member-list">
+				<template x-for="m in memberTarget.members" :key="m.id">
+					<li>
+						<div>
+							<div x-text="m.name"></div>
+							<div class="entry-meta" x-text="m.email"></div>
+						</div>
+						<button type="button" class="ghost small" data-variant="danger" @click="removeMember(m)"
+							:aria-label="`Remove ${m.name}`">{{ Icon "x" }}</button>
+					</li>
+				</template>
+			</ul>
+
+			<hr class="mt-4 mb-4" />
+
+			<label data-field>
+				Add a member
+				<input type="search" x-model="userSearch" @input.debounce.250ms="searchUsers" placeholder="Search name or email" aria-label="Search users" />
+				<select x-model="addUserID">
+					<option value="">Choose someone…</option>
+					<template x-for="u in addableUsers" :key="u.id">
+						<option :value="u.id" x-text="`${u.name} (${u.email})`"></option>
+					</template>
+				</select>
+			</label>
+		</div>
+
+		<footer class="hstack justify-end gap-2">
+			<button type="button" class="outline" @click="$refs.membersDialog.close()">Close</button>
+			<button type="button" :disabled="!addUserID || membersLoading || isLoading('groups')"
+				data-spinner="small" :aria-busy="isLoading('groups')" @click="addMember">
+				{{ Icon "user-plus" }} Add
+			</button>
+		</footer>
+	</dialog>
+	{{ template "pager" .Page }}
+</section>
+
+<script type="module" src="/static/js/views/groups.js?v={{ AssetVersion }}" defer></script>
+
+{{ template "footer" . }}
+{{ end }}

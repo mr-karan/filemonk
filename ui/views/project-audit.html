@@ -1,0 +1,20 @@
+{{ define "page-project-audit" }}
+{{ template "header" . }}
+<section>
+	<header class="page-header">
+		<nav class="breadcrumb" aria-label="Breadcrumb">
+			<a href="/p/{{ .Project.Slug }}">{{ .Project.Name }}</a>
+			<span class="sep">{{ Icon "chevron-right" }}</span>
+			<h1 class="page-title" aria-current="page">Audit log</h1>
+		</nav>
+	</header>
+
+	{{ if .AuditTable.Rows }}
+		{{ template "audit-table" .AuditTable }}
+	{{ else }}
+		<div class="card"><div class="empty">{{ Icon "clock" }}<h2>Nothing recorded yet</h2></div></div>
+	{{ end }}
+	{{ template "pager" .Page }}
+</section>
+{{ template "footer" . }}
+{{ end }}

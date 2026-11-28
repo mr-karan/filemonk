@@ -1,0 +1,13 @@
+[Unit]
+Description=FileMonk restore drill, weekly
+
+[Timer]
+# Sunday 04:00, well clear of the nightly backup. Weekly rather than nightly
+# because it rebuilds an image and runs a full destroy-and-restore; the thing
+# it protects against changes slowly.
+OnCalendar=Sun *-*-* 04:00:00
+RandomizedDelaySec=30m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,136 @@
+{{ define "page-admin-roles" }}
+{{ template "header" . }}
+
+<section x-data="rolesView">
+	<header class="page-header">
+		<div>
+			<h1 class="page-title">Roles</h1>
+			<p class="page-subtitle">Reusable permission sets for projects and direct shares.</p>
+		</div>
+		<div class="page-actions">
+			<button type="button" @click="openCreate('project')" data-cy="btn-new-project-role">
+				{{ Icon "plus" }} Project role
+			</button>
+			<button type="button" class="outline" @click="openCreate('share')" data-cy="btn-new-share-role">
+				{{ Icon "share-2" }} Share role
+			</button>
+		</div>
+	</header>
+
+	{{ template "admin-nav" . }}
+
+	<div class="settings roles-settings">
+		<article class="card settings-section">
+			<header>
+				<h2 class="card-title">{{ Icon "folder" }} Project roles</h2>
+				<p class="section-hint">Applied to project members and teams. The project owner always has full access.</p>
+			</header>
+			{{ template "roles-table" dict "Rows" .ProjectRoles "Scope" "project" }}
+		</article>
+
+		<article class="card settings-section">
+			<header>
+				<h2 class="card-title">{{ Icon "share-2" }} Share roles</h2>
+				<p class="section-hint">Applied only to a named person or group on one file or folder.</p>
+			</header>
+			{{ template "roles-table" dict "Rows" .ShareRoles "Scope" "share" }}
+		</article>
+	</div>
+
+	<dialog x-ref="roleDialog" closedby="any">
+		<form @submit.prevent="save">
+			<header>
+				<h3 x-text="form.id ? `Edit ${form.scope} role` : `New ${form.scope} role`"></h3>
+			</header>
+			<div>
+				<label data-field>
+					Name
+					<input type="text" x-model="form.display_name" maxlength="255" required data-cy="role-name" />
+				</label>
+				<label data-field>
+					Identifier
+					<input type="text" x-model="form.slug" maxlength="100" pattern="[a-z][a-z0-9_-]{1,99}"
+						:readonly="Boolean(form.id)" required data-cy="role-slug" />
+					<small data-hint>Lowercase letters, numbers, hyphens, and underscores. It cannot change after creation.</small>
+				</label>
+				<label data-field>
+					Description <small data-hint>Optional</small>
+					<textarea x-model="form.description" maxlength="2000" rows="2" data-cy="role-description"></textarea>
+				</label>
+				<fieldset>
+					<legend>Permissions</legend>
+					<p class="section-hint">Select each operation this role may perform.</p>
+					<div class="stack gap-2">
+						{{ template "role-permission-options" dict "Scope" "project" "Options" .ProjectPermissions }}
+						{{ template "role-permission-options" dict "Scope" "share" "Options" .SharePermissions }}
+					</div>
+				</fieldset>
+			</div>
+			<footer class="hstack justify-end gap-2">
+				<button type="button" class="outline" @click="$refs.roleDialog.close()">Cancel</button>
+				<button type="submit" data-spinner="small" :aria-busy="isLoading('roles')" :disabled="isLoading('roles')" data-cy="btn-save-role">Save role</button>
+			</footer>
+		</form>
+	</dialog>
+</section>
+
+<script type="module" src="/static/js/views/roles.js?v={{ AssetVersion }}" defer></script>
+
+{{ template "footer" . }}
+{{ end }}
+
+{{ define "roles-table" }}
+<div class="has-table">
+	<table class="role-table" data-cy="{{ .Scope }}-roles-table">
+		<thead><tr><th>Role</th><th>Permissions</th><th class="actions"><span class="sr-only">Actions</span></th></tr></thead>
+		<tbody>
+			{{ range .Rows }}
+			<tr data-cy="{{ $.Scope }}-role-row">
+				<td>
+					<div class="entry-name">{{ .DisplayName }}</div>
+					<div class="entry-meta">{{ Default .Slug .Description }}</div>
+				</td>
+				<td>
+					<details class="role-permissions" data-cy="role-permissions">
+						<summary><span class="badge outline">{{ Pluralize (len .Permissions) "permission" "permissions" }}</span></summary>
+						<ul class="role-permission-list">
+							{{ range .Details }}
+							<li data-permission="{{ .Slug }}">
+								<div>
+									<div class="entry-name">{{ .DisplayName }}</div>
+									<div class="entry-meta">{{ .Description }}</div>
+								</div>
+								<code>{{ .Slug }}</code>
+							</li>
+							{{ end }}
+						</ul>
+					</details>
+				</td>
+				<td class="actions">
+					{{ if .BuiltIn }}
+						<span class="entry-meta">Built in</span>
+					{{ else }}
+						<div class="row-actions">
+							<button type="button" class="ghost small" @click="openEdit({{ ToJSON .RoleDefinition }})">{{ Icon "pencil" }} Edit</button>
+							<button type="button" class="ghost small" data-variant="danger" @click="remove({{ ToJSON .RoleDefinition }})">{{ Icon "trash-2" }} Delete</button>
+						</div>
+					{{ end }}
+				</td>
+			</tr>
+			{{ end }}
+		</tbody>
+	</table>
+</div>
+{{ end }}
+
+{{ define "role-permission-options" }}
+	<div class="stack gap-2" x-show="form.scope === {{ ToJSON .Scope }}">
+		{{ range .Options }}
+		<label class="hstack gap-2">
+			<input type="checkbox" value="{{ .Slug }}" x-model="form.permissions"
+				{{ if eq .Slug "project.read" }}disabled{{ end }} />
+			<span><span>{{ .DisplayName }}</span><small class="entry-meta">{{ .Description }}</small></span>
+		</label>
+		{{ end }}
+	</div>
+{{ end }}

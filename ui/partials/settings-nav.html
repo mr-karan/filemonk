@@ -1,0 +1,22 @@
+{{ define "settings-nav" }}
+<nav class="subnav" data-level="2" aria-label="Settings sections">
+	<a href="/admin/settings/files" {{ IsNav .PageID "admin.settings.files" }} data-cy="settingsnav-files">
+		{{ Icon "file" }} Files
+	</a>
+	<a href="/admin/settings/sharing" {{ IsNav .PageID "admin.settings.sharing" }} data-cy="settingsnav-sharing">
+		{{ Icon "share-2" }} Sharing
+	</a>
+	<a href="/admin/settings/accounts" {{ IsNav .PageID "admin.settings.accounts" }} data-cy="settingsnav-accounts">
+		{{ Icon "users" }} Accounts
+	</a>
+	<a href="/admin/settings/storage" {{ IsNav .PageID "admin.settings.storage" }} data-cy="settingsnav-storage">
+		{{ Icon "hard-drive" }} Storage
+	</a>
+	<a href="/admin/settings/mail" {{ IsNav .PageID "admin.settings.mail" }} data-cy="settingsnav-mail">
+		{{ Icon "mail" }} Mail
+	</a>
+	<a href="/admin/settings/system" {{ IsNav .PageID "admin.settings.system" }} data-cy="settingsnav-system">
+		{{ Icon "monitor" }} System
+	</a>
+</nav>
+{{ end }}

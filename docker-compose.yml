@@ -1,0 +1,177 @@
+x-server-image: &server-image ${COMPOSE_PROJECT_NAME:-filemonk}-server:dev
+x-database-url: &database-url postgres://filemonk:devpassword@db:5432/filemonk?sslmode=disable
+x-bootstrap-environment: &bootstrap-environment
+  FILEMONK_DATABASE__URL: *database-url
+  FILEMONK_SERVER__BASE_URL: http://localhost:8080
+  FILEMONK_AUTH__JWT_SECRET: ${FILEMONK_DEV_JWT_SECRET:-dev-only-jwt-secret-do-not-use-outside-localhost}
+
+services:
+  api:
+    image: *server-image
+    pull_policy: never
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      <<: *bootstrap-environment
+      FILEMONK_SETTINGS__ENCRYPTION_KEY: ${FILEMONK_DEV_ENCRYPTION_KEY:-ZGV2LW9ubHkta2V5LW5vdC1mb3ItcHJvZHVjdGlvbiE=}
+      FILEMONK_STORAGE__DEFAULT_BACKEND: s3
+      FILEMONK_STORAGE__S3__ENDPOINT: http://seaweedfs:9000
+      # Presign against the host endpoint the browser can reach.
+      FILEMONK_STORAGE__S3__PUBLIC_ENDPOINT: http://localhost:9000
+      FILEMONK_STORAGE__S3__BUCKET: filemonk
+      FILEMONK_STORAGE__S3__ACCESS_KEY_ID: filemonk
+      FILEMONK_STORAGE__S3__SECRET_ACCESS_KEY: devpassword
+      FILEMONK_STORAGE__S3__REGION: us-east-1
+      FILEMONK_STORAGE__S3__FORCE_PATH_STYLE: 'true'
+      FILEMONK_STORAGE__LOCAL__ROOT_DIR: /var/lib/filemonk/files
+    volumes:
+      - filemonk_data:/var/lib/filemonk/files
+    depends_on:
+      db:
+        condition: service_healthy
+      s3-init:
+        condition: service_completed_successfully
+      seed:
+        condition: service_completed_successfully
+      seed-outsider:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8080/health/ready >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    networks:
+      - filemonk
+    restart: unless-stopped
+
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: filemonk
+      POSTGRES_USER: filemonk
+      POSTGRES_PASSWORD: devpassword
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      - "127.0.0.1:5432:5432"
+    networks:
+      - filemonk
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U filemonk -d filemonk"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  seaweedfs:
+    image: chrislusf/seaweedfs:4.55
+    command: ["mini", "-dir=/data", "-s3.port=9000", "-s3.config=/etc/seaweedfs/s3.json"]
+    configs:
+      - source: seaweedfs_s3
+        target: /etc/seaweedfs/s3.json
+    volumes:
+      - seaweedfs_data:/data
+    ports:
+      - "127.0.0.1:9000:9000"
+    networks:
+      - filemonk
+    restart: unless-stopped
+
+  # Wait for the bucket before starting FileMonk.
+  s3-init:
+    image: amazon/aws-cli:2.42.5
+    environment:
+      AWS_ENDPOINT_URL: http://seaweedfs:9000
+      AWS_DEFAULT_REGION: us-east-1
+      AWS_ACCESS_KEY_ID: filemonk
+      AWS_SECRET_ACCESS_KEY: devpassword
+      AWS_PAGER: ""
+    depends_on:
+      seaweedfs:
+        condition: service_started
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        for attempt in $$(seq 1 30); do
+          if aws --cli-connect-timeout 2 --cli-read-timeout 2 --no-cli-pager \
+              s3api list-buckets >/dev/null 2>&1; then
+            aws s3api head-bucket --bucket filemonk 2>/dev/null ||
+              aws s3api create-bucket --bucket filemonk >/dev/null
+            exit 0
+          fi
+          sleep 2
+        done
+        echo "SeaweedFS S3 API did not become ready at $$AWS_ENDPOINT_URL" >&2
+        exit 1
+    networks:
+      - filemonk
+
+  migrate:
+    image: *server-image
+    build: .
+    pull_policy: never
+    environment:
+      FILEMONK_DATABASE__URL: *database-url
+    command: ["-migrate"]
+    healthcheck:
+      disable: true
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - filemonk
+
+  # Create the first administrator after the schema is ready.
+  seed:
+    image: *server-image
+    pull_policy: never
+    environment:
+      <<: *bootstrap-environment
+      FILEMONK_ADMIN_PASSWORD: devpass123
+    command: ["-create-admin", "admin@example.com", "-admin-name", "Admin"]
+    healthcheck:
+      disable: true
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    networks:
+      - filemonk
+
+  # Browser tests use this account to exercise grants outside project membership.
+  seed-outsider:
+    image: *server-image
+    pull_policy: never
+    environment:
+      <<: *bootstrap-environment
+      FILEMONK_ADMIN_PASSWORD: devpass123
+    command: ["-create-admin", "sam@example.com", "-admin-name", "Sam Carter", "-admin=false"]
+    healthcheck:
+      disable: true
+    depends_on:
+      seed:
+        condition: service_completed_successfully
+    networks:
+      - filemonk
+
+volumes:
+  postgres_data:
+  seaweedfs_data:
+  filemonk_data:
+
+networks:
+  filemonk:
+    driver: bridge
+
+configs:
+  seaweedfs_s3:
+    content: |
+      {
+        "identities": [
+          {
+            "name": "filemonk",
+            "credentials": [{"accessKey": "filemonk", "secretKey": "devpassword"}],
+            "actions": ["Admin", "Read", "Write", "List"]
+          }
+        ]
+      }

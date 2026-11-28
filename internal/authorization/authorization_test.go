@@ -1,0 +1,116 @@
+package authorization
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+)
+
+func TestActionCatalogueAcceptsOnlyKnownActions(t *testing.T) {
+	for _, action := range []Action{
+		ActionProjectRead,
+		ActionFolderRetentionEdit,
+		ActionFileMetadataEdit,
+		ActionFileMove,
+		ActionShareManage,
+		ActionTrashPurge,
+	} {
+		if !action.IsValid() {
+			t.Errorf("%q is missing from action catalogue", action)
+		}
+	}
+	if Action("files.delete").IsValid() {
+		t.Error("unknown action must not be valid")
+	}
+}
+
+func TestCatalogueOmitsUnusedInstanceAdministrationActions(t *testing.T) {
+	for _, permission := range Catalogue(ScopeInstance) {
+		if strings.HasPrefix(string(permission.Code), "instance.") {
+			t.Errorf("unused instance permission %q is still advertised", permission.Code)
+		}
+	}
+}
+
+func TestResourceStructuralInvariants(t *testing.T) {
+	projectID := uuid.New()
+	resourceID := uuid.New()
+
+	tests := []struct {
+		name     string
+		resource Resource
+		want     bool
+	}{
+		{name: "project", resource: ProjectResource(projectID), want: true},
+		{name: "folder", resource: FolderResource(projectID, resourceID), want: true},
+		{name: "file", resource: FileResource(projectID, resourceID), want: true},
+		{name: "project requires matching id", resource: Resource{Kind: ResourceProject, ProjectID: projectID, ID: resourceID}, want: false},
+		{name: "folder requires project", resource: Resource{Kind: ResourceFolder, ID: resourceID}, want: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.resource.Valid(); got != tt.want {
+				t.Errorf("Valid() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestCatalogueIsDefensiveAndScopeAware(t *testing.T) {
+	catalogue := Catalogue("")
+	if len(catalogue) == 0 {
+		t.Fatal("Catalogue returned no permissions")
+	}
+
+	permission := ActionFileUpload
+	if !permission.ValidForScope(ScopeProject) || !permission.ValidForScope(ScopeShare) {
+		t.Errorf("%q must be valid for project and share scopes", permission)
+	}
+	if permission.ValidForScope(ScopeInstance) {
+		t.Errorf("%q must not be valid for instance scope", permission)
+	}
+	if Action("not.real").ValidForScope(ScopeProject) {
+		t.Error("unknown permission must not be valid in any scope")
+	}
+
+	name, scope := catalogue[0].Name, catalogue[0].Scopes[0]
+	catalogue[0].Name = "changed"
+	catalogue[0].Scopes[0] = Scope("changed")
+	fresh := Catalogue("")
+	if fresh[0].Name != name || fresh[0].Scopes[0] != scope {
+		t.Error("Catalogue exposed mutable package state")
+	}
+}
+
+func TestCataloguePermissionsAreUniqueAndScoped(t *testing.T) {
+	seen := make(map[Action]bool)
+	for _, definition := range Catalogue("") {
+		if seen[definition.Code] {
+			t.Errorf("permission %q appears twice in the catalogue", definition.Code)
+		}
+		seen[definition.Code] = true
+		if len(definition.Scopes) == 0 {
+			t.Errorf("permission %q has no valid scopes", definition.Code)
+		}
+	}
+}
+
+func TestInstanceAdminDecisionIsExplicitAndStoreIndependent(t *testing.T) {
+	evaluator := NewEvaluator(nil)
+	principal := Principal{ID: uuid.New(), IsInstanceAdmin: true}
+
+	if err := evaluator.Require(context.Background(), principal, ActionProjectDelete, ProjectResource(uuid.New())); err != nil {
+		t.Fatalf("instance admin denied without policy store: %v", err)
+	}
+}
+
+func TestEvaluatorFailsClosedWithoutPolicyStore(t *testing.T) {
+	evaluator := NewEvaluator(nil)
+	err := evaluator.Require(context.Background(), Principal{ID: uuid.New()}, ActionProjectRead, ProjectResource(uuid.New()))
+	if err == nil || IsDenied(err) {
+		t.Fatalf("Require() error = %v, want policy-store failure", err)
+	}
+}

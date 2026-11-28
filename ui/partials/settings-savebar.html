@@ -1,0 +1,18 @@
+{{/* The save action for a settings page.
+
+     Sticky so it is in sight from anywhere on the page, and the hint only
+     speaks up when there is something to save. Shared, because a page whose
+     save button looks slightly different from the last one reads as a
+     different kind of save. */}}
+{{ define "settings-savebar" }}
+<footer class="savebar">
+	<span class="savebar-hint" x-cloak x-show="dirty" x-transition.opacity>
+		{{ Icon "alert-circle" }} Unsaved changes
+	</span>
+	<button type="button" class="outline" @click="reset" :disabled="!dirty">Discard</button>
+	<button type="submit" data-spinner="small"
+		:aria-busy="isLoading('settings')" :disabled="!dirty || isLoading('settings')" data-cy="btn-save-settings">
+		{{ Icon "check" }} Save changes
+	</button>
+</footer>
+{{ end }}

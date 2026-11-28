@@ -1,0 +1,100 @@
+{{ define "page-admin-audit" }}
+{{ template "header" . }}
+
+<section>
+	<header class="page-header">
+		<div>
+			<h1 class="page-title">Audit log <span>({{ .Total }})</span></h1>
+			<p class="page-subtitle">
+				Every recorded action across the instance, newest first. Records outlive the projects and
+				accounts they refer to.
+			</p>
+		</div>
+		<div class="page-actions">
+			<a class="button outline" href="/admin/audit/export?{{ .Query }}" download>Export CSV</a>
+		</div>
+	</header>
+
+	{{ template "admin-nav" . }}
+
+	<!-- One GET form: the filters live in the URL, so a search can be
+	     bookmarked, shared with whoever asked the question, and paged through
+	     without losing itself. -->
+	<form method="get" class="card audit-filters" data-cy="audit-filters">
+		<div data-field class="audit-filter-search">
+			<label for="audit-q">Search</label>
+			<input type="search" name="q" id="audit-q" value="{{ .Filters.Search }}"
+				placeholder="Actor, project, address…" />
+		</div>
+
+		<div data-field>
+			<label for="audit-from">From</label>
+			<input type="date" name="from" id="audit-from" value="{{ .Filters.From }}" />
+		</div>
+
+		<div data-field>
+			<label for="audit-to">To</label>
+			<input type="date" name="to" id="audit-to" value="{{ .Filters.To }}" />
+		</div>
+
+		<div data-field>
+			<label for="audit-action">Action</label>
+			<select name="action" id="audit-action">
+				<option value="">Any</option>
+				{{ $action := .Filters.Action }}
+				{{ range .Actions }}
+					<option value="{{ . }}" {{ if eq . $action }}selected{{ end }}>{{ Title . }}</option>
+				{{ end }}
+			</select>
+		</div>
+
+		<div data-field>
+			<label for="audit-actor">Actor</label>
+			<select name="actor" id="audit-actor">
+				<option value="">Anyone</option>
+				{{ $actor := .Filters.Actor }}
+				{{ range .FilterActors }}
+					<option value="{{ . }}" {{ if eq . $actor }}selected{{ end }}>{{ . }}</option>
+				{{ end }}
+			</select>
+		</div>
+
+		<div data-field>
+			<label for="audit-project">Project</label>
+			<select name="project" id="audit-project">
+				<option value="">Any</option>
+				{{ $project := .Filters.Project }}
+				{{ range .FilterProjects }}
+					<option value="{{ . }}" {{ if eq . $project }}selected{{ end }}>{{ . }}</option>
+				{{ end }}
+			</select>
+		</div>
+
+		<div class="audit-filter-actions">
+			<button type="submit">Search</button>
+			<a class="button ghost" href="/admin/audit">Clear</a>
+		</div>
+	</form>
+
+	{{ if .AuditTable.Rows }}
+		{{ template "audit-table" .AuditTable }}
+	{{ else }}
+		<div class="card">
+			<div class="empty">
+				{{ Icon "activity" }}
+				<h2>{{ if .Query }}No matching events{{ else }}Nothing recorded yet{{ end }}</h2>
+				<p>
+					{{ if .Filters.Action }}
+						No “{{ .Filters.Action }}” events have been recorded.
+					{{ else }}
+						Uploads, downloads, shares and administrative changes are recorded here as they happen.
+					{{ end }}
+				</p>
+			</div>
+		</div>
+	{{ end }}
+	{{ template "pager" .Page }}
+</section>
+
+{{ template "footer" . }}
+{{ end }}

@@ -1,0 +1,46 @@
+{{ define "upload-conflict-options" }}
+	{{ if . }}<option value="replace">Replace existing</option>{{ end }}
+	<option value="keep_both">Keep both</option>
+	<option value="skip">Skip existing</option>
+{{ end }}
+
+{{ define "upload-queue" }}
+{{ if not .Public }}
+	<div class="card mt-4" x-cloak x-show="uploads.length > 0">
+		<header class="hstack justify-between">
+			<h3 class="card-title">Uploads</h3>
+			{{ if .Project }}
+				<button type="button" class="outline small" @click="window.location.reload()" x-show="!isUploading && uploads.some(up => up.state === 'done')" data-cy="upload-refresh">Refresh files</button>
+			{{ end }}
+			<button type="button" class="ghost small" @click="clearFinished" x-show="!isUploading">Clear</button>
+		</header>
+{{ end }}
+	<ul class="upload-list" {{ if .Public }}x-show="uploads.length > 0" x-cloak{{ end }}>
+		<template x-for="up in uploads" :key="up.id">
+			<li class="upload-item" :data-state="up.state" {{ if .Project }}:data-name="up.name" data-cy="upload-item"{{ end }}>
+				<span class="entry-icon">{{ Icon "file" }}</span>
+				<span class="name" x-text="up.name"></span>
+				<span class="status" role="status" aria-live="polite" x-text="up.statusText"
+					{{ if not .Project }}data-spinner="small" :aria-busy="up.state === 'uploading' ? 'true' : null" :aria-label="`${up.name}: ${up.statusText}`"{{ end }}></span>
+				{{ if .Project }}
+				<progress :value="up.progress" max="100" x-show="up.state === 'uploading'"
+					:aria-label="`Upload progress for ${up.name}`"></progress>
+				<div class="upload-controls" x-show="['uploading', 'queued', 'paused'].includes(up.state)">
+					<span x-show="up.destinationName" x-text="`Destination: ${up.destinationName}`" data-cy="upload-destination"></span>
+					<label x-show="up.state === 'queued' && !up.record">Filename conflict
+						<select x-model="up.conflictPolicy"><option value="">Use batch choice</option>{{ template "upload-conflict-options" .CanReplace }}</select>
+					</label>
+					<button type="button" class="outline small" x-show="up.state === 'uploading'" @click="up.controller?.abort()" data-cy="upload-pause">Pause</button>
+					<label x-show="up.state === 'paused'">
+						Reselect file
+						<input type="file" :disabled="isUploading" @change="resumeUpload(up, $event.target.files[0]); $event.target.value = ''" data-cy="upload-resume">
+					</label>
+					<button type="button" class="ghost small" x-show="['uploading', 'queued', 'paused'].includes(up.state)"
+						@click="cancelUpload(up)" :aria-label="`Cancel upload of ${up.name}`">{{ Icon "x" }}</button>
+				</div>
+				{{ end }}
+			</li>
+		</template>
+	</ul>
+{{ if not .Public }}</div>{{ end }}
+{{ end }}

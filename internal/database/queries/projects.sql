@@ -1,0 +1,98 @@
+-- name: CreateProject :one
+INSERT INTO projects (id, name, slug, description, owner_id, storage_backend, storage_quota_bytes, owner_group_id, created_by_user_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+RETURNING *;
+
+-- name: GetProjectByID :one
+SELECT * FROM projects WHERE id = $1;
+
+-- name: GetProjectBySlug :one
+SELECT * FROM projects WHERE slug = $1;
+
+-- name: UpdateProject :one
+UPDATE projects
+SET name = $2, description = $3, storage_backend = $4, storage_quota_bytes = $5, owner_group_id = $6, updated_at = NOW()
+WHERE id = $1
+RETURNING *;
+
+-- name: DeleteProject :exec
+DELETE FROM projects WHERE id = $1;
+
+-- name: LockProjectStorageBackend :one
+SELECT storage_backend FROM projects WHERE id = $1 FOR UPDATE;
+
+-- name: GetProjectStorageBackend :one
+SELECT storage_backend FROM projects WHERE id = $1;
+
+-- name: ListProjectFileStorageKeys :many
+-- trash-exempt: Project deletion collects the objects from live files and trash before cascading.
+SELECT f.storage_key
+FROM files f
+JOIN folders fo ON fo.id = f.folder_id
+WHERE fo.project_id = $1;
+
+-- name: CountAccessibleProjects :one
+SELECT COUNT(*)
+FROM projects p
+WHERE EXISTS (
+    SELECT 1 FROM user_project_bindings b WHERE b.project_id = p.id AND b.user_id = sqlc.arg(user_id)
+);
+
+-- name: ListAccessibleProjects :many
+SELECT p.*
+FROM projects p
+WHERE EXISTS (
+    SELECT 1 FROM user_project_bindings b WHERE b.project_id = p.id AND b.user_id = sqlc.arg(user_id)
+)
+ORDER BY p.name ASC, p.id ASC
+LIMIT sqlc.arg('limit') OFFSET sqlc.arg('offset');
+
+-- name: ListAccessibleProjectsWithRoles :many
+SELECT sqlc.embed(p), selected.slug AS role, selected.display_name AS role_name
+FROM projects p
+JOIN LATERAL (
+    SELECT rr.slug, rr.display_name
+    FROM user_project_bindings b
+    JOIN rbac_roles rr ON rr.id = b.role_id
+    WHERE b.project_id = p.id AND b.user_id = sqlc.arg(user_id)
+    ORDER BY rr.rank DESC, rr.display_name, rr.id
+    LIMIT 1
+) selected ON TRUE
+ORDER BY p.name ASC, p.id ASC
+LIMIT sqlc.arg('limit') OFFSET sqlc.arg('offset');
+
+-- name: CountProjects :one
+SELECT COUNT(*) FROM projects;
+
+-- name: ListProjectsByName :many
+SELECT * FROM projects ORDER BY name LIMIT $1 OFFSET $2;
+
+-- name: GetProjectStats :one
+SELECT COUNT(f.id) AS file_count, project_storage_used(sqlc.arg(project_id)::uuid)::bigint AS storage_used
+FROM folders fo
+LEFT JOIN files f ON f.folder_id = fo.id AND f.deleted_at IS NULL
+WHERE fo.project_id = sqlc.arg(project_id) AND fo.deleted_at IS NULL;
+
+-- name: ListProjectStats :many
+SELECT fo.project_id, COUNT(f.id), project_storage_used(fo.project_id)::bigint AS storage_used
+FROM folders fo
+LEFT JOIN files f ON f.folder_id = fo.id AND f.deleted_at IS NULL
+WHERE fo.project_id = ANY(sqlc.arg(project_ids)::uuid[]) AND fo.deleted_at IS NULL
+GROUP BY fo.project_id;
+
+-- name: ListProjectStorageBackendSummary :many
+SELECT storage_backend, COUNT(*), MIN(slug)::text AS example
+FROM projects
+GROUP BY storage_backend;
+
+-- name: ResolveProjectLimits :many
+SELECT p.id,
+       COALESCE(l.storage_quota_bytes, 0)::bigint AS storage_quota_bytes,
+       (l.storage_quota_bytes IS NOT NULL)::boolean AS has_storage_quota_bytes,
+       COALESCE(l.max_file_size_bytes, 0)::bigint AS max_file_size_bytes,
+       (l.max_file_size_bytes IS NOT NULL)::boolean AS has_max_file_size_bytes,
+       COALESCE(l.default_ttl_days, 0)::integer AS default_ttl_days,
+       (l.default_ttl_days IS NOT NULL)::boolean AS has_default_ttl_days
+FROM projects p
+CROSS JOIN LATERAL project_limits(p.id) l
+WHERE p.id = ANY(sqlc.arg(project_ids)::uuid[]);

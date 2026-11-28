@@ -1,0 +1,58 @@
+import { api } from './main.js';
+import * as u from './utils.js';
+
+export function membersMixin({ slug, ownerID, defaultRole }) {
+
+  return {
+    ownerID,
+    members: [],
+    membersLoading: false,
+    memberForm: { email: '', roleValue: defaultRole },
+
+    async openMembers() {
+      this.$refs.membersDialog.showModal();
+      this.membersLoading = true;
+      try {
+        this.members = await api('members', `/projects/${slug}/members`) || [];
+      } finally {
+        this.membersLoading = false;
+      }
+    },
+
+    async addMember() {
+      const payload = {
+        email: this.memberForm.email,
+        role_id: this.memberForm.roleValue,
+      };
+      const added = await api('members', `/projects/${slug}/members`, 'POST', payload);
+      this.members.push(added);
+      u.toast(`${added.user ? added.user.name : this.memberForm.email} added`);
+      this.memberForm = { email: '', roleValue: defaultRole };
+    },
+
+    async changeRole(member, value) {
+      try {
+        const updated = await api('members', `/projects/${slug}/members/${member.user_id}`, 'PATCH', { role_id: value });
+        member.role = updated.role;
+        member.role_id = updated.role_id;
+        member.role_name = updated.role_name;
+        u.toast('Role updated');
+      } catch {
+        // The <select> already shows the new value; put it back so the UI
+        // doesn't claim a change the server refused.
+        this.members = this.members.map((m) => ({ ...m }));
+      }
+    },
+
+    async removeMember(member) {
+      const name = member.user ? member.user.name : 'this member';
+      if (!(await u.confirm(`Remove ${name} from this project? Their access ends immediately.`, 'Remove'))) {
+        return;
+      }
+
+      await api('members', `/projects/${slug}/members/${member.user_id}`, 'DELETE');
+      this.members = this.members.filter((m) => m.user_id !== member.user_id);
+      u.toast(`${name} removed`);
+    },
+  };
+}

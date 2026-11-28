@@ -1,0 +1,35 @@
+package repository
+
+import (
+	"errors"
+
+	"github.com/jackc/pgx/v5/pgconn"
+)
+
+var (
+	ErrGroupNotFound               = errors.New("group not found")
+	ErrPersonalAccessTokenNotFound = errors.New("personal access token not found")
+	ErrShareGrantNotFound          = errors.New("share grant not found")
+	ErrShareLinkNotFound           = errors.New("share link not found")
+	ErrUploadNotFound              = errors.New("upload not found")
+
+	errIdentityLinked       = errors.New("account already has a linked identity")
+	errUnknownPermission    = errors.New("unknown permission")
+	errObjectNotPublishable = errors.New("object is no longer eligible for publication")
+)
+
+const (
+	pgUniqueViolation     = "23505"
+	pgForeignKeyViolation = "23503"
+)
+
+// IsUniqueViolation reports whether err is a PostgreSQL unique-constraint violation.
+func IsUniqueViolation(err error) bool {
+	return matchesPostgresError(err, pgUniqueViolation, "")
+}
+
+func matchesPostgresError(err error, code, constraint string) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == code &&
+		(constraint == "" || pgErr.ConstraintName == constraint)
+}

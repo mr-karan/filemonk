@@ -1,0 +1,163 @@
+package model
+
+import (
+	"maps"
+	"path"
+	"slices"
+	"strings"
+)
+
+// AuditAction is the persisted name of an audited event.
+type AuditAction string
+
+const (
+	AuditFileCopy                   AuditAction = "file.copy"
+	AuditFileDelete                 AuditAction = "file.delete"
+	AuditFileDownload               AuditAction = "file.download"
+	AuditFileMetadata               AuditAction = "file.metadata"
+	AuditFileMove                   AuditAction = "file.move"
+	AuditFilePurge                  AuditAction = "file.purge"
+	AuditFileRename                 AuditAction = "file.rename"
+	AuditFileRestore                AuditAction = "file.restore"
+	AuditFileRevisionCreate         AuditAction = "file.revision.create"
+	AuditFileRevisionDownload       AuditAction = "file.revision.download"
+	AuditFileRevisionPurge          AuditAction = "file.revision.purge"
+	AuditFileRevisionRestore        AuditAction = "file.revision.restore"
+	AuditFileUpload                 AuditAction = "file.upload"
+	AuditFolderCreate               AuditAction = "folder.create"
+	AuditFolderDelete               AuditAction = "folder.delete"
+	AuditFolderMetadata             AuditAction = "folder.metadata"
+	AuditFolderMove                 AuditAction = "folder.move"
+	AuditFolderPurge                AuditAction = "folder.purge"
+	AuditFolderRename               AuditAction = "folder.rename"
+	AuditFolderRestore              AuditAction = "folder.restore"
+	AuditMemberAdd                  AuditAction = "member.add"
+	AuditMemberRemove               AuditAction = "member.remove"
+	AuditMemberUpdate               AuditAction = "member.update"
+	AuditProjectCreate              AuditAction = "project.create"
+	AuditProjectDelete              AuditAction = "project.delete"
+	AuditProjectUpdate              AuditAction = "project.update"
+	AuditRoleCreate                 AuditAction = "role.create"
+	AuditRoleDelete                 AuditAction = "role.delete"
+	AuditRoleUpdate                 AuditAction = "role.update"
+	AuditSettingsSMTPDelete         AuditAction = "settings.smtp.delete"
+	AuditSettingsSMTPTest           AuditAction = "settings.smtp.test"
+	AuditSettingsSMTPUpdate         AuditAction = "settings.smtp.update"
+	AuditSettingsUpdate             AuditAction = "settings.update"
+	AuditShareAccess                AuditAction = "share.access"
+	AuditShareCreate                AuditAction = "share.create"
+	AuditShareGrant                 AuditAction = "share.grant"
+	AuditShareRevoke                AuditAction = "share.revoke"
+	AuditShareUpload                AuditAction = "share.upload"
+	AuditStorageCredentialCreate    AuditAction = "storage.credential.create"
+	AuditStorageCredentialExternal  AuditAction = "storage.credential.external"
+	AuditStorageCredentialUpdate    AuditAction = "storage.credential.update"
+	AuditStorageLocationCreate      AuditAction = "storage.location.create"
+	AuditStorageLocationUpdate      AuditAction = "storage.location.update"
+	AuditUserCreate                 AuditAction = "user.create"
+	AuditUserInvite                 AuditAction = "user.invite"
+	AuditUserInviteRedeem           AuditAction = "user.invite.redeem"
+	AuditUserPasswordChange         AuditAction = "user.password.change"
+	AuditUserPasswordResetCompleted AuditAction = "user.password.reset_completed"
+	AuditUserPasswordResetRequested AuditAction = "user.password.reset_requested"
+	AuditUserRegister               AuditAction = "user.register"
+)
+
+// AuditMetadata records public link properties without retaining its token or password hash.
+func (link *ShareLink) AuditMetadata() JSONB {
+	role := RoleViewer
+	if link.AllowUpload {
+		role = RoleUploader
+	}
+	metadata := JSONB{
+		"link_id": link.ID, "role": role, "recipients": "Anyone with the link",
+		"max_downloads": link.MaxDownloads, "has_password": link.HasPassword || link.PasswordHash != nil,
+		"expires_at": nil,
+	}
+	if link.ExpiresAt != nil {
+		metadata["expires_at"] = link.ExpiresAt.UTC()
+	}
+	return metadata
+}
+
+func (f *Folder) AuditMetadata() JSONB {
+	return JSONB{"name": f.Name, "path": f.Path}
+}
+
+func (f *File) AuditMetadata(folderPath string) JSONB {
+	metadata := JSONB{"name": f.Name, "size_bytes": f.SizeBytes}
+	if folderPath != "" {
+		metadata["path"] = path.Join(folderPath, f.Name)
+	}
+	return metadata
+}
+
+var auditLabels = map[AuditAction]string{
+	AuditFileCopy:                   "Copied file",
+	AuditFileDelete:                 "Trashed file",
+	AuditFileDownload:               "Downloaded",
+	AuditFileMetadata:               "Updated file metadata",
+	AuditFileMove:                   "Moved file",
+	AuditFilePurge:                  "Purged file",
+	AuditFileRename:                 "Renamed file",
+	AuditFileRestore:                "Restored file",
+	AuditFileRevisionCreate:         "Created file revision",
+	AuditFileRevisionDownload:       "Downloaded file revision",
+	AuditFileRevisionPurge:          "Purged file revision",
+	AuditFileRevisionRestore:        "Restored file revision",
+	AuditFileUpload:                 "Uploaded",
+	AuditFolderCreate:               "Created folder",
+	AuditFolderDelete:               "Trashed folder",
+	AuditFolderMetadata:             "Updated folder settings",
+	AuditFolderMove:                 "Moved folder",
+	AuditFolderPurge:                "Purged folder",
+	AuditFolderRename:               "Renamed folder",
+	AuditFolderRestore:              "Restored folder",
+	AuditMemberAdd:                  "Added member",
+	AuditMemberRemove:               "Removed member",
+	AuditMemberUpdate:               "Changed member role",
+	AuditProjectCreate:              "Created project",
+	AuditProjectDelete:              "Deleted project",
+	AuditProjectUpdate:              "Updated project",
+	AuditRoleCreate:                 "Created role",
+	AuditRoleDelete:                 "Deleted role",
+	AuditRoleUpdate:                 "Updated role",
+	AuditSettingsSMTPDelete:         "Removed SMTP settings",
+	AuditSettingsSMTPTest:           "Tested SMTP settings",
+	AuditSettingsSMTPUpdate:         "Updated SMTP settings",
+	AuditSettingsUpdate:             "Updated instance settings",
+	AuditShareAccess:                "Downloaded via share link",
+	AuditShareCreate:                "Share link created",
+	AuditShareGrant:                 "Granted access",
+	AuditShareRevoke:                "Revoked access",
+	AuditShareUpload:                "Uploaded via share link",
+	AuditStorageCredentialCreate:    "Added storage credentials",
+	AuditStorageCredentialExternal:  "Switched to external storage credentials",
+	AuditStorageCredentialUpdate:    "Updated storage credentials",
+	AuditStorageLocationCreate:      "Added storage location",
+	AuditStorageLocationUpdate:      "Updated storage location",
+	AuditUserCreate:                 "Created user",
+	AuditUserInvite:                 "Invited user",
+	AuditUserInviteRedeem:           "Redeemed invitation",
+	AuditUserPasswordChange:         "Changed password",
+	AuditUserPasswordResetCompleted: "Reset password",
+	AuditUserPasswordResetRequested: "Requested password reset",
+	AuditUserRegister:               "Registered user",
+}
+
+func (action AuditAction) Label() string {
+	if label, ok := auditLabels[action]; ok {
+		return label
+	}
+	return strings.ReplaceAll(string(action), ".", " ")
+}
+
+// AuditFamilies returns the subjects offered by the audit filter.
+func AuditFamilies() []string {
+	families := make(map[string]struct{})
+	for action := range auditLabels {
+		family, _, _ := strings.Cut(string(action), ".")
+		families[family] = struct{}{}
+	}
+	return slices.Sorted(maps.Keys(families))
+}

@@ -1,0 +1,160 @@
+# Changelog
+
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+FileMonk uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
+
+## v0.1.0 - 2026-11-28
+
+First public release. Expect breaking changes before 1.0, including in the
+database schema.
+
+### Added
+
+- **Single Go binary and PostgreSQL.** `filemonk-server` runs the REST API
+  (`/api/v1`), WebDAV (`/dav/{slug}/`), TUS resumable uploads
+  (`/api/v1/projects/{slug}/upload`), server-rendered HTML pages with Alpine.js
+  and Oat CSS (`/`), and six in-process background jobs coordinated by
+  PostgreSQL leases. Configure the server with an optional HUML file
+  (`-config`) and `FILEMONK_*` environment variables using `__` between nesting
+  levels. Startup exits on unrecognized `FILEMONK_*` variables. CLI flags
+  include `-migrate` (applies embedded migrations and exits), `-create-admin`
+  (reads the password from `FILEMONK_ADMIN_PASSWORD`), and `-version`.
+- **Storage backends and runtime configuration.** Store files on an
+  S3-compatible store (AWS S3, SeaweedFS, MinIO, Cloudflare R2, or Backblaze
+  B2) or the local filesystem, selected instance-wide by
+  `storage.default_backend`. S3 downloads redirect to two-minute presigned URLs
+  unless streamed for a password-protected share, a download-limited share, or
+  an inline PDF preview. Local downloads stream through FileMonk. Each backend
+  type has one active storage location, seeded from bootstrap configuration on
+  first boot and managed in the admin UI afterward. Runtime settings and
+  storage locations refresh from PostgreSQL every five seconds across replicas,
+  and SMTP settings refresh on next use after a five-second cache TTL.
+- **Projects, folders, files, search, and ZIP downloads.** Manage nested
+  folders that share one namespace with files inside each parent folder,
+  rename, single and bulk move, trash and restore, folder uploads (**Upload
+  folder** and drag-and-drop directory traversal), and streaming ZIP downloads
+  for folders or up to 200 selected items
+  (`GET /api/v1/projects/{slug}/download-zip` and
+  `GET /api/v1/shared/download-zip`, capped at 10,000 entries, 10 GiB
+  uncompressed, and a 10-second preparation deadline). Project search filters
+  by name, MIME type, uploader (`GET /api/v1/projects/{slug}/search/uploaders`),
+  modified date, size, and entry type before pagination and keeps active
+  filters in the URL. Long lists paginate on the server, while in-page tables
+  sort by column and filter as you type.
+- **File previews.** Preview `application/pdf` files inline inside a sandboxed
+  same-origin frame (`?preview=1`), view CSV and TSV files as sortable tables,
+  render Markdown with raw HTML disabled and no automatic image requests,
+  inspect collapsible JSON with original numeric precision and duplicate keys,
+  and browse or download individual entries from ZIP archives through range
+  requests without extracting to disk.
+- **Resumable TUS and single-request uploads.** TUS 1.0.0 uploads stage
+  immutable blocks in the configured storage backend with five-minute upload
+  leases, offset compare-and-swap, persisted SHA-256 hash state across resumes,
+  background finalization, seven-day completion receipts, and browser reload
+  recovery that verifies a reselected file byte for byte. Upload conflict
+  policies support `error`, `skip`, `keep_both`, and `replace` with a batch
+  default and per-file overrides. Single-request multipart uploads are
+  available at `POST /api/v1/projects/{slug}/files`, shared folders, and public
+  drop links. Administrators can restrict uploads to an instance-wide filename
+  extension allowlist (`allowed_file_extensions`).
+- **File version history.** Replacing a file through upload, version restore,
+  or WebDAV `PUT`, `COPY`, or `MOVE` keeps the previous content as an immutable
+  version under the same file ID. Version history lists uploader, timestamp,
+  size, and SHA-256 checksum with download and restore actions. Stale
+  replacements fail against `expected_revision_id` with HTTP 409.
+  `file_version_limit` defaults to 10 versions per file including the current
+  version (range 1 to 100), and retained versions of live files count toward
+  project quota.
+- **Public share links and directed share grants.** Public share links
+  (`/s/{token}`, 32-byte random base64url token) share a file or folder tree
+  with an optional bcrypt password, expiry date, download limit, or write-only
+  file-drop mode (`allow_upload`). Unlocking a password-protected link sets a
+  15-minute signed `HttpOnly` `fm_share_unlock` cookie so browsers stream
+  downloads to disk. Share grants give named users or teams `viewer`,
+  `uploader`, `editor`, or custom share roles on a file or cascading folder
+  subtree under `/shared` with no public URL. Both forms revoke immediately and
+  follow instance-wide sharing switches.
+- **Role-based access control and teams.** Built-in project roles (`viewer`,
+  `editor`, `admin`), built-in share roles (`viewer`, `uploader`, `editor`),
+  and custom project and share roles managed under **Administration > Roles**.
+  Teams own projects, grant project access, and define storage quotas,
+  file-size ceilings, and retention defaults. When multiple teams apply to a
+  project, the most restrictive limit wins. Demoting or deleting the last
+  active instance administrator returns HTTP 409.
+- **Deletion lifecycle and data integrity.** Per-file, per-folder, team, or
+  instance TTLs move expired files to a recoverable trash
+  (`trash_retention_days`, default 30 days). Purged files and pruned versions
+  enter `pending_object_deletions` for a two-hour grace period before
+  `object_reaper` deletes storage bytes, keeping sequential database dumps and
+  object copies consistent. `storage_reconciler` runs every 30 minutes to
+  report missing objects, stalled uploads, and sampled SHA-256 checksum
+  mismatches without modifying stored data.
+- **Accounts, authentication, and scoped tokens.** Local password sign-in,
+  optional OIDC sign-in, single-use invitation links (seven-day expiry),
+  optional SMTP password-reset links (45-minute expiry) delivered in the URL
+  fragment, and an email domain allowlist. Users can change a local password on
+  `/account` (`PUT /api/v1/users/me/password`), ending other sessions and
+  invalidating prior JWT access tokens immediately via `password_version`.
+  Personal access tokens (`fm_pat_` prefix) support `read_only` (default
+  `true`), optional single-project binding (`project_slug`), and explicit
+  `admin` scope, alongside service accounts for automation. Browser sessions
+  use `HttpOnly` cookies (`fm_session` and `fm_refresh`) with in-place renewal
+  for safe navigations and `POST /api/v1/auth/session` rotation for API calls
+  and uploads.
+- **REST API, OpenAPI, and WebDAV.** Full JSON API under `/api/v1` backed by a
+  checked-in OpenAPI 3.1 contract (`openapi.yaml`). Class-1 WebDAV mount per
+  project at `/dav/{slug}/` using HTTP Basic authentication with account email
+  and a personal access token.
+- **Audit logging and administration UI.** Project audit log
+  (`/p/{slug}/audit` and `GET /api/v1/projects/{slug}/audit`) and instance
+  audit log (`/admin/audit`, with CSV export) record actor, action, IP address,
+  and user agent for every file and administrative operation. WebDAV actions
+  use the same names as the REST API with `metadata.via` set to `webdav`. Admin
+  settings span six pages: Files, Sharing, Accounts, Storage, Mail, and System.
+- **Operations, backups, and release artifacts.** Health endpoints (`/health`,
+  `/health/live`, `/health/ready`), Prometheus metrics (`/metrics`, including
+  both S3 and local storage metrics), shipped alert rules
+  (`deploy/prometheus/alerts.yml`), and a Grafana dashboard
+  (`deploy/grafana/filemonk-dashboard.json`). Incremental hard-linked snapshot
+  backups (`scripts/backup.sh`), an end-to-end restore drill
+  (`scripts/restore-drill.sh`), systemd timer units (`deploy/systemd/`),
+  standalone `deploy/docker-compose.yml`, multi-arch container images at
+  `ghcr.io/mr-karan/filemonk` (`linux/amd64` and `linux/arm64`), and GoReleaser
+  binaries with checksums for Linux and macOS.
+
+### Security
+
+- **CSRF and framing protection.** Unsafe cookie-authenticated requests and
+  `/login` require same-origin evidence (`Origin`, `Referer`, or
+  `Sec-Fetch-Site: same-origin`) matching `server.base_url`. Every response
+  sends `X-Frame-Options: DENY` and a baseline `Content-Security-Policy`
+  (`object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'`),
+  relaxing framing only for sandboxed same-origin PDF previews.
+- **Credential sealing and access boundaries.** Stored storage credentials and
+  SMTP passwords are encrypted with AES-256-GCM under `settings.encryption_key`
+  (with `settings.previous_encryption_key` for key rotation) and bound to their
+  destination metadata. Personal access tokens cannot change passwords or
+  manage tokens.
+- **Anonymous endpoint rate limiting.** Configurable limits protect failed
+  sign-ins (10 per 5 minutes per IP), password reset requests (10 per 5 minutes
+  per IP and 3 per 15 minutes per account), share-link password attempts (5 per
+  minute per token), and public file drops (30 per 10 minutes per link and per
+  IP).
+
+### Known limitations
+
+- Single-tenant by design. One install serves one organization. There is no
+  `organizations` table and there will not be one.
+- Logging out revokes the refresh token, while the current JWT access token
+  stays valid until expiry (15 minutes by default). Changing or resetting a
+  password invalidates prior access tokens immediately.
+- `features.enable_registration` defaults to `false`. Turning on OIDC does not
+  open self-registration by itself.
+- `server.trusted_proxies` must list your reverse proxy. Authentication and
+  public share rate limits key on client address, so an empty list behind a
+  proxy puts all callers in one bucket. Built-in rate limiters are stored in
+  process memory per replica.
+- FileMonk does not terminate TLS. Run it behind a reverse proxy.
+- WebDAV `LOCK` and `UNLOCK` return `501 Not Implemented`.
+- Storage location identity fields freeze once a location holds files or active
+  uploads, and FileMonk does not migrate objects between storage backends.

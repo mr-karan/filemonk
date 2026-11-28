@@ -1,0 +1,173 @@
+{{ define "page-share" }}
+{{ template "bare-header" . }}
+{{ template "public-share" . }}
+{{ template "bare-footer" . }}
+{{ end }}
+
+{{ define "public-share" }}
+{{- $upload := UploadPolicy -}}
+<div class="centered-page">
+	<div class="panel" {{ if and .Public.IsFolder (not .Public.AllowUpload) (not .Public.NeedsPassword) }}style="max-width: 48rem"{{ end }}
+		:style="{ 'max-width': (isFolder && !locked && !allowUpload) ? '48rem' : '30rem' }"
+		x-data="publicShareView({
+			basePath: {{ ToJSON .Viewer.APIPath }},
+			canUpload: {{ .Public.AllowUpload }},
+			locked: {{ .Public.NeedsPassword }},
+			isFolder: {{ .Public.IsFolder }},
+			name: {{ ToJSON .Public.Name }}
+		})">
+		<h1 class="sr-only">Shared link</h1>
+
+		<div class="align-center mb-6">
+			<a href="/" class="brand">
+				<span class="brand-mark">FM</span>
+				FileMonk
+			</a>
+		</div>
+
+		{{/* Password gate. Nothing about the file is rendered until it passes. */}}
+		{{ if .Public.NeedsPassword }}
+		<article class="card" x-show="locked">
+			<header><h2 class="card-title">{{ Icon "lock" }} Password required</h2></header>
+			<p class="text-light">This link is protected. Enter the password to continue.</p>
+
+			<form @submit.prevent="unlock">
+				<label data-field>
+					Password
+					{{/* Oat only reveals a field's .error while the input is
+					     aria-invalid, so the binding and the message travel together. */}}
+					<input type="password" x-model="password" autocomplete="off" required autofocus
+						:aria-invalid="error ? 'true' : null" data-cy="share-password" />
+					<template x-if="error">
+						<div class="error" role="status" x-text="error"></div>
+					</template>
+				</label>
+				<button type="submit" class="w-100" data-spinner="small"
+					:aria-busy="checking" :disabled="checking || !password" data-cy="btn-unlock">
+					Unlock
+				</button>
+			</form>
+		</article>
+		{{ end }}
+
+		{{ if .Public.AllowUpload }}
+		<article class="card" x-show="!locked" {{ if .Public.NeedsPassword }}x-cloak{{ end }}>
+			<header><h2 class="card-title">{{ Icon "upload" }} Send files</h2></header>
+			<p class="text-light">
+				Add files to this folder. You won't be able to see what's already here, or what
+				anyone else has sent.
+			</p>
+
+			<div class="dropzone" :data-dragging="isDragging || null"
+				@dragenter="onDragEnter" @dragover="onDragOver"
+				@dragleave="onDragLeave" @drop="onDrop">
+				<div class="dropzone-overlay">{{ Icon "upload" }} <span class="fine-pointer-only">Drop to send</span>{{ with UploadHint $upload }}<p class="upload-policy-hint">{{ . }}</p>{{ end }}</div>
+
+				<div class="empty" style="padding: var(--space-8) var(--space-4);">
+					{{ Icon "upload" }}
+						<p><span class="fine-pointer-only">Drop files here, or choose them.</span><span class="touch-only">Choose files.</span></p>
+					<div class="page-actions">
+						<button type="button" @click="$refs.dropInput.click()"
+							:disabled="isUploading" data-cy="btn-choose-files">
+							Choose files
+						</button>
+						<input type="file" x-ref="dropInput" multiple hidden accept="{{ UploadAccept $upload }}"
+							@change="enqueue([...$event.target.files]); $event.target.value = ''" />
+					</div>
+				</div>
+			</div>
+
+			{{ template "upload-queue" dict "Public" true }}
+		</article>
+
+		{{ end }}
+
+		{{ if not .Public.AllowUpload }}
+			<div x-show="!locked" {{ if .Public.NeedsPassword }}x-cloak{{ end }}>
+				{{ if .Public.IsFolder }}
+			<header class="page-header">
+				<div>
+					<nav class="breadcrumb" aria-label="Breadcrumb" tabindex="0">
+						{{ if not .Public.NeedsPassword }}
+							<span x-show="!navigated"><span class="page-title" role="heading" aria-level="2" aria-current="page">{{ .Public.Name }}</span></span>
+						{{ end }}
+						<template x-for="(crumb, i) in crumbs" :key="i">
+							<span x-show="navigated">
+								<span x-show="i > 0" class="sep">{{ Icon "chevron-right" }}</span>
+								<button type="button" class="breadcrumb-action entry-action" x-show="i < crumbs.length - 1"
+									@click="goTo(i)" x-text="crumb.name"></button>
+								<span x-show="i === crumbs.length - 1" class="page-title" role="heading" aria-level="2" aria-current="page" x-text="crumb.name"></span>
+							</span>
+						</template>
+					</nav>
+				</div>
+
+				<div class="page-actions">
+					<a class="button ghost" :href="downloadURL" data-cy="btn-download-zip">
+						{{ Icon "download" }} Download as zip
+					</a>
+				</div>
+			</header>
+
+					<template x-if="listingError">
+						<div role="alert" data-variant="error" x-text="listingError"></div>
+					</template>
+				{{ end }}
+				<div x-ref="contents" x-show="!listingError" :aria-busy="listingLoading || null">
+					{{ if not .Public.NeedsPassword }}{{ template "public-contents" . }}{{ end }}
+				</div>
+				{{ if .Public.IsFolder }}{{ template "share-footer" .Public }}{{ end }}
+			</div>
+		{{ end }}
+	</div>
+</div>
+<script type="module" src="/static/js/views/public-link.js?v={{ AssetVersion }}" defer></script>
+{{ end }}
+
+{{ define "public-contents" }}
+<div data-resource-name="{{ .Public.Name }}">
+	{{ if .Public.IsFolder }}
+		<div class="card page-content has-table">
+			{{ if .Entries }}
+				{{ template "folder-table" . }}
+			{{ else }}
+				<div class="empty">
+					{{ Icon "inbox" }}
+					<h2>This folder is empty</h2>
+					<p>Nothing has been shared inside it.</p>
+				</div>
+			{{ end }}
+		</div>
+	{{ else }}
+		<article class="card">
+			<div class="empty" style="padding: var(--space-8) var(--space-4);">
+				{{ $kind := FileKind .Public.File.MimeType .Public.File.Name }}
+				<span class="entry-icon" data-type="{{ $kind }}" style="width: 3.5rem; height: 3.5rem;">
+					<svg class="icon" aria-hidden="true" style="width: 3rem; height: 3rem; stroke-width: 1.25;">
+						<use href="/static/icons.svg#icon-{{ FileKindIcon $kind }}"></use>
+					</svg>
+				</span>
+				<h2 style="overflow-wrap: anywhere;">{{ .Public.Name }}</h2>
+				<p>{{ FormatBytes .Public.File.SizeBytes }}</p>
+				<div class="page-actions">
+					<a class="button" :href="downloadURL" data-cy="btn-download">
+						{{ Icon "download" }} Download
+					</a>
+				</div>
+			</div>
+			{{ template "share-footer" .Public }}
+		</article>
+	{{ end }}
+</div>
+{{ end }}
+
+{{ define "share-footer" }}
+	{{ if or .ExpiresAt .DownloadsLeft }}
+		<footer class="text-light" style="font-size: var(--text-8); margin-top: var(--space-3);">
+			<div class="hstack gap-4 justify-center">
+				{{ with .ExpiresAt }}<span>{{ Icon "clock" }} Expires {{ NiceDateTime . }}</span>{{ end }}
+				{{ with .DownloadsLeft }}<span>{{ Icon "download" }} {{ Pluralize . "download" "downloads" }} left</span>{{ end }}
+			</div>
+		</footer>
+	{{ end }}
+{{ end }}

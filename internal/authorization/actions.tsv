@@ -1,0 +1,26 @@
+name	code	label	description	scopes	capability
+ActionProjectCreate	project.create	Create projects	Create a project in this instance.	ScopeInstance	-
+ActionProjectRead	project.read	View project	View a project's metadata and contents.	ScopeProject	CanReadProject
+ActionProjectUpdate	project.update	Edit project	Change a project's name or description.	ScopeProject	CanUpdateProject
+ActionProjectDelete	project.delete	Delete project	Delete a project and its retained data.	ScopeProject	CanDeleteProject
+ActionMemberRead	member.read	View members	View project membership.	ScopeProject	CanViewMembers
+ActionMemberManage	member.manage	Manage members	Add, remove, or change project members.	ScopeProject	CanManageMembers
+ActionFolderRead	folder.read	View folders	View folders and their contents.	ScopeProject,ScopeShare	CanReadFolders
+ActionFolderCreate	folder.create	Create folders	Create folders below the granted scope.	ScopeProject,ScopeShare	CanCreateFolders
+ActionFolderRename	folder.rename	Rename folders	Rename folders below the granted scope.	ScopeProject,ScopeShare	CanRenameFolders
+ActionFolderMove	folder.move	Move folders	Move folders below the granted scope.	ScopeProject	CanMoveFolders
+ActionFolderRetentionEdit	folder.retention.edit	Edit folder retention	Set the retention policy for a folder.	ScopeProject	CanEditFolderRetention
+ActionFolderDelete	folder.delete	Delete folders	Move folders to trash.	ScopeProject,ScopeShare	CanDeleteFolders
+ActionFileRead	file.read	View files	View file metadata and previews.	ScopeProject,ScopeShare	CanReadFiles
+ActionFileDownload	file.download	Download files	Download file bytes.	ScopeProject,ScopeShare	CanDownload
+ActionFileUpload	file.upload	Upload files	Upload files below the granted scope.	ScopeProject,ScopeShare	CanUpload
+ActionFileRename	file.rename	Rename files	Rename files below the granted scope.	ScopeProject,ScopeShare	CanRenameFiles
+ActionFileMove	file.move	Move files	Move files within a project.	ScopeProject	CanMoveFiles
+ActionFileMetadataEdit	file.metadata.edit	Edit file metadata	Change file expiry or metadata.	ScopeProject	CanEditFileMetadata
+ActionFileDelete	file.delete	Delete files	Move files to trash.	ScopeProject,ScopeShare	CanDeleteFiles
+ActionShareManage	share.manage	Manage sharing	Create, change, or revoke shares.	ScopeProject	CanCreateShares
+ActionAuditRead	audit.read	View audit log	View the project audit log.	ScopeProject	CanViewAuditLogs
+ActionTrashRead	trash.read	View trash	View recoverable deleted items.	ScopeProject	CanViewTrash
+ActionTrashRestore	trash.restore	Restore trash	Restore deleted items.	ScopeProject	CanRestoreTrash
+ActionTrashPurge	trash.purge	Purge trash	Permanently delete retained items.	ScopeProject	CanPurgeTrash
+ActionTokenManageSelf	token.manage_self	Manage own tokens	Create and revoke the caller's personal access tokens.	ScopeInstance	-

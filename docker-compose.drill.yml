@@ -1,0 +1,28 @@
+# Port overrides so a restore drill can run beside a live stack.
+#
+# `!override` rather than a plain list: Compose merges list-valued keys across
+# files, so without it the base mappings stay published too and the drill
+# collides with the running instance on 5432 before it starts.
+#
+# The drill destroys volumes, so it must never share a compose project with
+# anything real. Shifting the published ports means it does not have to wait
+# for the running instance to be stopped either — which matters, because a
+# drill that requires an outage is a drill that gets skipped.
+services:
+  api:
+    ports: !override
+      - "127.0.0.1:8090:8080"
+    environment:
+      - FILEMONK_SERVER__BASE_URL=http://localhost:8090
+      - FILEMONK_STORAGE__DEFAULT_BACKEND=${FILEMONK_DRILL_DEFAULT_BACKEND:-s3}
+      # The browser-facing endpoint has to match the shifted SeaweedFS port, or
+      # presigned URLs point at the live stack's storage instead.
+      - FILEMONK_STORAGE__S3__PUBLIC_ENDPOINT=http://localhost:9010
+
+  seaweedfs:
+    ports: !override
+      - "127.0.0.1:9010:9000"
+
+  db:
+    ports: !override
+      - "127.0.0.1:5442:5432"

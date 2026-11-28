@@ -1,0 +1,14 @@
+[Unit]
+Description=FileMonk backup, nightly
+
+[Timer]
+# 02:30 local, with jitter so a fleet does not stampede the object store.
+OnCalendar=*-*-* 02:30:00
+RandomizedDelaySec=15m
+
+# Run on next boot if the machine was off when it was due. A skipped backup
+# should not stay skipped.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

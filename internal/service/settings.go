@@ -1,0 +1,386 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+	"unicode"
+
+	"github.com/google/uuid"
+
+	"github.com/mr-karan/filemonk/internal/repository"
+	"github.com/mr-karan/filemonk/internal/storage"
+)
+
+// Settings holds every administrator-editable runtime value.
+//
+// Values needed before PostgreSQL is reachable belong in the HUML config
+// file.
+type Settings struct {
+	// MaxFileSizeBytes caps a single upload. 0 means unlimited.
+	MaxFileSizeBytes int64 `json:"max_file_size_bytes"`
+	// ChunkSizeBytes is the PATCH size the browser client prefers. The server
+	// stages blocks independently of it and accepts any body size.
+	ChunkSizeBytes int64 `json:"chunk_size_bytes"`
+	// AllowedFileExtensions restricts new files to these suffixes. An empty
+	// list is deliberately unrestricted.
+	AllowedFileExtensions []string `json:"allowed_file_extensions"`
+	// AllowExtensionlessFiles admits names with no dot while an extension
+	// allowlist is active. It has no effect when uploads are unrestricted.
+	AllowExtensionlessFiles bool `json:"allow_extensionless_files"`
+
+	// ShareLinksEnabled turns public link sharing off entirely.
+	ShareLinksEnabled bool `json:"share_links_enabled"`
+	// ShareRequirePassword forces every new link to carry a password.
+	ShareRequirePassword bool `json:"share_require_password"`
+	// ShareMaxExpiryDays caps how far out a link may be set to expire.
+	// 0 means no cap.
+	ShareMaxExpiryDays int `json:"share_max_expiry_days"`
+	// ShareDefaultExpiryDays preselects an expiry in the share dialog.
+	// 0 means "never".
+	ShareDefaultExpiryDays int `json:"share_default_expiry_days"`
+	// ShareAllowUploadLinks permits file-drop links that accept uploads
+	// from anonymous visitors.
+	ShareAllowUploadLinks bool `json:"share_allow_upload_links"`
+
+	// AllowedEmailDomains restricts which addresses may hold an account, as
+	// bare domains without the @ ("example.com"). Empty allows any, which is
+	// what an instance that has not thought about it should get rather than
+	// being locked out.
+	//
+	// Not a secret, so it is safe in this struct — which the admin settings
+	// endpoint returns wholesale.
+	//
+	// It is not authentication. That an address ends in example.com does not
+	// prove the person holding the invitation is who the address belongs to;
+	// the handover does that. This stops a typo or a stranger's address
+	// becoming an account, nothing more.
+	AllowedEmailDomains []string `json:"allowed_email_domains"`
+
+	// DefaultTTLDays applies to new files with no folder or upload TTL.
+	// 0 means files are kept indefinitely.
+	DefaultTTLDays int `json:"default_ttl_days"`
+	// TrashRetentionDays is how long a deleted file or folder stays
+	// restorable before the reaper destroys it and its objects. 0 keeps the
+	// trash forever, which also means its bytes are never reclaimed.
+	//
+	// This is also the second half of a file's lifetime. A file that reaches
+	// its TTL is moved to the trash rather than destroyed, so it is kept for
+	// DefaultTTLDays and then for this many days more — the retention window is
+	// the undo, not part of the lifetime. Setting this to 0 therefore stops
+	// expired files being reclaimed at all, which is worth knowing before
+	// turning it off on an instance that relies on TTLs to control storage.
+	TrashRetentionDays int `json:"trash_retention_days"`
+	FileVersionLimit   int `json:"file_version_limit"`
+}
+
+// DefaultSettings is the starting configuration, and the fallback for any
+// key missing from the database.
+func DefaultSettings() Settings {
+	return Settings{
+		MaxFileSizeBytes:        10 << 30, // 10 GiB
+		ChunkSizeBytes:          storage.MultipartMinPartSize,
+		AllowedFileExtensions:   nil,
+		AllowExtensionlessFiles: false,
+		ShareLinksEnabled:       true,
+		ShareRequirePassword:    false,
+		ShareMaxExpiryDays:      0,
+		ShareDefaultExpiryDays:  7,
+		ShareAllowUploadLinks:   false,
+		AllowedEmailDomains:     nil,
+		DefaultTTLDays:          0,
+		TrashRetentionDays:      30,
+		FileVersionLimit:        10,
+	}
+}
+
+func (s *Settings) Validate() error {
+	if s.FileVersionLimit < 1 || s.FileVersionLimit > 100 {
+		return fmt.Errorf("file version limit must be between 1 and 100, including the current version")
+	}
+	if s.ChunkSizeBytes < storage.MultipartMinPartSize {
+		s.ChunkSizeBytes = storage.MultipartMinPartSize
+	}
+	if s.MaxFileSizeBytes < 0 {
+		return fmt.Errorf("max file size cannot be negative")
+	}
+	if s.MaxFileSizeBytes > 0 && s.MaxFileSizeBytes < s.ChunkSizeBytes {
+		return fmt.Errorf("max file size must be at least the chunk size")
+	}
+	if s.ShareMaxExpiryDays < 0 || s.ShareDefaultExpiryDays < 0 || s.DefaultTTLDays < 0 || s.TrashRetentionDays < 0 {
+		return fmt.Errorf("day counts cannot be negative")
+	}
+	if s.ShareMaxExpiryDays > 0 && s.ShareDefaultExpiryDays > s.ShareMaxExpiryDays {
+		return fmt.Errorf("default share expiry cannot exceed the maximum")
+	}
+	if err := s.normaliseDomains(); err != nil {
+		return err
+	}
+	if err := s.normaliseFileExtensions(); err != nil {
+		return err
+	}
+	return nil
+}
+
+// normaliseDomains reduces the allowlist to bare, lowercase, unique domains.
+//
+// Here rather than in the browser, because the comparison this list feeds is a
+// plain domain match: an entry of "someone@example.com" matches nothing, so a
+// value that reaches the database un-normalised is a restriction that silently
+// does not restrict. The API takes this list from anyone who can PUT settings,
+// so the browser is not the only writer and cannot be the only place it is
+// cleaned up.
+//
+// What somebody actually types is an address, or a domain with the @ still
+// attached. Both mean the same thing and both are kept.
+func (s *Settings) normaliseDomains() error {
+	if len(s.AllowedEmailDomains) == 0 {
+		// nil rather than an empty slice, so "no restriction" has one
+		// representation instead of two that compare unequal.
+		s.AllowedEmailDomains = nil
+		return nil
+	}
+
+	seen := make(map[string]bool, len(s.AllowedEmailDomains))
+	out := make([]string, 0, len(s.AllowedEmailDomains))
+
+	for _, raw := range s.AllowedEmailDomains {
+		d := strings.ToLower(strings.TrimSpace(raw))
+		if at := strings.LastIndex(d, "@"); at >= 0 {
+			d = d[at+1:]
+		}
+		d = strings.Trim(d, ".")
+		if d == "" {
+			continue
+		}
+		// Rejected rather than dropped: an administrator who typed something
+		// that is not a domain should be told, not left believing a list they
+		// cannot see the effect of.
+		if strings.ContainsAny(d, " \t/\\:") || !strings.Contains(d, ".") {
+			return fmt.Errorf("%q is not a domain name", raw)
+		}
+		if seen[d] {
+			continue
+		}
+		seen[d] = true
+		out = append(out, d)
+	}
+
+	sort.Strings(out)
+	if len(out) == 0 {
+		s.AllowedEmailDomains = nil
+		return nil
+	}
+	s.AllowedEmailDomains = out
+	return nil
+}
+
+// normaliseFileExtensions makes the stored upload allowlist deterministic and
+// refuses entries that cannot be an exact filename suffix. The policy is
+// extension-based only: MIME types, globs, and paths have no meaning here.
+func (s *Settings) normaliseFileExtensions() error {
+	if len(s.AllowedFileExtensions) == 0 {
+		s.AllowedFileExtensions = nil
+		return nil
+	}
+
+	seen := make(map[string]bool, len(s.AllowedFileExtensions))
+	out := make([]string, 0, len(s.AllowedFileExtensions))
+	for _, raw := range s.AllowedFileExtensions {
+		ext := strings.ToLower(strings.TrimSpace(raw))
+		if ext == "" || strings.Trim(ext, ".") == "" {
+			return fmt.Errorf("%q is not a file extension", raw)
+		}
+		if !strings.HasPrefix(ext, ".") {
+			ext = "." + ext
+		}
+		if len(ext) > 32 {
+			return fmt.Errorf("%q is longer than 32 bytes", raw)
+		}
+		if strings.ContainsAny(ext, `/\\*?[]{}`) || strings.IndexFunc(ext, unicode.IsSpace) >= 0 {
+			return fmt.Errorf("%q is not a file extension", raw)
+		}
+		if seen[ext] {
+			continue
+		}
+		seen[ext] = true
+		out = append(out, ext)
+	}
+	if len(out) > 100 {
+		return fmt.Errorf("allowed file extensions cannot contain more than 100 entries")
+	}
+
+	sort.Strings(out)
+	s.AllowedFileExtensions = out
+	return nil
+}
+
+// SettingsService reads and writes runtime settings, caching the current
+// value so callers on the request path don't hit the database.
+type SettingsService struct {
+	repo *repository.SettingsRepository
+
+	reloadMu sync.Mutex
+	mu       sync.RWMutex
+	current  Settings
+}
+
+func NewSettingsService(ctx context.Context, repo *repository.SettingsRepository) (*SettingsService, error) {
+	s := &SettingsService{repo: repo, current: DefaultSettings()}
+
+	if err := s.Reload(ctx); err != nil {
+		return nil, err
+	}
+
+	return s, nil
+}
+
+// Get returns a copy of the current settings.
+func (s *SettingsService) Get() Settings {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.current
+}
+
+func (s *SettingsService) TrashRetentionDays() int {
+	return s.Get().TrashRetentionDays
+}
+
+// Reload re-reads settings from the database, overlaying stored keys onto
+// the defaults so a key added in a later release still has a sane value.
+func (s *SettingsService) Reload(ctx context.Context) error {
+	// A poll started before a local write must publish before the write's reload.
+	s.reloadMu.Lock()
+	defer s.reloadMu.Unlock()
+
+	stored, err := s.repo.All(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to load settings: %w", err)
+	}
+
+	settings := DefaultSettings()
+	if len(stored) > 0 {
+		merged := map[string]json.RawMessage{}
+		base, err := json.Marshal(settings)
+		if err != nil {
+			return fmt.Errorf("failed to encode default settings: %w", err)
+		}
+		if err := json.Unmarshal(base, &merged); err != nil {
+			return fmt.Errorf("failed to decode default settings: %w", err)
+		}
+
+		for k, v := range stored {
+			merged[k] = v
+		}
+
+		out, err := json.Marshal(merged)
+		if err != nil {
+			return fmt.Errorf("failed to encode merged settings: %w", err)
+		}
+		if err := json.Unmarshal(out, &settings); err != nil {
+			return fmt.Errorf("failed to decode merged settings: %w", err)
+		}
+	}
+
+	// A stored value could predate a validation rule; clamp before publishing.
+	if err := settings.Validate(); err != nil {
+		return fmt.Errorf("stored settings are invalid: %w", err)
+	}
+
+	s.mu.Lock()
+	s.current = settings
+	s.mu.Unlock()
+
+	return nil
+}
+
+func (s *SettingsService) Save(ctx context.Context, in Settings, updatedBy uuid.UUID) error {
+	if err := in.Validate(); err != nil {
+		return err
+	}
+
+	fields, err := in.Fields()
+	if err != nil {
+		return err
+	}
+
+	if err := s.repo.SetMany(ctx, fields, updatedBy); err != nil {
+		return fmt.Errorf("failed to save settings: %w", err)
+	}
+
+	return s.Reload(ctx)
+}
+
+func (s Settings) Fields() (map[string]json.RawMessage, error) {
+	raw, err := json.Marshal(s)
+	if err != nil {
+		return nil, fmt.Errorf("failed to encode settings: %w", err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return nil, fmt.Errorf("failed to decode settings: %w", err)
+	}
+	return fields, nil
+}
+
+// ShareExpiry resolves the expiry a new share link should get, honouring the
+// administrator's cap. A nil result means "never expires".
+func (s *SettingsService) ShareExpiry(requested *time.Time) *time.Time {
+	cfg := s.Get()
+
+	if cfg.ShareMaxExpiryDays <= 0 {
+		return requested
+	}
+
+	limit := time.Now().AddDate(0, 0, cfg.ShareMaxExpiryDays)
+	if requested == nil || requested.After(limit) {
+		return &limit
+	}
+
+	return requested
+}
+
+// EmailPolicy returns the rule for which addresses may hold an account, read
+// fresh on each call so an administrator's change applies without a restart.
+//
+// Installed on the user repository, which every account-creating path goes
+// through the policy supplied to NewUserRepository.
+func (s *SettingsService) EmailPolicy() repository.EmailPolicy {
+	return func(email string, isServiceAccount bool) error {
+		at := strings.LastIndex(email, "@")
+		if at < 0 || at == len(email)-1 {
+			return fmt.Errorf("%w: %q is not an email address", repository.ErrEmailNotAllowed, email)
+		}
+		domain := strings.ToLower(email[at+1:])
+
+		// Service accounts are constrained rather than exempted. Exempting
+		// them would let an administrator give one a colleague's address.
+		if isServiceAccount {
+			if domain != repository.ServiceAccountDomain {
+				return fmt.Errorf("%w: service accounts must be on %s",
+					repository.ErrEmailNotAllowed, repository.ServiceAccountDomain)
+			}
+			return nil
+		}
+
+		allowed := s.Get().AllowedEmailDomains
+		if len(allowed) == 0 {
+			return nil
+		}
+		// A plain comparison: the list is normalised on the way in by
+		// Settings.normaliseDomains, so anything stored is already a bare
+		// lowercase domain. A hand-edited row that is not simply fails to
+		// match, which refuses an account rather than admitting one.
+		for _, d := range allowed {
+			if d == domain {
+				return nil
+			}
+		}
+
+		return fmt.Errorf("%w: %s is not in the allowed domains", repository.ErrEmailNotAllowed, domain)
+	}
+}

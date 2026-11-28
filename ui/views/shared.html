@@ -1,0 +1,51 @@
+{{ define "page-shared" }}
+{{ template "header" . }}
+
+<section x-data="sharedView">
+	<header class="page-header">
+		<div>
+			<h1 class="page-title">Shared with me <span>({{ .Page.Total }})</span></h1>
+			<p class="page-subtitle">Files and folders other people have granted you access to, from projects you're not a member of.</p>
+		</div>
+	</header>
+
+	{{ if .Entries }}
+		<div class="card page-content has-table" x-data="table()" @change="onChange($event)">
+			{{ template "entry-selection" dict "CanZip" true }}
+			<table>
+				<thead>
+					<tr>
+						<th class="col-check"><label class="check-hit"><input type="checkbox" aria-label="Select all" /></label></th>
+						<th>Name</th>
+						<th class="hide-sm">Project</th>
+						<th class="hide-md">Location</th>
+						<th class="hide-sm align-right">Size</th>
+						<th>Access</th>
+						<th class="actions"><span class="sr-only">Actions</span></th>
+					</tr>
+				</thead>
+				<tbody>
+					{{ range .Entries }}
+						{{ template "entry-row" dict "Entry" .Entry "Surface" "shared" "SharedIndex" . }}
+					{{ end }}
+				</tbody>
+			</table>
+		</div>
+	{{ else }}
+		<div class="card">
+			<div class="empty">
+				{{ Icon "share-2" }}
+				<h2>Nothing shared with you yet</h2>
+				<p>When someone grants you access to a file or folder outside your own projects, it shows up here.</p>
+			</div>
+		</div>
+	{{ end }}
+
+	{{ template "pager" .Page }}
+	{{ template "preview-dialog" dict "CanDownload" true }}
+</section>
+
+<script type="module" src="/static/js/views/shared.js?v={{ AssetVersion }}" defer></script>
+
+{{ template "footer" . }}
+{{ end }}

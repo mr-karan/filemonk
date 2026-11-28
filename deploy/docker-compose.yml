@@ -1,0 +1,121 @@
+# Download this file into an empty directory. Set POSTGRES_PASSWORD,
+# S3_SECRET_ACCESS_KEY and FILEMONK_JWT_SECRET using separate
+# `openssl rand -hex 32` values. Set FILEMONK_ENCRYPTION_KEY with
+# `openssl rand -base64 32`. Save them in a protected .env file next to this file.
+# Ports bind to loopback for a local reverse proxy. Set both public URLs
+# when serving clients through that proxy.
+#
+# On first boot, export FILEMONK_ADMIN_PASSWORD and create the administrator:
+#   docker compose run --rm -e FILEMONK_ADMIN_PASSWORD api -create-admin you@example.com
+# Compose runs migrations before the administrator command.
+# Then start the stack with `docker compose up -d --wait`.
+x-server-image: &server-image ${FILEMONK_IMAGE:-ghcr.io/mr-karan/filemonk:latest}
+x-database-url: &database-url postgres://filemonk:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@db:5432/filemonk?sslmode=disable
+
+services:
+  api:
+    image: *server-image
+    environment:
+      FILEMONK_SERVER__BASE_URL: ${FILEMONK_BASE_URL:-http://localhost:8080}
+      FILEMONK_DATABASE__URL: *database-url
+      FILEMONK_AUTH__JWT_SECRET: ${FILEMONK_JWT_SECRET:?set FILEMONK_JWT_SECRET}
+      FILEMONK_SETTINGS__ENCRYPTION_KEY: ${FILEMONK_ENCRYPTION_KEY:?set FILEMONK_ENCRYPTION_KEY}
+      FILEMONK_STORAGE__DEFAULT_BACKEND: s3
+      FILEMONK_STORAGE__S3__ENDPOINT: http://seaweedfs:9000
+      FILEMONK_STORAGE__S3__PUBLIC_ENDPOINT: ${FILEMONK_S3_PUBLIC_ENDPOINT:-http://localhost:9000}
+      FILEMONK_STORAGE__S3__BUCKET: filemonk
+      FILEMONK_STORAGE__S3__ACCESS_KEY_ID: filemonk
+      FILEMONK_STORAGE__S3__SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:?set S3_SECRET_ACCESS_KEY}
+      FILEMONK_STORAGE__S3__REGION: us-east-1
+      FILEMONK_STORAGE__S3__FORCE_PATH_STYLE: "true"
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - filemonk_data:/var/lib/filemonk/files
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      s3-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  migrate:
+    image: *server-image
+    command: ["-migrate"]
+    environment:
+      FILEMONK_DATABASE__URL: *database-url
+    healthcheck:
+      disable: true
+    depends_on:
+      db:
+        condition: service_healthy
+
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: filemonk
+      POSTGRES_USER: filemonk
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "filemonk", "-d", "filemonk"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  seaweedfs:
+    image: chrislusf/seaweedfs:4.55
+    command: ["mini", "-dir=/data", "-s3.port=9000", "-s3.config=/etc/seaweedfs/s3.json"]
+    configs:
+      - source: seaweedfs_s3
+        target: /etc/seaweedfs/s3.json
+    volumes:
+      - seaweedfs_data:/data
+    ports:
+      - "127.0.0.1:9000:9000"
+    restart: unless-stopped
+
+  s3-init:
+    image: amazon/aws-cli:2.42.5
+    environment:
+      AWS_ENDPOINT_URL: http://seaweedfs:9000
+      AWS_DEFAULT_REGION: us-east-1
+      AWS_ACCESS_KEY_ID: filemonk
+      AWS_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:?set S3_SECRET_ACCESS_KEY}
+      AWS_PAGER: ""
+    depends_on:
+      seaweedfs:
+        condition: service_started
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        for attempt in $$(seq 1 30); do
+          if aws --cli-connect-timeout 2 --cli-read-timeout 2 s3api list-buckets >/dev/null 2>&1; then
+            aws s3api head-bucket --bucket filemonk 2>/dev/null ||
+              aws s3api create-bucket --bucket filemonk >/dev/null
+            exit 0
+          fi
+          sleep 2
+        done
+        echo "SeaweedFS did not become ready" >&2
+        exit 1
+
+volumes:
+  postgres_data:
+  seaweedfs_data:
+  filemonk_data:
+
+configs:
+  seaweedfs_s3:
+    content: |
+      {
+        "identities": [
+          {
+            "name": "filemonk",
+            "credentials": [{"accessKey": "filemonk", "secretKey": "${S3_SECRET_ACCESS_KEY:?set S3_SECRET_ACCESS_KEY}"}],
+            "actions": ["Admin", "Read", "Write", "List"]
+          }
+        ]
+      }

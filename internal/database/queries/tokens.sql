@@ -1,0 +1,84 @@
+-- name: CreateRefreshToken :one
+INSERT INTO refresh_tokens (id, user_id, token_hash, expires_at, family_id)
+VALUES ($1, $2, $3, $4, $5)
+RETURNING *;
+
+-- name: GetRefreshToken :one
+SELECT * FROM refresh_tokens
+WHERE token_hash = $1 AND revoked_at IS NULL AND expires_at > NOW();
+
+-- name: RevokeRefreshToken :exec
+UPDATE refresh_tokens SET revoked_at = NOW() WHERE token_hash = $1;
+-- name: CleanupExpiredRefreshTokens :exec
+DELETE FROM refresh_tokens rt
+WHERE (rt.revoked_at IS NOT NULL AND rt.replaced_by IS NULL)
+   OR (
+     rt.expires_at < NOW()
+     AND NOT EXISTS (
+       SELECT 1 FROM refresh_tokens live
+       WHERE live.family_id = rt.family_id AND live.expires_at > NOW()
+     )
+   );
+
+-- name: CreatePAT :one
+INSERT INTO personal_access_tokens (id, user_id, name, token_hash, expires_at, project_id, read_only, admin)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+RETURNING *;
+
+-- name: GetPATByHash :one
+SELECT * FROM personal_access_tokens
+WHERE token_hash = $1 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > NOW());
+
+-- name: GetPATByID :one
+SELECT * FROM personal_access_tokens WHERE id = $1;
+
+-- name: RevokePAT :exec
+UPDATE personal_access_tokens SET revoked_at = NOW() WHERE id = $1;
+
+-- name: UpdatePATLastUsed :exec
+UPDATE personal_access_tokens
+SET last_used_at = NOW()
+WHERE id = $1
+  AND (last_used_at IS NULL OR last_used_at < NOW() - INTERVAL '5 minutes');
+
+-- name: ListPATsByUser :many
+SELECT sqlc.embed(pat), project.slug AS project_slug
+FROM personal_access_tokens pat
+LEFT JOIN projects project ON project.id = pat.project_id
+WHERE pat.user_id = $1 ORDER BY pat.created_at DESC LIMIT $2 OFFSET $3;
+
+-- name: CountPATsByUser :one
+SELECT COUNT(*) FROM personal_access_tokens WHERE user_id = $1;
+
+-- name: RevokeAllRefreshTokensForUser :exec
+-- Password recovery must revoke refresh tokens or an existing session
+-- can mint another access token after the reset.
+UPDATE refresh_tokens SET revoked_at = NOW()
+WHERE user_id = $1 AND revoked_at IS NULL;
+
+-- name: UpdateUserLastSignIn :execrows
+UPDATE users SET last_sign_in_at = $2 WHERE id = $1 AND deleted_at IS NULL;
+
+-- name: GetRefreshTokenForUpdate :one
+SELECT * FROM refresh_tokens WHERE token_hash = $1 FOR UPDATE;
+
+-- name: GetRefreshTokenUser :one
+SELECT user_id FROM refresh_tokens WHERE token_hash = $1;
+
+-- name: MarkRefreshTokenReplaced :execrows
+UPDATE refresh_tokens
+SET revoked_at = NOW(), replaced_by = $2
+WHERE id = $1 AND revoked_at IS NULL AND expires_at > NOW();
+
+-- name: RevokeRefreshTokenFamily :exec
+UPDATE refresh_tokens SET revoked_at = NOW()
+WHERE family_id = $1 AND revoked_at IS NULL;
+
+-- name: RevokeOtherRefreshFamilies :exec
+UPDATE refresh_tokens AS target
+SET revoked_at = NOW()
+WHERE target.user_id = sqlc.arg(user_id) AND target.revoked_at IS NULL
+  AND target.family_id IS DISTINCT FROM (
+    SELECT current.family_id FROM refresh_tokens AS current
+    WHERE current.user_id = sqlc.arg(user_id) AND current.token_hash = sqlc.arg(current_token_hash)
+  );

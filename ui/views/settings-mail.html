@@ -1,0 +1,155 @@
+{{ define "page-settings-mail" }}
+{{ template "header" . }}
+
+<section x-data="settingsMail({{ ToJSON .Relay }}, {{ ToJSON .TestTo }})">
+	{{ template "settings-header" . }}
+
+	<div class="settings">
+	{{/* Mail. Saves on its own, like a storage location, and for the same
+	     reason: it holds a sealed secret and is validated against the outside
+	     world rather than just range-checked. */}}
+	<article class="card settings-section" data-cy="smtp-section">
+		<header>
+			<h2 class="card-title">
+				{{ Icon "mail" }} Mail relay
+				{{ if .Relay.Configured }}<span class="badge" data-variant="success">configured</span>
+				{{ else }}<span class="badge" data-variant="secondary">not configured</span>{{ end }}
+			</h2>
+			<p class="section-hint">
+				Optional. Without a relay, invitations are still copyable links &mdash; you hand them over
+				yourself &mdash; and the sign-in page does not offer a password reset, because there would be
+				no way to deliver one. Configure this and both arrive by mail.
+			</p>
+		</header>
+
+		<div class="form-row">
+			<label data-field>
+				Host
+				<input type="text" autocomplete="off" x-model="smtp.host" value="{{ .Relay.Host }}" placeholder="smtp.example.com"
+					data-cy="smtp-host" />
+				<small data-hint>
+					The name on the relay&rsquo;s certificate, not an address &mdash; it is used for SNI and
+					verification, and there is no way to skip the check.
+				</small>
+			</label>
+			<label data-field>
+				Port
+				<input type="number" x-model.number="smtp.port" value="{{ .Relay.Port }}" min="1" max="65535" style="max-width: 8rem;"
+					data-cy="smtp-port" />
+				<small data-hint>Any port. 587 for STARTTLS, 465 for implicit, whatever your relay uses.</small>
+			</label>
+		</div>
+
+		<label data-field>
+			Encryption
+			<select x-model="smtp.tls_mode" data-cy="smtp-tls-mode">
+				<option value="starttls" {{ if eq .Relay.TLSMode "starttls" }}selected{{ end }}>STARTTLS &mdash; connect in the clear, then upgrade (usual)</option>
+				<option value="implicit" {{ if eq .Relay.TLSMode "implicit" }}selected{{ end }}>Implicit TLS &mdash; encrypted from the first byte</option>
+				<option value="none" {{ if eq .Relay.TLSMode "none" }}selected{{ end }}>None &mdash; only for a relay on localhost</option>
+			</select>
+			<small data-hint>
+				Certificates are verified either way and there is no fallback: a relay with a self-signed
+				certificate fails rather than sending in the clear, because the password and every reset
+				link travel over this connection.
+			</small>
+		</label>
+
+		<div class="form-row">
+			<label data-field>
+				Username
+				<input type="text" autocomplete="off" x-model="smtp.username" value="{{ .Relay.Username }}" data-cy="smtp-username" />
+				<small data-hint>Leave empty for a relay that does not authenticate.</small>
+			</label>
+			<label data-field>
+				Password
+				<input type="password" autocomplete="new-password" x-model="smtpPassword"
+					:placeholder="smtp.password_configured ? 'unchanged' : ''" data-cy="smtp-password" />
+				<small data-hint>
+					{{ if .Relay.PasswordConfigured }}
+					<span>
+						One is stored. Leave this empty to keep it. Changing the host, port or username
+						requires re-typing it; the sender address can be changed safely without doing so.
+					</span>
+					{{ else }}
+					<span>
+						Encrypted at rest and never shown again &mdash; not here, not through the API, not in a log.
+					</span>
+					{{ end }}
+				</small>
+			</label>
+		</div>
+
+		<div class="form-row">
+			<label data-field>
+				From address
+				<input type="email" autocomplete="off" x-model="smtp.from_address" value="{{ .Relay.FromAddress }}"
+					placeholder="filemonk@example.com" data-cy="smtp-from-address" />
+			</label>
+			<label data-field>
+				From name
+				<input type="text" autocomplete="off" x-model="smtp.from_name" value="{{ .Relay.FromName }}" data-cy="smtp-from-name" />
+			</label>
+		</div>
+
+		<div class="hstack gap-2">
+			<button type="button" @click="saveSMTP" data-spinner="small"
+				:aria-busy="isLoading('smtp')" :disabled="isLoading('smtp')" data-cy="btn-save-smtp">
+				{{ Icon "check" }} Save relay
+			</button>
+			<button type="button" class="outline" @click="deleteSMTP" {{ if not .Relay.Configured }}hidden{{ end }}
+				:disabled="isLoading('smtp')" data-cy="btn-delete-smtp">
+				{{ Icon "trash-2" }} Remove
+			</button>
+		</div>
+
+		{{/* The test. Its own block because it is the part an operator actually
+		     comes here for, and because the answer needs to stay on screen —
+		     a toast that vanishes is no use when the message is a TLS error you
+		     want to read twice. */}}
+		<div {{ if not .Relay.Configured }}hidden{{ end }} class="stack gap-2" style="margin-top: var(--space-5);">
+			<h3 class="card-title">{{ Icon "activity" }} Send a test message</h3>
+			<p class="section-hint">
+				Sent while you wait, so the result below is the relay&rsquo;s real answer rather than a
+				queued hope. Only administrators of this instance can be chosen &mdash; the server checks
+				that too, so this cannot become a way to mail anyone from a FileMonk address.
+			</p>
+
+			<div class="hstack gap-2" style="align-items: flex-end; flex-wrap: wrap;">
+				<label data-field style="flex: 1 1 20rem; margin-bottom: 0;">
+					Send to
+					<select x-model="testTo" data-cy="smtp-test-to">
+						{{ range .Recipients }}
+							<option value="{{ .Email }}" {{ if eq .Email $.TestTo }}selected{{ end }}>{{ .Email }}{{ if eq .ID $.User.ID }} (you){{ end }}{{ if .Name }} — {{ .Name }}{{ end }}</option>
+						{{ end }}
+					</select>
+				</label>
+				<button type="button" @click="sendTest" data-spinner="small"
+					:aria-busy="isLoading('smtptest')" :disabled="isLoading('smtptest') || !testTo"
+					data-cy="btn-send-test">
+					{{ Icon "mail" }} Send test
+				</button>
+			</div>
+
+			<p class="section-hint" {{ if .Recipients }}hidden{{ end }}>
+				No administrator on this instance has both a password and a real address, so there is
+				nobody a test could be sent to.
+			</p>
+
+			<div role="alert" :data-variant="testResult.ok ? 'success' : 'error'"
+				x-show="testResult.at" x-cloak data-cy="smtp-test-result">
+				<strong x-text="testResult.ok ? 'Delivered to the relay' : 'Not sent'"></strong>
+				<div style="overflow-wrap: anywhere;" x-text="testResult.message"></div>
+				<div class="entry-meta" x-show="!testResult.ok" x-cloak>
+					Nothing was saved or changed by this. Fix the relay and try again.
+				</div>
+				<div class="entry-meta" x-text="'at ' + testResult.at"></div>
+			</div>
+		</div>
+	</article>
+	</div>
+</section>
+
+<script type="module" src="/static/js/views/settings.js?v={{ AssetVersion }}" defer></script>
+
+{{ template "footer" . }}
+{{ end }}

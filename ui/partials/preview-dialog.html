@@ -1,0 +1,151 @@
+{{/* Modal file preview, driven by previewMixin() (src/js/preview.js).
+     Must sit inside the x-data scope that mixes previewMixin in.
+     Params: CanDownload.
+
+     Source and table cells use x-text. Structured document HTML comes only
+     from the bounded renderer and lives inside an Alpine-ignored subtree. */}}
+{{ define "preview-dialog" }}
+<dialog x-ref="previewDialog" class="preview-dialog" closedby="any"
+	@close="closePreview" @keydown="onPreviewKey" data-cy="preview-dialog"
+	data-worker="/static/js/preview-worker.js?v={{ AssetVersion }}">
+
+	<header>
+		<div class="preview-title">
+			<h3 x-text="preview.name" data-cy="preview-name"></h3>
+			<p class="preview-meta" x-text="preview.metaLabel" data-cy="preview-meta"></p>
+		</div>
+		<div class="preview-actions">
+			{{ if .CanDownload }}
+				<button type="button" class="outline small" data-spinner="small"
+					:aria-busy="previewBusy" :disabled="previewBusy"
+					@click="downloadPreview" data-cy="preview-download">
+					{{ Icon "download" }} Download
+				</button>
+			{{ end }}
+			<button type="button" class="ghost small" aria-label="Close preview"
+				@click="$refs.previewDialog.close()" data-cy="preview-close">
+				{{ Icon "x" }}
+			</button>
+		</div>
+	</header>
+
+	<div class="preview-toolbar" x-show="structuredPreview && preview.state === 'ready'" x-cloak>
+		<button type="button" class="outline small" @click="previewSource = !previewSource"
+			:aria-pressed="previewSource" :disabled="!previewParsed" data-cy="preview-source-toggle"
+			x-text="previewSource ? 'Show preview' : 'Show source'"></button>
+		<label x-show="tabularPreview && !previewSource">
+			<input type="checkbox" x-model="previewHeader" data-cy="preview-header-toggle"> First row is a header
+		</label>
+		<p role="status" x-text="previewNotice" data-cy="preview-notice"></p>
+	</div>
+	<div class="preview-body" :data-kind="preview.kind">
+		<template x-if="(preview.kind === 'text' || (structuredPreview && previewSource)) && preview.state === 'ready'">
+			<pre class="preview-text" tabindex="0" x-text="previewText" data-cy="preview-text"></pre>
+		</template>
+		<template x-if="structuredPreview && !tabularPreview && !previewSource && preview.state === 'ready'">
+			<div class="preview-document" x-effect="mountPreviewDocument($el.firstElementChild)">
+				<div x-ignore data-cy="preview-document"></div>
+			</div>
+		</template>
+		<template x-if="tabularPreview && !previewSource && preview.state === 'ready'">
+			<div class="preview-table" tabindex="0" role="region" aria-label="File table preview">
+				<table data-cy="preview-table">
+					<thead><tr>
+						<template x-for="(column, index) in previewColumns" :key="index">
+							<th :aria-sort="previewSortColumn !== index ? 'none' : previewSortDirection === 1 ? 'ascending' : 'descending'">
+								<button type="button" class="ghost small" @click="sortPreviewTable(index)" x-text="column" data-cy="preview-sort"></button>
+								</th>
+						</template>
+					</tr></thead>
+					<tbody>
+						<template x-for="(row, rowIndex) in previewTableRows" :key="rowIndex">
+							<tr><template x-for="(column, index) in previewColumns" :key="index">
+								<td x-text="row[index] ?? ''"></td>
+							</template></tr>
+						</template>
+					</tbody>
+				</table>
+			</div>
+		</template>
+
+		<template x-if="preview.kind === 'zip' && preview.state === 'ready'">
+			<div class="preview-table" tabindex="0" role="region" aria-label="ZIP entries">
+				<p>ZIP preview supports up to 1,000 entries. Individual downloads are limited to 32 MiB. ZIP64 and split archives are not supported.</p>
+				<p x-show="previewEntries.length === 0">This archive is empty.</p>
+				<table data-cy="preview-archive">
+					<thead><tr><th>Path</th><th>Size</th><th>Compressed</th><th>Download</th></tr></thead>
+					<tbody><template x-for="entry in previewEntries" :key="entry.index">
+						<tr :data-name="entry.name">
+							<td x-text="entry.name"></td>
+							<td class="num" x-text="archiveSize(entry.size)"></td>
+							<td class="num" x-text="archiveSize(entry.compressed_size)"></td>
+							<td>
+								<span x-show="entry.reason" x-text="entry.reason"></span>
+								{{ if .CanDownload }}
+								<button type="button" class="outline small" x-show="!entry.reason"
+									:disabled="previewBusy" @click="downloadArchiveEntry(entry)" data-cy="preview-entry-download">Download</button>
+								{{ end }}
+							</td>
+						</tr>
+					</template></tbody>
+				</table>
+			</div>
+		</template>
+
+		{{/* x-if, not x-show: media elements must be unmounted between files
+		     so a playing video actually stops and load/error fire per file. */}}
+		<template x-if="preview.kind === 'image' && (preview.state === 'loading' || preview.state === 'ready')">
+			<img class="preview-media" :src="preview.url" :alt="preview.name"
+				@load="preview.state = 'ready'"
+				@error="previewMediaFailed('The image could not be loaded.')" />
+		</template>
+
+		<template x-if="preview.kind === 'pdf' && preview.state === 'ready'">
+			<iframe class="preview-frame" :src="preview.url" :title="preview.name"></iframe>
+		</template>
+
+		<template x-if="preview.kind === 'video' && preview.state === 'ready'">
+			<video class="preview-media" controls preload="metadata" :src="preview.url"
+				@error="previewMediaFailed('Your browser cannot play this video format.')"></video>
+		</template>
+
+		<template x-if="preview.kind === 'audio' && preview.state === 'ready'">
+			<audio class="preview-audio" controls preload="metadata" :src="preview.url"
+				@error="previewMediaFailed('Your browser cannot play this audio format.')"></audio>
+		</template>
+
+		<template x-if="preview.state === 'none' || preview.state === 'error'">
+			<div class="empty preview-empty" data-cy="preview-empty">
+				{{ Icon "file" }}
+				<h2>No preview</h2>
+				<p x-text="preview.reason"></p>
+				{{ if .CanDownload }}
+					<div class="page-actions">
+						<button type="button" data-spinner="small"
+							:aria-busy="previewBusy" :disabled="previewBusy"
+							@click="downloadPreview" data-cy="preview-empty-download">
+							{{ Icon "download" }} Download
+						</button>
+					</div>
+				{{ end }}
+			</div>
+		</template>
+
+		<div class="preview-loading" x-show="preview.state === 'loading'" x-cloak>
+			<span data-spinner="large" aria-busy="true"><span class="sr-only">Loading preview</span></span>
+		</div>
+	</div>
+
+	<footer class="preview-footer" x-show="previewFiles.length > 1" x-cloak>
+		<button type="button" class="outline small" aria-label="Previous file"
+			:disabled="!canPrevPreview" @click="prevPreview" data-cy="preview-prev">
+			{{ Icon "chevron-left" }}
+		</button>
+		<span class="preview-count num" x-text="previewCountLabel"></span>
+		<button type="button" class="outline small" aria-label="Next file"
+			:disabled="!canNextPreview" @click="nextPreview" data-cy="preview-next">
+			{{ Icon "chevron-right" }}
+		</button>
+	</footer>
+</dialog>
+{{ end }}
