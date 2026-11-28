@@ -39,12 +39,11 @@ FILEMONK_SERVER__BASE_URL=https://files.example.com
 FILEMONK_STORAGE__S3__BUCKET=my-bucket
 ```
 
-A single underscore names nothing and is silently ignored. This is not a
-hypothetical: the README documented the single-underscore form for a long time,
-so a deployment could set `FILEMONK_AUTH_JWT_SECRET`, watch the server start,
-and be running on the sample secret. The sample value is now refused, but the
-rule still holds for every other key. If a setting appears not to apply, count
-the underscores. `/admin/settings` shows where each value came from.
+Omit `-config` to start with environment variables and built-in defaults. Pass
+`-config /path/to/config.huml` to load a file before applying environment
+overrides. Startup reports unknown `FILEMONK_*` names and exits. Use
+`FILEMONK_AUTH__JWT_SECRET` for `auth.jwt_secret`. The bootstrap command also
+accepts `FILEMONK_ADMIN_PASSWORD`.
 
 ### Behind a reverse proxy
 
@@ -158,16 +157,21 @@ store, and every entry is storage being paid for.
 
 ## 6. Backups
 
-`scripts/backup.sh` is written against this repository's compose stack. It
-runs against the `db` and `s3-init` services by name. On any other deployment
-those two calls are what you replace.
+`scripts/backup.sh` uses the Compose stack in this repository. Run it with
+the same backup destination each time, for example
+`./scripts/backup.sh /var/backups/filemonk`.
 
-What it does not cover, and needs backing up separately:
+Each successful run writes a dated directory under `snapshots/` with
+`filemonk.dump`, `objects/` for S3, `local/` for the Compose storage volume,
+and `manifest.txt`. `latest` points at the last completed snapshot.
+The `s3-mirror/` directory persists between runs, so `aws s3 sync` downloads
+changed objects. Snapshots share hard links for unchanged files and keep
+their own copy of changed files. Keep the destination on a filesystem that
+supports hard links.
 
-- Files on the local backend. It copies the S3 bucket only. An instance with
-  any project on local storage is not fully backed up by this script, and the
-  manifest will still report success.
-- The encryption key and the config file.
+Restore the database and both object directories from the same snapshot.
+Keep the HUML configuration or environment settings and the encryption key
+in separate backups.
 
 ### Put both on a schedule
 
@@ -242,13 +246,23 @@ small scale. On a table with millions of rows, build them by hand with
 - A transient object-store outage at boot stops the server: the S3 backend
   checks the bucket on startup. With `restart: unless-stopped` or systemd
   `Restart=on-failure` this self-heals.
-- Migrations are embedded in the binary, not read from disk. `auto_migrate`
-  is the only in-repo path to applying them. Startup says which schema version
-  it reached: `applied database migrations from=N to=M`, or `database schema
-  already current version=N` when there was nothing to do. After a release that
-  depends on a migration, that line is what distinguishes "the new binary is
-  serving" from "the new behaviour is live"; a dirty schema is refused loudly
-  and needs a person.
+- Run `filemonk-server -config /path/to/config.huml -migrate` before starting
+  replicas. With environment configuration, omit `-config` and supply
+  `FILEMONK_DATABASE__URL`. The command applies embedded migrations and exits.
+  Leave `database.auto_migrate` off when you run migrations separately.
+  The log reports the resulting schema version. A dirty schema requires repair.
+- Use the same PostgreSQL database, JWT secret, encryption keys, and storage
+  across replicas. Local storage requires a shared writable filesystem at the
+  same path on each replica. Start one replica first on a fresh database to
+  seed the storage locations.
+- Settings and storage locations refresh every five seconds. SMTP refreshes on
+  its next use after the five-second cache expires. Changes apply to new work
+  once the replica can read PostgreSQL and, for storage changes, open the new
+  backend.
+- The login, password-reset, share-password, and anonymous-upload limiters
+  keep their allowances in each replica's memory. A client that reaches
+  multiple replicas can spend an allowance on each one. Use a shared
+  gateway rate limiter when you need a cluster-wide ceiling.
 - Alerts for the silent failures are in `deploy/prometheus/alerts.yml`. Most
   of that file fires when the service is visibly unwell. The last group fires
   when it is working fine and quietly losing track of data.
