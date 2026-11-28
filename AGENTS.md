@@ -220,6 +220,15 @@ in `ui/tools/gen-icons.mjs` and regenerate — the sprite is committed, so
 ### Testing hooks
 Add `data-cy` to anything a test drives, and `data-name` to list rows.
 
+## Tests
+
+- Each test creates its own data and does not depend on another test's state.
+- Drive the public surface (HTTP routes, `files.Operations`, a job's `Run`) and
+  assert what a client can observe: status codes, response bodies, stored rows
+  and stored bytes.
+- Check errors with `errors.Is` or the status code, not by comparing messages.
+- Use `t.Fatal` when the rest of the test cannot run after a failure.
+
 ## Critical Rules
 
 ### NEVER Do
@@ -229,6 +238,8 @@ Add `data-cy` to anything a test drives, and `data-name` to list rows.
 - Commit without running linters
 - Render state in JS that the server already knows → put it in the template
 - Hardcode colours → use Oat's tokens
+- Log or return passwords, tokens, credentials or file contents
+- Commit `.env` files or credentials
 
 ### ALWAYS Do
 - Wrap errors with context: `fmt.Errorf("action failed: %w", err)`
