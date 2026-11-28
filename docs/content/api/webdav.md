@@ -28,10 +28,11 @@ https://files.example.com/dav/{project-slug}/
 Every request, `OPTIONS` included, authenticates with HTTP Basic:
 
 - Username: your account email.
-- Password: a personal access token, created under your user settings. PATs
-  carry the `fm_pat_` prefix. The password is not your login password, because
-  a mount hands credentials to every process that can read it, and a PAT can
-  be revoked without touching the account.
+- Password: a personal access token, created under **Account > Access tokens**
+  (`/tokens`). PATs carry the `fm_pat_` prefix. Use a token rather than your
+  login password so a mount can be revoked independently. A project-scoped
+  token works only on its project's `/dav/{project-slug}/` mount, and a
+  read-only token allows only `OPTIONS`, `HEAD`, `GET`, and `PROPFIND`.
 
 The username must match the token's owner. A bad or missing token gets `401`
 with `WWW-Authenticate: Basic realm="FileMonk WebDAV"`. A revoked or expired

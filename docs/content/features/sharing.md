@@ -84,7 +84,13 @@ nothing until it is unlocked: not the file's name, size, or type. The locked
 page shows only that a link exists. The e2e suite asserts the raw page
 contains no trace of the filename.
 
-Downloads send the password in the `X-Share-Password` header:
+When a browser submits the password to `POST /api/v1/s/{token}/verify`, the
+server sets an HMAC-signed `fm_share_unlock` cookie (`HttpOnly`,
+`SameSite=Lax`, `Secure` on HTTPS, scoped to `/api/v1/s/{token}`) valid for
+15 minutes. Subsequent file and folder ZIP downloads stream straight to disk
+through normal browser navigation instead of buffering files in memory.
+
+API clients can send either the unlock cookie or the `X-Share-Password` header:
 
 ```bash
 curl -H "X-Share-Password: hunter2000" -OJ https://files.example.com/api/v1/s/{token}/download
@@ -419,6 +425,7 @@ routes rather than bypassing them. Refused reads on `/api/v1/shared/*` return
 | Browse a shared folder | `GET /api/v1/shared/folders/{id}` | any |
 | File metadata | `GET /api/v1/shared/files/{id}` | any |
 | Download | `GET /api/v1/shared/files/{id}/download` | any |
+| Download folders or selection as ZIP | `GET /api/v1/shared/download-zip?item=...` | any (1 to 200 items) |
 | Upload into a shared folder | `POST /api/v1/shared/folders/{id}/files` | `uploader`+ |
 | Create a subfolder | `POST /api/v1/shared/folders/{id}/folders` | `uploader`+ |
 | Rename a file | `PATCH /api/v1/shared/files/{id}` | `editor` |

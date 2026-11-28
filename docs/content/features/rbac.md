@@ -278,9 +278,13 @@ The rules the handler adds on top of the `member.manage` gate:
 - You cannot remove yourself. There is no self-service leave endpoint.
 - Adding an existing member is a `409`, not a silent role change.
 
-Every change lands in the audit log: `member.add`, `member.update`,
-`member.remove`, visible to project admins at
-`GET /api/v1/projects/{slug}/audit` and in the admin audit view. Personal
-access tokens and service accounts authenticate as accounts and hold roles
-exactly like a person. Nothing about them changes the matrix above, and
-service accounts reach nothing until someone grants it.
+Every change lands in the audit log: `member.add`, `member.update`, and
+`member.remove`, visible to project members with `audit.read` at
+`/p/{slug}/audit` and `GET /api/v1/projects/{slug}/audit`, and to instance
+administrators at `/admin/audit`.
+
+Personal access tokens and service accounts act within their owner's roles and
+grants, further narrowed by the token's own scope: `read_only` (default
+`true`), optional single-project restriction (`project_slug`), and explicit
+`admin` scope for instance administration. Service accounts reach nothing until
+explicitly added to a project, team, or share grant.

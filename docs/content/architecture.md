@@ -80,9 +80,9 @@ Order matters. Each layer assumes the ones before it.
 | # | Middleware | What it contributes |
 |---|---|---|
 | 1 | `RealIP(trusted_proxies)` | Rewrites `RemoteAddr` from `X-Forwarded-For` only when the peer is a configured proxy. The list is walked from the right, skipping trusted proxies, since the leftmost entry is client-controlled and forging it is a bypass. With no proxies configured, nothing is trusted. |
-| 2 | `SecurityHeaders` | Sets security headers for every response. |
-| 3 | `RequestInfo` | Stashes the client IP and user agent into the request context, for the audit log. It runs after RealIP so it sees the resolved address. One place decides what "the client's address" is. |
-| 4 | `CSRF(base_url)` | Compares `Origin` (fallback `Referer`) against `server.base_url` on unsafe methods. Requests with an `Authorization` header are exempt, since a bearer token is not something a browser attaches for a stranger. A wrong `base_url` turns every login into a 403. |
+| 2 | `SecurityHeaders` | Sets `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy`, `Cache-Control: no-store` (overridden for versioned static assets), `X-Frame-Options: DENY`, and `Content-Security-Policy: object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'`. Inline PDF previews (`?preview=1` on `application/pdf` only) switch framing to `X-Frame-Options: SAMEORIGIN` and `frame-ancestors 'self'; sandbox`. |
+| 3 | `RequestInfo` | Stashes the client IP and user agent into the request context for the audit log. It runs after `RealIP` so it sees the resolved address. |
+| 4 | `CSRF(base_url)` | Rejects unsafe requests carrying a non-`same-origin` `Sec-Fetch-Site`, or a mismatched `Origin` or `Referer` against `server.base_url`. Cookie-authenticated requests (`fm_session` or `fm_refresh`) and `/login` require same-origin evidence (`Origin`, `Referer`, or `Sec-Fetch-Site: same-origin`). Cookieless API clients using bearer tokens outside `/login` do not need origin headers. A wrong `base_url` turns every browser login and write into a 403. |
 | 5 | `Logging` | Structured request log with trace id, duration, and status. Exports request metrics. Redacts tokens from logged paths. |
 | 6 | `Recoverer` (chi) | A panic becomes a 500, not a dead connection. |
 
@@ -99,12 +99,19 @@ and `webdav_auth.go`) handles every credential type across the server:
 - `/metrics`: unauthenticated, when `features.enable_metrics` is on.
 - `/api/v1/s/*`: public share-link endpoints, no auth (tokens and optional
   passwords are the gate).
-- `/api/v1/auth/*`: login, refresh, invite redeem, password reset, and OIDC
-  callbacks.
+- `/api/v1/auth/*`: login, refresh, `POST /api/v1/auth/session` (browser session
+  renewal), invite redeem, password reset, and OIDC callbacks.
 - `/api/v1/*` (the rest): `Authenticator.Authenticate` reads a JWT from the
-  `Authorization` header, a personal access token (`fm_pat_` prefix), or the
-  session cookie set by the server-rendered login. Admin-only subtrees add
-  `RequireAdmin`.
+  `Authorization` header, a scoped personal access token (`fm_pat_` prefix), or
+  the `fm_session` cookie. When `fm_session` expires on a browser API call,
+  `Authenticate` marks the `401` with `X-FileMonk-Session: expired`, the client
+  calls `POST /api/v1/auth/session` to rotate `fm_refresh`, and retries once.
+  Safe `GET` navigations (`Sec-Fetch-Mode: navigate`, such as direct downloads
+  or PDF preview frames) renew in place. Read-only PATs are restricted to safe
+  HTTP methods, project-scoped PATs are blocked from non-project routes by
+  `RequireUnrestrictedPAT`, credential management routes reject all PATs via
+  `RequireAccountAuth`, and admin subtrees require both `user.IsAdmin` and (for
+  PATs) explicit `admin` scope.
 - `/dav/{slug}/*`: `Authenticator.WebDAVAuth` accepts HTTP Basic credentials
   where the username is the account email and the password is a PAT (`fm_pat_`
   prefix), then runs the same `LoadProject` middleware as the API.
@@ -220,7 +227,7 @@ recorded on the file row. That digest is the reconciler's reference (section 7).
 
 | Domain | Tables | Notes |
 |---|---|---|
-| Accounts | `users`, `personal_access_tokens` | Users include service accounts (no password, PAT-driven). PATs are stored hashed. |
+| Accounts | `users`, `personal_access_tokens` | Users include `password_version` (incremented on password change or reset to invalidate prior JWTs immediately) and service accounts (no password, PAT-driven). PATs are stored hashed with `read_only`, optional `project_id`, and `admin` scopes. |
 | Projects | `projects`, `project_members` | A project names its storage backend and may carry its own quota. Membership points to normalized project roles. |
 | Authorization | `rbac_roles`, `rbac_permissions`, `rbac_permission_scopes`, `rbac_role_permissions` | Typed permission catalogue and reusable project/share roles, queried through `user_project_bindings` and `user_grant_bindings`. |
 | Files | `folders`, `files` | Folders form a path tree (`path_within()`). Files carry `storage_key`, `checksum_sha256`, `content_created_at`, `expires_at`, and the current version's `revision_id` and `revision_number`. |
@@ -287,7 +294,11 @@ incomplete upload lives on it, for two reasons:
   Moving data between locations is not something the server can do yet.
 
 Credentials can rotate live. The process re-resolves its backends after a
-settings change.
+settings change, and a background refresher (`StartRuntimeConfigRefresh`)
+reloads `settings` and `storage_locations` every five seconds across replicas
+(while SMTP reloads on its next use after the same five-second TTL). Rate
+limiters remain in-process per replica; deployments needing a cluster-wide
+ceiling enforce it at a shared proxy.
 
 At startup, `checkProjectBackends` refuses to run if any project names an
 unregistered backend. `GetBackendForProject` only returns the backend named

@@ -106,6 +106,8 @@ and share grants. Instance administration requires minting a new token with
 explicit admin scope. Sign in with a password or identity provider to manage
 tokens.
 
+![Managing scoped personal access tokens at /tokens](../screenshots/14-tokens.png)
+
 The creation response includes the token and its metadata.
 
 ```json
@@ -133,9 +135,13 @@ no password and no invite.
 
 Signing in through the browser sets two cookies instead: `fm_session` (the
 JWT, short-lived) and `fm_refresh`. They are `HttpOnly` and `SameSite=Lax`, so
-the UI's JavaScript calls `/api/v1` with no token at all. An `Authorization` header takes precedence over cookies on authenticated API
-routes. When the access cookie expires, the UI calls `POST /api/v1/auth/session`
-to rotate the refresh cookie and retries the rejected request once.
+the UI's JavaScript calls `/api/v1` with no token at all. An `Authorization`
+header takes precedence over cookies on authenticated API routes. When the
+access cookie expires on a script call, the server sets
+`X-FileMonk-Session: expired` on `401`, and the UI calls
+`POST /api/v1/auth/session` to rotate `fm_refresh` and retries once. Safe
+browser navigations (`GET` with `Sec-Fetch-Mode: navigate`, such as direct
+downloads or PDF preview frames) renew in place.
 
 The **Account** page at `/account` links to personal access tokens and lets users with a
 local password change it. `PUT /api/v1/users/me/password` takes
@@ -302,7 +308,7 @@ follow their share grants on `/api/v1/shared` routes.
 | GET | `/projects/{slug}/files/{id}` | Member | File metadata |
 | GET | `/projects/{slug}/files/{id}/activity` | `admin` | Per-file audit entries |
 | GET | `/projects/{slug}/files/{id}/download` | `viewer`+ | `307` to presigned URL, or streamed |
-| GET | `/projects/{slug}/download-zip` | `file.download` | Repeated `item=file:<uuid>` or `item=folder:<uuid>` values select entries for a ZIP archive |
+| GET | `/projects/{slug}/download-zip` | `file.download` | Repeated `item=file:<uuid>` or `item=folder:<uuid>` values (1 to 200 items) stream a ZIP archive |
 | GET | `/projects/{slug}/files/{id}/revisions` | Member | Version history: uploader, time, size, checksum |
 | GET | `/projects/{slug}/files/{id}/revisions/{revisionID}/download` | `viewer`+ | Download one historical version |
 | POST | `/projects/{slug}/files/{id}/revisions/{revisionID}/restore` | `editor`+ | `{"expected_revision_id"}` required. Publishes the version as the new current one |
@@ -424,7 +430,7 @@ revision listing, historical downloads, restore, and the mechanics of a
 | GET/POST | `/projects/{slug}/share-links` · DELETE `/{token}` | `editor`+ | Public `/s/{token}` URLs, with password, expiry, download cap, file-drop mode |
 | GET | `/shared` | Any user | Everything shared with me, across projects (paginated) |
 | GET | `/shared/files/{id}` · `/{id}/download` · `/shared/folders/{id}` | Grantee | Metadata, bytes, folder contents. Refused reads return `404` |
-| GET | `/shared/download-zip` | Grantee | Takes the same ZIP selection as the project endpoint |
+| GET | `/shared/download-zip` | Grantee | Takes 1 to 200 `item=file:<uuid>` or `item=folder:<uuid>` values to stream a ZIP archive |
 | POST | `/shared/folders/{id}/files` | `uploader` grantee | **Multipart** upload, field `file`. Returns `409` if the destination folder disappears mid-upload |
 | POST | `/shared/folders/{id}/folders` | `uploader` grantee | |
 | PATCH/DELETE | `/shared/files/{id}` | `editor` grantee | |
@@ -528,8 +534,10 @@ publishing the file within the request's ten-second wait. A large upload can
 take longer than that, so a client must not assume the header is present.
 Poll `HEAD` until it appears.
 
-**Upload via multipart:** multipart bodies are accepted on the share
-endpoints, not the TUS route. As a grantee with an `uploader`-or-better grant:
+**Upload via multipart:** single-request `multipart/form-data` bodies are
+accepted on `POST /api/v1/projects/{slug}/files` (see [Single-request
+upload](#single-request-upload) above) and on the share endpoints, not on the
+TUS route. As a grantee with an `uploader`-or-better grant:
 
 ```bash
 curl -s -X POST http://localhost:8080/api/v1/shared/folders/$FOLDER_ID/files \
@@ -567,7 +575,9 @@ deletion queue, not immediately.
 ## 8. Rate limiting and idempotency
 
 There is no general API rate limit. The limits that exist are on the
-endpoints anonymous traffic can reach. The following limits apply by default.
+endpoints anonymous traffic can reach, tracked per replica in process memory
+(use a shared proxy rate limiter when running multiple replicas). The following
+limits apply by default.
 
 - Sign-in attempts: 10 failed attempts per client IP per 5 minutes, then `429`.
   Successful sign-ins do not count.

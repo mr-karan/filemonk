@@ -7,11 +7,14 @@ title: Uploads
 How bytes get into FileMonk, and what the server promises while they are in
 flight.
 
-There are three doors. The browser and the REST API use a resumable TUS
-session, which is what this page is about. A mounted drive uses WebDAV `PUT`,
-covered in [WebDAV](../api/webdav.md). A public drop link accepts one
-`multipart/form-data` request from someone with no account at all. The last
-section covers how that differs.
+There are four doors. The browser and resumable API clients use TUS sessions,
+which is what this page focuses on. Project API automation can also send a
+single-request `multipart/form-data` upload to
+`POST /api/v1/projects/{slug}/files` (with `file`, optional `folder_id`, and
+optional `conflict_policy`). A mounted drive uses WebDAV `PUT`, covered in
+[WebDAV](../api/webdav.md). Shared folder grants and public drop links accept a
+single `multipart/form-data` request; the last section covers how public drops
+differ.
 
 The common thread is a shared design. An upload is a distributed transaction
 between a client, a Postgres row, and an object store. Every rule below exists
@@ -183,6 +186,19 @@ acknowledged prefix. An expired writer cannot overwrite another writer's bytes.
 Local writes sync file contents and directory entries before acknowledging
 progress. Multiple local-backend replicas need access to the same durable
 storage root. S3-backed replicas use the same bucket and database.
+
+### Browser folder uploads and session renewal
+
+In a project folder, users with both `file.upload` and `folder.create`
+permissions can upload a directory tree with **Upload folder** or by dropping
+folders onto the listing. The browser traverses subdirectories, creates missing
+folders in order (reusing existing folders on `409`), and then queues each file
+through the normal TUS upload queue.
+
+Long browser transfers do not abort when the 15-minute `fm_session` cookie
+expires. On a `401` with `X-FileMonk-Session: expired`, the browser calls
+`POST /api/v1/auth/session` to rotate `fm_refresh` into a new session pair and
+retries the chunk or request once.
 
 ### Browser reload recovery
 

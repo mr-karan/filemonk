@@ -8,6 +8,25 @@ Click a file in a project or authenticated shared-file listing to open its
 preview. The folder stays open behind the dialog. Arrow keys select adjacent
 files, and Escape closes the dialog.
 
+## PDF previews
+
+Files whose stored MIME type is `application/pdf` open inside a same-origin
+preview frame.
+
+![Inline PDF preview dialog in the file browser](../screenshots/15-pdf-preview.png)
+
+When the browser requests a download URL with `?preview=1` for an
+`application/pdf` file, FileMonk streams the bytes through the server instead
+of redirecting to an S3 presigned URL and sets:
+
+- `Content-Disposition: inline`
+- `X-Frame-Options: SAMEORIGIN`
+- `Content-Security-Policy: object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'; sandbox`
+
+Every other file type keeps `Content-Disposition: attachment` and
+`frame-ancestors 'none'` even when `?preview=1` is passed. HTML and SVG files
+are never served inline.
+
 ## Structured documents
 
 | Format | Preview |
