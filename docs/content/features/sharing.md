@@ -169,7 +169,9 @@ boundary, not a starting point.
 The zip is built on the fly and counts as **one** download, charged once the
 first file is confirmed readable. An empty folder yields a valid empty zip
 and charges nothing. Subdirectory structure is preserved relative to the
-shared folder.
+shared folder. A ZIP can contain up to 10,000 entries and 10 GiB of
+uncompressed file data. The server returns `422` before streaming if the archive
+exceeds either limit or takes more than 10 seconds to prepare.
 
 ### How bytes are actually served
 
@@ -432,6 +434,10 @@ routes rather than bypassing them. Refused reads on `/api/v1/shared/*` return
 | Delete a file | `DELETE /api/v1/shared/files/{id}` | `editor` |
 | Rename a folder | `PATCH /api/v1/shared/folders/{id}` | `editor` |
 | Delete a subfolder (not a grant root) | `DELETE /api/v1/shared/folders/{id}` | `editor` |
+
+ZIP selections through share grants use the same entry, size, and preparation
+limits as public folder links. If you select a folder and its descendants, the
+archive includes each entry once under the selected ancestor.
 
 The write path stays inside the share by construction: subfolders are always
 created *under* the shared folder (covering them with the grant), and

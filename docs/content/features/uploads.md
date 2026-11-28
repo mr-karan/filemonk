@@ -33,8 +33,9 @@ chunk. If the policy changes while a session is paused, its next `PATCH` gets
 
 FileMonk implements TUS 1.0.0 with `creation`, `termination`, and (when enabled)
 `expiration` under
-`/api/v1/projects/{slug}/upload/`. The route requires the `upload` permission,
-so viewers cannot start a session.
+`/api/v1/projects/{slug}/upload/`. Every request requires `file.upload`.
+A read-only personal access token receives `403` for every method, including
+`HEAD` and `OPTIONS`.
 
 | Request | Purpose |
 |---|---|
@@ -253,7 +254,8 @@ stateDiagram-v2
 
 The quota transaction checks the upload lease, inserts the file and completion
 receipt, and removes the session. If publication fails after all bytes arrive,
-`HEAD` retries publication before returning a successful full-size offset.
+`HEAD` retries publication before returning a successful full-size offset. The
+retry requires the same writable credentials and upload permission as `PATCH`.
 It returns an error if the file still cannot be published. No retransmission is
 needed after all blocks have reached storage.
 

@@ -637,6 +637,7 @@ paths:
         - $ref: '#/components/parameters/ZIPItems'
       responses:
         '200': { $ref: '#/components/responses/ZIP' }
+        '422': { description: "ZIP exceeded the entry, size, or preparation limit" }
         'default': { $ref: '#/components/responses/Error' }
   /api/v1/projects/{slug}/files:
     parameters:
@@ -1182,7 +1183,7 @@ paths:
         default: { description: Upload request failed }
     head:
       operationId: headProjectsBySlugUploadById
-      summary: Get the persisted TUS upload offset
+      summary: Get the persisted TUS upload offset and retry publication when fully staged
       parameters:
         - { name: Tus-Resumable, in: header, required: true, schema: { type: string, const: "1.0.0" } }
       responses:
@@ -1193,6 +1194,7 @@ paths:
             Upload-Offset: { schema: { type: integer } }
             Upload-Length: { schema: { type: integer } }
             X-File-Id: { schema: { type: string, format: uuid } }
+        '403': { description: Upload permission is missing or the token is read-only }
     options:
       operationId: optionsProjectsBySlugUploadById
       summary: Discover TUS versions and extensions for an upload
@@ -1273,6 +1275,7 @@ paths:
         '200': { $ref: '#/components/responses/Binary' }
         '206': { $ref: '#/components/responses/Binary' }
         '307': { $ref: '#/components/responses/Redirect' }
+        '422': { description: "ZIP exceeded the entry, size, or preparation limit" }
         'default': { $ref: '#/components/responses/Error' }
   /api/v1/s/{token}/files/{id}/download:
     parameters:
@@ -1426,6 +1429,7 @@ paths:
         - $ref: '#/components/parameters/ZIPItems'
       responses:
         '200': { $ref: '#/components/responses/ZIP' }
+        '422': { description: "ZIP exceeded the entry, size, or preparation limit" }
         'default': { $ref: '#/components/responses/Error' }
   /api/v1/shared/files/{id}:
     parameters:

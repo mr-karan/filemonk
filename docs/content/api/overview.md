@@ -320,6 +320,12 @@ follow their share grants on `/api/v1/shared` routes.
 | GET | `/projects/{slug}/search` | Project file/folder read | Name and metadata filters, `folder_id`, paging |
 | GET | `/projects/{slug}/search/uploaders` | Project file/folder read | People with live files, for the uploader filter |
 
+Project selections, share grant selections, and public folder links support
+up to 10,000 ZIP entries and 10 GiB of uncompressed file data. Preparation has
+a 10-second deadline. The server returns JSON with status `422` if any limit
+is exceeded. A selection that includes a folder and its descendants includes
+each entry once, under the selected ancestor.
+
 ### Project search
 
 The project browser and search API apply filters before pagination. Combine any
@@ -383,7 +389,8 @@ its ID, revision ID, and final name.
 
 ### Uploads (TUS)
 
-All under `file.upload`:
+Every TUS request requires `file.upload`. Read-only personal access tokens
+receive `403` on all TUS endpoints, including `HEAD` and `OPTIONS`.
 
 | Method | Path | Notes |
 |---|---|---|
@@ -394,7 +401,8 @@ All under `file.upload`:
 
 A client must not assume `X-File-Id` is present on the final `PATCH`. A large
 upload can take longer to publish than the ten-second wait, in which case the
-header is absent and the client polls `HEAD` until it appears.
+header is absent and the client polls `HEAD` until it appears. When every byte
+is already staged, `HEAD` can restart publication after an interruption.
 
 Sessions expire after 24 hours. Metadata keys are base64: `filename`
 (required), `folder_id`, `content_type` or `filetype`, `ttl_days`, `clear_ttl`,
