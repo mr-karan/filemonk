@@ -176,7 +176,7 @@ func (o *Operations) Copy(ctx context.Context, actor Actor, project *model.Proje
 		MimeType: source.MimeType, StorageKey: storage.NewObjectKey(project.ID), ChecksumSHA256: source.ChecksumSHA256,
 		Metadata: model.JSONB{}, UploadedBy: actor.Principal.ID,
 	}
-	if err := o.writeNew(ctx, project, file, folderCheck(actor, authorization.ActionFileUpload), nil, source.StorageKey, replacement); err != nil {
+	if err := o.writeNew(ctx, project, file, folderCheck(actor, authorization.ActionFileUpload), nil, source.StorageKey, replacement, model.UploadConflictError); err != nil {
 		return TransferResult{}, err
 	}
 	o.record(actor, project, role, model.AuditFileCopy, authorization.FileResource(project.ID, file.ID),

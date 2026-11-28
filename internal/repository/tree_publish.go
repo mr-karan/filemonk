@@ -20,18 +20,22 @@ var ErrRevisionConflict = errors.New("file version changed; reload the file befo
 
 // CreateFileWithinQuota expects the object to be registered in the deletion queue.
 func (r *TreeStore) CreateFileWithinQuota(ctx context.Context, projectID uuid.UUID, file *model.File, destination authorization.FolderMutationCheck) error {
-	return r.createFileWithinQuota(ctx, projectID, file, nil, destination, nil)
+	return r.CreateFileWithConflictPolicy(ctx, projectID, file, destination, model.UploadConflictError)
+}
+
+func (r *TreeStore) CreateFileWithConflictPolicy(ctx context.Context, projectID uuid.UUID, file *model.File, destination authorization.FolderMutationCheck, policy model.UploadConflictPolicy) error {
+	return r.createFileWithinQuota(ctx, projectID, file, nil, destination, nil, policy)
 }
 
 // CreateFileReplacing publishes a copy and trashes its pinned destination in
 // the same transaction, so any publication failure leaves the target live.
 func (r *TreeStore) CreateFileReplacing(ctx context.Context, projectID uuid.UUID, file *model.File, destination authorization.FolderMutationCheck, replacement EntryMove) error {
-	return r.createFileWithinQuota(ctx, projectID, file, nil, destination, &replacement)
+	return r.createFileWithinQuota(ctx, projectID, file, nil, destination, &replacement, model.UploadConflictError)
 }
 
 // PublishUpload applies versionLimit only when replacing an existing file.
 func (r *TreeStore) PublishUpload(ctx context.Context, projectID, uploadID, lease uuid.UUID, file *model.File, versionLimit int, target authorization.FileMutationCheck, destination authorization.FolderMutationCheck) error {
-	return r.createFileWithinQuota(ctx, projectID, file, &uploadPublication{id: uploadID, lease: lease, versionLimit: versionLimit, target: target}, destination, nil)
+	return r.createFileWithinQuota(ctx, projectID, file, &uploadPublication{id: uploadID, lease: lease, versionLimit: versionLimit, target: target}, destination, nil, model.UploadConflictError)
 }
 
 type uploadPublication struct {
@@ -71,10 +75,9 @@ func (m *projectMutation) checkQuota(ctx context.Context, incoming int64) error 
 	return nil
 }
 
-func (r *TreeStore) createFileWithinQuota(ctx context.Context, projectID uuid.UUID, file *model.File, upload *uploadPublication, destination authorization.FolderMutationCheck, replacement *EntryMove) error {
+func (r *TreeStore) createFileWithinQuota(ctx context.Context, projectID uuid.UUID, file *model.File, upload *uploadPublication, destination authorization.FolderMutationCheck, replacement *EntryMove, policy model.UploadConflictPolicy) error {
 	return r.db.mutateProject(ctx, projectID, true, func(m *projectMutation) error {
 		queries := m.q
-		policy := model.UploadConflictError
 		var replaceID, expected *uuid.UUID
 		if upload != nil {
 			staged, err := queries.LockCompletedUploadForPublication(ctx, sqlc.LockCompletedUploadForPublicationParams{ID: upload.id, LeaseToken: UUIDToNullable(&upload.lease)})
