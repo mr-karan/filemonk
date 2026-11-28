@@ -5,7 +5,7 @@
     "": {
       "name": "filemonk-ui",
       "dependencies": {
-        "@knadh/oat": "0.7.2",
+        "@knadh/oat": "1.1.0",
         "alpinejs": "3.17.1",
         "markdown-it": "15.0.1",
         "papaparse": "5.7.0",
@@ -16,7 +16,7 @@
     },
   },
   "packages": {
-    "@knadh/oat": ["@knadh/oat@0.7.2", "", {}, "sha512-Usy+zPyi/NdIOwilL9xrisLccp0A7gKzHc2MpkbFMsp6i0qlMfMLczapbpgmvROkfKMUwnh8iqL0E+Dc/UE6ZA=="],
+    "@knadh/oat": ["@knadh/oat@1.1.0", "", {}, "sha512-6nYrV+a5qiLmcyUeQmvbs6xNECaqRI37x9Ds9K8SN5jgKvJxFL+AlZQDHLELtdtp1wD1pUul29XNv8GI69gzUw=="],
 
     "@playwright/test": ["@playwright/test@1.62.1", "", { "dependencies": { "playwright": "1.62.1" }, "bin": { "playwright": "cli.js" } }, "sha512-DTcUc8qii+cpHvtOwggMtBRMjKZHXYWdw8syRYu2vtzuq4Wxphqq4NfCs5Zt44L6mA8rfDfj+PHnxFc/FeK6mQ=="],
 
