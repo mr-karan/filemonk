@@ -5,17 +5,19 @@
 # Ports bind to loopback for a local reverse proxy. Set both public URLs
 # when serving clients through that proxy.
 #
-# Create the first administrator by exporting FILEMONK_ADMIN_PASSWORD and
-# running:
+# On first boot, export FILEMONK_ADMIN_PASSWORD and create the administrator:
 #   docker compose run --rm -e FILEMONK_ADMIN_PASSWORD api -create-admin you@example.com
+# Compose runs migrations before the administrator command.
 # Then start the stack with `docker compose up -d --wait`.
+x-server-image: &server-image ${FILEMONK_IMAGE:-ghcr.io/mr-karan/filemonk:latest}
+x-database-url: &database-url postgres://filemonk:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@db:5432/filemonk?sslmode=disable
+
 services:
   api:
-    image: ${FILEMONK_IMAGE:-ghcr.io/mr-karan/filemonk:latest}
+    image: *server-image
     environment:
       FILEMONK_SERVER__BASE_URL: ${FILEMONK_BASE_URL:-http://localhost:8080}
-      FILEMONK_DATABASE__URL: postgres://filemonk:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@db:5432/filemonk?sslmode=disable
-      FILEMONK_DATABASE__AUTO_MIGRATE: "true"
+      FILEMONK_DATABASE__URL: *database-url
       FILEMONK_AUTH__JWT_SECRET: ${FILEMONK_JWT_SECRET:?set FILEMONK_JWT_SECRET}
       FILEMONK_SETTINGS__ENCRYPTION_KEY: ${FILEMONK_ENCRYPTION_KEY:?set FILEMONK_ENCRYPTION_KEY}
       FILEMONK_STORAGE__DEFAULT_BACKEND: s3
@@ -31,11 +33,22 @@ services:
     volumes:
       - filemonk_data:/var/lib/filemonk/files
     depends_on:
-      db:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
       s3-init:
         condition: service_completed_successfully
     restart: unless-stopped
+
+  migrate:
+    image: *server-image
+    command: ["-migrate"]
+    environment:
+      FILEMONK_DATABASE__URL: *database-url
+    healthcheck:
+      disable: true
+    depends_on:
+      db:
+        condition: service_healthy
 
   db:
     image: postgres:17-alpine
