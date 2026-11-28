@@ -121,17 +121,28 @@
 <head>
 	{{ template "head" . }}
 </head>
-<body x-data="app">
+<body class="bare-shell" x-data="app">
 	<a href="#main-content" class="skip-link">Skip to content</a>
 	<main id="main-content" tabindex="-1">
 {{ end }}
 
 {{ define "bare-footer" }}
 	</main>
+	<footer class="bare-footer">
+		{{ template "source-info" }}
+	</footer>
 	<script type="module" src="/static/js/main.js?v={{ AssetVersion }}" defer></script>
 	<script src="/static/vendor/alpinejs.min.js?v={{ AssetVersion }}" defer></script>
 </body>
 </html>
+{{ end }}
+
+
+{{ define "source-info" }}
+<div class="source-info" data-cy="source-info">
+	<a href="https://github.com/mr-karan/filemonk">Source</a>
+	<span>{{ Version }}</span>
+</div>
 {{ end }}
 
 

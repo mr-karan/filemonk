@@ -220,7 +220,7 @@ a:hover {
     gap: 1px;
   }
 
-  aside[data-sidebar] :is(nav, footer) :is(a, summary) {
+  aside[data-sidebar] :is(nav, footer) li :is(a, summary) {
     position: relative;
     display: flex;
     align-items: center;
@@ -234,7 +234,7 @@ a:hover {
     transition: background-color var(--transition-fast), color var(--transition-fast);
   }
 
-  aside[data-sidebar] :is(nav, footer) :is(a, summary) .icon {
+  aside[data-sidebar] :is(nav, footer) li :is(a, summary) .icon {
     width: 1rem;
     height: 1rem;
     stroke-width: 1.75;
@@ -242,12 +242,12 @@ a:hover {
     transition: color var(--transition-fast);
   }
 
-  aside[data-sidebar] :is(nav, footer) :is(a, summary):hover {
+  aside[data-sidebar] :is(nav, footer) li :is(a, summary):hover {
     background-color: var(--accent);
     color: var(--foreground);
   }
 
-  aside[data-sidebar] :is(nav, footer) :is(a, summary):hover .icon {
+  aside[data-sidebar] :is(nav, footer) li :is(a, summary):hover .icon {
     color: var(--muted-foreground);
   }
 
@@ -300,6 +300,26 @@ a:hover {
   aside[data-sidebar] footer {
     border-block-start: 1px solid var(--border);
     padding: var(--space-2);
+  }
+
+  .source-info {
+    display: flex;
+    align-items: baseline;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+    padding: var(--space-2) var(--space-3);
+    color: var(--muted-foreground);
+    font-size: var(--text-8);
+  }
+
+  .source-info a {
+    color: inherit;
+    text-decoration: underline;
+  }
+
+  aside[data-sidebar] .source-info {
+    justify-content: space-between;
   }
 
   main {
@@ -1593,8 +1613,24 @@ a:hover {
     min-width: 0;
   }
 
-  .centered-page {
+  .bare-shell {
+    display: grid;
+    grid-template-rows: 1fr auto;
     min-height: 100dvh;
+    background: var(--body);
+  }
+
+  .bare-shell > main {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .bare-footer {
+    padding-block-end: var(--space-2);
+  }
+
+  .centered-page {
+    flex: 1;
     display: flex;
     align-items: center;
     justify-content: center;

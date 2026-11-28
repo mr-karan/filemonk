@@ -16,6 +16,7 @@ func (r *Renderer) funcs() template.FuncMap {
 	return template.FuncMap{
 		"BaseURL":      func() string { return r.baseURL },
 		"AssetVersion": func() string { return r.assetVersion },
+		"Version":      func() string { return r.version },
 		// Limits, SharePolicy, and UploadPolicy are read per render so an administrator's
 		// change reaches the next page load without a restart.
 		"Limits": func() Limits {

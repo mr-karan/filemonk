@@ -29,6 +29,7 @@ type Deps struct {
 	Logger       *slog.Logger
 	BaseURL      string
 	AssetVersion string
+	Version      string
 
 	JWTManager          *auth.JWTManager
 	UserRepo            *repository.UserRepository
@@ -59,7 +60,7 @@ type Deps struct {
 }
 
 func NewServer(d Deps) (*Server, error) {
-	renderer, err := NewRenderer(d.BaseURL, d.AssetVersion, d.Settings)
+	renderer, err := NewRenderer(d.BaseURL, d.AssetVersion, d.Version, d.Settings)
 	if err != nil {
 		return nil, err
 	}
