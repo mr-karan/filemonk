@@ -297,10 +297,16 @@ const listFilesByFolder = `-- name: ListFilesByFolder :many
 SELECT id, folder_id, name, size_bytes, mime_type, storage_key, checksum_sha256, metadata, expires_at, uploaded_by, created_at, updated_at, deleted_at, deleted_by, revision_id, revision_number, content_created_at FROM files
 WHERE folder_id = $1 AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > NOW())
 ORDER BY name
+LIMIT NULLIF($2::integer, 0)
 `
 
-func (q *Queries) ListFilesByFolder(ctx context.Context, folderID uuid.UUID) ([]File, error) {
-	rows, err := q.db.Query(ctx, listFilesByFolder, folderID)
+type ListFilesByFolderParams struct {
+	FolderID uuid.UUID `db:"folder_id" json:"folder_id"`
+	MaxRows  int32     `db:"max_rows" json:"max_rows"`
+}
+
+func (q *Queries) ListFilesByFolder(ctx context.Context, arg ListFilesByFolderParams) ([]File, error) {
+	rows, err := q.db.Query(ctx, listFilesByFolder, arg.FolderID, arg.MaxRows)
 	if err != nil {
 		return nil, err
 	}
@@ -347,11 +353,13 @@ WHERE fo.project_id = $1
   AND fo.deleted_at IS NULL
   AND (f.expires_at IS NULL OR f.expires_at > NOW())
 ORDER BY fo.path, f.name
+LIMIT NULLIF($3::integer, 0)
 `
 
 type ListFilesByFolderPathParams struct {
 	ProjectID uuid.UUID `db:"project_id" json:"project_id"`
 	Path      string    `db:"path" json:"path"`
+	MaxRows   int32     `db:"max_rows" json:"max_rows"`
 }
 
 type ListFilesByFolderPathRow struct {
@@ -363,7 +371,7 @@ type ListFilesByFolderPathRow struct {
 // folder may have been trashed with everything under it. This feeds the folder
 // zip walk and WebDAV, where a stale row means a deleted file downloading.
 func (q *Queries) ListFilesByFolderPath(ctx context.Context, arg ListFilesByFolderPathParams) ([]ListFilesByFolderPathRow, error) {
-	rows, err := q.db.Query(ctx, listFilesByFolderPath, arg.ProjectID, arg.Path)
+	rows, err := q.db.Query(ctx, listFilesByFolderPath, arg.ProjectID, arg.Path, arg.MaxRows)
 	if err != nil {
 		return nil, err
 	}

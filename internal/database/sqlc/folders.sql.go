@@ -368,15 +368,17 @@ func (q *Queries) GetRootFolder(ctx context.Context, projectID uuid.UUID) (Folde
 
 const listFoldersByParent = `-- name: ListFoldersByParent :many
 SELECT id, project_id, parent_id, name, path, default_ttl_days, created_by, created_at, updated_at, deleted_at, deleted_by FROM folders WHERE project_id = $1 AND parent_id = $2 AND deleted_at IS NULL ORDER BY name
+LIMIT NULLIF($3::integer, 0)
 `
 
 type ListFoldersByParentParams struct {
 	ProjectID uuid.UUID   `db:"project_id" json:"project_id"`
 	ParentID  pgtype.UUID `db:"parent_id" json:"parent_id"`
+	MaxRows   int32       `db:"max_rows" json:"max_rows"`
 }
 
 func (q *Queries) ListFoldersByParent(ctx context.Context, arg ListFoldersByParentParams) ([]Folder, error) {
-	rows, err := q.db.Query(ctx, listFoldersByParent, arg.ProjectID, arg.ParentID)
+	rows, err := q.db.Query(ctx, listFoldersByParent, arg.ProjectID, arg.ParentID, arg.MaxRows)
 	if err != nil {
 		return nil, err
 	}

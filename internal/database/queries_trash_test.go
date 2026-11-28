@@ -65,7 +65,7 @@ func TestTreeReadsHideTrashedEntries(t *testing.T) {
 	if err != nil || len(files) != 1 || files[0].ID != keptFile.ID {
 		t.Errorf("root files = %+v, %v, want only %s", files, err, keptFile.Name)
 	}
-	byPath, err := env.Tree.ListByFolderPath(ctx, project.ID, root.Path)
+	byPath, err := env.Tree.ListByFolderPath(ctx, project.ID, root.Path, 0)
 	if err != nil || len(byPath) != 1 || byPath[0].ID != keptFile.ID {
 		t.Errorf("files by root path = %+v, %v, want only %s", byPath, err, keptFile.Name)
 	}

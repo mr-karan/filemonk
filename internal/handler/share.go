@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	cryptoRand "crypto/rand"
 	"encoding/base64"
 	"encoding/json"
@@ -503,7 +504,9 @@ func (h *ShareHandler) downloadFolder(w http.ResponseWriter, r *http.Request, sh
 	if !ok {
 		return
 	}
-	archive, err := h.operations.LinkZIP(r.Context(), linkActor(r, share), project, targetFolder)
+	archive, err := prepareZIP(r.Context(), func(ctx context.Context) (files.ZIP, error) {
+		return h.operations.LinkZIP(ctx, linkActor(r, share), project, targetFolder)
+	})
 	if err != nil {
 		writeJSONFileError(w, err, "failed to list folder files")
 		return

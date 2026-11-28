@@ -2,10 +2,13 @@ package handler
 
 import (
 	"archive/zip"
+	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -14,6 +17,8 @@ import (
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/storage"
 )
+
+var errZIPPreparationTimeout = errors.New("preparing the ZIP took longer than 10 seconds")
 
 func (h *FolderHandler) DownloadZIP(w http.ResponseWriter, r *http.Request) {
 	serveSelectionZIP(w, r, h.operations, middleware.Project(r.Context()), files.ProjectAccess)
@@ -44,7 +49,9 @@ func serveSelectionZIP(w http.ResponseWriter, r *http.Request, operations *files
 			seen[item] = true
 		}
 	}
-	archive, err := operations.SelectionZIP(r.Context(), requestActor(r, access), project, selection)
+	archive, err := prepareZIP(r.Context(), func(ctx context.Context) (files.ZIP, error) {
+		return operations.SelectionZIP(ctx, requestActor(r, access), project, selection)
+	})
 	if err != nil {
 		if access == files.SharedAccess {
 			writeSharedReadError(w, err, "failed to prepare ZIP")
@@ -54,6 +61,16 @@ func serveSelectionZIP(w http.ResponseWriter, r *http.Request, operations *files
 		return
 	}
 	serveZIP(w, r, archive)
+}
+
+func prepareZIP(ctx context.Context, build func(context.Context) (files.ZIP, error)) (files.ZIP, error) {
+	ctx, cancel := context.WithTimeoutCause(ctx, 10*time.Second, errZIPPreparationTimeout)
+	defer cancel()
+	archive, err := build(ctx)
+	if cause := context.Cause(ctx); cause != nil {
+		return files.ZIP{}, cause
+	}
+	return archive, err
 }
 
 func serveZIP(w http.ResponseWriter, r *http.Request, archive files.ZIP) {

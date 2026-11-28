@@ -15,7 +15,8 @@ SELECT * FROM folders WHERE id = $1 AND project_id = $2 AND deleted_at IS NULL;
 -- name: GetFolderByPath :one
 SELECT * FROM folders WHERE project_id = $1 AND path = $2 AND deleted_at IS NULL;
 -- name: ListFoldersByParent :many
-SELECT * FROM folders WHERE project_id = $1 AND parent_id = $2 AND deleted_at IS NULL ORDER BY name;
+SELECT * FROM folders WHERE project_id = $1 AND parent_id = $2 AND deleted_at IS NULL ORDER BY name
+LIMIT NULLIF(sqlc.arg(max_rows)::integer, 0);
 -- name: GetRootFolder :one
 SELECT * FROM folders WHERE project_id = $1 AND parent_id IS NULL AND name = '' AND deleted_at IS NULL;
 -- name: GetInheritedTTL :one

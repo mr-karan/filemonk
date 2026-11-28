@@ -28,12 +28,12 @@ type Download struct {
 	project  *model.Project
 }
 
-func (o *Operations) Download(ctx context.Context, actor Actor, project *model.Project, fileID uuid.UUID, content model.FileContent, revision uuid.UUID) (*Download, error) {
+func (o *Operations) Download(ctx context.Context, actor Actor, project *model.Project, fileID uuid.UUID, content model.FileContent, revision uuid.UUID, additional ...authorization.Action) (*Download, error) {
 	if actor.Access == LinkAccess && revision != uuid.Nil {
 		return nil, ErrOutsideLink
 	}
 	resource := authorization.FileResource(project.ID, fileID)
-	role, err := o.require(ctx, actor, resource, authorization.ActionFileDownload)
+	role, err := o.require(ctx, actor, resource, authorization.ActionFileDownload, additional...)
 	if err != nil {
 		return nil, err
 	}
