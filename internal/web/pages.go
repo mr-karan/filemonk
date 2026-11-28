@@ -435,22 +435,33 @@ func (s *Server) SharedPage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	entries := make([]sharedEntry, 0, len(files)+len(folders))
-	viewer := listing.Viewer{Surface: listing.Shared, Capabilities: authorization.Capabilities{CanDownload: true}}
+	principal := authorization.PrincipalFromUser(user)
+	viewer := listing.Viewer{Surface: listing.Shared}
 	for _, sf := range folders {
-		if sf.Folder != nil {
-			entries = append(entries, sharedEntry{
-				Entry: viewer.Folder(sf.Folder), RoleName: sf.RoleName,
-				ProjectName: sf.ProjectName, FolderPath: sf.Folder.Path,
-			})
+		resource := authorization.FolderResource(sf.ProjectID, sf.Folder.ID)
+		access, err := s.deps.Authorizer.ReadSharedFolder(r.Context(), principal, resource)
+		if err != nil && !authorization.IsDenied(err) {
+			s.handleError(w, r, err)
+			return
 		}
+		viewer.Capabilities.CanDownload = access.Capabilities.CanDownload
+		entries = append(entries, sharedEntry{
+			Entry: viewer.Folder(sf.Folder), RoleName: sf.RoleName,
+			ProjectName: sf.ProjectName, FolderPath: sf.Folder.Path,
+		})
 	}
 	for _, sf := range files {
-		if sf.File != nil {
-			entries = append(entries, sharedEntry{
-				Entry: viewer.File(sf.File), RoleName: sf.RoleName,
-				ProjectName: sf.ProjectName, FolderPath: sf.FolderPath,
-			})
+		resource := authorization.FileResource(sf.ProjectID, sf.File.ID)
+		_, err := s.deps.Authorizer.RequireShared(r.Context(), principal, resource, authorization.ActionFileDownload, authorization.ActionFileRead)
+		if err != nil && !authorization.IsDenied(err) {
+			s.handleError(w, r, err)
+			return
 		}
+		viewer.Capabilities.CanDownload = err == nil
+		entries = append(entries, sharedEntry{
+			Entry: viewer.File(sf.File), RoleName: sf.RoleName,
+			ProjectName: sf.ProjectName, FolderPath: sf.FolderPath,
+		})
 	}
 	slices.SortStableFunc(entries, func(a, b sharedEntry) int { return listing.Compare(a.Entry, b.Entry) })
 

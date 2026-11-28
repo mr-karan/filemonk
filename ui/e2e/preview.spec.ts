@@ -127,6 +127,38 @@ test.describe('File preview and download', () => {
     await expect.poll(() => img.evaluate((el: HTMLImageElement) => el.naturalWidth)).toBeGreaterThan(0)
   })
 
+  test('a PDF opens inline in the same-origin preview frame', async ({ page }) => {
+    await uploadFile(page, 'report.pdf', samplePDF(), 'application/pdf')
+    const responsePromise = page.waitForResponse(response => response.url().includes('/download') && response.request().isNavigationRequest())
+    await page.locator('tr[data-name="report.pdf"] [data-cy="file-link"]').click()
+    const response = await responsePromise
+    expect(new URL(response.url()).origin).toBe(new URL(page.url()).origin)
+    expect(response.status()).toBe(200)
+    expect(response.headers()['content-disposition']).toMatch(/^inline/)
+    expect(response.headers()['x-frame-options']).toBe('SAMEORIGIN')
+    expect(response.headers()['content-security-policy']).toContain("frame-ancestors 'self'")
+    const previewHeaders = (await page.request.get(response.url(), { maxRedirects: 0 })).headers()
+    expect(previewHeaders['content-security-policy'].split(';').map(directive => directive.trim())).toContain('sandbox')
+    await expect(page.locator('iframe.preview-frame')).toBeVisible()
+    await expect.poll(async () => {
+      const frame = page.frames().find(frame => frame.url() === response.url())
+      return frame?.evaluate(() => document.contentType)
+    }).toBe('application/pdf')
+
+    if (process.env.FILEMONK_STORAGE__DEFAULT_BACKEND === 's3') {
+      const direct = new URL(response.url())
+      direct.searchParams.delete('preview')
+      expect((await page.request.get(direct.toString(), { maxRedirects: 0 })).status()).toBe(307)
+    }
+
+    await page.keyboard.press('Escape')
+    await uploadFile(page, 'fake.pdf', '<script>document.title = "unsafe"</script>', 'text/html')
+    const url = await page.locator('tr[data-name="fake.pdf"] [data-cy="file-link"]').getAttribute('href')
+    const nonPDF = await page.request.get(`${url}?preview=1`)
+    expect(nonPDF.headers()['content-disposition']).toMatch(/^attachment/)
+    expect(nonPDF.headers()['x-frame-options']).toBe('DENY')
+  })
+
   test('an SVG is never rendered, only offered for download', async ({ page }) => {
     const svg = '<svg xmlns="http://www.w3.org/2000/svg"><script>document.title="svg-xss"</script></svg>'
     await uploadFile(page, 'logo.svg', svg, 'image/svg+xml')
@@ -232,3 +264,21 @@ test.describe('File preview and download', () => {
     await expect(dialog.locator('[data-cy="preview-name"]')).toHaveText('a.txt')
   })
 })
+
+function samplePDF() {
+  const drawing = 'BT /F1 20 Tf 35 80 Td (FileMonk PDF preview) Tj ET'
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 150] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>',
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    `<< /Length ${drawing.length} >>\nstream\n${drawing}\nendstream`,
+  ]
+  let pdf = '%PDF-1.4\n'
+  const offsets = objects.map((object, index) => {
+    const offset = pdf.length
+    pdf += `${index + 1} 0 obj\n${object}\nendobj\n`
+    return offset
+  })
+  return Buffer.from(`${pdf}xref\n0 6\n0000000000 65535 f \n${offsets.map(offset => `${String(offset).padStart(10, '0')} 00000 n \n`).join('')}trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${pdf.length}\n%%EOF\n`)
+}

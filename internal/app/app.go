@@ -298,7 +298,7 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 	if err != nil {
 		return nil, fmt.Errorf("failed to initialise frontend: %w", err)
 	}
-	shareHandler := handler.NewShareHandler(operations, shareLinkRepo, tree, projectRepo, storageMgr, auditService, settingsService, dropLimiter, sharePasswordLimiter, webServer.RenderPublicContents, logger)
+	shareHandler := handler.NewShareHandler(operations, shareLinkRepo, tree, projectRepo, auditService, settingsService, dropLimiter, sharePasswordLimiter, webServer.RenderPublicContents, handler.ShareUnlock{Key: cfg.Auth.JWTSecret, Secure: strings.HasPrefix(cfg.Server.BaseURL, "https://")}, logger)
 
 	r := chi.NewRouter()
 	// Deliberately not chi's RealIP: that one rewrites RemoteAddr from
@@ -429,6 +429,7 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 
 					r = r.With(bodyLimit)
 					r.Get("/", projectHandler.Get)
+					r.With(projectMW.RequireAction(authorization.ActionFileDownload)).Get("/download-zip", folderHandler.DownloadZIP)
 
 					r.Group(func(r chi.Router) {
 						r.Use(projectMW.RequireAction(authorization.ActionProjectUpdate))

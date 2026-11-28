@@ -1,0 +1,42 @@
+package web
+
+import (
+	"net/http"
+
+	"github.com/mr-karan/filemonk/internal/model"
+	"github.com/mr-karan/filemonk/internal/repository"
+)
+
+type projectAuditView struct {
+	ProjectView
+	Entries []*model.AuditLog
+	Page    pageNav
+}
+
+func (s *Server) ProjectAuditPage(w http.ResponseWriter, r *http.Request) {
+	project, permissions, err := s.projectContext(r)
+	if err != nil {
+		s.handleError(w, r, err)
+		return
+	}
+	if !permissions.CanViewAuditLogs {
+		s.handleError(w, r, errForbidden)
+		return
+	}
+
+	page := pageNumber(r)
+	entries, total, err := s.deps.AuditRepo.List(r.Context(), repository.AuditQuery{
+		ProjectID: &project.ID, Limit: pageSize, Offset: (page - 1) * pageSize,
+	})
+	if err != nil {
+		s.handleError(w, r, err)
+		return
+	}
+	nav := makePageNav(r, page, total, pageSize)
+	nav.PreviousLabel, nav.NextLabel = "Newer", "Older"
+	s.render(w, r, "page-project-audit", projectAuditView{
+		ProjectView: s.projectPage(r, "Audit log | "+project.Name, "project."+project.Slug, project, permissions),
+		Entries:     entries,
+		Page:        nav,
+	})
+}

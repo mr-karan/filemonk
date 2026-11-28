@@ -202,7 +202,7 @@ func TestShareFolderContentsResolvesTokenOnce(t *testing.T) {
 		ShareLinks: links,
 	})
 	shares := handler.NewShareHandler(operations, links, env.Tree, env.ProjectRepo,
-		env.StorageManager, nil, env.Settings, nil, nil, nil, slog.New(slog.DiscardHandler))
+		nil, env.Settings, nil, nil, nil, handler.ShareUnlock{}, slog.New(slog.DiscardHandler))
 	router := chi.NewRouter()
 	shares.RegisterPublicRoutes(router, router)
 

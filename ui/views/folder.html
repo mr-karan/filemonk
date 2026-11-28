@@ -12,6 +12,7 @@
 		basePath: {{ ToJSON .Viewer.APIPath }},
 		folderID: {{ ToJSON .Folder.ID }},
 		canUpload: {{ $perms.CanUpload }},{{ if $project }}
+		canCreateFolders: {{ $perms.CanCreateFolders }},
 		folderIDs: {{ ToJSON .FolderIDs }},
 		slug: {{ ToJSON $p.Slug }},
 		userID: {{ ToJSON .User.ID }},
@@ -63,6 +64,10 @@
 				</fieldset>
 			</form>
 
+			{{ if $perms.CanViewAuditLogs }}
+				<a class="button outline" href="/p/{{ $p.Slug }}/audit" data-cy="btn-project-audit">{{ Icon "clock" }} Audit log</a>
+			{{ end }}
+
 			{{ if $perms.CanManageMembers }}
 				<button type="button" class="outline" @click="openMembers" data-cy="btn-members">
 					{{ Icon "users" }} Members
@@ -86,9 +91,14 @@
 			{{ end }}
 
 			{{ if and $perms.CanUpload (not .SearchActive) }}
-				<button type="button" @click="$refs.fileInput.click()" data-cy="btn-upload">
+				<button type="button" @click="$refs.fileInput.click()" {{ if $project }}:disabled="preparingFolders"{{ end }} data-cy="btn-upload">
 					{{ Icon "upload" }} Upload
 				</button>
+				{{ if and $project $perms.CanCreateFolders }}
+				<button type="button" class="outline" @click="$refs.folderInput.click()" :disabled="preparingFolders || isUploading" :aria-busy="preparingFolders" data-cy="btn-upload-folder">
+					{{ Icon "folder-plus" }} Upload folder
+				</button>
+				{{ end }}
 				{{ if $project }}
 				<label class="conflict-policy" title="What happens when an uploaded filename already exists. Applies to uploads that have not started.">
 					<span>On conflict</span>
@@ -98,6 +108,9 @@
 				</label>
 				{{ end }}
 				<input type="file" x-ref="fileInput" multiple hidden accept="{{ UploadAccept $upload }}" @change="enqueue([...$event.target.files]); $event.target.value = ''" data-cy="upload-input" />
+				{{ if and $project $perms.CanCreateFolders }}
+				<input type="file" x-ref="folderInput" webkitdirectory multiple hidden @change="pickFolder($event)" data-cy="upload-folder-input" />
+				{{ end }}
 			{{ end }}
 		</div>
 	</header>
@@ -152,7 +165,7 @@
 		{{ if and $perms.CanUpload (not .SearchActive) }}
 			<div class="dropzone-overlay">
 				{{ Icon "upload" }}
-				<span {{ if not $project }}class="fine-pointer-only"{{ end }}>Drop files to upload here</span>
+				<span {{ if not $project }}class="fine-pointer-only"{{ end }}>Drop {{ if and $project $perms.CanCreateFolders }}files or folders{{ else }}files{{ end }} to upload here</span>
 				{{ with UploadHint $upload }}<p class="upload-policy-hint">{{ . }}</p>{{ end }}
 			</div>
 		{{ end }}
@@ -160,23 +173,9 @@
 		{{/* The page header already has a project-wide search, so this table
 	     gets sorting only: a second search box next to it would be two
 	     controls that look the same and do different things. */}}
-		{{ if $project }}
-		<div x-data="table({ sort: {{ if .SearchActive }}''{{ else }}'name'{{ end }}, group: 'group' })" @change="onChange($event)" x-ref="tableRoot">
-			<div class="toolbar" x-cloak x-show="numSelected > 0">
-				<strong x-text="`${numSelected} selected`"></strong>
-				<button type="button" class="ghost small" @click="clear()">Clear</button>
-				<div class="toolbar-end">
-					{{ if or $perms.CanDeleteFiles $perms.CanDeleteFolders }}
-						<button type="button" class="small" data-variant="danger" data-spinner="small"
-							:aria-busy="isLoading('delete')" :disabled="isLoading('delete')"
-							@click="$dispatch('bulk-delete', { ids: selected })" data-cy="btn-bulk-delete">
-							{{ Icon "trash-2" }} Delete
-						</button>
-					{{ end }}
-				</div>
-			</div>
+		<div x-data="table({ sort: {{ if or (not $project) .SearchActive }}''{{ else }}'name'{{ end }}, group: 'group' })" @change="onChange($event)" x-ref="tableRoot">
+			{{ template "entry-selection" dict "CanZip" $perms.CanDownload "CanMove" (or $perms.CanMoveFiles $perms.CanMoveFolders) "CanDelete" (and $project (or $perms.CanDeleteFiles $perms.CanDeleteFolders)) }}
 
-		{{ end }}
 			{{ if .Entries }}
 				{{ template "folder-table" . }}
 			{{ else }}
@@ -204,7 +203,7 @@
 					{{ end }}
 				</div>
 			{{ end }}
-		{{ if $project }}</div>{{ end }}
+		</div>
 	</div>
 
 	{{ if .SearchActive }}{{ template "pager" .SearchPage }}{{ end }}
@@ -344,6 +343,36 @@
 	{{ end }}
 
 	{{ template "preview-dialog" dict "CanDownload" $perms.CanDownload }}
+
+	{{ if or $perms.CanMoveFiles $perms.CanMoveFolders }}
+	<dialog x-ref="moveDialog" data-cy="move-dialog" @cancel.prevent="if (!moving && !isLoading('moveFolders')) $refs.moveDialog.close()">
+		<form @submit.prevent="submitMove">
+			<header><h3>Move to folder</h3></header>
+			<div :aria-busy="isLoading('moveFolders')">
+				<nav class="breadcrumb" aria-label="Destination">
+					<template x-for="(folder, i) in moveTrail" :key="folder.id">
+						<span>
+							<span x-show="i > 0" class="sep">{{ Icon "chevron-right" }}</span>
+							<button type="button" class="breadcrumb-action ghost" :disabled="moving || isLoading('moveFolders')" x-show="i < moveTrail.length - 1" @click="browseMove(moveTrail.slice(0, i + 1))" x-text="folder.name"></button>
+							<strong x-show="i === moveTrail.length - 1" x-text="folder.name"></strong>
+						</span>
+					</template>
+				</nav>
+				<div class="move-destinations" x-show="moveFolders.length">
+					<template x-for="folder in moveFolders" :key="folder.id">
+						<button type="button" class="ghost" :disabled="moving || isLoading('moveFolders')" @click="browseMove([...moveTrail, folder])" data-cy="move-destination">
+							{{ Icon "folder" }} <span x-text="folder.name"></span>
+						</button>
+					</template>
+				</div>
+			</div>
+			<footer class="hstack justify-end gap-2">
+				<button type="button" class="outline" :disabled="moving || isLoading('moveFolders')" @click="$refs.moveDialog.close()">Cancel</button>
+				<button type="submit" :aria-busy="moving" :disabled="moving || isLoading('moveFolders') || !moveTrail.length" data-cy="btn-confirm-move">Move here</button>
+			</footer>
+		</form>
+	</dialog>
+	{{ end }}
 
 	{{ if or $perms.CanRenameFiles $perms.CanRenameFolders }}
 		<dialog x-ref="renameDialog" closedby="any">

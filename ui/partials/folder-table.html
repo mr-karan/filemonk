@@ -3,7 +3,7 @@
 <table>
 			<thead>
 				<tr>
-					{{ if $project }}
+					{{ if ne .Viewer.Surface "public" }}
 					<th class="col-check">
 						<label class="check-hit">
 							<input type="checkbox" aria-label="Select all" />

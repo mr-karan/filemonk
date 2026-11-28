@@ -13,11 +13,12 @@
 	data-size="{{ if not $e.IsFolder }}{{ $e.Size }}{{ end }}"
 	data-modified="{{ SortDate $e.Modified }}"
 	{{ end }}>
-	{{ if $project }}
+	{{ if not $public }}
 	<td class="col-check">
-		{{ if $e.CanDelete }}
+		{{ if or $e.CanDelete $e.CanMove $e.CanDownload $e.ZIPURL }}
 		<label class="check-hit">
-			<input type="checkbox" name="id" value="{{ $e.ID }}" aria-label="Select {{ $e.Name }}" />
+			<input type="checkbox" name="id" value="{{ $e.ID }}" aria-label="Select {{ $e.Name }}"
+				data-kind="{{ if $e.IsFolder }}folder{{ else }}file{{ end }}" data-move="{{ $e.CanMove }}" data-delete="{{ $e.CanDelete }}" data-zip="{{ or $e.CanDownload (ne $e.ZIPURL "") }}" />
 		</label>
 		{{ end }}
 	</td>
@@ -27,12 +28,11 @@
 			<span class="entry-icon" data-type="{{ if $public }}{{ FileKindIcon $e.Kind }}{{ else }}{{ $e.Kind }}{{ end }}">{{ Icon (FileKindIcon $e.Kind) }}</span>
 			<div>
 				{{ if $public }}
-					<button type="button" class="entry-name entry-action"
-						{{ if $e.IsFolder }}
-						@click="open({{ ToJSON $e.ID }}, {{ ToJSON $e.Name }})" data-cy="folder-link" aria-label="Open {{ $e.Name }}"
-						{{ else }}
-						@click="downloadEntry({{ ToJSON $e.URL }}, {{ ToJSON $e.Name }})" data-cy="file-link" aria-label="Download {{ $e.Name }}"
-						{{ end }}>{{ $e.Name }}</button>
+					{{ if $e.IsFolder }}
+					<button type="button" class="entry-name entry-action" @click="open({{ ToJSON $e.ID }}, {{ ToJSON $e.Name }})" data-cy="folder-link" aria-label="Open {{ $e.Name }}">{{ $e.Name }}</button>
+					{{ else }}
+					<a href="{{ $e.URL }}" class="entry-name" data-cy="file-link" aria-label="Download {{ $e.Name }}">{{ $e.Name }}</a>
+					{{ end }}
 				{{ else }}
 					<a href="{{ $e.URL }}" class="entry-name"
 						{{ if not $e.IsFolder }}
@@ -80,10 +80,10 @@
 					<button type="button" class="ghost small" aria-label="Open {{ $e.Name }}"
 						@click="open({{ ToJSON $e.ID }}, {{ ToJSON $e.Name }})">{{ Icon "folder-open" }} Open</button>
 				{{ else if $e.CanDownload }}
-					<button type="button" class="ghost small" data-cy="btn-download-file" aria-label="Download {{ $e.Name }}"
-						@click="downloadEntry({{ ToJSON $e.URL }}, {{ ToJSON $e.Name }})">{{ Icon "download" }} Download</button>
+					<a class="button ghost small" href="{{ $e.URL }}" data-cy="btn-download-file" aria-label="Download {{ $e.Name }}">{{ Icon "download" }} Download</a>
 				{{ end }}
 			{{ else if $e.IsFolder }}
+				{{ if $e.ZIPURL }}<a href="{{ $e.ZIPURL }}" class="button ghost small" aria-label="Download {{ $e.Name }} as ZIP" data-cy="btn-folder-zip">{{ Icon "download" }}</a>{{ end }}
 				{{ if not $project }}<a href="{{ $e.URL }}" class="button ghost small">{{ Icon "folder-open" }} Open</a>{{ end }}
 			{{ else if $e.CanDownload }}
 				<button type="button" class="ghost small" data-spinner="small"
@@ -124,6 +124,11 @@
 						</button>
 					{{ end }}
 
+					{{ if $e.CanMove }}
+						<button type="button" role="menuitem" class="ghost" @click="openMove([{{ ToJSON $e.ID }}])" data-cy="btn-move">
+							{{ Icon "folder-open" }} Move
+						</button>
+					{{ end }}
 					{{ if $e.CanEditTTL }}
 						<button type="button" role="menuitem" class="ghost"
 							@click="openExpiry({{ ToJSON $e.ID }}, {{ ToJSON $e.Name }}, {{ ToJSON $e.IsFolder }}, {{ ToJSON $e.TTLDays }}, {{ ToJSON $e.ExpiresAt }})"
@@ -133,7 +138,7 @@
 					{{ if $e.CanShare }}
 						<button type="button" role="menuitem" class="ghost"
 							@click="openShare({{ ToJSON $e.ID }}, {{ ToJSON $e.Name }}, {{ ToJSON $e.IsFolder }})"
-							data-cy="btn-share">{{ Icon "share-2" }} Share link</button>
+							data-cy="btn-share">{{ Icon "share-2" }} Share</button>
 					{{ end }}
 
 					{{ if $e.CanDelete }}

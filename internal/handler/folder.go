@@ -35,19 +35,34 @@ type FolderContents struct {
 	AncestorIDs []uuid.UUID     `json:"ancestor_ids,omitempty"`
 }
 
-// GetTree returns folder tree up to 3 levels deep
+// GetTree returns the first three levels of the project tree, or the direct children of a specified folder.
 func (h *FolderHandler) GetTree(w http.ResponseWriter, r *http.Request) {
-	project := middleware.Project(r.Context())
-
-	user := middleware.User(r.Context())
-
-	root, err := h.tree.GetRootFolder(r.Context(), project.ID, user.ID)
+	ctx := r.Context()
+	project := middleware.Project(ctx)
+	var root *model.Folder
+	var err error
+	depth := 3
+	if raw := r.URL.Query().Get("parent_id"); raw != "" {
+		id, parseErr := uuid.Parse(raw)
+		if parseErr != nil {
+			BadRequest(w, "invalid parent folder ID")
+			return
+		}
+		root, err = h.tree.GetProjectFolder(ctx, id, project.ID)
+		depth = 1
+	} else {
+		root, err = h.tree.GetRootFolder(ctx, project.ID, middleware.User(ctx).ID)
+	}
 	if err != nil {
-		InternalError(w, "failed to get root folder")
+		InternalError(w, "failed to get parent folder")
+		return
+	}
+	if root == nil {
+		NotFound(w, "parent folder not found")
 		return
 	}
 
-	tree, err := h.tree.GetFolderTree(r.Context(), project.ID, &root.ID, 3)
+	tree, err := h.tree.GetFolderTree(ctx, project.ID, &root.ID, depth)
 	if err != nil {
 		InternalError(w, "failed to get folder tree")
 		return

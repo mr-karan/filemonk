@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"archive/zip"
 	cryptoRand "crypto/rand"
 	"encoding/base64"
 	"encoding/json"
@@ -9,8 +8,6 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"path"
-	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -25,7 +22,6 @@ import (
 	"github.com/mr-karan/filemonk/internal/ratelimit"
 	"github.com/mr-karan/filemonk/internal/repository"
 	"github.com/mr-karan/filemonk/internal/service"
-	"github.com/mr-karan/filemonk/internal/storage"
 )
 
 type PublicContentsRenderer func(http.ResponseWriter, *model.ShareLink, string, listing.Contents, *model.File) error
@@ -35,13 +31,13 @@ type ShareHandler struct {
 	tree            *repository.TreeStore
 	projectRepo     *repository.ProjectRepository
 	operations      *files.Operations
-	storageManager  *storage.Manager
 	auditService    *service.AuditService
 	settings        *service.SettingsService
 	logger          *slog.Logger
 	passwordLimiter *ratelimit.Limiter
 	dropLimiter     *ratelimit.Limiter
 	renderContents  PublicContentsRenderer
+	unlock          ShareUnlock
 }
 
 func NewShareHandler(
@@ -49,11 +45,11 @@ func NewShareHandler(
 	shareRepo *repository.ShareRepository,
 	tree *repository.TreeStore,
 	projectRepo *repository.ProjectRepository,
-	storageManager *storage.Manager,
 	auditService *service.AuditService,
 	settings *service.SettingsService,
 	dropLimiter, passwordLimiter *ratelimit.Limiter,
 	renderContents PublicContentsRenderer,
+	unlock ShareUnlock,
 	logger *slog.Logger,
 ) *ShareHandler {
 	return &ShareHandler{
@@ -61,13 +57,13 @@ func NewShareHandler(
 		tree:            tree,
 		projectRepo:     projectRepo,
 		operations:      operations,
-		storageManager:  storageManager,
 		auditService:    auditService,
 		settings:        settings,
 		logger:          logger.With("component", "share_handler"),
 		passwordLimiter: passwordLimiter,
 		dropLimiter:     dropLimiter,
 		renderContents:  renderContents,
+		unlock:          unlock,
 	}
 }
 
@@ -358,6 +354,7 @@ func (h *ShareHandler) verifyPassword(w http.ResponseWriter, r *http.Request, sh
 		return
 	}
 
+	h.unlock.setCookie(w, share)
 	Success(w, map[string]bool{"valid": true})
 }
 
@@ -506,74 +503,12 @@ func (h *ShareHandler) downloadFolder(w http.ResponseWriter, r *http.Request, sh
 	if !ok {
 		return
 	}
-	actor := linkActor(r, share)
-	entries, err := h.operations.LinkFolderFiles(r.Context(), actor, project, targetFolder)
+	archive, err := h.operations.LinkZIP(r.Context(), linkActor(r, share), project, targetFolder)
 	if err != nil {
 		writeJSONFileError(w, err, "failed to list folder files")
 		return
 	}
-
-	zipName := targetFolder.Name
-	if zipName == "" {
-		zipName = "folder"
-	}
-
-	if len(entries) == 0 {
-		w.Header().Set("Content-Type", "application/zip")
-		w.Header().Set("Content-Disposition", storage.AttachmentDisposition(zipName+".zip"))
-		zipWriter := zip.NewWriter(w)
-		// An empty archive is one end-of-central-directory record; if writing
-		// even that failed the response is already broken and beyond help.
-		_ = zipWriter.Close()
-		return
-	}
-
-	backend := h.storageManager.GetBackendForProject(project)
-	var zipWriter *zip.Writer
-
-	for i, file := range entries {
-		reader, err := backend.Get(r.Context(), file.StorageKey)
-		if err != nil {
-			if i == 0 {
-				InternalError(w, "failed to get file")
-			}
-			return
-		}
-
-		if i == 0 {
-			if !writeDownloadRecordError(w, r, h.operations.RecordLinkFolderDownload(r.Context(), actor, project, targetFolder)) {
-				_ = reader.Close()
-				return
-			}
-
-			// Closing the ZIP writes to the response, so create it only after
-			// opening the first file and reserving a download.
-			w.Header().Set("Content-Type", "application/zip")
-			w.Header().Set("Content-Disposition", storage.AttachmentDisposition(zipName+".zip"))
-			zipWriter = zip.NewWriter(w)
-			defer func() { _ = zipWriter.Close() }()
-		}
-
-		relativeDir := strings.TrimPrefix(file.FolderPath, targetFolder.Path)
-		relativeDir = strings.TrimPrefix(relativeDir, "/")
-		zipPath := path.Join(relativeDir, file.Name)
-		zipPath = strings.TrimPrefix(zipPath, "/")
-		if zipPath == "" {
-			zipPath = file.Name
-		}
-
-		entry, err := zipWriter.Create(zipPath)
-		if err != nil {
-			_ = reader.Close()
-			return
-		}
-
-		_, err = io.Copy(entry, reader)
-		_ = reader.Close()
-		if err != nil {
-			return
-		}
-	}
+	serveZIP(w, r, archive)
 }
 
 func (h *ShareHandler) resolveSharedFolder(w http.ResponseWriter, r *http.Request, share *model.ShareLink) (*model.Folder, bool) {
@@ -596,7 +531,7 @@ func (h *ShareHandler) resolveSharedFolder(w http.ResponseWriter, r *http.Reques
 }
 
 func (h *ShareHandler) validateSharePassword(w http.ResponseWriter, r *http.Request, share *model.ShareLink) bool {
-	if !share.HasPassword {
+	if !share.HasPassword || h.unlock.validCookie(r, share) {
 		return true
 	}
 

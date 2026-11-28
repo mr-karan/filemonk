@@ -10,10 +10,12 @@
 	</header>
 
 	{{ if .Entries }}
-		<div class="card page-content has-table">
+		<div class="card page-content has-table" x-data="table()" @change="onChange($event)">
+			{{ template "entry-selection" dict "CanZip" true }}
 			<table>
 				<thead>
 					<tr>
+						<th class="col-check"><label class="check-hit"><input type="checkbox" aria-label="Select all" /></label></th>
 						<th>Name</th>
 						<th class="hide-sm">Project</th>
 						<th class="hide-md">Location</th>

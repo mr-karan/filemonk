@@ -45,6 +45,6 @@ func (s *Server) RevisionsPage(w http.ResponseWriter, r *http.Request) {
 		s.handleError(w, r, err)
 		return
 	}
-	data := revisionsView{ProjectView: s.projectPage(r, "Version history", "project."+project.Slug, project, permissions), File: file, Revisions: versions, VersionLimit: s.deps.Settings.Get().FileVersionLimit}
+	data := revisionsView{ProjectView: s.projectPage(r, "Version history | "+file.Name, "project."+project.Slug, project, permissions), File: file, Revisions: versions, VersionLimit: s.deps.Settings.Get().FileVersionLimit}
 	s.render(w, r, "page-revisions", data)
 }

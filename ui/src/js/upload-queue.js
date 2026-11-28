@@ -60,10 +60,14 @@ export function uploadQueue({ canUpload, waiting = 'Queued', working, onBatchSet
     },
 
     enqueue(files) {
-      for (const file of files) {
+      this.enqueueUploads(files.map(file => ({ file })));
+    },
+
+    enqueueUploads(entries) {
+      for (const { file, folderID, relativeName } of entries) {
         const preflight = preflightUpload(file);
         const up = {
-          id: ++nextID, name: file.name, file: preflight.allowed ? file : null,
+          id: ++nextID, name: relativeName || file.name, folderID, file: preflight.allowed ? file : null,
           progress: 0, state: preflight.allowed ? 'queued' : 'error',
           statusText: preflight.allowed ? waiting : preflight.statusText,
           controller: null, record: null, conflictPolicy: '',
@@ -71,7 +75,7 @@ export function uploadQueue({ canUpload, waiting = 'Queued', working, onBatchSet
         this.uploads.push(up);
         this.pendingUploads.push(up);
       }
-      if (files.length && !this.isUploading) this.drain();
+      if (entries.length && !this.isUploading) this.drain();
     },
 
     async drain() {

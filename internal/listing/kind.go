@@ -194,7 +194,7 @@ func PreviewKind(name, mime string) string {
 		return "markdown"
 	case ext == "csv" || ext == "tsv" || ext == "json" || ext == "zip":
 		return ext
-	case ext == "pdf" || mime == "application/pdf":
+	case mime == "application/pdf":
 		return "pdf"
 	case imagePreviewExts[ext] || strings.HasPrefix(mime, "image/"):
 		return "image"

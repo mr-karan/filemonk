@@ -44,6 +44,10 @@ func (v Viewer) APIPath() string {
 	}
 }
 
+func (v Viewer) FolderZIPURL(id uuid.UUID) string {
+	return "/api/v1" + v.APIPath() + "/download-zip?item=folder:" + id.String()
+}
+
 func (v Viewer) FolderURL(id uuid.UUID) string {
 	switch v.Surface {
 	case Project:
@@ -91,6 +95,8 @@ type Entry struct {
 	ExpiresAt   *time.Time
 	TTLDays     *int
 	CanRename   bool
+	CanMove     bool
+	ZIPURL      string
 	CanDelete   bool
 	CanEditTTL  bool
 	CanShare    bool
@@ -100,7 +106,10 @@ type Entry struct {
 func (v Viewer) Folder(f *model.Folder) Entry {
 	entry := Entry{
 		ID: f.ID, Name: f.Name, IsFolder: true, Kind: "folder", URL: v.FolderURL(f.ID),
-		Modified: f.UpdatedAt, CanRename: v.Capabilities.CanRenameFolders, CanDelete: v.Capabilities.CanDeleteFolders,
+		Modified: f.UpdatedAt, CanRename: v.Capabilities.CanRenameFolders, CanMove: v.Capabilities.CanMoveFolders, CanDelete: v.Capabilities.CanDeleteFolders,
+	}
+	if v.Surface != Public && v.Capabilities.CanDownload {
+		entry.ZIPURL = v.FolderZIPURL(f.ID)
 	}
 	if v.Surface == Project {
 		entry.TTLDays = f.DefaultTTLDays
@@ -115,7 +124,7 @@ func (v Viewer) File(f *model.File) Entry {
 		ID: f.ID, RevisionID: f.RevisionID, FolderID: f.FolderID, Name: f.Name,
 		Kind: FileKind(f.MimeType, f.Name), Size: f.SizeBytes, MimeType: f.MimeType,
 		URL:      "/api/v1" + v.APIPath() + "/files/" + f.ID.String() + "/download",
-		Modified: f.UpdatedAt, CanRename: v.Capabilities.CanRenameFiles, CanDelete: v.Capabilities.CanDeleteFiles,
+		Modified: f.UpdatedAt, CanRename: v.Capabilities.CanRenameFiles, CanMove: v.Capabilities.CanMoveFiles, CanDelete: v.Capabilities.CanDeleteFiles,
 		CanDownload: v.Surface == Public || v.Capabilities.CanDownload,
 	}
 	if v.Surface == Project {

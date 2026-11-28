@@ -226,6 +226,36 @@ test.describe('Public share links', () => {
     await anon.close()
   })
 
+  test('the protected download starts with browser navigation', async ({ page, browser }) => {
+    const data = Buffer.alloc(12 * 1024 * 1024, 97)
+    await uploadFile(page, 'large.txt', data)
+    const url = await createLink(page, 'large.txt', 'hunter2000')
+    const anon = await browser.newContext()
+    try {
+      const anonPage = await anon.newPage()
+      await anonPage.goto(url)
+      await anonPage.locator('[data-cy="share-password"]').fill('hunter2000')
+      await anonPage.locator('[data-cy="btn-unlock"]').click()
+      const requests: boolean[] = []
+      anonPage.on('request', request => {
+        if (request.url().endsWith('/download')) requests.push(request.isNavigationRequest())
+      })
+      const [download] = await Promise.all([
+        anonPage.waitForEvent('download'),
+        anonPage.locator('[data-cy="btn-download"]').click(),
+      ])
+      expect(requests).toEqual([true])
+      expect(download.url()).toContain('/api/v1/s/')
+      expect(download.suggestedFilename()).toBe('large.txt')
+      const file = await download.path()
+      if (!file) throw new Error('No downloaded file')
+      expect(fs.readFileSync(file)).toEqual(data)
+      expect(anonPage.url()).toContain('/s/')
+    } finally {
+      await anon.close()
+    }
+  })
+
   test('an unknown token renders the same page as a revoked one', async ({ browser }) => {
     const anon = await browser.newContext()
     const anonPage = await anon.newPage()

@@ -138,7 +138,7 @@ export function previewMixin() {
       const p = {
         id: f.id,
         name: f.name,
-        url: f.url,
+        url: kind === 'pdf' ? sameOriginPreviewURL(f.url) : f.url,
         kind,
         state: 'loading',
         reason: '',
@@ -191,14 +191,14 @@ export function previewMixin() {
       return u.formatBytes(bytes);
     },
 
-    async downloadArchiveEntry(entry) {
+    downloadArchiveEntry(entry) {
       if (this.previewBusy) return;
       this.previewBusy = true;
       try {
         const url = new URL(sameOriginPreviewURL(this.preview.url));
         url.searchParams.set('archive', 'entry');
         url.searchParams.set('entry', entry.index);
-        await u.fetchAndSave(url.toString(), entry.name.split('/').pop());
+        u.nativeDownload(url.toString(), entry.name.split('/').pop());
       } catch (err) {
         u.toastError(err);
       } finally {
@@ -373,14 +373,14 @@ export function previewMixin() {
       this.previewIndex = -1;
     },
 
-    async downloadPreview() {
+    downloadPreview() {
       const f = this.previewFiles[this.previewIndex];
       if (!f || this.previewBusy) {
         return;
       }
       this.previewBusy = true;
       try {
-        await u.fetchAndSave(f.url, f.name);
+        u.nativeDownload(f.url, f.name);
       } catch (err) {
         u.toastError(err);
       } finally {
@@ -388,13 +388,13 @@ export function previewMixin() {
       }
     },
 
-    async downloadRow(id, url, name) {
+    downloadRow(id, url, name) {
       if (this.rowBusy[id]) {
         return;
       }
       this.rowBusy[id] = true;
       try {
-        await u.fetchAndSave(url, name);
+        u.nativeDownload(url, name);
       } catch (err) {
         u.toastError(err);
       } finally {

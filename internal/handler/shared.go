@@ -38,6 +38,7 @@ func NewSharedHandler(
 // RegisterRoutes resolves grants directly because grantees bypass /projects/{slug}.
 func (h *SharedHandler) RegisterRoutes(r, uploads chi.Router) {
 	r.Get("/", h.List)
+	r.Get("/download-zip", h.DownloadZIP)
 	r.Get("/files/{id}", h.GetFile)
 	r.Get("/files/{id}/download", h.DownloadFile)
 	r.Get("/folders/{id}", h.GetFolder)
