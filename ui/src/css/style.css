@@ -94,6 +94,19 @@ a:hover {
 }
 
 @layer components {
+  .move-destinations {
+    display: grid;
+    max-height: 35vh;
+    overflow: auto;
+    margin-top: var(--space-3);
+  }
+
+  .move-destinations button {
+    justify-content: flex-start;
+    overflow-wrap: anywhere;
+    text-align: start;
+  }
+
   nav[data-topnav] {
     min-height: var(--topnav-height);
     padding-inline: var(--space-4);

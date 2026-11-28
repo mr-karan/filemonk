@@ -111,10 +111,3 @@ func (o *Operations) requireLink(ctx context.Context, actor Actor, resource auth
 	}
 	return nil
 }
-
-func (o *Operations) LinkFolderFiles(ctx context.Context, actor Actor, project *model.Project, folder *model.Folder) ([]*repository.FileWithPath, error) {
-	if _, err := o.ReadFolder(ctx, actor, project, folder, false); err != nil {
-		return nil, err
-	}
-	return o.deps.Tree.ListByFolderPath(ctx, project.ID, folder.Path)
-}

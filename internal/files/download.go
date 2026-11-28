@@ -85,15 +85,6 @@ func (d *Download) Open(ctx context.Context, lazy bool) (io.ReadSeekCloser, erro
 	return storage.OpenSeekable(ctx, d.Backend, d.Content.StorageKey, d.Content.SizeBytes)
 }
 
-func (o *Operations) RecordLinkFolderDownload(ctx context.Context, actor Actor, project *model.Project, folder *model.Folder) error {
-	resource := authorization.FolderResource(project.ID, folder.ID)
-	if err := o.requireLink(ctx, actor, resource, authorization.ActionFolderRead); err != nil {
-		return err
-	}
-	return o.recordLinkDownload(ctx, actor, project, resource,
-		model.JSONB{"folder_id": folder.ID.String(), "folder_name": folder.Name})
-}
-
 func (o *Operations) recordLinkDownload(ctx context.Context, actor Actor, project *model.Project, resource authorization.Resource, metadata model.JSONB) error {
 	ok, err := o.deps.ShareLinks.TryIncrementDownloadCount(ctx, actor.Link.ID)
 	if err != nil {

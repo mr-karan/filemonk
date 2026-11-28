@@ -13,11 +13,12 @@
 	data-size="{{ if not $e.IsFolder }}{{ $e.Size }}{{ end }}"
 	data-modified="{{ SortDate $e.Modified }}"
 	{{ end }}>
-	{{ if $project }}
+	{{ if not $public }}
 	<td class="col-check">
-		{{ if $e.CanDelete }}
+		{{ if or $e.CanDelete $e.CanMove $e.CanDownload $e.ZIPURL }}
 		<label class="check-hit">
-			<input type="checkbox" name="id" value="{{ $e.ID }}" aria-label="Select {{ $e.Name }}" />
+			<input type="checkbox" name="id" value="{{ $e.ID }}" aria-label="Select {{ $e.Name }}"
+				data-kind="{{ if $e.IsFolder }}folder{{ else }}file{{ end }}" data-move="{{ $e.CanMove }}" data-delete="{{ $e.CanDelete }}" data-zip="{{ or $e.CanDownload (ne $e.ZIPURL "") }}" />
 		</label>
 		{{ end }}
 	</td>
@@ -82,6 +83,7 @@
 					<a class="button ghost small" href="{{ $e.URL }}" data-cy="btn-download-file" aria-label="Download {{ $e.Name }}">{{ Icon "download" }} Download</a>
 				{{ end }}
 			{{ else if $e.IsFolder }}
+				{{ if $e.ZIPURL }}<a href="{{ $e.ZIPURL }}" class="button ghost small" aria-label="Download {{ $e.Name }} as ZIP" data-cy="btn-folder-zip">{{ Icon "download" }}</a>{{ end }}
 				{{ if not $project }}<a href="{{ $e.URL }}" class="button ghost small">{{ Icon "folder-open" }} Open</a>{{ end }}
 			{{ else if $e.CanDownload }}
 				<button type="button" class="ghost small" data-spinner="small"
@@ -122,6 +124,11 @@
 						</button>
 					{{ end }}
 
+					{{ if $e.CanMove }}
+						<button type="button" role="menuitem" class="ghost" @click="openMove([{{ ToJSON $e.ID }}])" data-cy="btn-move">
+							{{ Icon "folder-open" }} Move
+						</button>
+					{{ end }}
 					{{ if $e.CanEditTTL }}
 						<button type="button" role="menuitem" class="ghost"
 							@click="openExpiry({{ ToJSON $e.ID }}, {{ ToJSON $e.Name }}, {{ ToJSON $e.IsFolder }}, {{ ToJSON $e.TTLDays }}, {{ ToJSON $e.ExpiresAt }})"

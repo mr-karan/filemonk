@@ -1,4 +1,7 @@
 import { api } from '../main.js';
+import { entrySelection } from '../entry-selection.js';
+import { moveEntries } from '../move.js';
+import { folderUpload } from '../folder-upload.js';
 import { membersMixin } from '../members.js';
 import { previewMixin } from '../preview.js';
 import { mixin } from '../lib.js';
@@ -9,7 +12,7 @@ import { multipartUpload, uploadQueue } from '../upload-queue.js';
 import * as u from '../utils.js';
 
 function folderActions({ basePath, createFolder, rename, recovery, removed }) {
-  return mixin(previewMixin(), {
+  return mixin(previewMixin(), entrySelection(basePath), {
     folderName: '',
     renameTarget: { id: null, name: '', isFolder: false },
 
@@ -51,11 +54,11 @@ function folderActions({ basePath, createFolder, rename, recovery, removed }) {
 }
 
 function projectFolderView({
-  basePath, folderIDs, slug, folderID, userID, canUpload, replaceTargets, canDelete,
+  basePath, folderIDs, slug, folderID, userID, canUpload, canCreateFolders, replaceTargets, canDelete,
   groups, memberRole, grantRole, shareExpiry, linksEnabled, ownerID,
 }) {
   const folderSet = new Set(folderIDs);
-  const replaceByName = new Map(replaceTargets?.map(target => [target.name, target]));
+  const targetsByFolder = new Map([[folderID, new Map(replaceTargets?.map(target => [target.name, target]))]]);
   return mixin(
     folderActions({
       basePath,
@@ -64,9 +67,11 @@ function projectFolderView({
       recovery: 'You can restore it from the trash.',
       removed: 'moved to trash',
     }),
+    moveEntries(basePath, folderSet),
     shareMixin({ slug, groups, defaultRole: grantRole, expiry: shareExpiry, linksEnabled }),
     membersMixin({ slug, ownerID, defaultRole: memberRole }),
     uploadQueue({ canUpload, working: 'Checking file…', onBatchSettled: refreshAfterUpload }),
+    folderUpload({ basePath, folderID, canCreateFolders, enabled: canUpload }),
     {
       uploadScope: { slug, folderID, userID },
       // Replacing keeps the previous version when the caller can delete files.
@@ -117,9 +122,16 @@ function projectFolderView({
       },
 
       async sendUpload(up) {
-        const metadata = { folder_id: folderID, conflict_policy: up.record?.conflictPolicy || up.conflictPolicy || this.uploadConflictPolicy };
+        const destination = up.folderID || folderID;
+        const scope = { ...this.uploadScope, folderID: destination };
+        const metadata = { folder_id: destination, conflict_policy: up.record?.conflictPolicy || up.conflictPolicy || this.uploadConflictPolicy };
         if (metadata.conflict_policy === 'replace' && !up.record) {
-          const target = replaceByName.get(up.name);
+          if (!targetsByFolder.has(destination)) {
+            const listing = await api('uploadTargets', `${basePath}/folders/${destination}`, 'GET', null, { silent: true });
+            const targets = (listing.files || []).map(file => [file.name, { fileID: file.id, revisionID: file.revision_id }]);
+            targetsByFolder.set(destination, new Map(targets));
+          }
+          const target = targetsByFolder.get(destination).get(up.file.name);
           if (target) {
             metadata.replace_file_id = target.fileID;
             metadata.expected_revision_id = target.revisionID;
@@ -127,7 +139,7 @@ function projectFolderView({
         }
         const result = await uploadFile({
           endpoint: uploadEndpoint(slug),
-          scope: this.uploadScope,
+          scope,
           resume: up.record,
           file: up.file,
           metadata,
@@ -145,7 +157,7 @@ function projectFolderView({
         if (result.outcome === 'skipped') {
           return { state: 'skipped', statusText: 'Skipped, name already exists' };
         }
-        return { state: 'done', statusText: `Uploaded as ${result.name}`, renamed: result.name !== up.name };
+        return { state: 'done', statusText: `Uploaded as ${result.name}`, renamed: result.name !== up.file.name };
       },
 
       async cancelUpload(up) {

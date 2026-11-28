@@ -1,0 +1,22 @@
+{{ define "entry-selection" }}
+<div class="toolbar" x-cloak x-show="numSelected > 0">
+	<strong x-text="`${numSelected} selected`"></strong>
+	<button type="button" class="ghost small" @click="clear()">Clear</button>
+	<div class="toolbar-end">
+		{{ if .CanZip }}
+			<a class="button outline small" x-show="numSelected <= 200 && canActOnSelection($root, selected, 'zip')"
+				:href="selectionZIPURL($root, selected)" data-cy="btn-selection-zip">{{ Icon "download" }} Download ZIP</a>
+			<span class="text-light" x-show="numSelected > 200">Select up to 200 items per ZIP.</span>
+		{{ end }}
+		{{ if .CanMove }}
+			<button type="button" class="outline small" x-show="canActOnSelection($root, selected, 'move')"
+				@click="openMove(selected)" data-cy="btn-bulk-move">{{ Icon "folder-open" }} Move</button>
+		{{ end }}
+		{{ if .CanDelete }}
+			<button type="button" class="small" data-variant="danger" data-spinner="small"
+				x-show="canActOnSelection($root, selected, 'delete')" :aria-busy="isLoading('delete')" :disabled="isLoading('delete')"
+				@click="$dispatch('bulk-delete', { ids: selected })" data-cy="btn-bulk-delete">{{ Icon "trash-2" }} Delete</button>
+		{{ end }}
+	</div>
+</div>
+{{ end }}
