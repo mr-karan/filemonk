@@ -19,7 +19,7 @@ sharing and RBAC model are all welcome without asking first.
 
 ## Setting up
 
-You need Go 1.26+, Bun, PostgreSQL 14+, and `just`.
+You need Go 1.26+, Bun, PostgreSQL 16+, and `just`.
 
 ```sh
 git clone https://github.com/mr-karan/filemonk
