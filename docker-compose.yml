@@ -1,6 +1,8 @@
 services:
   api:
     build: .
+    image: filemonk-dev:local
+    pull_policy: build
     ports:
       - "127.0.0.1:8080:8080"
     environment:
@@ -121,7 +123,8 @@ services:
   # instance has no users and no registration endpoint, so without this the
   # stack comes up with no way to sign in.
   seed:
-    build: .
+    image: filemonk-dev:local
+    pull_policy: never
     environment:
       - FILEMONK_DATABASE__URL=postgres://filemonk:devpassword@db:5432/filemonk?sslmode=disable
       - FILEMONK_DATABASE__AUTO_MIGRATE=true
@@ -153,7 +156,8 @@ services:
   # Browser tests exercise resource grants with an account that is not a
   # project member. Keep it non-admin so those authorization checks are real.
   seed-outsider:
-    build: .
+    image: filemonk-dev:local
+    pull_policy: never
     environment:
       - FILEMONK_DATABASE__URL=postgres://filemonk:devpassword@db:5432/filemonk?sslmode=disable
       - FILEMONK_DATABASE__AUTO_MIGRATE=true

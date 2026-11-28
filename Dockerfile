@@ -1,6 +1,6 @@
 # ── Frontend assets ───────────────────────────────────────────────────────
 # Built first and separately so a Go-only change doesn't re-run bun install.
-FROM oven/bun:1-alpine AS assets
+FROM --platform=$BUILDPLATFORM oven/bun:1-alpine AS assets
 
 WORKDIR /ui
 
@@ -12,7 +12,7 @@ COPY ui/src ./src
 RUN bun run build
 
 # ── Go build ──────────────────────────────────────────────────────────────
-FROM golang:1.26-alpine AS builder
+FROM --platform=$BUILDPLATFORM golang:1.26.11-alpine AS builder
 
 RUN apk add --no-cache git ca-certificates
 
@@ -31,21 +31,27 @@ COPY --from=assets /ui/dist ./ui/dist
 # tag is also compiled into startup logs; without the build argument every
 # production allocation reports the useless default version "dev".
 ARG VERSION=dev
-RUN CGO_ENABLED=0 GOOS=linux go build -tags embed \
+ARG TARGETOS
+ARG TARGETARCH
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -tags embed \
     -ldflags="-w -s -X main.version=${VERSION}" -o /filemonk ./cmd/server
 
-# ── Runtime ───────────────────────────────────────────────────────────────
-FROM alpine:3.19
+# Certificates, timezone data, and account records are architecture-independent.
+FROM --platform=$BUILDPLATFORM alpine:3.23 AS runtime-files
+RUN apk add --no-cache ca-certificates tzdata && \
+    adduser -D -u 1000 filemonk && \
+    mkdir -p /var/lib/filemonk/files
 
-RUN apk add --no-cache ca-certificates tzdata
+# ── Runtime ───────────────────────────────────────────────────────────────
+FROM alpine:3.23
 
 WORKDIR /app
 
 COPY --from=builder /filemonk /app/filemonk
-
-RUN mkdir -p /var/lib/filemonk/files && \
-    adduser -D -u 1000 filemonk && \
-    chown -R filemonk:filemonk /var/lib/filemonk
+COPY --from=runtime-files /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
+COPY --from=runtime-files /usr/share/zoneinfo /usr/share/zoneinfo
+COPY --from=runtime-files /etc/passwd /etc/group /etc/
+COPY --from=runtime-files --chown=1000:1000 /var/lib/filemonk /var/lib/filemonk
 
 # The image's writable directory, so the local backend has somewhere to go
 # without being told. The default is relative ("data/storage"), which resolves

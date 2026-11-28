@@ -1,0 +1,34 @@
+version: 2
+project_name: filemonk
+
+builds:
+  - main: ./cmd/server
+    binary: filemonk-server
+    env:
+      - CGO_ENABLED=0
+    tags:
+      - embed
+    ldflags:
+      - -s -w -X main.version={{ .Version }}
+    goos:
+      - linux
+      - darwin
+    goarch:
+      - amd64
+      - arm64
+
+archives:
+  - formats: [tar.gz]
+    files:
+      - LICENSE
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  disable: true
+
+release:
+  prerelease: auto
+  extra_files:
+    - glob: deploy/docker-compose.yml
