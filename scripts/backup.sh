@@ -46,9 +46,10 @@ if [[ -n "${BACKUP_MIDPOINT_HOOK:-}" ]]; then
 fi
 
 # Refuse a backup that would copy a different location than the one FileMonk uses.
-if [[ "$(docker compose exec -T db psql -U filemonk -d filemonk -Atc \
+outside_local_volume="$(docker compose exec -T db psql -U filemonk -d filemonk -Atc \
 	"SELECT EXISTS (SELECT 1 FROM storage_locations WHERE type = 'local'
-	AND state = 'active' AND root <> '/var/lib/filemonk/files')")" == t ]]; then
+	AND state = 'active' AND root <> '/var/lib/filemonk/files')")"
+if [[ "$outside_local_volume" == t ]]; then
 	echo "local storage must use the Compose volume at /var/lib/filemonk/files" >&2
 	exit 1
 fi
