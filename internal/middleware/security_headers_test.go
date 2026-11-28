@@ -3,6 +3,7 @@ package middleware
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -21,6 +22,20 @@ func TestSecurityHeadersProtectDynamicResponses(t *testing.T) {
 	} {
 		if got := rr.Header().Get(header); got != want {
 			t.Errorf("%s = %q, want %q", header, got, want)
+		}
+	}
+}
+
+func TestSecurityHeadersSetContentSecurityPolicy(t *testing.T) {
+	res := httptest.NewRecorder()
+	h := SecurityHeaders(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	h.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/", nil))
+	policy := res.Header().Get("Content-Security-Policy")
+	for _, directive := range []string{"object-src 'none'", "base-uri 'self'", "frame-ancestors 'none'"} {
+		if !strings.Contains(policy, directive) {
+			t.Errorf("Content-Security-Policy = %q, missing %q", policy, directive)
 		}
 	}
 }

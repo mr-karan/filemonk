@@ -28,40 +28,50 @@ func TestCSRFRejectsForeignOrigins(t *testing.T) {
 	// attaches it automatically, so there is nothing to forge — which is why an
 	// earlier version of this test, sending Authorization, could not detect a
 	// missing check at all.
-	post := func(origin string) int {
+	post := func(origin, fetchSite, cookie string) int {
 		body := strings.NewReader(`{"name":"CSRF","slug":"csrf-probe"}`)
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/projects", body)
 		// text/plain is a CORS-simple content type, so a browser sends it
 		// cross-origin without a preflight. A JSON decoder does not care.
 		req.Header.Set("Content-Type", "text/plain")
-		req.AddCookie(&http.Cookie{Name: middleware.SessionCookie, Value: token})
+		req.AddCookie(&http.Cookie{Name: cookie, Value: token})
 		if origin != "" {
 			req.Header.Set("Origin", origin)
 		}
 
+		req.Header.Set("Sec-Fetch-Site", fetchSite)
 		w := httptest.NewRecorder()
 		env.Router.ServeHTTP(w, req)
 		return w.Code
 	}
 
 	t.Run("a hostile sibling origin is refused", func(t *testing.T) {
-		if got := post("http://evil.localhost"); got != http.StatusForbidden {
+		if got := post("http://evil.localhost", "", middleware.SessionCookie); got != http.StatusForbidden {
 			t.Errorf("cross-origin POST returned %d, want 403 — SameSite alone does "+
 				"not stop a sibling site", got)
 		}
 	})
 
 	t.Run("the site's own origin is allowed", func(t *testing.T) {
-		if got := post("http://localhost:8080"); got == http.StatusForbidden {
+		if got := post("http://localhost:8080", "", middleware.SessionCookie); got == http.StatusForbidden {
 			t.Error("same-origin POST was refused")
 		}
 	})
 
-	t.Run("a request with no origin header is allowed", func(t *testing.T) {
-		// A non-browser client cannot be tricked into attaching a cookie it
-		// does not hold, and API clients routinely send no Origin.
-		if got := post(""); got == http.StatusForbidden {
-			t.Error("a request with no Origin was refused; API clients send none")
+	t.Run("a cookie requires origin evidence", func(t *testing.T) {
+		for _, cookie := range []string{middleware.SessionCookie, middleware.RefreshCookie} {
+			if got := post("", "", cookie); got != http.StatusForbidden {
+				t.Errorf("POST with %s and no origin evidence = %d, want 403", cookie, got)
+			}
+		}
+	})
+
+	t.Run("fetch metadata can establish the origin", func(t *testing.T) {
+		if got := post("", "same-origin", middleware.SessionCookie); got == http.StatusForbidden {
+			t.Error("same-origin browser request was refused")
+		}
+		if got := post("", "same-site", middleware.SessionCookie); got != http.StatusForbidden {
+			t.Errorf("same-site browser POST = %d, want 403", got)
 		}
 	})
 }
