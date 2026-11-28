@@ -166,6 +166,10 @@ func (h *ServiceAccountHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := h.userRepo.Delete(r.Context(), id); err != nil {
+		if errors.Is(err, repository.ErrLastInstanceAdmin) {
+			Conflict(w, err.Error())
+			return
+		}
 		if errors.Is(err, repository.ErrUserNotFound) {
 			NotFound(w, "service account not found")
 			return

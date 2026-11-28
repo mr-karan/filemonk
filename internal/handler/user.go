@@ -302,6 +302,10 @@ func (h *UserHandler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := h.userRepo.Update(r.Context(), user); err != nil {
+		if errors.Is(err, repository.ErrLastInstanceAdmin) {
+			Conflict(w, err.Error())
+			return
+		}
 		if errors.Is(err, repository.ErrUserNotFound) {
 			NotFound(w, "user not found")
 			return
@@ -328,6 +332,10 @@ func (h *UserHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := h.userRepo.Delete(r.Context(), id); err != nil {
+		if errors.Is(err, repository.ErrLastInstanceAdmin) {
+			Conflict(w, err.Error())
+			return
+		}
 		if errors.Is(err, repository.ErrUserNotFound) {
 			NotFound(w, "user not found")
 			return

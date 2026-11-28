@@ -461,20 +461,28 @@ func (q *Queries) LockProjectMutation(ctx context.Context, arg LockProjectMutati
 }
 
 const updateDescendantFolderPaths = `-- name: UpdateDescendantFolderPaths :exec
-UPDATE folders
-SET path = $1::text || SUBSTRING(path FROM LENGTH($2::text) + 1), updated_at = NOW()
-WHERE project_id = $3 AND path <> $2 AND path_within(path, $2)
+WITH RECURSIVE descendants (id, path) AS (
+    SELECT id, $1::text || '/' || name
+    FROM folders
+    WHERE parent_id = $2::uuid
+    UNION ALL
+    SELECT f.id, d.path || '/' || f.name
+    FROM folders f JOIN descendants d ON f.parent_id = d.id
+)
+UPDATE folders f
+SET path = d.path, updated_at = NOW()
+FROM descendants d
+WHERE f.id = d.id
 `
 
 type UpdateDescendantFolderPathsParams struct {
-	NewPath   string    `db:"new_path" json:"new_path"`
-	OldPath   string    `db:"old_path" json:"old_path"`
-	ProjectID uuid.UUID `db:"project_id" json:"project_id"`
+	NewPath  string    `db:"new_path" json:"new_path"`
+	FolderID uuid.UUID `db:"folder_id" json:"folder_id"`
 }
 
 // trash-exempt: trashed descendants move with their parent so later restore paths remain valid.
 func (q *Queries) UpdateDescendantFolderPaths(ctx context.Context, arg UpdateDescendantFolderPathsParams) error {
-	_, err := q.db.Exec(ctx, updateDescendantFolderPaths, arg.NewPath, arg.OldPath, arg.ProjectID)
+	_, err := q.db.Exec(ctx, updateDescendantFolderPaths, arg.NewPath, arg.FolderID)
 	return err
 }
 

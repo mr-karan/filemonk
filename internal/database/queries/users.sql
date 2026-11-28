@@ -9,6 +9,15 @@ SELECT id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject,
 FROM users
 WHERE oidc_provider = $1 AND oidc_subject = $2 AND deleted_at IS NULL;
 
+-- name: LockInstanceAdminChanges :exec
+SELECT pg_advisory_xact_lock(4272, 0);
+
+-- name: IsLastActiveAdmin :one
+SELECT (
+    EXISTS (SELECT 1 FROM users u WHERE u.id = sqlc.arg(user_id)::uuid AND u.is_admin AND u.deleted_at IS NULL)
+    AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id <> sqlc.arg(user_id)::uuid AND u.is_admin AND u.deleted_at IS NULL)
+)::boolean AS is_last_active_admin;
+
 -- name: UpdateUser :one
 UPDATE users
 SET name = $2, avatar_url = $3, is_admin = $4, updated_at = NOW()

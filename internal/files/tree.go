@@ -189,7 +189,7 @@ func (o *Operations) deleteFolderCheck(actor Actor) authorization.FolderMutation
 	if actor.Access == ProjectAccess {
 		return folderCheck(actor, authorization.ActionFolderDelete)
 	}
-	return o.deps.Authorizer.FolderDeleteCheck(actor.Principal)
+	return o.deps.Authorizer.FolderDeleteCheck(actor.Principal, actor.Access == SharedAccess)
 }
 
 func (o *Operations) TrashFolder(ctx context.Context, actor Actor, project *model.Project, folder *model.Folder) error {
@@ -212,7 +212,7 @@ func (o *Operations) Restore(ctx context.Context, actor Actor, project *model.Pr
 		return "", err
 	}
 	name, err := o.deps.Tree.RestoreTrashEntry(ctx, project.ID, entry.ID, entry.Kind, func(ctx context.Context, access authorization.TxAccess) error {
-		return authorization.RequireMutation(ctx, actor.Principal, authorization.ProjectResource(project.ID), access, permission)
+		return mutationCheck(ctx, actor, authorization.ProjectResource(project.ID), access, permission)
 	})
 	if err != nil {
 		return "", err
@@ -235,7 +235,7 @@ func (o *Operations) Purge(ctx context.Context, actor Actor, project *model.Proj
 		return err
 	}
 	keys, err := o.deps.Tree.Purge(ctx, project.ID, id, entry.Kind, func(ctx context.Context, access authorization.TxAccess) error {
-		return authorization.RequireMutation(ctx, actor.Principal, authorization.ProjectResource(project.ID), access, permission)
+		return mutationCheck(ctx, actor, authorization.ProjectResource(project.ID), access, permission)
 	})
 	if err != nil {
 		return err

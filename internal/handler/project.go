@@ -339,9 +339,15 @@ func (h *ProjectHandler) Delete(w http.ResponseWriter, r *http.Request) {
 
 	user := middleware.GetUserFromContext(r.Context())
 
-	// Queued before deletion, but the audit service writes asynchronously,
-	// so the row may land after the project is gone. The labels keep the
-	// record meaningful once the references are cleared.
+	if err := h.projectRepo.DeleteWithCleanup(r.Context(), project.ID); err != nil {
+		if errors.Is(err, repository.ErrProjectNotFound) {
+			NotFound(w, "project not found")
+			return
+		}
+		InternalError(w, "failed to delete project")
+		return
+	}
+
 	h.auditService.Log(middleware.RequestFacts(r.Context()), service.AuditEntry{
 		UserID:       &user.ID,
 		ActorLabel:   user.Email,
@@ -352,15 +358,6 @@ func (h *ProjectHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		ProjectLabel: project.Name,
 		Metadata:     model.JSONB{"name": project.Name, "slug": project.Slug},
 	})
-
-	if err := h.projectRepo.DeleteWithCleanup(r.Context(), project.ID); err != nil {
-		if errors.Is(err, repository.ErrProjectNotFound) {
-			NotFound(w, "project not found")
-			return
-		}
-		InternalError(w, "failed to delete project")
-		return
-	}
 
 	NoContent(w)
 }

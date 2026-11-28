@@ -28,7 +28,7 @@ just build-frontend         # cd ui && bun run build
 just build-prod             # Single binary, assets compiled in → bin/filemonk-server
 
 # Tests
-just test                           # Backend and frontend unit tests
+just test                           # Go tests, backend E2E, and frontend unit tests
 just test-backend                   # Go tests
 just test-frontend-unit             # Bun tests
 go test -v ./internal/handler -run TestServeFileDownloadPreservesRangesAndHeaders

@@ -239,14 +239,18 @@ func (o *Operations) replace(ctx context.Context, actor Actor, project *model.Pr
 
 // CheckUploadQuota is advisory. Publication checks quota under the project lock.
 func (o *Operations) CheckUploadQuota(ctx context.Context, project *model.Project, size int64) error {
-	if project.StorageQuotaBytes == nil {
+	limits, err := o.deps.Projects.ResolveLimits(ctx, project.ID)
+	if err != nil {
+		return fmt.Errorf("resolving storage quota: %w", err)
+	}
+	if limits.StorageQuotaBytes == nil {
 		return nil
 	}
 	used, err := o.deps.Projects.GetStorageUsed(ctx, project.ID)
 	if err != nil {
 		return fmt.Errorf("checking storage quota: %w", err)
 	}
-	if used+size > *project.StorageQuotaBytes {
+	if size > *limits.StorageQuotaBytes-used {
 		return repository.ErrQuotaExceeded
 	}
 	return nil

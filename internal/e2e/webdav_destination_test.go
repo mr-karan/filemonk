@@ -97,3 +97,46 @@ func TestWebDAVRejectsDisallowedDestinationBeforeOverwrite(t *testing.T) {
 		}
 	}
 }
+
+func TestWebDAVRejectsCrossOriginDestinations(t *testing.T) {
+	env := testutil.NewTestEnv(t)
+	owner := env.CreateUser("dav-origin@example.com", "Owner", true)
+	project := env.CreateProject(owner, "DAV Origin", "dav-origin")
+	root := env.GetRootFolder(project)
+	env.CreateFile(root, owner, "source.txt", []byte("source"))
+	_, pat, err := env.PATRepo.Create(t.Context(), owner.ID, "webdav", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	path := "/dav/" + project.Slug + "/"
+	for _, method := range []string{"COPY", "MOVE"} {
+		t.Run(method, func(t *testing.T) {
+			for _, origin := range []string{"http://elsewhere.example", "https://dav.example"} {
+				req := httptest.NewRequest(method, "http://dav.example"+path+"source.txt", nil)
+				req.SetBasicAuth(owner.Email, pat)
+				req.Header.Set("Destination", origin+path+"target.txt")
+				response := httptest.NewRecorder()
+				env.Router.ServeHTTP(response, req)
+				if response.Code != http.StatusBadGateway {
+					t.Fatalf("Destination %s returned %d, want 502: %s", origin, response.Code, response.Body)
+				}
+			}
+		})
+	}
+}
+
+func TestWebDAVMKCOLRejectsProjectRoot(t *testing.T) {
+	env := testutil.NewTestEnv(t)
+	owner := env.CreateUser("dav-root@example.com", "Owner", true)
+	project := env.CreateProject(owner, "DAV Root", "dav-root")
+	_, pat, err := env.PATRepo.Create(t.Context(), owner.ID, "webdav", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest("MKCOL", "/dav/"+project.Slug+"/", nil)
+	req.SetBasicAuth(owner.Email, pat)
+	response := httptest.NewRecorder()
+	env.Router.ServeHTTP(response, req)
+	env.AssertStatus(response, http.StatusMethodNotAllowed)
+}

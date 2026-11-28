@@ -105,15 +105,14 @@ func writeJSONOperationError(w http.ResponseWriter, err error, fallback string, 
 		InternalError(w, fallback)
 		return
 	}
-	var fileType *files.FileTypeError
-	if errors.As(err, &fileType) {
+	writeOperationFailure(w, err, reply, upload)
+}
+
+func writeOperationFailure(w http.ResponseWriter, err error, reply operationError, upload bool) {
+	if fileType, ok := errors.AsType[*files.FileTypeError](err); ok {
 		FileTypeNotAllowed(w, fileType.Name, fileType.Policy)
 		return
 	}
-	writeOperationFailure(w, reply, upload)
-}
-
-func writeOperationFailure(w http.ResponseWriter, reply operationError, upload bool) {
 	if reply.code == "revision_conflict" || (upload && (reply.code == "filename_conflict" || reply.code == "upload_skipped")) {
 		w.Header().Set("Upload-Conflict", reply.code)
 	}
@@ -152,7 +151,7 @@ func writeTUSPublicationError(w http.ResponseWriter, err error) bool {
 	if errors.Is(err, repository.ErrOffsetConflict) || errors.Is(err, repository.ErrUploadFolderGone) {
 		http.Error(w, reply.message, reply.status)
 	} else {
-		writeOperationFailure(w, reply, true)
+		writeOperationFailure(w, err, reply, true)
 	}
 	return true
 }

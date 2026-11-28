@@ -92,6 +92,15 @@ FOR UPDATE;
 
 -- name: UpdateDescendantFolderPaths :exec
 -- trash-exempt: trashed descendants move with their parent so later restore paths remain valid.
-UPDATE folders
-SET path = sqlc.arg('new_path')::text || SUBSTRING(path FROM LENGTH(sqlc.arg('old_path')::text) + 1), updated_at = NOW()
-WHERE project_id = sqlc.arg('project_id') AND path <> sqlc.arg('old_path') AND path_within(path, sqlc.arg('old_path'));
+WITH RECURSIVE descendants (id, path) AS (
+    SELECT id, sqlc.arg('new_path')::text || '/' || name
+    FROM folders
+    WHERE parent_id = sqlc.arg('folder_id')::uuid
+    UNION ALL
+    SELECT f.id, d.path || '/' || f.name
+    FROM folders f JOIN descendants d ON f.parent_id = d.id
+)
+UPDATE folders f
+SET path = d.path, updated_at = NOW()
+FROM descendants d
+WHERE f.id = d.id;

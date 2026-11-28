@@ -375,7 +375,7 @@ func (q *Queries) ListGroupsByName(ctx context.Context, arg ListGroupsByNamePara
 }
 
 const listTeamProjects = `-- name: ListTeamProjects :many
-SELECT p.id, p.name, p.slug, p.description, p.owner_id, p.storage_backend, p.storage_quota_bytes, p.created_at, p.updated_at, p.owner_group_id, p.created_by_user_id, p.owner_group_id = $1::uuid AS owned,
+SELECT p.id, p.name, p.slug, p.description, p.owner_id, p.storage_backend, p.storage_quota_bytes, p.created_at, p.updated_at, p.owner_group_id, p.created_by_user_id, COALESCE(p.owner_group_id = $1::uuid, FALSE)::boolean AS owned,
        tpa.role_id, rr.slug AS role_slug, rr.display_name AS role_name
 FROM projects p
 LEFT JOIN team_project_access tpa ON tpa.project_id = p.id AND tpa.group_id = $1::uuid

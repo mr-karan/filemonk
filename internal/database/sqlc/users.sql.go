@@ -329,6 +329,20 @@ func (q *Queries) GetUsersByIDs(ctx context.Context, dollar_1 []uuid.UUID) ([]Us
 	return items, nil
 }
 
+const isLastActiveAdmin = `-- name: IsLastActiveAdmin :one
+SELECT (
+    EXISTS (SELECT 1 FROM users u WHERE u.id = $1::uuid AND u.is_admin AND u.deleted_at IS NULL)
+    AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id <> $1::uuid AND u.is_admin AND u.deleted_at IS NULL)
+)::boolean AS is_last_active_admin
+`
+
+func (q *Queries) IsLastActiveAdmin(ctx context.Context, userID uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, isLastActiveAdmin, userID)
+	var is_last_active_admin bool
+	err := row.Scan(&is_last_active_admin)
+	return is_last_active_admin, err
+}
+
 const isUserInviteRedeemable = `-- name: IsUserInviteRedeemable :one
 SELECT EXISTS (
   SELECT 1 FROM user_invites
@@ -619,6 +633,15 @@ func (q *Queries) LockActiveUserPassword(ctx context.Context, id uuid.UUID) (str
 	var password_hash string
 	err := row.Scan(&password_hash)
 	return password_hash, err
+}
+
+const lockInstanceAdminChanges = `-- name: LockInstanceAdminChanges :exec
+SELECT pg_advisory_xact_lock(4272, 0)
+`
+
+func (q *Queries) LockInstanceAdminChanges(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, lockInstanceAdminChanges)
+	return err
 }
 
 const lockUserForInviteRedemption = `-- name: LockUserForInviteRedemption :one

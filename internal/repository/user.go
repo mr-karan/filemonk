@@ -33,6 +33,8 @@ var ErrEmailNotAllowed = errors.New("email domain is not allowed on this instanc
 // ErrUserNotFound means an active account with the requested ID does not exist.
 var ErrUserNotFound = errors.New("user not found")
 
+var ErrLastInstanceAdmin = errors.New("cannot remove the last active instance administrator")
+
 // CreateBootstrap bypasses the allowlist so -create-admin can recover an instance with a bad configuration.
 func (r *UserRepository) CreateBootstrap(ctx context.Context, user *model.User) error {
 	return r.create(ctx, user)
@@ -190,14 +192,43 @@ func (r *UserRepository) CreateServiceAccount(ctx context.Context, name, email s
 }
 
 func (r *UserRepository) Update(ctx context.Context, user *model.User) error {
-	row, err := r.db.Queries.UpdateUser(ctx, sqlc.UpdateUserParams{ID: user.ID, Name: user.Name, AvatarUrl: user.AvatarURL, IsAdmin: user.IsAdmin})
+	tx, queries, err := r.db.BeginTx(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if err := queries.LockInstanceAdminChanges(ctx); err != nil {
+		return fmt.Errorf("locking instance admin changes: %w", err)
+	}
+	if !user.IsAdmin {
+		if err := protectLastInstanceAdmin(ctx, queries, user.ID); err != nil {
+			return err
+		}
+	}
+
+	row, err := queries.UpdateUser(ctx, sqlc.UpdateUserParams{ID: user.ID, Name: user.Name, AvatarUrl: user.AvatarURL, IsAdmin: user.IsAdmin})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrUserNotFound
 		}
 		return fmt.Errorf("failed to update user: %w", err)
 	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("failed to commit user update: %w", err)
+	}
 	*user = *modelUser(row)
+	return nil
+}
+
+func protectLastInstanceAdmin(ctx context.Context, queries *sqlc.Queries, id uuid.UUID) error {
+	last, err := queries.IsLastActiveAdmin(ctx, id)
+	if err != nil {
+		return fmt.Errorf("checking whether this is the last active admin: %w", err)
+	}
+	if last {
+		return ErrLastInstanceAdmin
+	}
 	return nil
 }
 
@@ -211,6 +242,9 @@ func (r *UserRepository) Update(ctx context.Context, user *model.User) error {
 // cleanup holds one project lock at a time. A failed deletion may leave
 // trash entries without an actor name. Retrying finishes the cleanup.
 func (r *UserRepository) Delete(ctx context.Context, id uuid.UUID) error {
+	if err := protectLastInstanceAdmin(ctx, r.db.Queries, id); err != nil {
+		return err
+	}
 	if err := r.clearEntryAttribution(ctx, id); err != nil {
 		return err
 	}
@@ -222,6 +256,12 @@ func (r *UserRepository) Delete(ctx context.Context, id uuid.UUID) error {
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	queries := r.db.Queries.WithTx(tx)
+	if err := queries.LockInstanceAdminChanges(ctx); err != nil {
+		return fmt.Errorf("locking instance admin changes: %w", err)
+	}
+	if err := protectLastInstanceAdmin(ctx, queries, id); err != nil {
+		return err
+	}
 	if _, err := queries.LockActiveUser(ctx, id); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrUserNotFound

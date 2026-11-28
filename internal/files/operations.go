@@ -51,21 +51,24 @@ func New(deps Dependencies) *Operations {
 
 func (o *Operations) require(ctx context.Context, actor Actor, resource authorization.Resource, action authorization.Action, additional ...authorization.Action) (string, error) {
 	switch actor.Access {
-	case ProjectAccess:
-		resource = authorization.ProjectResource(resource.ProjectID)
 	case SharedAccess:
 		return o.deps.Authorizer.RequireShared(ctx, actor.Principal, resource, action, additional...)
 	case LinkAccess:
 		return "", o.requireLink(ctx, actor, resource, action)
+	default:
+		return "", o.deps.Authorizer.Require(ctx, actor.Principal, action, actor.authorizationResource(resource), additional...)
 	}
-	return "", o.deps.Authorizer.Require(ctx, actor.Principal, action, resource, additional...)
+}
+
+func (a Actor) authorizationResource(resource authorization.Resource) authorization.Resource {
+	if a.Access == ProjectAccess {
+		return authorization.ProjectResource(resource.ProjectID)
+	}
+	return resource
 }
 
 func mutationCheck(ctx context.Context, actor Actor, resource authorization.Resource, access authorization.TxAccess, action authorization.Action, additional ...authorization.Action) error {
-	if actor.Access == ProjectAccess {
-		resource = authorization.ProjectResource(resource.ProjectID)
-	}
-	return authorization.RequireMutation(ctx, actor.Principal, resource, access, action, additional...)
+	return authorization.RequireMutation(ctx, actor.Principal, actor.authorizationResource(resource), access, actor.Access == SharedAccess, action, additional...)
 }
 
 func fileCheck(actor Actor, action authorization.Action, additional ...authorization.Action) authorization.FileMutationCheck {

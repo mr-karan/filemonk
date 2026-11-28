@@ -807,7 +807,7 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 		done := make(chan error, 1)
 		go func() {
 			done <- env.Tree.TrashFolder(ctx, project.ID, container.ID, user.ID,
-				env.Authorizer.FolderDeleteCheck(authorization.PrincipalFromUser(user)))
+				env.Authorizer.FolderDeleteCheck(authorization.PrincipalFromUser(user), false))
 		}()
 
 		assertBlocked(t, done, blockerPID)

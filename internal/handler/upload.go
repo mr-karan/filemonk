@@ -204,10 +204,6 @@ func writeUploadError(w http.ResponseWriter, r *http.Request, err error) {
 		}
 		return
 	}
-	if fileType, ok := errors.AsType[*files.FileTypeError](err); ok {
-		FileTypeNotAllowed(w, fileType.Name, fileType.Policy)
-		return
-	}
 	switch {
 	case errors.Is(err, files.ErrMissingName):
 		http.Error(w, "filename required in Upload-Metadata", http.StatusBadRequest)

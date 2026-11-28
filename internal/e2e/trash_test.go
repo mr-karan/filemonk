@@ -628,6 +628,9 @@ func TestTrashPermissions(t *testing.T) {
 		fmt.Sprintf("/api/v1/projects/%s/trash/%s", project.Slug, file.ID), nil, env.GetToken(editor))
 	env.AssertStatus(rr, http.StatusForbidden)
 
+	rr = env.Request(http.MethodDelete, "/api/v1/projects/"+project.Slug+"/trash/not-a-uuid", nil, env.GetToken(viewer))
+	env.AssertStatus(rr, http.StatusForbidden)
+
 	rr = env.Request(http.MethodPost,
 		fmt.Sprintf("/api/v1/projects/%s/trash/%s/restore", project.Slug, file.ID), nil, env.GetToken(viewer))
 	env.AssertStatus(rr, http.StatusForbidden)

@@ -254,7 +254,7 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 	smtpHandler := handler.NewSMTPHandler(userRepo, mailService, auditService)
 	systemInfo := service.DescribeSystem(cfg)
 	settingsHandler := handler.NewSettingsHandler(settingsService, auditService, systemInfo, storageConfig)
-	webdavHandler := handler.NewWebDAVHandler(operations, tree)
+	webdavHandler := handler.NewWebDAVHandler(operations, tree, cfg.Server.BaseURL)
 
 	jobRepo := repository.NewJobRepository(db.Pool)
 	jobRunner := jobs.NewRunner(jobRepo, logger, jobs.RunnerOptions{})
@@ -516,7 +516,7 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 							r.Use(projectMW.RequireAction(authorization.ActionTrashRestore))
 							r.Post("/{id}/restore", trashHandler.Restore)
 						})
-						r.Delete("/{id}", trashHandler.Purge)
+						r.With(projectMW.RequireAction(authorization.ActionTrashPurge)).Delete("/{id}", trashHandler.Purge)
 					})
 
 					r.With(

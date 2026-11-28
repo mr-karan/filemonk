@@ -56,7 +56,7 @@ WHERE gm.group_id = ANY($1::uuid[]) AND u.deleted_at IS NULL
 ORDER BY gm.group_id, u.name;
 
 -- name: ListTeamProjects :many
-SELECT sqlc.embed(p), p.owner_group_id = $1::uuid AS owned,
+SELECT sqlc.embed(p), COALESCE(p.owner_group_id = $1::uuid, FALSE)::boolean AS owned,
        tpa.role_id, rr.slug AS role_slug, rr.display_name AS role_name
 FROM projects p
 LEFT JOIN team_project_access tpa ON tpa.project_id = p.id AND tpa.group_id = $1::uuid

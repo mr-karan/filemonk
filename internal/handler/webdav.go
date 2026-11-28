@@ -4,6 +4,7 @@ package handler
 
 import (
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"html"
 	"io"
@@ -158,13 +159,17 @@ type WebDAVHandler struct {
 	operations   *files.Operations
 	tree         *repository.TreeStore
 	pathResolver *service.PathResolver
+	baseOrigin   *url.URL
 }
 
 func NewWebDAVHandler(
 	operations *files.Operations,
 	tree *repository.TreeStore,
+	baseURL string,
 ) *WebDAVHandler {
+	baseOrigin, _ := url.Parse(baseURL)
 	return &WebDAVHandler{
+		baseOrigin:   baseOrigin,
 		operations:   operations,
 		tree:         tree,
 		pathResolver: service.NewPathResolver(tree),
@@ -486,6 +491,10 @@ func (h *WebDAVHandler) handleMkcol(w http.ResponseWriter, r *http.Request) {
 		h.internalError(w, "failed to resolve parent", err)
 		return
 	}
+	if name == "/" {
+		http.Error(w, "destination already exists", http.StatusMethodNotAllowed)
+		return
+	}
 	if parentFolder == nil {
 		http.Error(w, "parent collection does not exist", http.StatusConflict)
 		return
@@ -503,6 +512,10 @@ func (h *WebDAVHandler) handleTransfer(w http.ResponseWriter, r *http.Request) {
 	project := middleware.Project(r.Context())
 	user := middleware.User(r.Context())
 	destPath, err := h.destinationPath(r, project)
+	if errors.Is(err, errCrossOriginDestination) {
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -581,6 +594,8 @@ func (h *WebDAVHandler) resourcePath(r *http.Request) string {
 	return rest
 }
 
+var errCrossOriginDestination = errors.New("destination is on another origin")
+
 func (h *WebDAVHandler) destinationPath(r *http.Request, project *model.Project) (string, error) {
 	dest := r.Header.Get("Destination")
 	if dest == "" {
@@ -596,8 +611,21 @@ func (h *WebDAVHandler) destinationPath(r *http.Request, project *model.Project)
 	if strings.ContainsRune(dest, '#') || u.RawQuery != "" || u.ForceQuery {
 		return "", fmt.Errorf("destination header must not contain a query or fragment")
 	}
-	if !strings.HasPrefix(u.Path, "/") || (!u.IsAbs() && u.Host != "") {
+	if !strings.HasPrefix(u.Path, "/") || (!u.IsAbs() && u.Host != "") || u.User != nil {
 		return "", fmt.Errorf("invalid Destination header")
+	}
+	if u.IsAbs() {
+		if u.Hostname() == "" {
+			return "", fmt.Errorf("invalid Destination header")
+		}
+		scheme := "http"
+		if r.TLS != nil {
+			scheme = "https"
+		}
+		requestOrigin := &url.URL{Scheme: scheme, Host: r.Host}
+		if !sameDAVOrigin(u, requestOrigin) && !sameDAVOrigin(u, h.baseOrigin) {
+			return "", errCrossOriginDestination
+		}
 	}
 
 	p := u.Path
@@ -611,6 +639,24 @@ func (h *WebDAVHandler) destinationPath(r *http.Request, project *model.Project)
 		return "/", nil
 	}
 	return rest, nil
+}
+
+func sameDAVOrigin(a, b *url.URL) bool {
+	return b != nil && a.Scheme == b.Scheme && strings.EqualFold(a.Hostname(), b.Hostname()) && davOriginPort(a) == davOriginPort(b)
+}
+
+func davOriginPort(u *url.URL) string {
+	if port := u.Port(); port != "" {
+		return port
+	}
+	switch u.Scheme {
+	case "http":
+		return "80"
+	case "https":
+		return "443"
+	default:
+		return ""
+	}
 }
 
 func (h *WebDAVHandler) internalError(w http.ResponseWriter, msg string, err error) {

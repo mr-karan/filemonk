@@ -112,7 +112,7 @@ func TestWebDAVAuthorizationWithoutPolicyStore(t *testing.T) {
 	member := env.CreateUser("dav-member@example.com", "Member", false)
 	project := env.CreateProject(owner, "DAV", "dav-test")
 	operations := files.New(files.Dependencies{Tree: env.Tree, Authorizer: authorization.NewEvaluator(nil)})
-	h := handler.NewWebDAVHandler(operations, env.Tree)
+	h := handler.NewWebDAVHandler(operations, env.Tree, "")
 
 	for _, tc := range []struct {
 		user *model.User

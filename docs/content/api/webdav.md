@@ -150,11 +150,9 @@ Digest: sha-256=<hex>          the checksum recorded at upload
 ```
 
 !!! note
-    Every file `GET` writes a `webdav.file.download` audit entry, logged
-    before the bytes move. Finder and media players issue several ranged GETs
-    to open one file, so a mounted drive is noisier in the audit log than the
-    API download path. That is the honest record, since each request really
-    did return content.
+    Every file `GET` records a `file.download` action with
+    `metadata.via = "webdav"` before sending bytes. Clients can issue several
+    ranged GETs to open one file. Each request has its own audit entry.
 
 A folder `GET` returns a minimal HTML listing, not an error, because some
 browsers and clients probe with plain GET.
@@ -231,9 +229,10 @@ a missing parent is `409`, and an existing resource at the path is `405`.
 
 ## MOVE and COPY
 
-Both take an absolute `Destination` header (URL or path form) that must point
-inside the *same* project. Cross-project moves are refused (`400`). The
-destination parent must exist (`409`). `Overwrite: F` makes a collision a
+Both take a `Destination` header with an absolute URL or an absolute path
+within the same project. An absolute URL must match the request origin or the
+configured `server.base_url` origin. A different origin returns `502`, and a
+different project returns `400`. The destination parent must exist (`409`). `Overwrite: F` makes a collision a
 `412` instead of a replacement. Overwriting needs `delete` permission in
 addition to the method's own. A file replacing a file keeps the destination's
 old content as a version, the same as `PUT` (see
@@ -340,12 +339,18 @@ curl-ism to remember, since curl has no native DAV verb for it beyond that.
 
 ## Audit actions
 
+WebDAV operations use the action names below with `metadata.via = "webdav"`.
+Rows written before the upgrade keep their original `webdav.*` names.
+
 | Action | Emitted by |
 |---|---|
-| `webdav.file.download` | every file GET (before bytes move) |
-| `webdav.file.upload` | PUT of a new file |
-| `webdav.file.overwrite` | PUT over an existing name, or a MOVE/COPY of a file onto an existing file |
-| `webdav.file.delete` / `webdav.folder.delete` | DELETE |
-| `webdav.file.move` / `webdav.folder.move` | MOVE, except a file replacing a file (logged as `webdav.file.overwrite` instead) |
-| `webdav.file.copy` | COPY, except a file replacing a file (logged as `webdav.file.overwrite` instead) |
-| `webdav.folder.create` | MKCOL |
+| `file.download` | File GET, before sending bytes |
+| `file.upload` | File PUT, including replacement |
+| `file.copy` | File COPY, including replacement |
+| `file.move` or `folder.move` | File or folder MOVE, including replacement |
+| `file.delete` or `folder.delete` | File or folder DELETE |
+| `folder.create` | MKCOL |
+
+When PUT, COPY, or MOVE replaces a file with a new revision, its operation
+entry includes `metadata.revision_id`. The same replacement writes a
+`file.revision.create` entry with the revision ID and number.

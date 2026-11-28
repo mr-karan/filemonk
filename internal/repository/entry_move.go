@@ -220,7 +220,7 @@ func (r *TreeStore) updateFolder(ctx context.Context, projectID, folderID uuid.U
 
 		if newPath != row.Path {
 			// Trashed descendants still follow their parent on restore.
-			if err := q.UpdateDescendantFolderPaths(ctx, sqlc.UpdateDescendantFolderPathsParams{NewPath: newPath, OldPath: row.Path, ProjectID: projectID}); err != nil {
+			if err := q.UpdateDescendantFolderPaths(ctx, sqlc.UpdateDescendantFolderPathsParams{NewPath: newPath, FolderID: folderID}); err != nil {
 				return nil, fmt.Errorf("failed to update descendant paths: %w", err)
 			}
 		}

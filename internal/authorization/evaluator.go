@@ -170,20 +170,20 @@ func (e *Evaluator) ReadSharedFolder(ctx context.Context, principal Principal, r
 	}, nil
 }
 
-func RequireMutation(ctx context.Context, principal Principal, resource Resource, access TxAccess, action Action, additional ...Action) error {
-	_, err := require(ctx, principal, resource, access.EffectiveAccess, false, action, additional...)
+func RequireMutation(ctx context.Context, principal Principal, resource Resource, access TxAccess, shared bool, action Action, additional ...Action) error {
+	_, err := require(ctx, principal, resource, access.EffectiveAccess, shared, action, additional...)
 	return err
 }
 
 func (e *Evaluator) FolderMutationCheck(principal Principal, action Action) FolderMutationCheck {
 	return func(ctx context.Context, folder FolderSnapshot, access TxAccess) error {
-		return RequireMutation(ctx, principal, FolderResource(folder.ProjectID, folder.ID), access, action)
+		return RequireMutation(ctx, principal, FolderResource(folder.ProjectID, folder.ID), access, false, action)
 	}
 }
 
 func (e *Evaluator) FileMutationCheck(principal Principal, action Action) FileMutationCheck {
 	return func(ctx context.Context, file FileSnapshot, access TxAccess) error {
-		return RequireMutation(ctx, principal, FileResource(file.ProjectID, file.ID), access, action)
+		return RequireMutation(ctx, principal, FileResource(file.ProjectID, file.ID), access, false, action)
 	}
 }
 
@@ -193,13 +193,14 @@ var ErrFolderIsGrantRoot = errors.New("folder is a grant root for this caller")
 
 // FolderDeleteCheck protects explicit grant roots from being removed by
 // grantees, including when they delete a parent of a separately granted folder.
-func (e *Evaluator) FolderDeleteCheck(principal Principal) FolderMutationCheck {
-	check := e.FolderMutationCheck(principal, ActionFolderDelete)
+func (e *Evaluator) FolderDeleteCheck(principal Principal, shared bool) FolderMutationCheck {
+	projectPrincipal := principal
+	projectPrincipal.IsInstanceAdmin = principal.IsInstanceAdmin && !shared
 	return func(ctx context.Context, folder FolderSnapshot, access TxAccess) error {
-		if err := check(ctx, folder, access); err != nil {
+		if err := RequireMutation(ctx, principal, FolderResource(folder.ProjectID, folder.ID), access, shared, ActionFolderDelete); err != nil {
 			return err
 		}
-		_, err := require(ctx, principal, ProjectResource(folder.ProjectID), access.EffectiveAccess, false, ActionFolderDelete)
+		err := RequireMutation(ctx, projectPrincipal, ProjectResource(folder.ProjectID), access, false, ActionFolderDelete)
 		if err == nil || !IsDenied(err) {
 			return err
 		}

@@ -513,19 +513,19 @@ func (h *ShareHandler) downloadFolder(w http.ResponseWriter, r *http.Request, sh
 		return
 	}
 
+	zipName := targetFolder.Name
+	if zipName == "" {
+		zipName = "folder"
+	}
+
 	if len(entries) == 0 {
 		w.Header().Set("Content-Type", "application/zip")
-		w.Header().Set("Content-Disposition", storage.AttachmentDisposition(targetFolder.Name+".zip"))
+		w.Header().Set("Content-Disposition", storage.AttachmentDisposition(zipName+".zip"))
 		zipWriter := zip.NewWriter(w)
 		// An empty archive is one end-of-central-directory record; if writing
 		// even that failed the response is already broken and beyond help.
 		_ = zipWriter.Close()
 		return
-	}
-
-	zipName := targetFolder.Name
-	if zipName == "" {
-		zipName = "folder"
 	}
 
 	backend := h.storageManager.GetBackendForProject(project)
