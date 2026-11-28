@@ -25,9 +25,11 @@ control over who can reach them.
 - Upload conflict policies: replace existing, keep both, or skip existing.
   Set one as the batch default, then override it per file.
 - Two ways to share: public share links (optional password, expiry, download
-  limit) and share grants to specific users or teams, with no public URL.
-- Role-based access per project (viewer, editor, admin), plus teams that
-  carry their own storage quota and retention defaults.
+  limit, or write-only file drop) and share grants to specific users or teams,
+  with no public URL.
+- Role-based access per project (`viewer`, `editor`, `admin`) and per share
+  (`viewer`, `uploader`, `editor`), plus custom roles and teams that carry
+  their own storage quota, file-size ceiling, and retention defaults.
 - TTL-based expiry into a recoverable trash, not immediate deletion.
 - [File version history](docs/content/features/versions.md): replacing a file
   keeps the previous content as a version under the same file ID. FileMonk
@@ -97,8 +99,10 @@ The full documentation lives under [docs/content](docs/content). Run
   and [monitoring](docs/content/operations/monitoring.md).
 - [Features](docs/content/features/sharing.md): sharing,
   [roles and teams](docs/content/features/rbac.md),
-  [storage and retention](docs/content/features/storage.md), and
-  [uploads](docs/content/features/uploads.md).
+  [storage and retention](docs/content/features/storage.md),
+  [uploads](docs/content/features/uploads.md),
+  [version history](docs/content/features/versions.md), and
+  [file previews](docs/content/features/previews.md).
 
 ## License
 

@@ -36,8 +36,8 @@ bcrypt-hashed password, expiry date, and a download limit. Revocation is
 instant. Failed password attempts are rate-limited.
 
 **Share grants** give a specific user or team access without a public URL:
-viewer or editor, on a file or a cascading folder grant, visible and revocable
-from the project's share page.
+`viewer`, `uploader`, `editor`, or a custom share role, on a file or a
+cascading folder grant, visible and revocable from the project's share page.
 
 Both are covered in detail in [Sharing](features/sharing.md).
 
@@ -48,27 +48,31 @@ Every project has members with roles:
 | Role | Can |
 |---|---|
 | **Viewer** | View and download. |
-| **Editor** | + Upload, create folders, rename, move, delete, share. |
-| **Admin** | + Manage members, view the audit log, delete the project. |
+| **Editor** | View, download, upload, create folders, rename, move, delete, and share. |
+| **Admin** | All editor actions, plus manage members, purge trash, view the audit log, and delete the project. |
 
-The project owner is always admin. A system admin can enter any project.
-**Teams** carry their own storage quota, file-size ceiling and retention
-default on top of that. Where a user's team limits and the project's
-limits disagree, the most restrictive one wins. See
-[Roles & Teams](features/rbac.md).
+Instance administrators can also define custom project and share roles under
+**Administration > Roles**. The project owner is always an admin. An instance
+administrator bypasses project permission checks, and follows their grants on
+`/shared` routes. **Teams** carry their own storage quota, file-size ceiling,
+and retention default on top of that. Where a user's team limits and the
+project's limits disagree, the most restrictive one wins. See
+[Roles & teams](features/rbac.md).
 
 ### Files, retention and the trash
 
-Every list sorts by clicking a column header and filters as you type, in the
-browser, against the rows already on the page.
+Long lists (projects, shared items, groups, and the audit log) page on the
+server instead of capping at a fixed row count. In-page tables (such as folder
+listings, members, and the current page of users) sort by clicking a column
+header and filter as you type in the browser.
 
-![Filtering the user list: four of twenty-three rows match](screenshots/11-table-filter.png)
+![Filtering the user list: four of twenty rows match](screenshots/11-table-filter.png)
 
 The browser supports nested folders, with rename, move, delete, and bulk
 operations. SHA-256 checksums are recorded at upload and verified continuously
-in the background. A sample of objects is re-read and hashed every 30 minutes,
-and a mismatch is reported rather than quietly repaired, because neither side
-is known to be the correct one.
+in the background. A cursor-based job checks batches of objects every 30
+minutes, and a mismatch is reported rather than quietly repaired, because
+neither side is known to be the correct one.
 
 Search matches names, and the server filters the results by MIME type,
 uploader, modified date, size, and whether the entry is a file or a folder.
@@ -90,11 +94,12 @@ Retention is configurable per instance. See
 
 ### Uploads
 
-Resumable uploads via [TUS](https://tus.io). An interrupted transfer continues
-from the last received byte, with the checksum state carried across the resume,
-so a connection that drops at 9 GB of a 10 GB file costs one gigabyte, not ten.
-The browser uses this path, and so does everything else. There is a separate
-simple endpoint for small files.
+Resumable uploads run over [TUS](https://tus.io) with durable backend staging.
+An interrupted transfer continues from the last server-confirmed byte, with the
+checksum state carried across the resume, so a connection that drops at 9 GB of
+a 10 GB file costs one gigabyte, not ten. Authenticated project uploads use
+TUS. Shared folder grants and public drop links accept single-request multipart
+uploads.
 
 An upload whose name already exists follows the conflict policy the uploader
 picked. FileMonk can replace the existing file and keep the old content as a
@@ -107,10 +112,11 @@ applies to a whole batch, and a queued file can override it. Details in
 The instance chooses one backend with `storage.default_backend`:
 S3-compatible (AWS S3, MinIO, Cloudflare R2, Backblaze B2) or the local
 filesystem. Every project on that instance uses the configured backend, and
-project settings cannot override it. Downloads are served via presigned URLs,
-so the bytes do not flow through the application. Storage locations are
+project settings cannot override it. S3 downloads redirect to two-minute
+presigned URLs, so the bytes do not flow through the application. Local files
+stream through FileMonk. One active storage location exists per backend type,
 seeded from the config file on first boot and managed through the admin UI
-afterwards.
+afterward.
 
 ### API and automation
 
@@ -125,19 +131,19 @@ a file manager or editing files in place.
 ![The instance audit log, filterable by action, actor and project](screenshots/09-admin-audit.png)
 
 Every file operation is logged: upload, download, rename, move, delete,
-share created, share revoked, share accessed, member changes. Each entry
-records the user, IP address and user agent, scoped to the project and
-queryable by its admins.
-Users get a lighter activity stream of what happened around the files they can
-see.
+share created, share revoked, share accessed, and member changes. WebDAV
+operations use the same action names as the REST API with `metadata.via` set to
+`webdav`. Each entry records the user, IP address, and user agent, scoped to
+the project and queryable by its admins. Users get a lighter activity stream of
+what happened around the files they can see.
 
 ### Operations
 
 FileMonk exposes health, liveness, and readiness endpoints for orchestrators.
 It reports Prometheus metrics on request counts, upload bytes, and storage
-state, and it runs background jobs with per-job control and run history in
-the admin UI. The jobs reap expired files, clean up objects, and verify
-checksums.
+state, and it runs six background jobs with per-job control and run history in
+the admin UI. The jobs reap expired files, clean up objects and expired upload
+sessions, clean up expired tokens and old job runs, and verify checksums.
 [Monitoring](operations/monitoring.md) covers the
 metrics worth alerting on. [Backups & Restore Drills](operations/backups.md)
 covers the backup script and the drill that proves it.
@@ -168,7 +174,7 @@ Deliberately out of scope, because each one is a product of its own:
 | [Architecture](architecture.md) | How the pieces fit: server, database, storage, jobs. |
 | [Configuration](configuration.md) | The HUML config file, environment variables, and what lives in the admin UI instead. |
 | [Deployment](deployment.md) | The decisions that are hard to undo: storage first-boot semantics, the encryption key, rollbacks that lose data, backups. |
-| [Features](features/sharing.md) | [Sharing](features/sharing.md), [roles and teams](features/rbac.md), [storage and retention](features/storage.md), [uploads](features/uploads.md). |
+| [Features](features/sharing.md) | [Sharing](features/sharing.md), [roles and teams](features/rbac.md), [storage and retention](features/storage.md), [uploads](features/uploads.md), [version history](features/versions.md), [file previews](features/previews.md). |
 | [API](api/overview.md) | The [REST API](api/overview.md) and the [WebDAV](api/webdav.md) endpoint. |
 | [Operations](operations/backups.md) | [Backups and restore drills](operations/backups.md), [monitoring](operations/monitoring.md). |
 
