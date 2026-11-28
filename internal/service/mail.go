@@ -80,9 +80,9 @@ type MailService struct {
 	sendMu sync.RWMutex
 	closed bool
 
-	mu     sync.RWMutex
-	loaded bool
-	relay  *repository.SMTPConfig
+	mu        sync.RWMutex
+	expiresAt time.Time
+	relay     *repository.SMTPConfig
 	// gen counts invalidations. A cache fill that began before an
 	// administrator changed the relay must not install what it read: see
 	// Relay.
@@ -184,10 +184,11 @@ func (s *MailService) Configured(ctx context.Context) bool {
 }
 
 func (s *MailService) Relay(ctx context.Context) (*repository.SMTPConfig, error) {
+	now := time.Now()
 	s.mu.RLock()
-	loaded, cached, gen := s.loaded, s.relay, s.gen
+	expiresAt, cached, gen := s.expiresAt, s.relay, s.gen
 	s.mu.RUnlock()
-	if loaded {
+	if now.Before(expiresAt) {
 		if cached == nil {
 			return nil, repository.ErrSMTPNotConfigured
 		}
@@ -208,8 +209,9 @@ func (s *MailService) Relay(ctx context.Context) (*repository.SMTPConfig, error)
 	// stay there, because the invalidation that was supposed to remove it has
 	// already happened. Every later invitation and reset token would go on
 	// travelling through a relay believed to be gone.
-	if s.gen == gen {
-		s.loaded, s.relay = true, cfg
+	expiresAt = now.Add(runtimeConfigTTL)
+	if s.gen == gen && expiresAt.After(s.expiresAt) {
+		s.expiresAt, s.relay = expiresAt, cfg
 	}
 	s.mu.Unlock()
 	return cfg, err
@@ -287,7 +289,7 @@ func (s *MailService) DeleteRelay(ctx context.Context) error {
 
 func (s *MailService) invalidateRelay() {
 	s.mu.Lock()
-	s.loaded, s.relay = false, nil
+	s.expiresAt, s.relay = time.Time{}, nil
 	s.gen++
 	s.mu.Unlock()
 }

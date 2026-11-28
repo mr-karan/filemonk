@@ -222,6 +222,12 @@ func (m *Manager) RegisterBackend(backendType model.StorageBackend, backend Back
 	m.backends[backendType] = backend
 }
 
+func (m *Manager) UnregisterBackend(backendType model.StorageBackend) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.backends, backendType)
+}
+
 // ReplaceActiveBackend replaces a location's client and clears its previous
 // slot if its type changed. A backend type has at most one active client.
 func (m *Manager) ReplaceActiveBackend(previous, current model.StorageBackend, backend Backend) {

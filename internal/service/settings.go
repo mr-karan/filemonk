@@ -224,8 +224,9 @@ func (s *Settings) normaliseFileExtensions() error {
 type SettingsService struct {
 	repo *repository.SettingsRepository
 
-	mu      sync.RWMutex
-	current Settings
+	reloadMu sync.Mutex
+	mu       sync.RWMutex
+	current  Settings
 }
 
 func NewSettingsService(ctx context.Context, repo *repository.SettingsRepository) (*SettingsService, error) {
@@ -252,6 +253,10 @@ func (s *SettingsService) TrashRetentionDays() int {
 // Reload re-reads settings from the database, overlaying stored keys onto
 // the defaults so a key added in a later release still has a sane value.
 func (s *SettingsService) Reload(ctx context.Context) error {
+	// A poll started before a local write must publish before the write's reload.
+	s.reloadMu.Lock()
+	defer s.reloadMu.Unlock()
+
 	stored, err := s.repo.All(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to load settings: %w", err)

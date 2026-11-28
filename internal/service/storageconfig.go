@@ -253,8 +253,14 @@ type StorageConfigService struct {
 	// External mode uses the deployment's static keys or the AWS default chain.
 	external StorageCredentials
 
-	// Serialize writes and publication so a slower edit cannot publish an older client.
-	mu sync.Mutex
+	// Serialize refresh and writes so a slower refresh cannot undo a local edit.
+	mu     sync.Mutex
+	loaded map[model.StorageBackend]storageLocationVersion
+}
+
+type storageLocationVersion struct {
+	id        uuid.UUID
+	updatedAt time.Time
 }
 
 func NewStorageConfigService(
@@ -272,6 +278,7 @@ func NewStorageConfigService(
 		logger:   logger.With("component", "storage_config"),
 		backends: storage.NewManager(model.StorageBackend(cfg.DefaultBackend)),
 		external: StorageCredentials{AccessKeyID: cfg.S3.AccessKeyID, SecretAccessKey: cfg.S3.SecretAccessKey},
+		loaded:   make(map[model.StorageBackend]storageLocationVersion),
 	}
 	root, err := filepath.Abs(cfg.Local.RootDir)
 	if err != nil {
@@ -311,12 +318,59 @@ func NewStorageConfigService(
 			return nil, fmt.Errorf("failed to init %s storage: %w", kind, err)
 		}
 		s.backends.RegisterBackend(kind, backend)
+		s.loaded[kind] = storageLocationVersion{loc.ID, loc.UpdatedAt}
 		logger.Info("storage backend registered", "type", kind, "location", loc.Name, "credentials", loc.CredentialMode)
 	}
 	return s, nil
 }
 
 func (s *StorageConfigService) Backends() *storage.Manager { return s.backends }
+
+func (s *StorageConfigService) reload(ctx context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	locations, err := s.repo.List(ctx)
+	if err != nil {
+		return err
+	}
+	active := make(map[model.StorageBackend]repository.StorageLocation, len(s.loaded))
+	for _, loc := range locations {
+		if loc.State == repository.StorageStateActive {
+			active[loc.Type] = loc
+		}
+	}
+	for kind := range s.loaded {
+		if _, ok := active[kind]; !ok {
+			s.backends.UnregisterBackend(kind)
+			delete(s.loaded, kind)
+		}
+	}
+
+	var refreshErr error
+	for kind, loc := range active {
+		version := storageLocationVersion{loc.ID, loc.UpdatedAt}
+		if s.loaded[kind] == version {
+			continue
+		}
+		creds, err := s.Credentials(ctx, loc)
+		if err == nil {
+			var backend storage.Backend
+			backend, err = s.openBackend(ctx, loc, creds, false)
+			if err == nil {
+				s.backends.RegisterBackend(kind, backend)
+				s.loaded[kind] = version
+				continue
+			}
+		}
+		// PostgreSQL confirms the old configuration has changed. Retry the
+		// new configuration on the next poll, without keeping the old client live.
+		s.backends.UnregisterBackend(kind)
+		delete(s.loaded, kind)
+		refreshErr = errors.Join(refreshErr, fmt.Errorf("reload %s storage backend: %w", kind, err))
+	}
+	return refreshErr
+}
 
 func (s *StorageConfigService) apply(ctx context.Context, previous model.StorageBackend, loc *repository.StorageLocation, creds StorageCredentials, save func() error) (*StorageLocationView, error) {
 	backend, err := s.openBackend(ctx, *loc, creds, true)
@@ -328,6 +382,10 @@ func (s *StorageConfigService) apply(ctx context.Context, previous model.Storage
 	}
 	if loc.State == repository.StorageStateActive {
 		s.backends.ReplaceActiveBackend(previous, loc.Type, backend)
+		delete(s.loaded, previous)
+		// Credential updates advance the row timestamp in the database.
+		// Retain the slot until the next poll reads the committed version.
+		s.loaded[loc.Type] = storageLocationVersion{loc.ID, loc.UpdatedAt}
 	}
 	s.logger.Info("storage location changed", "location", loc.Name, "type", loc.Type, "mode", loc.CredentialMode)
 

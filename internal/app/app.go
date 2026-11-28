@@ -72,9 +72,10 @@ type Application struct {
 	PATRepo            *repository.PersonalAccessTokenRepository
 	TokenRepo          *repository.TokenRepository
 
-	auth      *handler.AuthHandler
-	mail      *service.MailService
-	closeOnce sync.Once
+	auth               *handler.AuthHandler
+	mail               *service.MailService
+	closeOnce          sync.Once
+	closeRuntimeConfig func()
 }
 
 // OpenDatabase prepares the database for either the server or the bootstrap command.
@@ -571,6 +572,7 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 	cleanup.JWTManager = jwtMgr
 	cleanup.StorageManager = storageMgr
 	cleanup.Settings = settingsService
+	cleanup.closeRuntimeConfig = service.StartRuntimeConfigRefresh(ctx, settingsService, storageConfig, logger)
 	cleanup.UserRepo = userRepo
 	cleanup.ProjectRepo = projectRepo
 	cleanup.MemberRepo = memberRepo
@@ -607,6 +609,9 @@ func (a *Application) Close() {
 		}
 		if a.AuditService != nil {
 			a.AuditService.Stop()
+		}
+		if a.closeRuntimeConfig != nil {
+			a.closeRuntimeConfig()
 		}
 		a.DB.Close()
 	})
