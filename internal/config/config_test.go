@@ -1,6 +1,7 @@
 package config
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -81,5 +82,42 @@ func TestBaseURLIsRequired(t *testing.T) {
 	if _, err := Load(""); err == nil {
 		t.Error("a base URL with no scheme was accepted; it cannot be compared " +
 			"against an Origin header")
+	}
+}
+
+func TestUnknownEnvironmentVariablesAreRejected(t *testing.T) {
+	t.Setenv("FILEMONK_DATABASE__URL", "postgres://u:p@db:5432/filemonk?sslmode=disable")
+	t.Setenv("FILEMONK_AUTH__JWT_SECRET", "a-secret-long-enough-to-pass-validation-32")
+	t.Setenv("FILEMONK_SERVER__BASE_URL", "https://files.example.com")
+
+	for _, name := range []string{
+		"FILEMONK_AUTH_JWT_SECRET",
+		"FILEMONK_STORAGE__S3__BUKET",
+		"FILEMONK_SERVER",
+		"FILEMONK_AUTH__OIDC__WORK__ISSUER",
+	} {
+		t.Run(name, func(t *testing.T) {
+			const value = "do-not-echo-environment-value"
+			t.Setenv(name, value)
+			if _, err := Load(""); err == nil || !strings.Contains(err.Error(), name) || strings.Contains(err.Error(), value) {
+				t.Fatal("Load must report the unknown variable name without its value")
+			}
+		})
+	}
+}
+
+func TestEnvironmentAcceptsOIDCProviderAndBootstrapPassword(t *testing.T) {
+	t.Setenv("FILEMONK_DATABASE__URL", "postgres://u:p@db:5432/filemonk?sslmode=disable")
+	t.Setenv("FILEMONK_AUTH__JWT_SECRET", "a-secret-long-enough-to-pass-validation-32")
+	t.Setenv("FILEMONK_SERVER__BASE_URL", "https://files.example.com")
+	t.Setenv("FILEMONK_AUTH__OIDC__WORK__ISSUER_URL", "https://provider.example.com")
+	t.Setenv("FILEMONK_ADMIN_PASSWORD", "example-bootstrap-password")
+
+	cfg, err := Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Auth.OIDC["work"].IssuerURL != "https://provider.example.com" {
+		t.Fatal("the OIDC provider from the environment was not loaded")
 	}
 }
