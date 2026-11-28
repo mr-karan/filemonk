@@ -36,7 +36,10 @@ test('expands audit details by pointer and keyboard on desktop and mobile', asyn
     await expect(details.getByText('/runbook.txt', { exact: true })).toBeVisible()
     await expect(details.getByText('Timestamp (UTC)')).toBeVisible()
     await expect(details.locator('[data-audit-local]')).toHaveText(/GMT\+5:30/)
-    await expect(row.locator('[data-audit-time]:visible')).toHaveAttribute('data-tooltip', /GMT\+5:30/)
+    // Oat turns the title into a popover tooltip on hover, not on load.
+    await row.locator('[data-audit-time]:visible').hover()
+    await expect(page.locator('.ot-tooltip')).toHaveAttribute('data-tooltip', /GMT\+5:30/)
+    await page.mouse.move(0, 0)
     await details.getByText('Raw user agent').click()
     await expect(details.getByText(/Mozilla\//)).toBeVisible()
     const table = page.locator('[data-cy="audit-table"]')

@@ -456,14 +456,22 @@ a:hover,
       padding-inline: var(--space-2);
     }
 
+    /* A zero basis lets the picker take the space left beside Upload and
+       More instead of wrapping onto a third row; the select truncates. */
     .project-folder-actions .conflict-policy {
+      flex: 1 1 0;
+      min-width: 9rem;
       gap: var(--space-1);
       font-size: var(--text-8);
     }
 
     .project-folder-actions .conflict-policy select {
-      padding-inline-start: var(--space-2);
+      flex: 1;
+      min-width: 0;
+      padding-inline: var(--space-2) var(--space-5);
+      background-position: right var(--space-1) center;
       font-size: inherit;
+      text-overflow: ellipsis;
     }
   }
 }
