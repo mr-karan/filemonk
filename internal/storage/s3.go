@@ -273,7 +273,7 @@ func NormalizeEndpoint(endpoint string, disableSSL bool) string {
 func (b *S3Backend) Put(ctx context.Context, key string, reader io.Reader, size int64, contentType string) error {
 	start := time.Now()
 	written, err := b.put(ctx, key, reader, size, contentType)
-	observeS3Op("put", start, err)
+	observeOperation(s3BackendLabel, "put", start, err)
 	if err == nil {
 		b.uploadedBytes.AddInt64(written)
 	}
@@ -517,7 +517,7 @@ func (b *S3Backend) Get(ctx context.Context, key string) (io.ReadCloser, error) 
 		Bucket: aws.String(b.bucket),
 		Key:    aws.String(key),
 	})
-	observeS3Op("get", start, err)
+	observeOperation(s3BackendLabel, "get", start, err)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get S3 object %q: %w", key, err)
 	}
@@ -539,7 +539,7 @@ func (b *S3Backend) GetRange(ctx context.Context, key string, offset, length int
 		Key:    aws.String(key),
 		Range:  aws.String(spec),
 	})
-	observeS3Op("get_range", start, err)
+	observeOperation(s3BackendLabel, "get_range", start, err)
 	if err != nil {
 		if isS3NotFound(err) {
 			return nil, fmt.Errorf("object %q not found: %w", key, err)
@@ -562,7 +562,7 @@ func (b *S3Backend) Delete(ctx context.Context, key string) error {
 	if isS3NotFound(err) {
 		err = nil
 	}
-	observeS3Op("delete", start, err)
+	observeOperation(s3BackendLabel, "delete", start, err)
 	if err != nil {
 		return fmt.Errorf("failed to delete S3 object %q: %w", key, err)
 	}
@@ -586,7 +586,7 @@ func (b *S3Backend) GetPresignedURL(ctx context.Context, key, downloadName strin
 		in.ResponseContentDisposition = aws.String(AttachmentDisposition(downloadName))
 	}
 	req, err := b.presignClient.PresignGetObject(ctx, in, s3.WithPresignExpires(clampExpiry(expiry)))
-	observeS3Op("presign_get", start, err)
+	observeOperation(s3BackendLabel, "presign_get", start, err)
 	if err != nil {
 		return "", fmt.Errorf("failed to presign S3 GET for %q: %w", key, err)
 	}
@@ -604,10 +604,10 @@ func (b *S3Backend) Exists(ctx context.Context, key string) (bool, error) {
 		Key:    aws.String(key),
 	})
 	if isS3NotFound(err) {
-		observeS3Op("exists", start, nil)
+		observeOperation(s3BackendLabel, "exists", start, nil)
 		return false, nil
 	}
-	observeS3Op("exists", start, err)
+	observeOperation(s3BackendLabel, "exists", start, err)
 	if err != nil {
 		return false, fmt.Errorf("failed to head S3 object %q: %w", key, err)
 	}
@@ -617,7 +617,7 @@ func (b *S3Backend) Exists(ctx context.Context, key string) (bool, error) {
 func (b *S3Backend) Copy(ctx context.Context, srcKey, dstKey string) error {
 	start := time.Now()
 	err := b.copy(ctx, srcKey, dstKey)
-	observeS3Op("copy", start, err)
+	observeOperation(s3BackendLabel, "copy", start, err)
 	return err
 }
 
@@ -815,29 +815,6 @@ func seekableBody(reader io.Reader, size int64) (io.ReadSeeker, error) {
 //
 // Recording lives inside the backend rather than in a decorator, which could
 // not see the multipart calls Put makes internally or count download bytes.
-func observeS3Op(op string, start time.Time, err error) {
-	metrics.StorageOperationDuration.WithLabelValues(s3BackendLabel, op).Update(time.Since(start).Seconds())
-	if err != nil {
-		metrics.StorageOperationErrors.WithLabelValues(s3BackendLabel, op).Inc()
-	}
-}
-
-// countingReadCloser reports how much of an object actually reached the caller.
-// Counting on the way out rather than trusting ContentLength is the point: a
-// download abandoned halfway still cost what it moved.
-type countingReadCloser struct {
-	io.ReadCloser
-	counter *metrics.Counter
-}
-
-func (c *countingReadCloser) Read(p []byte) (int, error) {
-	n, err := c.ReadCloser.Read(p)
-	if n > 0 {
-		c.counter.Add(n)
-	}
-	return n, err
-}
-
 // isS3NotFound distinguishes a missing object from an unavailable store.
 // Error text can contain "404" in a key or request ID even when the object
 // exists.

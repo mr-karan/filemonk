@@ -10,10 +10,16 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/mr-karan/filemonk/internal/metrics"
 )
 
+const localBackendLabel = "local"
+
 type LocalBackend struct {
-	rootDir string
+	rootDir         string
+	downloadedBytes *metrics.Counter
+	uploadedBytes   *metrics.Counter
 
 	// prune serializes directory removal against file creation.
 	//
@@ -38,12 +44,18 @@ func NewLocalBackend(rootDir string) (*LocalBackend, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to resolve local storage root: %w", err)
 	}
-	return &LocalBackend{rootDir: abs}, nil
+	return &LocalBackend{
+		rootDir:         abs,
+		downloadedBytes: metrics.StorageBytesTransferred.WithLabelValues(localBackendLabel, "download"),
+		uploadedBytes:   metrics.StorageBytesTransferred.WithLabelValues(localBackendLabel, "upload"),
+	}, nil
 }
 
 // Put stores a file at the given key, creating intermediate directories as needed.
 // A negative size means the length is unknown.
-func (b *LocalBackend) Put(_ context.Context, key string, reader io.Reader, size int64, _ string) error {
+func (b *LocalBackend) Put(_ context.Context, key string, reader io.Reader, size int64, _ string) (err error) {
+	started := time.Now()
+	defer func() { observeOperation(localBackendLabel, "put", started, err) }()
 	dest, err := b.keyPath(key)
 	if err != nil {
 		return err
@@ -98,10 +110,13 @@ func (b *LocalBackend) Put(_ context.Context, key string, reader io.Reader, size
 		}
 	}
 
+	b.uploadedBytes.AddInt64(written)
 	return nil
 }
 
-func (b *LocalBackend) Get(_ context.Context, key string) (io.ReadCloser, error) {
+func (b *LocalBackend) Get(_ context.Context, key string) (_ io.ReadCloser, err error) {
+	started := time.Now()
+	defer func() { observeOperation(localBackendLabel, "get", started, err) }()
 	path, err := b.keyPath(key)
 	if err != nil {
 		return nil, err
@@ -119,11 +134,13 @@ func (b *LocalBackend) Get(_ context.Context, key string) (io.ReadCloser, error)
 		}
 		return nil, fmt.Errorf("failed to open file %q: %w", key, err)
 	}
-	return f, nil
+	return &countingLocalFile{File: f, counter: b.downloadedBytes}, nil
 }
 
 // Delete removes a file. If the file does not exist, no error is returned.
-func (b *LocalBackend) Delete(_ context.Context, key string) error {
+func (b *LocalBackend) Delete(_ context.Context, key string) (err error) {
+	started := time.Now()
+	defer func() { observeOperation(localBackendLabel, "delete", started, err) }()
 	path, err := b.keyPath(key)
 	if err != nil {
 		return err
@@ -144,7 +161,9 @@ func (b *LocalBackend) Delete(_ context.Context, key string) error {
 	return nil
 }
 
-func (b *LocalBackend) GetRange(_ context.Context, key string, offset, length int64) (io.ReadCloser, error) {
+func (b *LocalBackend) GetRange(_ context.Context, key string, offset, length int64) (_ io.ReadCloser, err error) {
+	started := time.Now()
+	defer func() { observeOperation(localBackendLabel, "get_range", started, err) }()
 	path, err := b.keyPath(key)
 	if err != nil {
 		return nil, err
@@ -171,12 +190,39 @@ func (b *LocalBackend) GetRange(_ context.Context, key string, offset, length in
 	}
 
 	if length <= 0 {
-		return f, nil
+		return &countingLocalFile{File: f, counter: b.downloadedBytes}, nil
 	}
 
 	// LimitReader drops the Closer, so the file handle has to be carried
 	// alongside it or the descriptor leaks.
-	return readCloser{Reader: io.LimitReader(f, length), Closer: f}, nil
+	return &countingReadCloser{
+		ReadCloser: readCloser{Reader: io.LimitReader(f, length), Closer: f},
+		counter:    b.downloadedBytes,
+	}, nil
+}
+
+// Keep the file's seek and random access paths for HTTP ranges and S3 copies.
+type countingLocalFile struct {
+	*os.File
+	counter *metrics.Counter
+}
+
+func (f *countingLocalFile) Read(p []byte) (int, error) {
+	n, err := f.File.Read(p)
+	f.counter.Add(n)
+	return n, err
+}
+
+func (f *countingLocalFile) ReadAt(p []byte, off int64) (int, error) {
+	n, err := f.File.ReadAt(p, off)
+	f.counter.Add(n)
+	return n, err
+}
+
+func (f *countingLocalFile) WriteTo(w io.Writer) (int64, error) {
+	n, err := f.File.WriteTo(w)
+	f.counter.AddInt64(n)
+	return n, err
 }
 
 type readCloser struct {
@@ -191,7 +237,9 @@ func (b *LocalBackend) GetPresignedURL(context.Context, string, string, time.Dur
 	return "", fmt.Errorf("local storage does not support presigned URLs")
 }
 
-func (b *LocalBackend) Exists(_ context.Context, key string) (bool, error) {
+func (b *LocalBackend) Exists(_ context.Context, key string) (_ bool, err error) {
+	started := time.Now()
+	defer func() { observeOperation(localBackendLabel, "exists", started, err) }()
 	path, err := b.keyPath(key)
 	if err != nil {
 		return false, err
@@ -213,7 +261,9 @@ func (b *LocalBackend) Exists(_ context.Context, key string) (bool, error) {
 	return false, fmt.Errorf("failed to stat file %q: %w", key, err)
 }
 
-func (b *LocalBackend) Copy(_ context.Context, srcKey, dstKey string) error {
+func (b *LocalBackend) Copy(_ context.Context, srcKey, dstKey string) (err error) {
+	started := time.Now()
+	defer func() { observeOperation(localBackendLabel, "copy", started, err) }()
 	srcPath, err := b.keyPath(srcKey)
 	if err != nil {
 		return err

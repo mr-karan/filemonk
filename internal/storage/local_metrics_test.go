@@ -45,7 +45,7 @@ func TestLocalBackendMetrics(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	seeker, ok := file.(io.ReadSeekCloser)
 	if !ok {
 		t.Fatal("a local object must remain seekable")
@@ -60,13 +60,13 @@ func TestLocalBackendMetrics(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer part.Close()
+	defer func() { _ = part.Close() }()
 	if _, err := io.ReadFull(part, make([]byte, 1)); err != nil {
 		t.Fatal(err)
 	}
 
 	if missing, err := backend.Get(ctx, "missing.txt"); err == nil {
-		missing.Close()
+		_ = missing.Close()
 		t.Fatal("expected GET to fail for a missing file")
 	}
 
