@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -115,5 +118,86 @@ func TestPublicationOutlivesTheRequest(t *testing.T) {
 	}
 	if logs[0].IPAddress != clientIP || logs[0].UserAgent != userAgent {
 		t.Fatalf("upload audit IP and user agent = %q, %q, want %q, %q", logs[0].IPAddress, logs[0].UserAgent, clientIP, userAgent)
+	}
+}
+
+type pausedAssemblyBackend struct {
+	storage.Backend
+	started chan<- struct{}
+	resume  <-chan struct{}
+}
+
+func (b pausedAssemblyBackend) Get(ctx context.Context, key string) (io.ReadCloser, error) {
+	b.started <- struct{}{}
+	select {
+	case <-b.resume:
+		return b.Backend.Get(ctx, key)
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func TestUploadReplacementRechecksPermissionAtPublication(t *testing.T) {
+	env := testutil.NewTestEnv(t)
+	defer env.Close()
+	env.UploadHandler.WithPublishWait(50 * time.Millisecond)
+
+	owner := env.CreateUser("owner@publication.test", "Owner", false)
+	editor := env.CreateUser("editor@publication.test", "Editor", false)
+	project := env.CreateProject(owner, "Publication", "publication")
+	env.AddMember(project.ID, editor.ID, model.RoleEditor)
+	file := env.CreateFile(env.GetRootFolder(project), owner, "report.txt", []byte("original"))
+
+	token := env.GetToken(editor)
+	request := func(req *http.Request) *httptest.ResponseRecorder {
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Tus-Resumable", "1.0.0")
+		rr := httptest.NewRecorder()
+		env.Router.ServeHTTP(rr, req)
+		return rr
+	}
+	base := "/api/v1/projects/" + project.Slug
+	create := httptest.NewRequest(http.MethodPost, base+"/upload/", nil)
+	create.Header.Set("Upload-Length", "3")
+	create.Header.Set("Upload-Metadata", tusMetadata(map[string]string{
+		"filename": file.Name, "conflict_policy": "replace", "replace_file_id": file.ID.String(), "expected_revision_id": file.RevisionID.String(),
+	}))
+	created := request(create)
+	env.AssertStatus(created, http.StatusCreated)
+
+	started, resume := make(chan struct{}, 1), make(chan struct{})
+	backend := env.StorageManager.GetDefaultBackend()
+	env.StorageManager.RegisterBackend(model.StorageBackendLocal, pausedAssemblyBackend{backend, started, resume})
+	release := sync.OnceFunc(func() { close(resume) })
+	defer func() {
+		release()
+		env.UploadHandler.Wait()
+	}()
+
+	patch := httptest.NewRequest(http.MethodPatch, created.Header().Get("Location"), strings.NewReader("new"))
+	patch.Header.Set("Upload-Offset", "0")
+	patch.Header.Set("Content-Type", "application/offset+octet-stream")
+	patched := request(patch)
+	env.AssertStatus(patched, http.StatusNoContent)
+	if patched.Header().Get("Upload-Offset") != "3" || patched.Header().Get("X-File-Id") != "" {
+		t.Fatalf("expected completed upload awaiting publication, got %v", patched.Header())
+	}
+
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("publication never started assembling")
+	}
+	if err := env.MemberRepo.Remove(t.Context(), project.ID, editor.ID); err != nil {
+		t.Fatal(err)
+	}
+	release()
+	env.UploadHandler.Wait()
+
+	env.StorageManager.RegisterBackend(model.StorageBackendLocal, backend)
+	download := env.Request(http.MethodGet, base+"/files/"+file.ID.String()+"/download", nil, env.GetToken(owner))
+	env.AssertStatus(download, http.StatusOK)
+	if got := download.Body.String(); got != "original" {
+		t.Fatalf("download after permission revocation = %q, want original", got)
 	}
 }

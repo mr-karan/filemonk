@@ -109,7 +109,7 @@ func NewTestEnv(t *testing.T) *TestEnv {
 
 	storagePath := t.TempDir()
 	storageManager := storage.NewManager(model.StorageBackendLocal)
-	localBackend, err := storage.NewLocalBackend(storagePath, "")
+	localBackend, err := storage.NewLocalBackend(storagePath)
 	if err != nil {
 		t.Fatalf("Failed to create local storage: %v", err)
 	}
@@ -155,10 +155,10 @@ func NewTestEnv(t *testing.T) *TestEnv {
 	userHandler := handler.NewUserHandler(userRepo, testBaseURL, mailService)
 	groupHandler := handler.NewGroupHandler(groupRepo, userRepo, teamRepo, projectRepo).WithRoles(authorizationRepo)
 	roleHandler := handler.NewRoleHandler(authorizationRepo, auditService)
-	projectHandler := handler.NewProjectHandler(projectRepo, memberRepo, folderRepo, userRepo, groupRepo, auditService, storageManager, objectDeletionRepo, logger)
+	projectHandler := handler.NewProjectHandler(projectRepo, userRepo, groupRepo, auditService, storageManager, objectDeletionRepo)
 	memberHandler := handler.NewMemberHandler(memberRepo, userRepo, auditService).WithRoles(authorizationRepo)
 	folderHandler := handler.NewFolderHandler(folderRepo, fileRepo, trashRepo, auditService)
-	trashHandler := handler.NewTrashHandler(trashRepo, storageManager, auditService, objectDeletionRepo, logger)
+	trashHandler := handler.NewTrashHandler(trashRepo, auditService, objectDeletionRepo)
 	shareGrantHandler := handler.NewShareGrantHandler(shareGrantRepo, fileRepo, folderRepo, userRepo, groupRepo, auditService).WithRoles(authorizationRepo)
 	shareLinkRepo := repository.NewShareRepository(db)
 	searchHandler := handler.NewSearchHandler(fileRepo)
@@ -489,30 +489,8 @@ func (e *TestEnv) CreateProject(owner *model.User, name, slug string) *model.Pro
 		StorageBackend: model.StorageBackendLocal,
 	}
 
-	err := e.ProjectRepo.Create(ctx, project)
-	if err != nil {
+	if err := e.ProjectRepo.CreateWithOwnerSetup(ctx, project); err != nil {
 		e.T.Fatalf("Failed to create project: %v", err)
-	}
-
-	err = e.MemberRepo.Add(ctx, &model.ProjectMember{
-		ProjectID: project.ID,
-		UserID:    owner.ID,
-		Role:      model.RoleAdmin,
-	})
-	if err != nil {
-		e.T.Fatalf("Failed to add owner as admin: %v", err)
-	}
-
-	rootFolder := &model.Folder{
-		ID:        uuid.New(),
-		ProjectID: project.ID,
-		Name:      "",
-		Path:      "/",
-		CreatedBy: owner.ID,
-	}
-	err = e.FolderRepo.Create(ctx, rootFolder)
-	if err != nil {
-		e.T.Fatalf("Failed to create root folder: %v", err)
 	}
 
 	return project
@@ -522,14 +500,33 @@ func (e *TestEnv) AddMember(projectID, userID uuid.UUID, role model.Role) {
 	e.T.Helper()
 	ctx := context.Background()
 
-	err := e.MemberRepo.Add(ctx, &model.ProjectMember{
+	roleID := e.projectRoleID(ctx, role)
+	if err := e.MemberRepo.AddWithRoleID(ctx, &model.ProjectMember{
 		ProjectID: projectID,
 		UserID:    userID,
-		Role:      role,
-	})
-	if err != nil {
+	}, roleID); err != nil {
 		e.T.Fatalf("Failed to add member: %v", err)
 	}
+}
+
+func (e *TestEnv) GrantTeamAccess(projectID, groupID uuid.UUID, role model.Role) {
+	e.T.Helper()
+	ctx := context.Background()
+
+	roleID := e.projectRoleID(ctx, role)
+	if err := e.TeamRepo.GrantAccessWithRoleID(ctx, groupID, projectID, roleID); err != nil {
+		e.T.Fatalf("Failed to grant team access: %v", err)
+	}
+}
+
+func (e *TestEnv) projectRoleID(ctx context.Context, role model.Role) uuid.UUID {
+	e.T.Helper()
+
+	definition, err := e.AuthorizationRepo.GetRoleByScopeAndSlug(ctx, string(authorization.ScopeProject), string(role))
+	if err != nil || definition == nil {
+		e.T.Fatalf("Failed to find project role %q: %v", role, err)
+	}
+	return definition.ID
 }
 
 func (e *TestEnv) CreateFolder(project *model.Project, createdBy *model.User, name string, parentID *uuid.UUID) *model.Folder {
@@ -569,13 +566,12 @@ func (e *TestEnv) CreateFile(folder *model.Folder, uploadedBy *model.User, name 
 	e.T.Helper()
 	ctx := context.Background()
 
-	storageKey := fmt.Sprintf("%s/%s/%s", folder.ProjectID, folder.ID, name)
-
-	backend := e.StorageManager.GetBackend(model.StorageBackendLocal)
-	err := backend.Put(ctx, storageKey, bytes.NewReader(content), int64(len(content)), "application/octet-stream")
-	if err != nil {
-		e.T.Fatalf("Failed to store file: %v", err)
+	project, err := e.ProjectRepo.GetByID(ctx, folder.ProjectID)
+	if err != nil || project == nil {
+		e.T.Fatalf("Failed to find the file's project: %v", err)
 	}
+
+	storageKey := fmt.Sprintf("%s/%s/%s", project.ID, folder.ID, name)
 
 	file := &model.File{
 		ID:         repository.NewUUID(),
@@ -597,12 +593,26 @@ func (e *TestEnv) CreateFile(folder *model.Folder, uploadedBy *model.User, name 
 
 	// Through the same chokepoint production uses, so a test fixture cannot
 	// create a file that the quota would have refused.
-	err = e.ProjectRepo.CreateFileWithinQuota(ctx, folder.ProjectID, file, e.FileRepo)
-	if err != nil {
+	if err := e.PublishFile(ctx, project, file, bytes.NewReader(content)); err != nil {
 		e.T.Fatalf("Failed to create file: %v", err)
 	}
 
 	return file
+}
+
+func (e *TestEnv) PublishFile(ctx context.Context, project *model.Project, file *model.File, content io.Reader) error {
+	backend := e.StorageManager.GetBackend(project.StorageBackend)
+	if backend == nil {
+		return fmt.Errorf("test storage backend %q is unavailable", project.StorageBackend)
+	}
+	if err := e.ObjectDeletionRepo.Enqueue(ctx, project.StorageBackend, []string{file.StorageKey}); err != nil {
+		return err
+	}
+
+	if err := backend.Put(ctx, file.StorageKey, content, file.SizeBytes, file.MimeType); err != nil {
+		return fmt.Errorf("store test file: %w", err)
+	}
+	return e.ProjectRepo.CreateFileWithinQuotaChecked(ctx, project.ID, file, e.FileRepo, nil)
 }
 
 func (e *TestEnv) CreateGroup(createdBy *model.User, name string) *model.Group {

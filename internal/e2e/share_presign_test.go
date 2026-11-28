@@ -1,14 +1,27 @@
 package e2e
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/storage"
 	"github.com/mr-karan/filemonk/internal/testutil"
 )
+
+type sharePresignBackend struct {
+	storage.Backend
+	expiring bool
+}
+
+func (b sharePresignBackend) PresignedURLsExpire() bool { return b.expiring }
+
+func (b sharePresignBackend) GetPresignedURL(_ context.Context, key, _ string, _ time.Duration) (string, error) {
+	return "https://cdn.example.com/objects/" + key, nil
+}
 
 // TestShareDownloadLimitSurvivesPresigning covers a limit that was enforced on
 // the wrong side of the redirect.
@@ -21,22 +34,13 @@ import (
 // revoking the link did nothing to the URL already handed out.
 //
 // A download limit is only enforceable on the path the bytes actually take, so
-// a limited link is now streamed through the server. The test uses a local
-// backend configured with a base URL, which is the only local configuration
-// that presigns at all — and which, as the last case here records, must not be
-// redirected to either, because it cannot expire what it hands out.
+// a limited link is now streamed through the server.
 func TestShareDownloadLimitSurvivesPresigning(t *testing.T) {
 	env := testutil.NewTestEnv(t)
 	defer env.Close()
 
-	// Swap in a backend that presigns. Without a base URL the local backend
-	// refuses to, so the redirect branch would never be reached and this test
-	// would pass against the bug.
-	presigning, err := storage.NewLocalBackend(env.StoragePath, "https://cdn.example.com/objects")
-	if err != nil {
-		t.Fatalf("failed to build a presigning backend: %v", err)
-	}
-	env.StorageManager.RegisterBackend(model.StorageBackendLocal, presigning)
+	backend := env.StorageManager.GetDefaultBackend()
+	env.StorageManager.RegisterBackend(model.StorageBackendLocal, sharePresignBackend{backend, true})
 
 	owner := env.CreateUser("presign@test.com", "Owner", true)
 	project := env.CreateProject(owner, "Presign", "presign")
@@ -104,6 +108,7 @@ func TestShareDownloadLimitSurvivesPresigning(t *testing.T) {
 	})
 
 	t.Run("a backend that cannot expire a URL is never redirected to", func(t *testing.T) {
+		env.StorageManager.RegisterBackend(model.StorageBackendLocal, sharePresignBackend{backend, false})
 		link := createLink(t, map[string]interface{}{
 			"resource_type": "file",
 			"resource_id":   file.ID.String(),
@@ -111,14 +116,6 @@ func TestShareDownloadLimitSurvivesPresigning(t *testing.T) {
 
 		rr := env.Request(http.MethodGet, "/api/v1/s/"+link+"/download", nil, "")
 
-		// The local backend builds a static path under its base URL and ignores
-		// the lifetime it is handed. Redirecting there would give out a
-		// permanent unauthenticated link that outlives link expiry, revocation
-		// and the kill switch — none of which are consulted again once the
-		// browser holds the URL. So it streams, however unlimited the link is.
-		//
-		// The earlier version of this test asserted the opposite and claimed the
-		// lifetime was checked elsewhere. It was not checked anywhere.
 		if rr.Code == http.StatusTemporaryRedirect || rr.Code == http.StatusFound {
 			t.Fatalf("redirected to %q on a backend that cannot expire URLs",
 				rr.Header().Get("Location"))

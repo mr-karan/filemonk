@@ -19,7 +19,7 @@ import (
 // a mount that behaves like a disk and one that re-downloads the file each time
 // it is touched.
 func TestGetRangeReadsOnlyWhatWasAskedFor(t *testing.T) {
-	backend, err := NewLocalBackend(t.TempDir(), "")
+	backend, err := NewLocalBackend(t.TempDir())
 	if err != nil {
 		t.Fatalf("failed to create backend: %v", err)
 	}
@@ -77,7 +77,7 @@ func TestGetRangeReadsOnlyWhatWasAskedFor(t *testing.T) {
 // responses, Content-Range, If-Range, unsatisfiable ranges — instead of the
 // handler reimplementing it.
 func TestRangeSeekerServesHTTPRanges(t *testing.T) {
-	backend, err := NewLocalBackend(t.TempDir(), "")
+	backend, err := NewLocalBackend(t.TempDir())
 	if err != nil {
 		t.Fatalf("failed to create backend: %v", err)
 	}
@@ -155,7 +155,7 @@ func TestRangeSeekerServesHTTPRanges(t *testing.T) {
 // before serving, so the adapter has to survive that without issuing a request
 // for bytes nobody wanted.
 func TestRangeSeekerHandlesEdges(t *testing.T) {
-	backend, err := NewLocalBackend(t.TempDir(), "")
+	backend, err := NewLocalBackend(t.TempDir())
 	if err != nil {
 		t.Fatalf("failed to create backend: %v", err)
 	}
@@ -309,7 +309,7 @@ func (s *spyRangeReader) bytesRequested() int64 {
 // the response, is billed, and on a large object is catastrophic. A one-byte
 // read from a ten-gigabyte file must not move ten gigabytes.
 func TestRangeSeekerDoesNotFetchTheWholeObject(t *testing.T) {
-	backend, err := NewLocalBackend(t.TempDir(), "")
+	backend, err := NewLocalBackend(t.TempDir())
 	if err != nil {
 		t.Fatalf("failed to create backend: %v", err)
 	}

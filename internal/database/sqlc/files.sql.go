@@ -74,18 +74,6 @@ func (q *Queries) CreateFile(ctx context.Context, arg CreateFileParams) (File, e
 	return i, err
 }
 
-const deleteFile = `-- name: DeleteFile :exec
-DELETE FROM files WHERE id = $1
-`
-
-// trash-exempt: hard delete.
-// Unfiltered on purpose: this is the hard delete, and purging trash is one of
-// its callers.
-func (q *Queries) DeleteFile(ctx context.Context, id uuid.UUID) error {
-	_, err := q.db.Exec(ctx, deleteFile, id)
-	return err
-}
-
 const getFileByID = `-- name: GetFileByID :one
 SELECT id, folder_id, name, size_bytes, mime_type, storage_key, checksum_sha256, metadata, expires_at, uploaded_by, created_at, updated_at, deleted_at, deleted_by, revision_id, revision_number, content_created_at FROM files
 WHERE id = $1 AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > NOW())
@@ -448,38 +436,6 @@ func (q *Queries) ListFilesByFolderPath(ctx context.Context, arg ListFilesByFold
 			return nil, err
 		}
 		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listProjectStorageKeys = `-- name: ListProjectStorageKeys :many
-SELECT f.storage_key
-FROM files f
-JOIN folders fo ON fo.id = f.folder_id
-WHERE fo.project_id = $1
-UNION ALL
-SELECT v.storage_key FROM file_revisions v
-JOIN files f ON f.id = v.file_id JOIN folders fo ON fo.id = f.folder_id
-WHERE fo.project_id = $1
-`
-
-// trash-exempt: deletion/reconciliation must retain keys for expired and trashed rows.
-func (q *Queries) ListProjectStorageKeys(ctx context.Context, projectID uuid.UUID) ([]string, error) {
-	rows, err := q.db.Query(ctx, listProjectStorageKeys, projectID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []string{}
-	for rows.Next() {
-		var storage_key string
-		if err := rows.Scan(&storage_key); err != nil {
-			return nil, err
-		}
-		items = append(items, storage_key)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

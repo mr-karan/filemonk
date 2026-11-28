@@ -43,7 +43,7 @@ func TestBearerAuthRoutesTokensByPrefix(t *testing.T) {
 		}
 		return env.DB.Pool.QueryRow(ctx, sql, args...)
 	}})
-	mux := middleware.BearerAuth(jwt, env.UserRepo, env.PATRepo)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	mux := middleware.NewAuthMiddleware(jwt, env.UserRepo, env.PATRepo).Authenticate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if got := middleware.GetUserFromContext(r.Context()); got == nil || got.ID != user.ID {
 			t.Error("authenticated request did not load the token owner")
 		}

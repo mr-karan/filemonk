@@ -56,7 +56,7 @@ func (s *Server) SharePage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	data := shareView{
-		View:          NewView("Shared file", "", middleware.GetUserFromContext(r.Context())),
+		View:          View{Title: "Shared file", User: middleware.GetUserFromContext(r.Context())},
 		Token:         token,
 		IsFolder:      share.ResourceType == model.ResourceTypeFolder,
 		NeedsPassword: share.HasPassword,
@@ -122,7 +122,7 @@ func (s *Server) SharePage(w http.ResponseWriter, r *http.Request) {
 			for _, child := range folders {
 				data.InitialEntries = append(data.InitialEntries, entry{
 					ID: child.ID, Name: child.Name, IsFolder: true, Kind: "folder",
-					URL: "/api/v1/s/" + token + "/contents?folder_id=" + child.ID.String(), Modified: child.UpdatedAt,
+					Modified: child.UpdatedAt,
 				})
 			}
 			for _, child := range files {

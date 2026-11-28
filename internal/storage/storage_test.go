@@ -23,7 +23,7 @@ func TestNewManager(t *testing.T) {
 
 func TestManagerConcurrentRegistryAccess(t *testing.T) {
 	m := NewManager(model.StorageBackendLocal)
-	backend, err := NewLocalBackend(t.TempDir(), "")
+	backend, err := NewLocalBackend(t.TempDir())
 	if err != nil {
 		t.Fatalf("failed to create local backend: %v", err)
 	}
@@ -55,7 +55,7 @@ func TestManager_RegisterAndGetBackend(t *testing.T) {
 	m := NewManager(model.StorageBackendLocal)
 
 	cfg := t.TempDir()
-	backend, err := NewLocalBackend(cfg, "")
+	backend, err := NewLocalBackend(cfg)
 	if err != nil {
 		t.Fatalf("Failed to create local backend: %v", err)
 	}
@@ -77,7 +77,7 @@ func TestManager_GetBackendForProject(t *testing.T) {
 	m := NewManager(model.StorageBackendLocal)
 
 	localCfg := t.TempDir()
-	localBackend, _ := NewLocalBackend(localCfg, "")
+	localBackend, _ := NewLocalBackend(localCfg)
 	m.RegisterBackend(model.StorageBackendLocal, localBackend)
 
 	tests := []struct {
@@ -115,7 +115,7 @@ type expiringBackend struct {
 func (expiringBackend) PresignedURLsExpire() bool { return true }
 
 func TestCanExpirePresignedURLs(t *testing.T) {
-	local, err := NewLocalBackend(t.TempDir(), "https://cdn.example.com/files")
+	local, err := NewLocalBackend(t.TempDir())
 	if err != nil {
 		t.Fatalf("failed to create local backend: %v", err)
 	}

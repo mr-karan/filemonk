@@ -31,7 +31,7 @@ func TestNewLocalBackend(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			backend, err := NewLocalBackend(tt.root, "")
+			backend, err := NewLocalBackend(tt.root)
 			if (err != nil) != tt.wantErr {
 				t.Errorf("NewLocalBackend() error = %v, wantErr %v", err, tt.wantErr)
 				return
@@ -44,7 +44,7 @@ func TestNewLocalBackend(t *testing.T) {
 }
 
 func TestLocalBackend_PutAndGet(t *testing.T) {
-	backend, _ := NewLocalBackend(t.TempDir(), "")
+	backend, _ := NewLocalBackend(t.TempDir())
 	ctx := context.Background()
 
 	content := []byte("hello world")
@@ -72,7 +72,7 @@ func TestLocalBackend_PutAndGet(t *testing.T) {
 }
 
 func TestLocalBackend_Put_SizeMismatch(t *testing.T) {
-	backend, _ := NewLocalBackend(t.TempDir(), "")
+	backend, _ := NewLocalBackend(t.TempDir())
 	ctx := context.Background()
 
 	content := []byte("hello")
@@ -90,7 +90,7 @@ func TestLocalBackend_Put_SizeMismatch(t *testing.T) {
 }
 
 func TestLocalBackend_Put_ZeroSizeMismatch(t *testing.T) {
-	backend, err := NewLocalBackend(t.TempDir(), "")
+	backend, err := NewLocalBackend(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +108,7 @@ func TestLocalBackend_Put_ZeroSizeMismatch(t *testing.T) {
 }
 
 func TestLocalBackend_Get_NotFound(t *testing.T) {
-	backend, _ := NewLocalBackend(t.TempDir(), "")
+	backend, _ := NewLocalBackend(t.TempDir())
 	ctx := context.Background()
 
 	_, err := backend.Get(ctx, "nonexistent.txt")
@@ -118,7 +118,7 @@ func TestLocalBackend_Get_NotFound(t *testing.T) {
 }
 
 func TestLocalBackend_Delete(t *testing.T) {
-	backend, _ := NewLocalBackend(t.TempDir(), "")
+	backend, _ := NewLocalBackend(t.TempDir())
 	ctx := context.Background()
 
 	content := []byte("test")
@@ -138,7 +138,7 @@ func TestLocalBackend_Delete(t *testing.T) {
 }
 
 func TestLocalBackend_Delete_NotFound(t *testing.T) {
-	backend, _ := NewLocalBackend(t.TempDir(), "")
+	backend, _ := NewLocalBackend(t.TempDir())
 	ctx := context.Background()
 
 	err := backend.Delete(ctx, "nonexistent.txt")
@@ -148,7 +148,7 @@ func TestLocalBackend_Delete_NotFound(t *testing.T) {
 }
 
 func TestLocalBackend_Exists(t *testing.T) {
-	backend, _ := NewLocalBackend(t.TempDir(), "")
+	backend, _ := NewLocalBackend(t.TempDir())
 	ctx := context.Background()
 
 	key := "exists/test.txt"
@@ -174,7 +174,7 @@ func TestLocalBackend_Exists(t *testing.T) {
 }
 
 func TestLocalBackend_Copy(t *testing.T) {
-	backend, _ := NewLocalBackend(t.TempDir(), "")
+	backend, _ := NewLocalBackend(t.TempDir())
 	ctx := context.Background()
 
 	content := []byte("copy me")
@@ -206,7 +206,7 @@ func TestLocalBackend_Copy(t *testing.T) {
 }
 
 func TestLocalBackend_GetPresignedURL(t *testing.T) {
-	backend, _ := NewLocalBackend(t.TempDir(), "")
+	backend, _ := NewLocalBackend(t.TempDir())
 	ctx := context.Background()
 
 	_, err := backend.GetPresignedURL(ctx, "any-key", "any-name.txt", 0)
@@ -217,7 +217,7 @@ func TestLocalBackend_GetPresignedURL(t *testing.T) {
 
 func TestLocalBackend_DeleteCleansEmptyDirs(t *testing.T) {
 	tmpDir := t.TempDir()
-	backend, _ := NewLocalBackend(tmpDir, "")
+	backend, _ := NewLocalBackend(tmpDir)
 	ctx := context.Background()
 
 	content := []byte("test")

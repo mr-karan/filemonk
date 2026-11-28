@@ -31,7 +31,7 @@ type errorView struct {
 // errorPage renders a full-page error.
 func (s *Server) errorPage(w http.ResponseWriter, r *http.Request, status int, heading, detail string) {
 	data := errorView{
-		View:    NewView(heading, "", nil),
+		View:    View{Title: heading},
 		Status:  status,
 		Heading: heading,
 		Detail:  detail,

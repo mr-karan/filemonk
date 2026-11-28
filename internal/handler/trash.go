@@ -2,7 +2,6 @@ package handler
 
 import (
 	"errors"
-	"log/slog"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
@@ -11,34 +10,27 @@ import (
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
 	"github.com/mr-karan/filemonk/internal/service"
-	"github.com/mr-karan/filemonk/internal/storage"
 )
 
 // TrashHandler serves a project's trash: what was deleted, putting it back,
 // and destroying it early.
 type TrashHandler struct {
-	trashRepo      *repository.TrashRepository
-	storageManager *storage.Manager
-	auditService   *service.AuditService
+	trashRepo    *repository.TrashRepository
+	auditService *service.AuditService
 	// deletions retires the objects a purge unreferences. Nothing here removes
 	// bytes directly; see repository.ObjectDeletionGrace.
 	deletions *repository.ObjectDeletionRepository
-	logger    *slog.Logger
 }
 
 func NewTrashHandler(
 	trashRepo *repository.TrashRepository,
-	storageManager *storage.Manager,
 	auditService *service.AuditService,
 	deletions *repository.ObjectDeletionRepository,
-	logger *slog.Logger,
 ) *TrashHandler {
 	return &TrashHandler{
-		trashRepo:      trashRepo,
-		storageManager: storageManager,
-		auditService:   auditService,
-		deletions:      deletions,
-		logger:         logger.With("component", "trash_handler"),
+		trashRepo:    trashRepo,
+		auditService: auditService,
+		deletions:    deletions,
 	}
 }
 

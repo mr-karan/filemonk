@@ -15,7 +15,6 @@ import (
 // LocalBackend stores files on the local filesystem.
 type LocalBackend struct {
 	rootDir string
-	baseURL string // Optional external base URL for presigned links
 
 	// prune serializes directory removal against file creation.
 	//
@@ -34,9 +33,7 @@ type LocalBackend struct {
 
 // NewLocalBackend creates a new LocalBackend.
 // rootDir is the directory under which all files will be stored.
-// baseURL, when non-empty, is prepended to keys to generate "presigned" URLs
-// (useful in development where files are served statically).
-func NewLocalBackend(rootDir, baseURL string) (*LocalBackend, error) {
+func NewLocalBackend(rootDir string) (*LocalBackend, error) {
 	if err := os.MkdirAll(rootDir, 0750); err != nil {
 		return nil, fmt.Errorf("failed to create local storage root %q: %w", rootDir, err)
 	}
@@ -44,7 +41,7 @@ func NewLocalBackend(rootDir, baseURL string) (*LocalBackend, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to resolve local storage root: %w", err)
 	}
-	return &LocalBackend{rootDir: abs, baseURL: baseURL}, nil
+	return &LocalBackend{rootDir: abs}, nil
 }
 
 // Put stores a file at the given key, creating intermediate directories as needed.
@@ -196,24 +193,10 @@ type readCloser struct {
 	io.Closer
 }
 
-// GetPresignedURL returns a URL from which the file can be downloaded.
-// If a baseURL was configured the URL is "<baseURL>/<key>", otherwise an error
-// is returned (callers should fall back to direct streaming via Get).
-// downloadName is ignored: this returns a static path under the configured
-// base URL, and whoever serves that path sets the header. When no base URL is
-// configured the caller falls back to streaming and sets it there.
-func (b *LocalBackend) GetPresignedURL(_ context.Context, key, _ string, _ time.Duration) (string, error) {
-	if b.baseURL == "" {
-		return "", fmt.Errorf("local backend has no baseURL configured; use Get for direct streaming")
-	}
-	return b.baseURL + "/" + key, nil
+// GetPresignedURL returns an error because local files are streamed by the server.
+func (b *LocalBackend) GetPresignedURL(context.Context, string, string, time.Duration) (string, error) {
+	return "", fmt.Errorf("local storage does not support presigned URLs")
 }
-
-// PresignedURLsExpire reports false: the local backend returns a static path
-// under the configured base URL and has no way to revoke or time-limit it.
-// Deliberately not implemented as `return true` with a TODO — the whole point
-// of the capability is that callers can trust the answer.
-func (b *LocalBackend) PresignedURLsExpire() bool { return false }
 
 // Exists reports whether a file exists.
 func (b *LocalBackend) Exists(_ context.Context, key string) (bool, error) {

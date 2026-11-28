@@ -39,10 +39,6 @@ func NewProjectRepository(db *DB) *ProjectRepository {
 	return &ProjectRepository{db: db}
 }
 
-func (r *ProjectRepository) Create(ctx context.Context, project *model.Project) error {
-	return createProjectOn(ctx, r.db.Queries, project)
-}
-
 // CreateWithOwnerSetup creates the project, its owner membership, and its root
 // folder as one invariant. Callers never observe a project that cannot be
 // opened, and a failed setup does not leave its slug permanently occupied.
@@ -57,10 +53,17 @@ func (r *ProjectRepository) CreateWithOwnerSetup(ctx context.Context, project *m
 		return err
 	}
 
-	if _, err := queries.AddProjectMember(ctx, sqlc.AddProjectMemberParams{
+	role, err := queries.GetRBACRoleByScopeAndSlug(ctx, sqlc.GetRBACRoleByScopeAndSlugParams{
+		Scope: sqlc.RbacScopeProject,
+		Slug:  string(model.RoleAdmin),
+	})
+	if err != nil {
+		return fmt.Errorf("failed to find the project admin role: %w", err)
+	}
+	if _, err := queries.AddProjectMemberWithRoleID(ctx, sqlc.AddProjectMemberWithRoleIDParams{
 		ProjectID: project.ID,
 		UserID:    project.OwnerID,
-		Role:      sqlc.UserRoleAdmin,
+		RoleID:    role.ID,
 	}); err != nil {
 		return fmt.Errorf("failed to create project owner membership: %w", err)
 	}
@@ -153,10 +156,6 @@ func (r *ProjectRepository) Update(ctx context.Context, project *model.Project) 
 	return nil
 }
 
-func (r *ProjectRepository) Delete(ctx context.Context, id uuid.UUID) error {
-	return r.DeleteWithCleanup(ctx, id, nil)
-}
-
 // DeleteWithCleanup keeps the storage references that the database cascade
 // removes. The project row lock prevents inserts between listing and deletion.
 // Foreign keys force concurrent file or upload inserts to become visible to
@@ -191,13 +190,8 @@ func (r *ProjectRepository) DeleteWithCleanup(ctx context.Context, id uuid.UUID,
 	if err != nil {
 		return fmt.Errorf("failed to list project file keys: %w", err)
 	}
-	if len(fileKeys) > 0 && deletions == nil {
-		return fmt.Errorf("cannot delete project objects without a deletion queue")
-	}
-	if deletions != nil {
-		if err := deletions.EnqueueAtTx(ctx, tx, model.StorageBackend(backend), fileKeys, time.Now().Add(ObjectDeletionGrace)); err != nil {
-			return err
-		}
+	if err := deletions.EnqueueAtTx(ctx, tx, model.StorageBackend(backend), fileKeys, time.Now().Add(ObjectDeletionGrace)); err != nil {
+		return err
 	}
 
 	if err := queries.DeleteProject(ctx, id); err != nil {
@@ -285,14 +279,6 @@ func (r *ProjectRepository) GetStorageUsed(ctx context.Context, projectID uuid.U
 		return 0, fmt.Errorf("failed to get storage used: %w", err)
 	}
 	return used, nil
-}
-
-func (r *ProjectRepository) GetFileCount(ctx context.Context, projectID uuid.UUID) (int, error) {
-	count, err := r.db.Queries.GetProjectFileCount(ctx, projectID)
-	if err != nil {
-		return 0, fmt.Errorf("failed to get file count: %w", err)
-	}
-	return int(count), nil
 }
 
 type ProjectStats struct {

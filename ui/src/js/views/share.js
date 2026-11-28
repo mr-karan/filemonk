@@ -1,7 +1,38 @@
-import { urls } from '../main.js';
-import { KIND_ICONS, kindFor } from '../share.js';
+import { API_PREFIX } from '../main.js';
 import { preflightUpload, uploadAccept, uploadError, uploadPolicy, uploadPolicyLabel, uploadStatusText } from '../upload.js';
 import * as u from '../utils.js';
+
+const KIND_ICONS = {
+  folder: 'folder',
+  image: 'image',
+  video: 'video',
+  audio: 'music',
+  document: 'file-text',
+  archive: 'file-archive',
+  code: 'file-code',
+};
+
+// Keep the browser-side fallback in step with web.FileKind. The public share
+// page uses the same classifier for entries returned after a password unlock.
+function kindFor(name, mime = '') {
+  const ext = (name.split('.').pop() || '').toLowerCase();
+
+  if (['zip', 'tar', 'gz', 'bz2', 'xz', '7z', 'rar', 'tgz'].includes(ext)) return 'archive';
+  if (['go', 'js', 'ts', 'jsx', 'tsx', 'py', 'rb', 'rs', 'java', 'c', 'h', 'cpp', 'cs', 'php', 'sh', 'sql', 'json', 'yaml', 'yml', 'toml', 'xml', 'huml', 'css', 'html'].includes(ext)) return 'code';
+  if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'avif', 'bmp', 'ico', 'heic', 'tif', 'tiff'].includes(ext)) return 'image';
+  if (['mp4', 'mov', 'mkv', 'webm', 'avi', 'm4v'].includes(ext)) return 'video';
+  if (['mp3', 'wav', 'flac', 'ogg', 'm4a', 'aac'].includes(ext)) return 'audio';
+  if (['pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'txt', 'md', 'rtf', 'odt', 'csv'].includes(ext)) return 'document';
+
+  if (mime.startsWith('image/')) return 'image';
+  if (mime.startsWith('video/')) return 'video';
+  if (mime.startsWith('audio/')) return 'audio';
+  if (mime.startsWith('text/') || mime.includes('pdf') || mime.includes('document')
+    || mime.includes('spreadsheet') || mime.includes('presentation')) return 'document';
+  if (mime.includes('zip') || mime.includes('compressed') || mime.includes('tar')) return 'archive';
+
+  return 'generic';
+}
 
 function component({ token, locked, isFolder, allowUpload, name, size, initialFolders = [], initialFiles = [], initialListing = false }) {
   return {
@@ -107,7 +138,7 @@ function component({ token, locked, isFolder, allowUpload, name, size, initialFo
 
       try {
         const qs = folderId ? `?folder_id=${folderId}` : '';
-        const resp = await fetch(`${urls.api}/s/${this.token}/contents${qs}`, {
+        const resp = await fetch(`${API_PREFIX}/s/${this.token}/contents${qs}`, {
           headers: this.password ? { 'X-Share-Password': this.password } : {},
         });
         const out = await resp.json().catch(() => ({}));
@@ -154,7 +185,7 @@ function component({ token, locked, isFolder, allowUpload, name, size, initialFo
       this.error = '';
 
       try {
-        const resp = await fetch(`${urls.api}/s/${this.token}/verify`, {
+        const resp = await fetch(`${API_PREFIX}/s/${this.token}/verify`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
           body: JSON.stringify({ password: this.password }),
@@ -173,7 +204,7 @@ function component({ token, locked, isFolder, allowUpload, name, size, initialFo
         }
 
         // Correct: fetch the details the server withheld, then reveal.
-        const meta = await fetch(`${urls.api}/s/${this.token}`, {
+        const meta = await fetch(`${API_PREFIX}/s/${this.token}`, {
           headers: { Accept: 'application/json', 'X-Share-Password': this.password },
         }).then((r) => r.json()).catch(() => null);
 
@@ -250,7 +281,7 @@ function component({ token, locked, isFolder, allowUpload, name, size, initialFo
         try {
           // eslint-disable-next-line no-await-in-loop -- one at a time keeps
           // the status list honest and the server's work bounded.
-          const resp = await fetch(`${urls.api}/s/${this.token}/upload`, {
+          const resp = await fetch(`${API_PREFIX}/s/${this.token}/upload`, {
             method: 'POST', body, headers,
           });
 
@@ -306,7 +337,7 @@ function component({ token, locked, isFolder, allowUpload, name, size, initialFo
           ? `?folder_id=${encodeURIComponent(this.currentFolderID)}`
           : '';
         await this.fetchAndSave(
-          `${urls.api}/s/${this.token}/download${folderQuery}`,
+          `${API_PREFIX}/s/${this.token}/download${folderQuery}`,
           this.isFolder ? `${this.name}.zip` : this.name,
         );
       } catch (err) {
@@ -326,7 +357,7 @@ function component({ token, locked, isFolder, allowUpload, name, size, initialFo
       }
 
       try {
-        await this.fetchAndSave(`${urls.api}/s/${this.token}/files/${entry.id}/download`, entry.name);
+        await this.fetchAndSave(`${API_PREFIX}/s/${this.token}/files/${entry.id}/download`, entry.name);
       } catch (err) {
         u.toastError(err);
       }

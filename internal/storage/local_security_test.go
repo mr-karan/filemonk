@@ -12,7 +12,7 @@ import (
 func TestLocalBackend_PathTraversal(t *testing.T) {
 	tmpDir := t.TempDir()
 
-	backend, err := NewLocalBackend(tmpDir, "")
+	backend, err := NewLocalBackend(tmpDir)
 	if err != nil {
 		t.Fatalf("failed to create backend: %v", err)
 	}
@@ -129,7 +129,7 @@ func TestLocalBackend_PathTraversal(t *testing.T) {
 func TestLocalBackend_CopyPathTraversal(t *testing.T) {
 	tmpDir := t.TempDir()
 
-	backend, err := NewLocalBackend(tmpDir, "")
+	backend, err := NewLocalBackend(tmpDir)
 	if err != nil {
 		t.Fatalf("failed to create backend: %v", err)
 	}
@@ -186,7 +186,7 @@ func TestLocalBackend_CopyPathTraversal(t *testing.T) {
 func TestLocalBackend_PathValidation(t *testing.T) {
 	tmpDir := t.TempDir()
 
-	backend, err := NewLocalBackend(tmpDir, "")
+	backend, err := NewLocalBackend(tmpDir)
 	if err != nil {
 		t.Fatalf("failed to create backend: %v", err)
 	}
@@ -220,7 +220,7 @@ func TestLocalBackend_RejectsSymlinkEscape(t *testing.T) {
 		t.Fatalf("create escape symlink: %v", err)
 	}
 
-	backend, err := NewLocalBackend(rootDir, "")
+	backend, err := NewLocalBackend(rootDir)
 	if err != nil {
 		t.Fatalf("create backend: %v", err)
 	}

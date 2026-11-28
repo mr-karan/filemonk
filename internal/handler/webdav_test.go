@@ -72,12 +72,11 @@ func (b *stubBackend) GetPresignedURL(_ context.Context, _, _ string, _ time.Dur
 // ─── WebDAV test helpers ──────────────────────────────────────────────────────
 
 // newTestRequest builds an http.Request with project and user injected into ctx.
-func newTestRequest(method, path string, body io.Reader, project *model.Project, user *model.User, role model.Role) *http.Request {
+func newTestRequest(method, path string, body io.Reader, project *model.Project, user *model.User) *http.Request {
 	r := httptest.NewRequest(method, path, body)
 	ctx := r.Context()
 	ctx = middleware.WithProject(ctx, project)
 	ctx = middleware.WithUser(ctx, user)
-	ctx = middleware.WithRole(ctx, role)
 	return r.WithContext(ctx)
 }
 
@@ -112,7 +111,7 @@ func TestWebDAVOptions(t *testing.T) {
 
 	project := testProject()
 	user := testAdminUser()
-	r := newTestRequest("OPTIONS", "/dav/test-project/", http.NoBody, project, user, model.RoleAdmin)
+	r := newTestRequest("OPTIONS", "/dav/test-project/", http.NoBody, project, user)
 	w := httptest.NewRecorder()
 
 	h.ServeHTTP(w, r)
@@ -166,7 +165,7 @@ func TestWebDAVLockReturns501(t *testing.T) {
 	user := testAdminUser()
 
 	for _, method := range []string{"LOCK", "UNLOCK"} {
-		r := newTestRequest(method, "/dav/test-project/file.txt", http.NoBody, project, user, model.RoleAdmin)
+		r := newTestRequest(method, "/dav/test-project/file.txt", http.NoBody, project, user)
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, r)
 		if w.Code != http.StatusNotImplemented {
@@ -183,7 +182,7 @@ func TestWebDAVPropfindInfinityForbidden(t *testing.T) {
 	project := testProject()
 	user := testAdminUser()
 
-	r := newTestRequest("PROPFIND", "/dav/test-project/", http.NoBody, project, user, model.RoleAdmin)
+	r := newTestRequest("PROPFIND", "/dav/test-project/", http.NoBody, project, user)
 	r.Header.Set("Depth", "infinity")
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)

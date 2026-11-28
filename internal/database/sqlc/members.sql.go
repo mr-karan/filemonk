@@ -12,31 +12,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const addProjectMember = `-- name: AddProjectMember :one
-INSERT INTO project_members (project_id, user_id, role)
-VALUES ($1, $2, $3)
-RETURNING project_id, user_id, role, created_at, role_id
-`
-
-type AddProjectMemberParams struct {
-	ProjectID uuid.UUID `db:"project_id" json:"project_id"`
-	UserID    uuid.UUID `db:"user_id" json:"user_id"`
-	Role      UserRole  `db:"role" json:"role"`
-}
-
-func (q *Queries) AddProjectMember(ctx context.Context, arg AddProjectMemberParams) (ProjectMember, error) {
-	row := q.db.QueryRow(ctx, addProjectMember, arg.ProjectID, arg.UserID, arg.Role)
-	var i ProjectMember
-	err := row.Scan(
-		&i.ProjectID,
-		&i.UserID,
-		&i.Role,
-		&i.CreatedAt,
-		&i.RoleID,
-	)
-	return i, err
-}
-
 const addProjectMemberWithRoleID = `-- name: AddProjectMemberWithRoleID :one
 INSERT INTO project_members (project_id, user_id, role_id)
 VALUES ($1, $2, $3)
@@ -199,30 +174,6 @@ type RemoveProjectMemberParams struct {
 func (q *Queries) RemoveProjectMember(ctx context.Context, arg RemoveProjectMemberParams) error {
 	_, err := q.db.Exec(ctx, removeProjectMember, arg.ProjectID, arg.UserID)
 	return err
-}
-
-const updateProjectMemberRole = `-- name: UpdateProjectMemberRole :one
-UPDATE project_members SET role = $3 WHERE project_id = $1 AND user_id = $2
-RETURNING project_id, user_id, role, created_at, role_id
-`
-
-type UpdateProjectMemberRoleParams struct {
-	ProjectID uuid.UUID `db:"project_id" json:"project_id"`
-	UserID    uuid.UUID `db:"user_id" json:"user_id"`
-	Role      UserRole  `db:"role" json:"role"`
-}
-
-func (q *Queries) UpdateProjectMemberRole(ctx context.Context, arg UpdateProjectMemberRoleParams) (ProjectMember, error) {
-	row := q.db.QueryRow(ctx, updateProjectMemberRole, arg.ProjectID, arg.UserID, arg.Role)
-	var i ProjectMember
-	err := row.Scan(
-		&i.ProjectID,
-		&i.UserID,
-		&i.Role,
-		&i.CreatedAt,
-		&i.RoleID,
-	)
-	return i, err
 }
 
 const updateProjectMemberRoleID = `-- name: UpdateProjectMemberRoleID :one

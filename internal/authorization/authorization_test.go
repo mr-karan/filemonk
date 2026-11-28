@@ -2,7 +2,6 @@ package authorization
 
 import (
 	"context"
-	"errors"
 	"os"
 	"regexp"
 	"strings"
@@ -39,15 +38,11 @@ func TestResourceStructuralInvariants(t *testing.T) {
 		resource Resource
 		want     bool
 	}{
-		{name: "instance", resource: InstanceResource(), want: true},
 		{name: "project", resource: ProjectResource(projectID), want: true},
 		{name: "folder", resource: FolderResource(projectID, resourceID), want: true},
 		{name: "file", resource: FileResource(projectID, resourceID), want: true},
-		{name: "token", resource: TokenResource(resourceID), want: true},
 		{name: "project requires matching id", resource: Resource{Kind: ResourceProject, ProjectID: projectID, ID: resourceID}, want: false},
 		{name: "folder requires project", resource: Resource{Kind: ResourceFolder, ID: resourceID}, want: false},
-		{name: "token cannot have project", resource: Resource{Kind: ResourceToken, ProjectID: projectID, ID: resourceID}, want: false},
-		{name: "instance has no ids", resource: Resource{Kind: ResourceInstance, ID: resourceID}, want: false},
 	}
 
 	for _, tt := range tests {
@@ -147,7 +142,7 @@ func TestInstanceAdminDecisionIsExplicitAndStoreIndependent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Authorize() error = %v", err)
 	}
-	if !decision.Allow || decision.GrantedBy != GrantSourceInstanceAdmin || decision.Reason != DenialNone {
+	if !decision.Allow || decision.Reason != DenialNone {
 		t.Errorf("decision = %+v, want explicit instance-admin allow", decision)
 	}
 }
@@ -160,19 +155,6 @@ func TestEvaluatorFailsClosedWithoutPolicyStore(t *testing.T) {
 	}
 	if decision.Allow || decision.Reason != DenialPolicyUnavailable {
 		t.Errorf("decision = %+v, want policy unavailable denial", decision)
-	}
-}
-
-func TestRequireReturnsTypedDenial(t *testing.T) {
-	evaluator := NewEvaluator(nil)
-	err := evaluator.Require(context.Background(), Principal{}, ActionProjectRead, ProjectResource(uuid.New()))
-
-	var denied *DeniedError
-	if !errors.As(err, &denied) {
-		t.Fatalf("Require() error = %v, want *DeniedError", err)
-	}
-	if denied.Reason != DenialUnauthenticated {
-		t.Errorf("reason = %q, want %q", denied.Reason, DenialUnauthenticated)
 	}
 }
 

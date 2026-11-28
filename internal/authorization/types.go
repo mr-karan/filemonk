@@ -166,11 +166,9 @@ var permissionCatalogue = []PermissionDefinition{
 type ResourceKind string
 
 const (
-	ResourceInstance ResourceKind = "instance"
-	ResourceProject  ResourceKind = "project"
-	ResourceFolder   ResourceKind = "folder"
-	ResourceFile     ResourceKind = "file"
-	ResourceToken    ResourceKind = "token"
+	ResourceProject ResourceKind = "project"
+	ResourceFolder  ResourceKind = "folder"
+	ResourceFile    ResourceKind = "file"
 )
 
 // Resource identifies a scoped object. Folder and file resources always carry
@@ -181,9 +179,6 @@ type Resource struct {
 	ProjectID uuid.UUID
 	ID        uuid.UUID
 }
-
-// InstanceResource returns the singleton instance scope.
-func InstanceResource() Resource { return Resource{Kind: ResourceInstance} }
 
 // ProjectResource returns a project-wide scope.
 func ProjectResource(projectID uuid.UUID) Resource {
@@ -200,26 +195,15 @@ func FileResource(projectID, fileID uuid.UUID) Resource {
 	return Resource{Kind: ResourceFile, ProjectID: projectID, ID: fileID}
 }
 
-// TokenResource returns a caller-owned credential. Tokens are instance scoped,
-// rather than project scoped, because a personal access token can reach more
-// than one project.
-func TokenResource(tokenID uuid.UUID) Resource {
-	return Resource{Kind: ResourceToken, ID: tokenID}
-}
-
 // Valid checks the structural invariant of a resource before it reaches the
 // policy store. Existence is established by the command or repository that
 // loaded it, not by this value object.
 func (r Resource) Valid() bool {
 	switch r.Kind {
-	case ResourceInstance:
-		return r.ProjectID == uuid.Nil && r.ID == uuid.Nil
 	case ResourceProject:
 		return r.ProjectID != uuid.Nil && r.ID == r.ProjectID
 	case ResourceFolder, ResourceFile:
 		return r.ProjectID != uuid.Nil && r.ID != uuid.Nil
-	case ResourceToken:
-		return r.ProjectID == uuid.Nil && r.ID != uuid.Nil
 	default:
 		return false
 	}
@@ -251,23 +235,13 @@ const (
 	DenialActionNotGranted  DenialReason = "action_not_granted"
 )
 
-// GrantSource tells audit code why a decision was allowed.
-type GrantSource string
-
-const (
-	GrantSourceNone          GrantSource = ""
-	GrantSourceRoleBinding   GrantSource = "role_binding"
-	GrantSourceInstanceAdmin GrantSource = "instance_admin"
-)
-
 // Decision is a complete authorization result.
 type Decision struct {
-	Allow     bool
-	Reason    DenialReason
-	GrantedBy GrantSource
+	Allow  bool
+	Reason DenialReason
 }
 
-// DeniedError retains a denial's safe context for callers that need Require.
+// DeniedError retains a denial's safe context for mutation callers.
 type DeniedError struct {
 	Action   Action
 	Resource Resource

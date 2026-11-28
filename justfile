@@ -35,10 +35,6 @@ build-assets:
 build-backend:
     go build -o bin/server ./cmd/server
 
-# Build CLI
-build-cli:
-    go build -o bin/filemonk ./cmd/filemonk
-
 # Build frontend assets
 build-frontend:
     cd ui && bun run build

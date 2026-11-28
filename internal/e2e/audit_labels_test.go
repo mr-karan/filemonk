@@ -33,7 +33,7 @@ func TestAuditRepositoryFillsDurableLabels(t *testing.T) {
 		t.Fatalf("failed to create audit row: %v", err)
 	}
 
-	if err := env.ProjectRepo.Delete(ctx, project.ID); err != nil {
+	if err := env.ProjectRepo.DeleteWithCleanup(ctx, project.ID, env.ObjectDeletionRepo); err != nil {
 		t.Fatalf("failed to delete project: %v", err)
 	}
 	if err := env.UserRepo.Delete(ctx, actor.ID); err != nil {

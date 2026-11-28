@@ -73,11 +73,12 @@ Order matters. Each layer assumes the ones before it.
 | # | Middleware | What it contributes |
 |---|---|---|
 | 1 | `RealIP(trusted_proxies)` | Rewrites `RemoteAddr` from `X-Forwarded-For` only when the peer is a configured proxy. The list is walked from the right, skipping trusted proxies, since the leftmost entry is client-controlled and forging it is a bypass. With no proxies configured, nothing is trusted. |
-| 2 | `RequestID` (chi) | Correlation id for the request. |
-| 3 | `RequestInfo` | Stashes the client IP and user agent into the request context, for the audit log. It runs after RealIP so it sees the resolved address. One place decides what "the client's address" is. |
-| 4 | `CSRF(base_url)` | Compares `Origin` (fallback `Referer`) against `server.base_url` on unsafe methods. Requests with an `Authorization` header are exempt, since a bearer token is not something a browser attaches for a stranger. A wrong `base_url` turns every login into a 403. |
-| 5 | `Logging` | Structured request log with trace id, duration, and status. Exports request metrics. Redacts tokens from logged paths. |
-| 6 | `Recoverer` (chi) | A panic becomes a 500, not a dead connection. |
+| 2 | `SecurityHeaders` | Sets security headers for every response. |
+| 3 | `RequestBodyLimit` | Caps ordinary request bodies and applies the configured read timeout. |
+| 4 | `RequestInfo` | Stashes the client IP and user agent into the request context, for the audit log. It runs after RealIP so it sees the resolved address. One place decides what "the client's address" is. |
+| 5 | `CSRF(base_url)` | Compares `Origin` (fallback `Referer`) against `server.base_url` on unsafe methods. Requests with an `Authorization` header are exempt, since a bearer token is not something a browser attaches for a stranger. A wrong `base_url` turns every login into a 403. |
+| 6 | `Logging` | Structured request log with trace id, duration, and status. Exports request metrics. Redacts tokens from logged paths. |
+| 7 | `Recoverer` (chi) | A panic becomes a 500, not a dead connection. |
 
 ### Then the routes
 

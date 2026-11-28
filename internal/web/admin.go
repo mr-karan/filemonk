@@ -67,7 +67,7 @@ type inviteView struct {
 // ResetPage is the invitation form, reached from a password-reset link.
 func (s *Server) ResetPage(w http.ResponseWriter, r *http.Request) {
 	s.render(w, r, "page-invite", inviteView{
-		View:    NewView("Reset your password", "invite", nil),
+		View:    View{Title: "Reset your password", PageID: "invite"},
 		IsReset: true,
 	})
 }
@@ -78,7 +78,7 @@ func (s *Server) ResetPage(w http.ResponseWriter, r *http.Request) {
 // logs and browser history; the person pastes it into the form instead.
 func (s *Server) InvitePage(w http.ResponseWriter, r *http.Request) {
 	s.render(w, r, "page-invite", inviteView{
-		View:    NewView("Join FileMonk", "invite", nil),
+		View:    View{Title: "Join FileMonk", PageID: "invite"},
 		IsReset: false,
 	})
 }
@@ -487,18 +487,16 @@ func (s *Server) AdminRolesPage(w http.ResponseWriter, r *http.Request) {
 		ShareRoles:   s.roleOptions(r.Context(), "share"),
 	}
 
-	if s.authorizationRepo != nil {
-		var err error
-		data.ProjectPermissions, err = s.authorizationRepo.ListPermissions(r.Context(), "project")
-		if err != nil {
-			s.handleError(w, r, err)
-			return
-		}
-		data.SharePermissions, err = s.authorizationRepo.ListPermissions(r.Context(), "share")
-		if err != nil {
-			s.handleError(w, r, err)
-			return
-		}
+	var err error
+	data.ProjectPermissions, err = s.authorizationRepo.ListPermissions(r.Context(), "project")
+	if err != nil {
+		s.handleError(w, r, err)
+		return
+	}
+	data.SharePermissions, err = s.authorizationRepo.ListPermissions(r.Context(), "share")
+	if err != nil {
+		s.handleError(w, r, err)
+		return
 	}
 
 	s.render(w, r, "page-admin-roles", data)

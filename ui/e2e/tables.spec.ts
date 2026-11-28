@@ -13,6 +13,33 @@ const visibleNames = (page: Page, rowSelector: string) =>
   )
 
 test.describe('Table sorting', () => {
+  test('sorts access tokens by name in both directions', async ({ page }) => {
+    await login(page)
+    const prefix = `e2e-token-sort-${Date.now()}`
+    const names = [`${prefix}-A`, `${prefix}-Z`]
+    const ids: string[] = []
+
+    try {
+      for (const name of names) {
+        const created = await page.request.post('/api/v1/tokens', { data: { name } })
+        expect(created.ok()).toBeTruthy()
+        ids.push((await created.json()).data.pat.id)
+      }
+
+      await page.goto('/tokens')
+      const rows = page.locator('[data-cy="token-row"]', { hasText: prefix }).locator('.entry-name')
+      const header = page.getByRole('button', { name: 'Name', exact: true })
+      await expect(rows).toHaveText([...names].reverse())
+
+      await header.click()
+      await expect(rows).toHaveText(names)
+      await header.click()
+      await expect(rows).toHaveText([...names].reverse())
+    } finally {
+      for (const id of ids) await page.request.delete(`/api/v1/tokens/${id}`)
+    }
+  })
+
   test('sorts the user list by name in both directions', async ({ page }) => {
     await login(page)
     await page.goto('/admin/users')

@@ -7,29 +7,21 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-
-	"github.com/mr-karan/filemonk/internal/service"
 )
 
 // funcs returns the function map available to every template.
 func (r *Renderer) funcs() template.FuncMap {
-	currentSettings := func() service.Settings {
-		if r.settings == nil {
-			return service.DefaultSettings()
-		}
-		return r.settings.Get()
-	}
 	return template.FuncMap{
 		"BaseURL":      func() string { return r.baseURL },
 		"AssetVersion": func() string { return r.assetVersion },
 		// Limits, SharePolicy, and UploadPolicy are read per render so an administrator's
 		// change reaches the next page load without a restart.
 		"Limits": func() Limits {
-			cfg := currentSettings()
+			cfg := r.settings.Get()
 			return Limits{ChunkSize: cfg.ChunkSizeBytes, MaxFileSize: cfg.MaxFileSizeBytes}
 		},
 		"SharePolicy": func() SharePolicy {
-			cfg := currentSettings()
+			cfg := r.settings.Get()
 			return SharePolicy{
 				LinksEnabled:      cfg.ShareLinksEnabled,
 				RequirePassword:   cfg.ShareRequirePassword,
@@ -38,16 +30,7 @@ func (r *Renderer) funcs() template.FuncMap {
 				AllowUploadLinks:  cfg.ShareAllowUploadLinks,
 			}
 		},
-		"UploadPolicy": func() service.UploadPolicy {
-			if r.settings == nil {
-				cfg := currentSettings()
-				return service.UploadPolicy{
-					AllowedExtensions:       append([]string(nil), cfg.AllowedFileExtensions...),
-					AllowExtensionlessFiles: cfg.AllowExtensionlessFiles,
-				}
-			}
-			return r.settings.UploadPolicy()
-		},
+		"UploadPolicy": r.settings.UploadPolicy,
 
 		// Icon renders a reference into the sprite at /static/icons.svg.
 		"Icon": func(name string) template.HTML {
@@ -98,7 +81,6 @@ func (r *Renderer) funcs() template.FuncMap {
 		"FileKindIcon": FileKindIcon,
 		"Initials":     Initials,
 		"Pluralize":    Pluralize,
-		"HasPrefix":    strings.HasPrefix,
 		"Title":        TitleCase,
 		"Add":          func(a, b int) int { return a + b },
 		"Sub":          func(a, b int) int { return a - b },

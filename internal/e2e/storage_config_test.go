@@ -368,8 +368,9 @@ func TestStorageLocation_IdentityFrozenOnceUsed(t *testing.T) {
 		t.Fatalf("expected a stored credential to block an identity change, got %v", err)
 	}
 
-	// Put a file on the S3 backend. The bytes go to local disk in a test; what
-	// matters is the row, which is what "does this location hold data" reads.
+	// Use local disk in place of an S3 backend so the fixture can publish a
+	// file for an S3 project without an external bucket.
+	f.env.StorageManager.RegisterBackend(model.StorageBackendS3, f.env.StorageManager.GetDefaultBackend())
 	user := f.env.CreateUser("owner@example.com", "Owner", false)
 	project := f.env.CreateProject(user, "Test Project", "test-project")
 	if _, err := f.env.DB.Pool.Exec(ctx,

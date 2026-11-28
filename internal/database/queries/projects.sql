@@ -18,9 +18,6 @@ RETURNING *;
 -- name: DeleteProject :exec
 DELETE FROM projects WHERE id = $1;
 
--- name: ListProjects :many
-SELECT * FROM projects ORDER BY created_at DESC LIMIT $1 OFFSET $2;
-
 -- name: LockProjectStorageBackend :one
 SELECT storage_backend FROM projects WHERE id = $1 FOR UPDATE;
 
@@ -94,12 +91,6 @@ SELECT * FROM projects ORDER BY name LIMIT $1 OFFSET $2;
 SELECT COALESCE(SUM(usage.size_bytes), 0)::bigint AS storage_used
 FROM files f
 JOIN file_storage_usage usage ON usage.id = f.id
-JOIN folders fo ON f.folder_id = fo.id
-WHERE fo.project_id = $1 AND f.deleted_at IS NULL;
-
--- name: GetProjectFileCount :one
-SELECT COUNT(f.id)
-FROM files f
 JOIN folders fo ON f.folder_id = fo.id
 WHERE fo.project_id = $1 AND f.deleted_at IS NULL;
 

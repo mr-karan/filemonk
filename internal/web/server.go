@@ -228,7 +228,7 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, name string, dat
 func (s *Server) view(w http.ResponseWriter, r *http.Request, title, pageID string) View {
 	user := middleware.GetUserFromContext(r.Context())
 
-	v := NewView(title, pageID, user)
+	v := View{Title: title, PageID: pageID, User: user}
 	v.Projects = s.sidebarProjects(r, user)
 
 	return v
@@ -262,42 +262,42 @@ func derefAll[T any](in []*T) []T {
 	return out
 }
 
-// projectContext resolves the {slug} route param and the viewer's role in it.
-func (s *Server) projectContext(r *http.Request) (*model.Project, model.Role, authorization.Capabilities, error) {
+// projectContext resolves the {slug} route param and the viewer's capabilities.
+func (s *Server) projectContext(r *http.Request) (*model.Project, authorization.Capabilities, error) {
 	user := middleware.GetUserFromContext(r.Context())
 	if user == nil {
-		return nil, "", authorization.Capabilities{}, errUnauthorized
+		return nil, authorization.Capabilities{}, errUnauthorized
 	}
 
 	project, err := s.projectRepo.GetBySlug(r.Context(), chi.URLParam(r, "slug"))
 	if err != nil {
-		return nil, "", authorization.Capabilities{}, err
+		return nil, authorization.Capabilities{}, err
 	}
 	if project == nil {
-		return nil, "", authorization.Capabilities{}, errNotFound
+		return nil, authorization.Capabilities{}, errNotFound
 	}
 
 	if user.IsAdmin {
-		return project, model.RoleAdmin, authorization.ProjectAdminCapabilities(), nil
+		return project, authorization.ProjectAdminCapabilities(), nil
 	}
 
-	role, ok, err := middleware.EffectiveProjectRole(r.Context(), s.memberRepo, user, project.ID)
+	_, ok, err := middleware.EffectiveProjectRole(r.Context(), s.memberRepo, user, project.ID)
 	if err != nil {
-		return nil, "", authorization.Capabilities{}, err
+		return nil, authorization.Capabilities{}, err
 	}
 	if !ok {
-		return nil, "", authorization.Capabilities{}, errForbidden
+		return nil, authorization.Capabilities{}, errForbidden
 	}
 
 	access, err := s.authorizationRepo.ResolveEffectiveAccess(
 		r.Context(), user.ID, project.ID, string(authorization.ResourceProject), nil,
 	)
 	if err != nil {
-		return nil, "", authorization.Capabilities{}, err
+		return nil, authorization.Capabilities{}, err
 	}
 	if !access.HasBinding {
-		return nil, "", authorization.Capabilities{}, errForbidden
+		return nil, authorization.Capabilities{}, errForbidden
 	}
 
-	return project, role, authorization.FromPermissionCodes(access.PermissionCodes), nil
+	return project, authorization.FromPermissionCodes(access.PermissionCodes), nil
 }

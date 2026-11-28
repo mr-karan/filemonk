@@ -170,37 +170,6 @@ func (q *Queries) GetRBACRoleByScopeAndSlug(ctx context.Context, arg GetRBACRole
 	return i, err
 }
 
-const listRBACPermissions = `-- name: ListRBACPermissions :many
-SELECT id, slug, display_name, description, created_at FROM rbac_permissions
-ORDER BY slug
-`
-
-func (q *Queries) ListRBACPermissions(ctx context.Context) ([]RbacPermission, error) {
-	rows, err := q.db.Query(ctx, listRBACPermissions)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []RbacPermission{}
-	for rows.Next() {
-		var i RbacPermission
-		if err := rows.Scan(
-			&i.ID,
-			&i.Slug,
-			&i.DisplayName,
-			&i.Description,
-			&i.CreatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listRBACPermissionsForScope = `-- name: ListRBACPermissionsForScope :many
 SELECT rp.id, rp.slug, rp.display_name, rp.description, rp.created_at
 FROM rbac_permissions rp
@@ -263,40 +232,6 @@ func (q *Queries) ListRBACRolePermissionSlugs(ctx context.Context, roleID uuid.U
 	return items, nil
 }
 
-const listRBACRolePermissions = `-- name: ListRBACRolePermissions :many
-SELECT rp.id, rp.slug, rp.display_name, rp.description, rp.created_at
-FROM rbac_permissions rp
-JOIN rbac_role_permissions rrp ON rrp.permission_id = rp.id
-WHERE rrp.role_id = $1
-ORDER BY rp.slug
-`
-
-func (q *Queries) ListRBACRolePermissions(ctx context.Context, roleID uuid.UUID) ([]RbacPermission, error) {
-	rows, err := q.db.Query(ctx, listRBACRolePermissions, roleID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []RbacPermission{}
-	for rows.Next() {
-		var i RbacPermission
-		if err := rows.Scan(
-			&i.ID,
-			&i.Slug,
-			&i.DisplayName,
-			&i.Description,
-			&i.CreatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listRBACRoles = `-- name: ListRBACRoles :many
 
 SELECT rr.id, rr.slug, rr.scope, rr.display_name, rr.description, rr.rank, rr.is_builtin, rr.created_at, rr.updated_at,
@@ -349,21 +284,6 @@ func (q *Queries) ListRBACRoles(ctx context.Context) ([]ListRBACRolesRow, error)
 		return nil, err
 	}
 	return items, nil
-}
-
-const removeRBACRolePermission = `-- name: RemoveRBACRolePermission :exec
-DELETE FROM rbac_role_permissions
-WHERE role_id = $1 AND permission_id = $2
-`
-
-type RemoveRBACRolePermissionParams struct {
-	RoleID       uuid.UUID `db:"role_id" json:"role_id"`
-	PermissionID uuid.UUID `db:"permission_id" json:"permission_id"`
-}
-
-func (q *Queries) RemoveRBACRolePermission(ctx context.Context, arg RemoveRBACRolePermissionParams) error {
-	_, err := q.db.Exec(ctx, removeRBACRolePermission, arg.RoleID, arg.PermissionID)
-	return err
 }
 
 const resolveEffectiveAccess = `-- name: ResolveEffectiveAccess :one

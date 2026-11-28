@@ -21,11 +21,6 @@ SET name = COALESCE(sqlc.narg('name'), name),
                       ELSE COALESCE(sqlc.narg('expires_at'), expires_at) END
 WHERE id = sqlc.arg('id') AND deleted_at IS NULL
 RETURNING *;
--- name: DeleteFile :exec
--- trash-exempt: hard delete.
--- Unfiltered on purpose: this is the hard delete, and purging trash is one of
--- its callers.
-DELETE FROM files WHERE id = $1;
 
 -- name: ListFilesByFolder :many
 SELECT * FROM files
@@ -88,17 +83,6 @@ WHERE f.id = $1
 -- name: GetFolderPathForFileSearch :one
 SELECT path FROM folders
 WHERE id = $1 AND project_id = $2 AND deleted_at IS NULL;
-
--- name: ListProjectStorageKeys :many
--- trash-exempt: deletion/reconciliation must retain keys for expired and trashed rows.
-SELECT f.storage_key
-FROM files f
-JOIN folders fo ON fo.id = f.folder_id
-WHERE fo.project_id = $1
-UNION ALL
-SELECT v.storage_key FROM file_revisions v
-JOIN files f ON f.id = v.file_id JOIN folders fo ON fo.id = f.folder_id
-WHERE fo.project_id = $1;
 
 -- name: GetFileForMutationForUpdate :one
 -- No join, so waiting on the file's row lock cannot invalidate a match

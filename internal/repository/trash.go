@@ -565,27 +565,6 @@ func (r *TrashRepository) Restore(ctx context.Context, projectID, id uuid.UUID, 
 	return r.RestoreFile(ctx, projectID, id)
 }
 
-// Purge destroys one entry, whichever kind it is, and hands back every object
-// key left unreferenced.
-//
-// A file yields at most one key and a folder yields many, so each caller was
-// also wrapping the single key into a slice by hand — twice, in the handler and
-// in the reaper. Both now get a slice.
-func (r *TrashRepository) Purge(ctx context.Context, projectID, id uuid.UUID, kind string) ([]string, error) {
-	if kind == TrashKindFolder {
-		return r.PurgeFolder(ctx, projectID, id)
-	}
-
-	key, err := r.PurgeFile(ctx, projectID, id)
-	if err != nil {
-		return nil, err
-	}
-	if key == "" {
-		return nil, nil
-	}
-	return []string{key}, nil
-}
-
 // PurgeWithCleanup removes a trash entry and records all unreferenced objects
 // for deletion in the same transaction. A committed purge without a queue row
 // is unrecoverable: no later pass knows which bytes the deleted database rows
@@ -616,26 +595,6 @@ func (r *TrashRepository) PurgeWithCleanup(
 	return keys, nil
 }
 
-// PurgeFile removes the row and hands back the key of the object that now has
-// nothing pointing at it. The caller deletes the object; doing it here would
-// mean deleting bytes for a transaction that might still roll back.
-func (r *TrashRepository) PurgeFile(ctx context.Context, projectID, fileID uuid.UUID) (string, error) {
-	tx, err := r.db.Pool.Begin(ctx)
-	if err != nil {
-		return "", fmt.Errorf("failed to begin file purge: %w", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	key, err := r.purgeFileTx(ctx, tx, projectID, fileID)
-	if err != nil {
-		return "", err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return "", fmt.Errorf("failed to commit file purge: %w", err)
-	}
-	return key, nil
-}
-
 func (r *TrashRepository) purgeFileTx(ctx context.Context, tx pgx.Tx, projectID, fileID uuid.UUID) (string, error) {
 	// The folder purge already takes this; the single-file one did not, and a
 	// purge queues object keys for deletion while a project deletion queues the
@@ -654,30 +613,6 @@ func (r *TrashRepository) purgeFileTx(ctx context.Context, tx pgx.Tx, projectID,
 	}
 
 	return key, nil
-}
-
-// PurgeFolder removes a trashed folder and everything the cascade takes with
-// it, and hands back every object key that goes unreferenced as a result.
-//
-// The keys are collected for the whole subtree, not only for the rows trashed
-// in the same act: the foreign key cascades on parent_id and folder_id, so a
-// file trashed separately last week goes too, and its object would be stranded
-// if it were not in this list.
-func (r *TrashRepository) PurgeFolder(ctx context.Context, projectID, folderID uuid.UUID) ([]string, error) {
-	tx, err := r.db.Pool.Begin(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("failed to begin folder purge: %w", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	keys, err := r.purgeFolderTx(ctx, tx, projectID, folderID)
-	if err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return nil, fmt.Errorf("failed to commit folder purge: %w", err)
-	}
-	return keys, nil
 }
 
 func (r *TrashRepository) purgeFolderTx(ctx context.Context, tx pgx.Tx, projectID, folderID uuid.UUID) ([]string, error) {

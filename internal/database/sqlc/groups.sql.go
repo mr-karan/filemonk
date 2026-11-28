@@ -149,23 +149,6 @@ func (q *Queries) GetGroupIDByName(ctx context.Context, name string) (uuid.UUID,
 	return id, err
 }
 
-const grantTeamProjectAccess = `-- name: GrantTeamProjectAccess :exec
-INSERT INTO team_project_access (group_id, project_id, role)
-VALUES ($1, $2, $3)
-ON CONFLICT (group_id, project_id) DO UPDATE SET role = EXCLUDED.role
-`
-
-type GrantTeamProjectAccessParams struct {
-	GroupID   uuid.UUID `db:"group_id" json:"group_id"`
-	ProjectID uuid.UUID `db:"project_id" json:"project_id"`
-	Role      UserRole  `db:"role" json:"role"`
-}
-
-func (q *Queries) GrantTeamProjectAccess(ctx context.Context, arg GrantTeamProjectAccessParams) error {
-	_, err := q.db.Exec(ctx, grantTeamProjectAccess, arg.GroupID, arg.ProjectID, arg.Role)
-	return err
-}
-
 const grantTeamProjectAccessWithRoleID = `-- name: GrantTeamProjectAccessWithRoleID :exec
 INSERT INTO team_project_access (group_id, project_id, role_id)
 VALUES ($1, $2, $3)
@@ -463,23 +446,6 @@ type RevokeTeamProjectAccessParams struct {
 func (q *Queries) RevokeTeamProjectAccess(ctx context.Context, arg RevokeTeamProjectAccessParams) error {
 	_, err := q.db.Exec(ctx, revokeTeamProjectAccess, arg.GroupID, arg.ProjectID)
 	return err
-}
-
-const setProjectOwnerGroup = `-- name: SetProjectOwnerGroup :execrows
-UPDATE projects SET owner_group_id = $2, updated_at = NOW() WHERE id = $1
-`
-
-type SetProjectOwnerGroupParams struct {
-	ID           uuid.UUID   `db:"id" json:"id"`
-	OwnerGroupID pgtype.UUID `db:"owner_group_id" json:"owner_group_id"`
-}
-
-func (q *Queries) SetProjectOwnerGroup(ctx context.Context, arg SetProjectOwnerGroupParams) (int64, error) {
-	result, err := q.db.Exec(ctx, setProjectOwnerGroup, arg.ID, arg.OwnerGroupID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
 }
 
 const updateGroup = `-- name: UpdateGroup :one

@@ -64,7 +64,6 @@ type S3Backend struct {
 	client        *s3.Client
 	presignClient *s3.PresignClient
 	bucket        string
-	presignExpiry time.Duration
 
 	// downloadedBytes is resolved once because WithLabelValues takes a lock and
 	// hashes the label set, and the download counter is touched on every Read
@@ -92,7 +91,6 @@ type S3Config struct {
 	SecretAccessKey string
 	ForcePathStyle  bool
 	DisableSSL      bool
-	PresignExpiry   time.Duration
 
 	// skipBucketCheck omits the startup HeadBucket. Unexported so only this
 	// package can set it: presigning is local computation and worth testing
@@ -109,9 +107,6 @@ func NewS3Backend(ctx context.Context, cfg S3Config) (*S3Backend, error) {
 	}
 	if cfg.Region == "" {
 		cfg.Region = "us-east-1"
-	}
-	if cfg.PresignExpiry == 0 {
-		cfg.PresignExpiry = time.Hour
 	}
 
 	opts := []func(*awsconfig.LoadOptions) error{
@@ -196,7 +191,6 @@ func NewS3Backend(ctx context.Context, cfg S3Config) (*S3Backend, error) {
 		client:          client,
 		presignClient:   s3.NewPresignClient(presignSource),
 		bucket:          cfg.Bucket,
-		presignExpiry:   cfg.PresignExpiry,
 		downloadedBytes: metrics.StorageBytesTransferred.WithLabelValues(s3BackendLabel, "download"),
 		uploadedBytes:   metrics.StorageBytesTransferred.WithLabelValues(s3BackendLabel, "upload"),
 	}
@@ -618,7 +612,7 @@ func (b *S3Backend) GetPresignedURL(ctx context.Context, key, downloadName strin
 	if downloadName != "" {
 		in.ResponseContentDisposition = aws.String(AttachmentDisposition(downloadName))
 	}
-	req, err := b.presignClient.PresignGetObject(ctx, in, s3.WithPresignExpires(b.clampExpiry(expiry)))
+	req, err := b.presignClient.PresignGetObject(ctx, in, s3.WithPresignExpires(clampExpiry(expiry)))
 	observeS3Op("presign_get", start, err)
 	if err != nil {
 		return "", fmt.Errorf("failed to presign S3 GET for %q: %w", key, err)
@@ -626,10 +620,7 @@ func (b *S3Backend) GetPresignedURL(ctx context.Context, key, downloadName strin
 	return req.URL, nil
 }
 
-func (b *S3Backend) clampExpiry(expiry time.Duration) time.Duration {
-	if expiry <= 0 {
-		expiry = b.presignExpiry
-	}
+func clampExpiry(expiry time.Duration) time.Duration {
 	return min(expiry, maxPresignExpiry)
 }
 

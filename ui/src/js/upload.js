@@ -298,7 +298,6 @@ export async function terminateUpload(url) {
 // Upload one file. onProgress receives 0-100.
 export async function uploadFile(options) {
   const { scope, file, signal } = options;
-  if (!scope) return transferFile(options);
   if (!navigator.locks) throw new Error('This browser does not support safe upload recovery. Use a current browser over HTTPS.');
   const revisionKey = options.metadata?.expected_revision_id ? '.' + options.metadata.expected_revision_id : '';
   const key = options.resume?.key

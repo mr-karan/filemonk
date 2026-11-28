@@ -23,32 +23,23 @@ const (
 )
 
 type TTLReaperJob struct {
-	pool           *pgxpool.Pool
-	queries        *sqlc.Queries
-	trashRepo      *repository.TrashRepository
-	deletions      *repository.ObjectDeletionRepository
-	settings       *service.SettingsService
-	storageManager *storage.Manager
-	logger         *slog.Logger
+	trashRepo *repository.TrashRepository
+	deletions *repository.ObjectDeletionRepository
+	settings  *service.SettingsService
+	logger    *slog.Logger
 }
 
 func NewTTLReaperJob(
-	pool *pgxpool.Pool,
-	queries *sqlc.Queries,
 	trashRepo *repository.TrashRepository,
 	deletions *repository.ObjectDeletionRepository,
 	settings *service.SettingsService,
-	storageManager *storage.Manager,
 	logger *slog.Logger,
 ) *TTLReaperJob {
 	return &TTLReaperJob{
-		pool:           pool,
-		queries:        queries,
-		trashRepo:      trashRepo,
-		deletions:      deletions,
-		settings:       settings,
-		storageManager: storageManager,
-		logger:         logger.With("job", TTLReaperJobID),
+		trashRepo: trashRepo,
+		deletions: deletions,
+		settings:  settings,
+		logger:    logger.With("job", TTLReaperJobID),
 	}
 }
 
@@ -209,20 +200,17 @@ func (j *TokenCleanupJob) Run(ctx context.Context) (int, error) {
 	return 0, nil
 }
 
+const jobRunRetentionDays = 30
+
 type JobRunCleanupJob struct {
-	queries       *sqlc.Queries
-	logger        *slog.Logger
-	retentionDays int
+	queries *sqlc.Queries
+	logger  *slog.Logger
 }
 
-func NewJobRunCleanupJob(queries *sqlc.Queries, logger *slog.Logger, retentionDays int) *JobRunCleanupJob {
-	if retentionDays <= 0 {
-		retentionDays = 30
-	}
+func NewJobRunCleanupJob(queries *sqlc.Queries, logger *slog.Logger) *JobRunCleanupJob {
 	return &JobRunCleanupJob{
-		queries:       queries,
-		logger:        logger.With("job", "job_run_cleanup"),
-		retentionDays: retentionDays,
+		queries: queries,
+		logger:  logger.With("job", "job_run_cleanup"),
 	}
 }
 
@@ -239,14 +227,14 @@ func (j *JobRunCleanupJob) Schedule() string {
 }
 
 func (j *JobRunCleanupJob) Run(ctx context.Context) (int, error) {
-	cutoff := time.Now().AddDate(0, 0, -j.retentionDays)
+	cutoff := time.Now().AddDate(0, 0, -jobRunRetentionDays)
 	cutoffPg := pgtype.Timestamptz{Time: cutoff, Valid: true}
 
 	if err := j.queries.CleanupOldJobRuns(ctx, cutoffPg); err != nil {
 		return 0, fmt.Errorf("failed to cleanup old job runs: %w", err)
 	}
 
-	j.logger.Info("cleaned up old job runs", "retention_days", j.retentionDays, "cutoff", cutoff)
+	j.logger.Info("cleaned up old job runs", "retention_days", jobRunRetentionDays, "cutoff", cutoff)
 	return 0, nil
 }
 
@@ -260,10 +248,10 @@ func CreateDefaultJobs(
 	logger *slog.Logger,
 ) []Job {
 	return []Job{
-		NewTTLReaperJob(pool, queries, trashRepo, deletions, settings, storageManager, logger),
+		NewTTLReaperJob(trashRepo, deletions, settings, logger),
 		NewObjectReaperJob(deletions, storageManager, logger),
 		NewTokenCleanupJob(queries, logger),
-		NewJobRunCleanupJob(queries, logger, 30),
+		NewJobRunCleanupJob(queries, logger),
 		NewReconcilerJob(pool, storageManager, logger),
 	}
 }

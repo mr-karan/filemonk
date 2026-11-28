@@ -1,14 +1,6 @@
 import { api } from '../main.js';
+import { rolePayload, roleValue, searchUsers } from '../lib.js';
 import * as u from '../utils.js';
-
-function roleValue(role) {
-  return role.id || role.slug;
-}
-
-function rolePayload(roles, value) {
-  const role = roles.find((candidate) => roleValue(candidate) === value);
-  return role?.id ? { role_id: role.id } : { role: role?.slug || value };
-}
 
 function component({ group, members, projects, projectRoles = [] }) {
   return {
@@ -16,7 +8,6 @@ function component({ group, members, projects, projectRoles = [] }) {
     members,
     users: [],
     userSearch: '',
-    usersLoading: false,
     projects,
     projectRoles,
 
@@ -35,18 +26,7 @@ function component({ group, members, projects, projectRoles = [] }) {
     },
 
     async searchUsers() {
-      const query = this.userSearch.trim();
-      if (!query) {
-        this.users = [];
-        return;
-      }
-      this.usersLoading = true;
-      try {
-        const result = await api('users', `/search?q=${encodeURIComponent(query)}&limit=20`, 'GET', null, { silent: true });
-        this.users = Array.isArray(result?.data) ? result.data : [];
-      } finally {
-        this.usersLoading = false;
-      }
+      this.users = await searchUsers(this.userSearch, 20);
     },
 
     openLimits() {

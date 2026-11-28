@@ -144,20 +144,6 @@ func (q *Queries) GetProjectBySlug(ctx context.Context, slug string) (Project, e
 	return i, err
 }
 
-const getProjectFileCount = `-- name: GetProjectFileCount :one
-SELECT COUNT(f.id)
-FROM files f
-JOIN folders fo ON f.folder_id = fo.id
-WHERE fo.project_id = $1 AND f.deleted_at IS NULL
-`
-
-func (q *Queries) GetProjectFileCount(ctx context.Context, projectID uuid.UUID) (int64, error) {
-	row := q.db.QueryRow(ctx, getProjectFileCount, projectID)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
 const getProjectStats = `-- name: GetProjectStats :one
 SELECT COUNT(f.id) AS file_count, COALESCE(SUM(usage.size_bytes), 0)::bigint AS storage_used
 FROM folders fo
@@ -406,47 +392,6 @@ func (q *Queries) ListProjectStorageBackendSummary(ctx context.Context) ([]ListP
 	for rows.Next() {
 		var i ListProjectStorageBackendSummaryRow
 		if err := rows.Scan(&i.StorageBackend, &i.Count, &i.Example); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listProjects = `-- name: ListProjects :many
-SELECT id, name, slug, description, owner_id, storage_backend, storage_quota_bytes, created_at, updated_at, owner_group_id, created_by_user_id FROM projects ORDER BY created_at DESC LIMIT $1 OFFSET $2
-`
-
-type ListProjectsParams struct {
-	Limit  int32 `db:"limit" json:"limit"`
-	Offset int32 `db:"offset" json:"offset"`
-}
-
-func (q *Queries) ListProjects(ctx context.Context, arg ListProjectsParams) ([]Project, error) {
-	rows, err := q.db.Query(ctx, listProjects, arg.Limit, arg.Offset)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []Project{}
-	for rows.Next() {
-		var i Project
-		if err := rows.Scan(
-			&i.ID,
-			&i.Name,
-			&i.Slug,
-			&i.Description,
-			&i.OwnerID,
-			&i.StorageBackend,
-			&i.StorageQuotaBytes,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.OwnerGroupID,
-			&i.CreatedByUserID,
-		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

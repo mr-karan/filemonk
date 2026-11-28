@@ -1,5 +1,5 @@
 import { api } from '../main.js';
-import { register as registerTable } from '../table.js';
+import { deleteProject } from '../lib.js';
 import * as u from '../utils.js';
 
 // Derive a URL-safe slug from a project name.
@@ -35,17 +35,7 @@ function component() {
       u.redirect(`/p/${project.slug}`, `Project “${project.name}” created`);
     },
 
-    async deleteProject(slug, name) {
-      if (!(await u.confirm(
-        `Delete “${name}”? Every file, folder, share link, and membership in this project will be permanently removed.`,
-        'Delete project', 'danger',
-      ))) {
-        return;
-      }
-
-      await api('deleteProject', `/projects/${slug}`, 'DELETE');
-      u.reload(`Project “${name}” deleted`);
-    },
+    deleteProject,
 
     init() {
       // Mark the slug as user-owned the moment they type in it directly.
@@ -59,6 +49,5 @@ function component() {
 }
 
 document.addEventListener('alpine:init', () => {
-  registerTable(window.Alpine);
   window.Alpine.data('projectsView', component);
 }, { once: true });

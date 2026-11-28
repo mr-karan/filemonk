@@ -402,7 +402,15 @@ func (h *UploadHandler) publishStagedUpload(ctx context.Context, project *model.
 		Metadata: model.JSONB{}, UploadedBy: upload.UploadedBy,
 		ExpiresAt: h.limits.ExpiresAt(ctx, project.ID, upload.FolderID, upload.TTLDays),
 	}
-	if err := h.projectRepo.PublishUpload(ctx, project.ID, file, h.fileRepo, lease, h.settings.Get().FileVersionLimit); err != nil {
+	principal := middleware.PrincipalFromUser(middleware.GetUserFromContext(ctx))
+	target := authorization.AllFileMutationChecks(
+		h.authorizer.FileMutationCheck(principal, authorization.ActionFileUpload),
+		h.authorizer.FileMutationCheck(principal, authorization.ActionFileDelete),
+	)
+	if err := h.projectRepo.PublishUpload(ctx, project.ID, file, h.fileRepo, lease, h.settings.Get().FileVersionLimit, target); err != nil {
+		if _, denied := errors.AsType[*authorization.DeniedError](err); denied {
+			return nil, errReplacementForbidden
+		}
 		return nil, err
 	}
 	h.metrics.completed(upload.ID, upload.SizeBytes)

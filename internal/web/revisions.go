@@ -19,7 +19,7 @@ type revisionsView struct {
 }
 
 func (s *Server) RevisionsPage(w http.ResponseWriter, r *http.Request) {
-	project, role, permissions, err := s.projectContext(r)
+	project, permissions, err := s.projectContext(r)
 	if err != nil {
 		s.handleError(w, r, err)
 		return
@@ -48,7 +48,7 @@ func (s *Server) RevisionsPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user := middleware.GetUserFromContext(r.Context())
-	data := revisionsView{ProjectView: NewProjectView("Version history", "project."+project.Slug, user, *project, role, permissions), File: file, Revisions: versions, VersionLimit: s.settings.Get().FileVersionLimit}
+	data := revisionsView{ProjectView: NewProjectView("Version history", "project."+project.Slug, user, *project, permissions), File: file, Revisions: versions, VersionLimit: s.settings.Get().FileVersionLimit}
 	data.Projects = s.sidebarProjects(r, user)
 	s.render(w, r, "page-revisions", data)
 }

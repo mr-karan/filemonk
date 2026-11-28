@@ -238,11 +238,6 @@ func (h *UploadHandler) discardUpload(ctx context.Context, upload *model.Incompl
 	h.metrics.forget(upload.ID)
 }
 
-// CleanupExpired removes expired uploads.
-func (h *UploadHandler) CleanupExpired(ctx context.Context) {
-	h.cleanupExpiredUploads(ctx)
-}
-
 // maxFileSizeFor is the largest single upload allowed in one project, which a
 // team may have set lower than the instance default. 0 means no limit, which
 // callers must treat as "skip the check".

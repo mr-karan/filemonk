@@ -196,7 +196,6 @@ func TestAbortMultipartUploadIsIdempotent(t *testing.T) {
 		AccessKeyID:     "test",
 		SecretAccessKey: "test",
 		ForcePathStyle:  true,
-		PresignExpiry:   time.Hour,
 		skipBucketCheck: true,
 	})
 	if err != nil {
@@ -244,18 +243,10 @@ func TestS3BucketCheckRejectsForbidden(t *testing.T) {
 }
 
 func TestClampExpiry(t *testing.T) {
-	b := &S3Backend{presignExpiry: 2 * time.Hour}
-
-	if got := b.clampExpiry(0); got != b.presignExpiry {
-		t.Fatalf("clampExpiry(0) = %v, want the configured default %v", got, b.presignExpiry)
-	}
-	if got := b.clampExpiry(-1); got != b.presignExpiry {
-		t.Fatalf("clampExpiry(-1) = %v, want the configured default %v", got, b.presignExpiry)
-	}
-	if got := b.clampExpiry(maxPresignExpiry * 2); got != maxPresignExpiry {
+	if got := clampExpiry(maxPresignExpiry * 2); got != maxPresignExpiry {
 		t.Fatalf("clampExpiry(14d) = %v, want the SigV4 ceiling %v", got, maxPresignExpiry)
 	}
-	if got := b.clampExpiry(maxPresignExpiry); got != maxPresignExpiry {
+	if got := clampExpiry(maxPresignExpiry); got != maxPresignExpiry {
 		t.Fatalf("clampExpiry(7d) = %v, want %v", got, maxPresignExpiry)
 	}
 }
@@ -288,7 +279,6 @@ func TestPresignedURLsUseThePublicEndpoint(t *testing.T) {
 		AccessKeyID:     "test",
 		SecretAccessKey: "test",
 		ForcePathStyle:  true,
-		PresignExpiry:   time.Hour,
 		skipBucketCheck: true,
 	})
 	if err != nil {
@@ -317,7 +307,6 @@ func TestPresignedURLsUseThePublicEndpoint(t *testing.T) {
 		AccessKeyID:     "test",
 		SecretAccessKey: "test",
 		ForcePathStyle:  true,
-		PresignExpiry:   time.Hour,
 		skipBucketCheck: true,
 	})
 	if err != nil {
@@ -354,7 +343,6 @@ func TestPresignedURLCarriesTheFilename(t *testing.T) {
 		AccessKeyID:     "test",
 		SecretAccessKey: "test",
 		ForcePathStyle:  true,
-		PresignExpiry:   time.Hour,
 		skipBucketCheck: true,
 	})
 	if err != nil {

@@ -65,11 +65,6 @@ LEFT JOIN rbac_roles rr ON rr.id = tpa.role_id
 WHERE p.owner_group_id = $1::uuid OR tpa.group_id = $1::uuid
 ORDER BY p.name;
 
--- name: GrantTeamProjectAccess :exec
-INSERT INTO team_project_access (group_id, project_id, role)
-VALUES ($1, $2, $3)
-ON CONFLICT (group_id, project_id) DO UPDATE SET role = EXCLUDED.role;
-
 -- name: GrantTeamProjectAccessWithRoleID :exec
 INSERT INTO team_project_access (group_id, project_id, role_id)
 VALUES ($1, $2, $3)
@@ -77,9 +72,6 @@ ON CONFLICT (group_id, project_id) DO UPDATE SET role_id = EXCLUDED.role_id;
 
 -- name: RevokeTeamProjectAccess :exec
 DELETE FROM team_project_access WHERE group_id = $1 AND project_id = $2;
-
--- name: SetProjectOwnerGroup :execrows
-UPDATE projects SET owner_group_id = $2, updated_at = NOW() WHERE id = $1;
 
 -- name: GetGroupIDByName :one
 SELECT id FROM groups WHERE name = $1;

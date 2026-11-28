@@ -16,21 +16,18 @@ import (
 var ErrQuotaExceeded = errors.New("storage quota exceeded")
 var ErrRevisionConflict = errors.New("file version changed; reload the file before replacing it")
 
-func (r *ProjectRepository) CreateFileWithinQuota(ctx context.Context, projectID uuid.UUID, file *model.File, fileRepo *FileRepository) error {
-	return r.createFileWithinQuota(ctx, projectID, file, fileRepo, nil, 0, nil, false)
-}
-
 // CreateFileWithinQuotaChecked publishes an object registered in the deletion
 // queue. It re-checks the destination under lock and claims the object in the
 // transaction that creates the file.
 func (r *ProjectRepository) CreateFileWithinQuotaChecked(ctx context.Context, projectID uuid.UUID, file *model.File, fileRepo *FileRepository, destination FolderMutationCheck) error {
-	return r.createFileWithinQuota(ctx, projectID, file, fileRepo, nil, 0, destination, true)
+	return r.createFileWithinQuota(ctx, projectID, file, fileRepo, nil, 0, destination, nil)
 }
 
 // PublishUpload turns a fully staged upload into a file. versionLimit applies
-// when the upload replaces an existing file.
-func (r *ProjectRepository) PublishUpload(ctx context.Context, projectID uuid.UUID, file *model.File, fileRepo *FileRepository, lease uuid.UUID, versionLimit int) error {
-	return r.createFileWithinQuota(ctx, projectID, file, fileRepo, &lease, versionLimit, nil, false)
+// when the upload replaces an existing file. The target check runs under
+// lock before replacing the current revision.
+func (r *ProjectRepository) PublishUpload(ctx context.Context, projectID uuid.UUID, file *model.File, fileRepo *FileRepository, lease uuid.UUID, versionLimit int, target FileMutationCheck) error {
+	return r.createFileWithinQuota(ctx, projectID, file, fileRepo, &lease, versionLimit, nil, target)
 }
 
 // lockProjectQuota takes the project row lock that serializes every write
@@ -71,7 +68,7 @@ func checkQuotaTx(ctx context.Context, tx pgx.Tx, projectID uuid.UUID, limit *in
 	return nil
 }
 
-func (r *ProjectRepository) createFileWithinQuota(ctx context.Context, projectID uuid.UUID, file *model.File, fileRepo *FileRepository, lease *uuid.UUID, versionLimit int, destination FolderMutationCheck, claimQueuedObject bool) error {
+func (r *ProjectRepository) createFileWithinQuota(ctx context.Context, projectID uuid.UUID, file *model.File, fileRepo *FileRepository, lease *uuid.UUID, versionLimit int, destination FolderMutationCheck, target FileMutationCheck) error {
 	tx, err := r.db.Pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("beginning upload publication: %w", err)
@@ -107,7 +104,7 @@ func (r *ProjectRepository) createFileWithinQuota(ctx context.Context, projectID
 		replaceID, expected = database.NullableToUUIDPtr(upload.ReplaceFileID), database.NullableToUUIDPtr(upload.ExpectedRevisionID)
 	}
 	if replaceID != nil {
-		if err := replaceContentTx(ctx, tx, projectID, *replaceID, *expected, file, limit, versionLimit, nil); err != nil {
+		if err := replaceContentTx(ctx, tx, projectID, *replaceID, *expected, file, limit, versionLimit, target); err != nil {
 			return err
 		}
 	} else {
@@ -139,12 +136,11 @@ func (r *ProjectRepository) createFileWithinQuota(ctx context.Context, projectID
 			return err
 		}
 	}
-	if claimQueuedObject {
+	if lease == nil {
 		if err := claimObjectForPublication(ctx, queries, projectID, file.StorageKey); err != nil {
 			return err
 		}
-	}
-	if lease != nil {
+	} else {
 		if err := queries.RecordUploadReceipt(ctx, sqlc.RecordUploadReceiptParams{ID: uploadID, ProjectID: projectID, UploadedBy: file.UploadedBy, SizeBytes: file.SizeBytes, Filename: file.Name, FileID: file.ID}); err != nil {
 			return fmt.Errorf("recording upload completion: %w", err)
 		}
@@ -170,12 +166,6 @@ func (r *ProjectRepository) ReplaceFileContentWithinQuota(ctx context.Context, p
 // the file being overwritten, inside the transaction that overwrites it.
 func (r *ProjectRepository) ReplaceFileContentWithinQuotaChecked(ctx context.Context, projectID, fileID uuid.UUID, next *model.File, expected uuid.UUID, versionLimit int, target FileMutationCheck) error {
 	return r.replaceFileContentWithinQuota(ctx, projectID, fileID, next, expected, versionLimit, nil, target, nil)
-}
-
-// ReplaceFileByMove publishes a copy of source as destination's next version
-// and trashes source in the same transaction.
-func (r *ProjectRepository) ReplaceFileByMove(ctx context.Context, projectID uuid.UUID, destination, source *model.File, key string, userID uuid.UUID, versionLimit int) error {
-	return r.ReplaceFileByMoveChecked(ctx, projectID, destination, source, key, userID, versionLimit, nil, nil)
 }
 
 // ReplaceFileByMoveChecked re-checks the caller's authority over the

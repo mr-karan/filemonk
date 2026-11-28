@@ -72,7 +72,7 @@ func TestQuotaHoldsUnderConcurrency(t *testing.T) {
 				UploadedBy: owner.ID,
 			}
 
-			err := env.ProjectRepo.CreateFileWithinQuota(ctx, project.ID, file, env.FileRepo)
+			err := env.PublishFile(ctx, project, file, bytes.NewReader(make([]byte, file.SizeBytes)))
 
 			mu.Lock()
 			defer mu.Unlock()
@@ -127,7 +127,7 @@ func TestNoQuotaMeansNoLimit(t *testing.T) {
 			UploadedBy: owner.ID,
 		}
 
-		if err := env.ProjectRepo.CreateFileWithinQuota(ctx, project.ID, file, env.FileRepo); err != nil {
+		if err := env.PublishFile(ctx, project, file, bytes.NewReader(make([]byte, file.SizeBytes))); err != nil {
 			t.Fatalf("a project with no quota refused a file: %v", err)
 		}
 	}
@@ -136,7 +136,7 @@ func TestNoQuotaMeansNoLimit(t *testing.T) {
 // TestQuotaAppliesToEveryWriteSurface is the test the repository-level one
 // could not be.
 //
-// TestQuotaHoldsUnderConcurrency calls CreateFileWithinQuota directly, so it
+// TestQuotaHoldsUnderConcurrency calls the quota repository directly, so it
 // passed while TUS finalization and WebDAV both went on inserting through the
 // unguarded path — the quota was enforced on exactly one of the four ways a
 // file can arrive. A review pointed out that a test which never touches a

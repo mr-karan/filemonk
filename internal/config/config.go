@@ -79,9 +79,6 @@ type ServerConfig struct {
 	// ReadTimeout bounds HTTP request headers and ordinary bodies (default 30s).
 	// Streamed uploads use it as an idle timeout and transfer-rate grace period.
 	ReadTimeout time.Duration `koanf:"read_timeout"`
-	// WriteTimeout is retained for config compatibility. Responses are streamed
-	// and intentionally have no server-wide wall-clock deadline.
-	WriteTimeout time.Duration `koanf:"write_timeout"`
 	// IdleTimeout for HTTP keep-alive connections (default 120s)
 	IdleTimeout time.Duration `koanf:"idle_timeout"`
 	// MaxRequestBodyBytes caps ordinary request bodies (default 1 MiB).
@@ -92,14 +89,22 @@ type ServerConfig struct {
 	TrustedProxies []string `koanf:"trusted_proxies"`
 }
 
+const defaultReadTimeout = 30 * time.Second
+
+// ReadHeaderTimeout keeps request headers bounded when the body timeout is disabled.
+func (c ServerConfig) ReadHeaderTimeout() time.Duration {
+	if c.ReadTimeout == 0 {
+		return defaultReadTimeout
+	}
+	return c.ReadTimeout
+}
+
 // DatabaseConfig holds PostgreSQL connection settings.
 type DatabaseConfig struct {
 	// URL is the full connection string, e.g. postgres://user:pass@host:5432/db
 	URL string `koanf:"url"`
 	// MaxConns is the maximum pool size (default 20)
 	MaxConns int `koanf:"max_conns"`
-	// MigrationsDir is the path to SQL migration files (default "internal/database/migrations")
-	MigrationsDir string `koanf:"migrations_dir"`
 	// AutoMigrate runs migrations on startup when true (default false)
 	AutoMigrate bool `koanf:"auto_migrate"`
 }
@@ -112,8 +117,6 @@ type AuthConfig struct {
 	AccessTokenExpiry time.Duration `koanf:"access_token_expiry"`
 	// RefreshTokenExpiry (default 7d)
 	RefreshTokenExpiry time.Duration `koanf:"refresh_token_expiry"`
-	// PATPrefix is the plain-text prefix for personal access tokens (default "fm_pat_")
-	PATPrefix string `koanf:"pat_prefix"`
 	// OIDC contains optional OAuth/OIDC provider configuration keyed by provider name.
 	OIDC map[string]OIDCProviderConfig `koanf:"oidc"`
 }
@@ -143,8 +146,6 @@ type LocalStorageConfig struct {
 	// path that means different things from different directories is not a
 	// location.
 	RootDir string `koanf:"root_dir"`
-	// BaseURL is used for generating download URLs for local files
-	BaseURL string `koanf:"base_url"`
 }
 
 // S3StorageConfig configures an S3-compatible backend.
@@ -171,9 +172,6 @@ type S3StorageConfig struct {
 	// DisableSSL reaches a scheme-less endpoint over plain HTTP instead of
 	// HTTPS (useful for local MinIO). Ignored when endpoint already has a scheme.
 	DisableSSL bool `koanf:"disable_ssl"`
-	// PresignExpiry controls how long presigned download URLs are valid
-	// (default 1h, capped at 7d because SigV4 refuses to honour more)
-	PresignExpiry time.Duration `koanf:"presign_expiry"`
 }
 
 // LogConfig controls structured logging.
@@ -303,6 +301,19 @@ func Load(configPath string) (*Config, error) {
 		return nil, fmt.Errorf("failed to unmarshal config: %w", err)
 	}
 
+	if cfg.Auth.AccessTokenExpiry == 0 {
+		cfg.Auth.AccessTokenExpiry = 15 * time.Minute
+	}
+	if cfg.Auth.RefreshTokenExpiry == 0 {
+		cfg.Auth.RefreshTokenExpiry = 7 * 24 * time.Hour
+	}
+	if cfg.Server.IdleTimeout == 0 {
+		cfg.Server.IdleTimeout = 120 * time.Second
+	}
+	if cfg.Features.MetricsPath == "" {
+		cfg.Features.MetricsPath = "/metrics"
+	}
+
 	cfg.origins = make(map[string]string, len(trackedKeys))
 	for _, key := range trackedKeys {
 		switch {
@@ -385,7 +396,6 @@ func (c *Config) SystemInfo() SystemInfo {
 				{Key: "server.base_url", Label: "Base URL", Value: c.Server.BaseURL},
 				{Key: "server.trusted_proxies", Label: "Trusted proxies", Value: orNone(strings.Join(c.Server.TrustedProxies, ", "), "none — X-Forwarded-For is ignored")},
 				{Key: "server.read_timeout", Label: "Read timeout", Value: c.Server.ReadTimeout.String()},
-				{Key: "server.write_timeout", Label: "Write timeout", Value: c.Server.WriteTimeout.String()},
 				{Key: "server.idle_timeout", Label: "Idle timeout", Value: c.Server.IdleTimeout.String()},
 				{Key: "server.max_request_body_bytes", Label: "Max request body", Value: orNone(bytesOrEmpty(c.Server.MaxRequestBodyBytes), "unlimited")},
 			},
@@ -397,7 +407,6 @@ func (c *Config) SystemInfo() SystemInfo {
 				{Key: "database.url", Label: "Connection", Value: RedactDatabaseURL(c.Database.URL), Secret: true, Source: c.Origin("database.url")},
 				{Key: "database.max_conns", Label: "Pool size", Value: strconv.Itoa(c.Database.MaxConns)},
 				{Key: "database.auto_migrate", Label: "Migrate on start", Value: yesNo(c.Database.AutoMigrate)},
-				{Key: "database.migrations_dir", Label: "Migrations", Value: c.Database.MigrationsDir},
 			},
 		},
 		{
@@ -406,7 +415,6 @@ func (c *Config) SystemInfo() SystemInfo {
 				{Key: "auth.jwt_secret", Label: "JWT secret", Value: configuredOrNot(c.Auth.JWTSecret), Secret: true, Source: c.Origin("auth.jwt_secret")},
 				{Key: "auth.access_token_expiry", Label: "Access token expiry", Value: c.Auth.AccessTokenExpiry.String()},
 				{Key: "auth.refresh_token_expiry", Label: "Refresh token expiry", Value: c.Auth.RefreshTokenExpiry.String()},
-				{Key: "auth.pat_prefix", Label: "Token prefix", Value: c.Auth.PATPrefix},
 				{Key: "auth.oidc", Label: "OIDC providers", Value: orNone(strings.Join(c.oidcProviderNames(), ", "), "none configured")},
 			},
 		},
@@ -429,7 +437,6 @@ func (c *Config) SystemInfo() SystemInfo {
 				{Key: "storage.s3.bucket", Label: "S3 bucket", Value: orNone(c.Storage.S3.Bucket, "not configured")},
 				{Key: "storage.s3.region", Label: "S3 region", Value: c.Storage.S3.Region},
 				{Key: "storage.s3.force_path_style", Label: "S3 addressing", Value: pathStyleLabel(c.Storage.S3.ForcePathStyle)},
-				{Key: "storage.s3.presign_expiry", Label: "Presigned URL lifetime", Value: c.Storage.S3.PresignExpiry.String()},
 				{Key: "storage.s3.secret_access_key", Label: "S3 static credentials", Value: configuredOrNot(c.Storage.S3.SecretAccessKey), Secret: true, Source: c.Origin("storage.s3.secret_access_key")},
 			},
 		},
@@ -599,18 +606,13 @@ func defaultsProvider() koanf.Provider {
 		"rate_limit.password_reset_requests":       10,
 		"rate_limit.password_reset_request_window": "5m",
 
-		"server.host":                        "0.0.0.0",
-		"server.port":                        8080,
-		"server.read_timeout":                "30s",
-		"server.write_timeout":               "120s",
-		"server.idle_timeout":                "120s",
-		"server.max_request_body_bytes":      int64(1 << 20),
-		"database.max_conns":                 20,
-		"database.migrations_dir":            "internal/database/migrations",
-		"database.auto_migrate":              false,
-		"auth.access_token_expiry":           "15m",
-		"auth.refresh_token_expiry":          "168h",
-		"auth.pat_prefix":                    "fm_pat_",
+		"server.host":                   "0.0.0.0",
+		"server.port":                   8080,
+		"server.read_timeout":           defaultReadTimeout,
+		"server.max_request_body_bytes": int64(1 << 20),
+		"database.max_conns":            20,
+		"database.auto_migrate":         false,
+
 		"rate_limit.login_attempts":          10,
 		"rate_limit.login_window":            "5m",
 		"rate_limit.password_resets":         3,
@@ -620,7 +622,6 @@ func defaultsProvider() koanf.Provider {
 		"storage.default_backend":            "local",
 		"storage.local.root_dir":             "data/storage",
 		"storage.s3.region":                  "us-east-1",
-		"storage.s3.presign_expiry":          "1h",
 		"log.level":                          "info",
 		"log.format":                         "json",
 		// Invite-only by default. This decides whether an identity the OIDC
@@ -630,7 +631,6 @@ func defaultsProvider() koanf.Provider {
 		// provider would authenticate.
 		"features.enable_registration": false,
 		"features.enable_metrics":      true,
-		"features.metrics_path":        "/metrics",
 	}}
 }
 

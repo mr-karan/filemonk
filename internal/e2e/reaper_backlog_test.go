@@ -53,7 +53,7 @@ func TestTrashReaperDrainsBeyondFailedEntries(t *testing.T) {
 	}()
 
 	logger := slog.New(slog.DiscardHandler)
-	reaper := jobs.NewTTLReaperJob(env.DB.Pool, env.DB.Queries, env.TrashRepo, env.ObjectDeletionRepo, env.Settings, env.StorageManager, logger)
+	reaper := jobs.NewTTLReaperJob(env.TrashRepo, env.ObjectDeletionRepo, env.Settings, logger)
 	got, err := reaper.Run(ctx)
 	if want := jobs.TTLReaperBatchSize + 1; err != nil || got != want {
 		t.Errorf("purged %d healthy trash entries, want %d (err=%v)", got, want, err)

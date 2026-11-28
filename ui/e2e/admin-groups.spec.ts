@@ -2,6 +2,38 @@ import { test, expect } from '@playwright/test'
 import { login, OUTSIDER } from './helpers'
 
 test.describe('Admin group membership', () => {
+  for (const view of ['group dialog', 'team page']) {
+    test(`finds and adds a member from the ${view}`, async ({ page }) => {
+      await login(page)
+      const name = `E2E Member Search ${Date.now()}`
+      const created = await page.request.post('/api/v1/groups', { data: { name } })
+      expect(created.ok(), await created.text()).toBeTruthy()
+      const groupID = (await created.json()).data.id
+
+      try {
+        if (view === 'group dialog') {
+          await page.goto('/admin/groups')
+          const row = page.locator('[data-cy="group-row"]', { hasText: name })
+          await row.locator('.row-actions > ot-dropdown > button').click()
+          await page.getByRole('menuitem', { name: /manage members/i }).click()
+        } else {
+          await page.goto(`/admin/groups/${groupID}`)
+        }
+
+        const picker = view === 'group dialog' ? page.getByRole('dialog') : page
+        await picker.getByRole('searchbox', { name: 'Search users' }).fill(OUTSIDER.email)
+        const select = view === 'group dialog' ? picker.getByRole('combobox') : page.locator('[data-cy="add-member-select"]')
+        const label = `${OUTSIDER.name} (${OUTSIDER.email})`
+        await expect(select.getByRole('option', { name: label })).toBeAttached()
+        await select.selectOption({ label })
+        await picker.getByRole('button', { name: 'Add', exact: true }).click()
+        await expect(picker.locator('[data-cy="member-list"]')).toContainText(OUTSIDER.email)
+      } finally {
+        await page.request.delete(`/api/v1/groups/${groupID}`)
+      }
+    })
+  }
+
   test('Manage members refreshes state when opened', async ({ page }) => {
     await login(page)
     const name = `E2E Fresh Group ${Date.now()}`

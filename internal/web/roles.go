@@ -6,17 +6,14 @@ import (
 	"github.com/mr-karan/filemonk/internal/repository"
 )
 
-// roleOptions returns the role definitions the current UI can assign. Tests
-// that construct a web server without a database retain the historical roles,
-// while production always reads the normalized catalogue.
+// roleOptions returns the role definitions the current UI can assign.
+// If the catalogue cannot be read, the selectors offer built-in roles.
 func (s *Server) roleOptions(ctx context.Context, scope string) []repository.RoleDefinition {
-	if s.authorizationRepo != nil {
-		roles, err := s.authorizationRepo.ListRoles(ctx, scope)
-		if err == nil {
-			return roles
-		}
-		s.logger.Warn("failed to list roles for selector", "scope", scope, "error", err)
+	roles, err := s.authorizationRepo.ListRoles(ctx, scope)
+	if err == nil {
+		return roles
 	}
+	s.logger.Warn("failed to list roles for selector", "scope", scope, "error", err)
 
 	if scope == "share" {
 		return []repository.RoleDefinition{

@@ -25,7 +25,7 @@ import (
 // asserted now: the writes succeed, and their contents are still there
 // afterwards.
 func TestPutSurvivesConcurrentPrune(t *testing.T) {
-	backend, err := NewLocalBackend(t.TempDir(), "")
+	backend, err := NewLocalBackend(t.TempDir())
 	if err != nil {
 		t.Fatalf("failed to create backend: %v", err)
 	}

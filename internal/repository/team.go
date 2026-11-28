@@ -83,16 +83,6 @@ func (r *TeamRepository) ListProjectsForGroup(ctx context.Context, groupID uuid.
 	return out, nil
 }
 
-// GrantAccess gives a team a role over a project, replacing any role it already
-// had there.
-func (r *TeamRepository) GrantAccess(ctx context.Context, groupID, projectID uuid.UUID, role model.Role) error {
-	err := r.db.Queries.GrantTeamProjectAccess(ctx, sqlc.GrantTeamProjectAccessParams{GroupID: groupID, ProjectID: projectID, Role: sqlc.UserRole(role)})
-	if err != nil {
-		return fmt.Errorf("failed to grant team access: %w", err)
-	}
-	return nil
-}
-
 // GrantAccessWithRoleID gives a team a normalized project role.
 func (r *TeamRepository) GrantAccessWithRoleID(ctx context.Context, groupID, projectID, roleID uuid.UUID) error {
 	err := r.db.Queries.GrantTeamProjectAccessWithRoleID(ctx, sqlc.GrantTeamProjectAccessWithRoleIDParams{
@@ -111,19 +101,6 @@ func (r *TeamRepository) RevokeAccess(ctx context.Context, groupID, projectID uu
 	err := r.db.Queries.RevokeTeamProjectAccess(ctx, sqlc.RevokeTeamProjectAccessParams{GroupID: groupID, ProjectID: projectID})
 	if err != nil {
 		return fmt.Errorf("failed to revoke team access: %w", err)
-	}
-	return nil
-}
-
-// SetOwnerGroup makes a team the owner of a project, or clears the owner when
-// groupID is nil.
-func (r *TeamRepository) SetOwnerGroup(ctx context.Context, projectID uuid.UUID, groupID *uuid.UUID) error {
-	updated, err := r.db.Queries.SetProjectOwnerGroup(ctx, sqlc.SetProjectOwnerGroupParams{ID: projectID, OwnerGroupID: database.UUIDToNullable(groupID)})
-	if err != nil {
-		return fmt.Errorf("failed to set owning team: %w", err)
-	}
-	if updated == 0 {
-		return fmt.Errorf("project not found")
 	}
 	return nil
 }

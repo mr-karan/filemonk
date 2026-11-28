@@ -1,9 +1,7 @@
 {{/* Share manager for one file or folder.
      Two ways to share, so two tabs: named people/groups inside the
-     instance, and an anonymous public link.
-     Params: Perms. */}}
+     instance, and an anonymous public link. */}}
 {{ define "share-dialog" }}
-{{- $perms := .Perms -}}
 <dialog x-ref="shareDialog" closedby="any" class="share-dialog">
 	<header>
 		<h3>Share “<span x-text="shareTarget.name"></span>”</h3>

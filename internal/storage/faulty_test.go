@@ -17,7 +17,7 @@ func TestFaultInjection(t *testing.T) {
 
 	newBackend := func(t *testing.T) *FaultyBackend {
 		t.Helper()
-		inner, err := NewLocalBackend(t.TempDir(), "")
+		inner, err := NewLocalBackend(t.TempDir())
 		if err != nil {
 			t.Fatalf("failed to create backend: %v", err)
 		}

@@ -428,8 +428,7 @@ func (h *ShareHandler) downloadLink(w http.ResponseWriter, r *http.Request, shar
 	file := result.File
 	project := result.Project
 
-	h.serveSharedFile(w, r, share, file, project, "file", file.ID,
-		model.JSONB{"file_name": file.Name})
+	h.serveSharedFile(w, r, share, file, project)
 }
 
 func (h *ShareHandler) listContents(w http.ResponseWriter, r *http.Request, share *model.ShareLink) {
@@ -513,8 +512,7 @@ func (h *ShareHandler) downloadFile(w http.ResponseWriter, r *http.Request, shar
 		return
 	}
 
-	h.serveSharedFile(w, r, share, file, project, "file", file.ID,
-		model.JSONB{"file_name": file.Name})
+	h.serveSharedFile(w, r, share, file, project)
 }
 
 // sharePresignTTL bounds how long a redirect handed to an anonymous visitor
@@ -549,10 +547,8 @@ func (h *ShareHandler) serveSharedFile(
 	share *model.ShareLink,
 	file *model.File,
 	project *model.Project,
-	resourceType string,
-	resourceID uuid.UUID,
-	metadata model.JSONB,
 ) {
+	metadata := model.JSONB{"file_name": file.Name}
 	backend := h.storageManager.GetBackendForProject(project)
 	if r.URL.Query().Get("archive") != "" {
 		if serveArchive(w, r, file, backend, func(entry string) bool {
@@ -561,7 +557,7 @@ func (h *ShareHandler) serveSharedFile(
 			}
 			metadata["entry_path"] = entry
 			metadata["file_id"] = file.ID.String()
-			h.logShareAccess(r, share, project, resourceType, resourceID, metadata)
+			h.logShareAccess(r, share, project, "file", file.ID, metadata)
 			return true
 		}) {
 			return
@@ -569,10 +565,6 @@ func (h *ShareHandler) serveSharedFile(
 	}
 
 	// A redirect is only safe when the URL it hands out actually stops working.
-	// The local backend builds a static path under a configured base URL and
-	// ignores the requested lifetime, so redirecting to it would leak a
-	// permanent unauthenticated link that survives expiry, revocation and the
-	// kill switch. Such backends stream instead.
 	url := ""
 	if r.URL.Query().Get("preview") != "1" && !share.HasPassword && share.MaxDownloads == nil && storage.CanExpirePresignedURLs(backend) {
 		var err error
@@ -595,7 +587,7 @@ func (h *ShareHandler) serveSharedFile(
 		if !h.countDownload(w, r, share) {
 			return
 		}
-		h.logShareAccess(r, share, project, resourceType, resourceID, metadata)
+		h.logShareAccess(r, share, project, "file", file.ID, metadata)
 
 		w.Header().Set("Content-Type", file.MimeType)
 		w.Header().Set("Content-Disposition", storage.AttachmentDisposition(file.Name))
@@ -619,7 +611,7 @@ func (h *ShareHandler) serveSharedFile(
 	if !h.countDownload(w, r, share) {
 		return
 	}
-	h.logShareAccess(r, share, project, resourceType, resourceID, metadata)
+	h.logShareAccess(r, share, project, "file", file.ID, metadata)
 
 	http.Redirect(w, r, url, http.StatusTemporaryRedirect)
 }

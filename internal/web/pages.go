@@ -177,7 +177,7 @@ type browserView struct {
 
 // BrowserPage renders a folder's contents.
 func (s *Server) BrowserPage(w http.ResponseWriter, r *http.Request) {
-	project, role, capabilities, err := s.projectContext(r)
+	project, capabilities, err := s.projectContext(r)
 	if err != nil {
 		s.handleError(w, r, err)
 		return
@@ -283,7 +283,7 @@ func (s *Server) BrowserPage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	data := browserView{
-		ProjectView:   NewProjectView(project.Name, "project."+project.Slug, user, *project, role, capabilities),
+		ProjectView:   NewProjectView(project.Name, "project."+project.Slug, user, *project, capabilities),
 		Folder:        folder,
 		Crumbs:        crumbs,
 		Entries:       entries,
@@ -405,7 +405,7 @@ type trashView struct {
 // TrashPage lists what has been deleted from a project and is still
 // restorable.
 func (s *Server) TrashPage(w http.ResponseWriter, r *http.Request) {
-	project, role, capabilities, err := s.projectContext(r)
+	project, capabilities, err := s.projectContext(r)
 	if err != nil {
 		s.handleError(w, r, err)
 		return
@@ -449,7 +449,7 @@ func (s *Server) TrashPage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	data := trashView{
-		ProjectView:   NewProjectView("Trash · "+project.Name, "project."+project.Slug+".trash", user, *project, role, capabilities),
+		ProjectView:   NewProjectView("Trash · "+project.Name, "project."+project.Slug+".trash", user, *project, capabilities),
 		Entries:       entries,
 		RetentionDays: s.settings.Get().TrashRetentionDays,
 	}

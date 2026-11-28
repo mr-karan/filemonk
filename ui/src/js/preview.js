@@ -114,7 +114,7 @@ function emptyPreview() {
   };
 }
 
-// Alpine fragment. Combine with a view component via mixin() from share.js.
+// Alpine fragment. Combine with a view component via mixin().
 export function previewMixin() {
   // Held outside the component so Alpine never proxies the controller —
   // aborting a stale text fetch must work even mid-flight.

@@ -24,7 +24,7 @@ the reconciler. Their schedules are fixed in the binary:
 |---|---|---|
 | Works with | AWS S3, Cloudflare R2, MinIO, anything speaking the S3 API | A directory on the server |
 | Fits when | More than one server, or the files matter | Single box, simplest possible deployment |
-| Presigned URLs | Yes, and they expire | Only with a `base_url`, and they never expire |
+| Presigned URLs | Yes, and they expire | Downloads stream through FileMonk |
 
 The deployment picks one backend, `s3` or `local`, with
 `storage.default_backend`. Every project created on that instance uses it.
@@ -253,17 +253,6 @@ Every download path currently signs a fixed **2-minute** URL. Both call sites
 pass that value, in `internal/handler/replacement.go` and
 `internal/handler/share.go`. The window only has to outlive the redirect the
 browser is about to follow.
-
-**`presign_expiry`** therefore has no effect on downloads today. It sets the
-fallback lifetime a backend uses when a caller asks for no particular one, and
-no caller does. The setting still appears in the config file and the admin UI
-with a default of **1 hour**, hard-capped at **7 days**. Treat it as inert
-until a caller needs a longer window.
-
-The 7-day cap is not ours to lift. It is the ceiling SigV4 puts on
-`X-Amz-Expires`. Signing a longer lifetime *succeeds*. S3 then rejects the URL
-when someone clicks it, so the misconfiguration surfaces as a broken download
-rather than a startup error.
 
 ### `public_endpoint` vs `endpoint`
 

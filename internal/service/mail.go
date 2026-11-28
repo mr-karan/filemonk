@@ -262,11 +262,9 @@ func (s *MailService) SendPasswordReset(ctx context.Context, to, resetURL string
 // so synchronously so a misconfiguration is discovered here rather than in a
 // lost invitation.
 func (s *MailService) SendTest(ctx context.Context, to string) error {
-	cfg, err := s.config(ctx)
-	if err != nil {
+	if _, err := s.config(ctx); err != nil {
 		return err
 	}
-	_ = cfg
 
 	ctx, cancel := context.WithTimeout(ctx, smtpTimeout)
 	defer cancel()

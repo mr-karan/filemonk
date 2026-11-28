@@ -59,11 +59,6 @@ type View struct {
 	Projects []model.Project
 }
 
-// NewView builds the shell data for a page.
-func NewView(title, pageID string, user *model.User) View {
-	return View{Title: title, PageID: pageID, User: user}
-}
-
 // IsAdmin reports whether the viewer may see admin-only navigation.
 func (v View) IsAdmin() bool {
 	return v.User != nil && v.User.IsAdmin
@@ -74,7 +69,6 @@ func (v View) IsAdmin() bool {
 type ProjectView struct {
 	View
 	Project model.Project
-	Role    model.Role
 	Perms   authorization.Capabilities
 }
 
@@ -83,13 +77,11 @@ func NewProjectView(
 	title, pageID string,
 	user *model.User,
 	project model.Project,
-	role model.Role,
 	capabilities authorization.Capabilities,
 ) ProjectView {
 	return ProjectView{
-		View:    NewView(title, pageID, user),
+		View:    View{Title: title, PageID: pageID, User: user},
 		Project: project,
-		Role:    role,
 		Perms:   capabilities,
 	}
 }

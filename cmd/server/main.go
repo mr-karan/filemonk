@@ -179,15 +179,7 @@ func run() error {
 	authorizer := authorization.NewEvaluator(authorizationRepo)
 
 	// ── Auth ──────────────────────────────────────────────────────────────
-	accessExpiry := cfg.Auth.AccessTokenExpiry
-	refreshExpiry := cfg.Auth.RefreshTokenExpiry
-	if accessExpiry == 0 {
-		accessExpiry = 15 * time.Minute
-	}
-	if refreshExpiry == 0 {
-		refreshExpiry = 7 * 24 * time.Hour
-	}
-	jwtMgr := auth.NewJWTManager(cfg.Auth.JWTSecret, accessExpiry, refreshExpiry)
+	jwtMgr := auth.NewJWTManager(cfg.Auth.JWTSecret, cfg.Auth.AccessTokenExpiry, cfg.Auth.RefreshTokenExpiry)
 
 	// Single sign-on. This was never constructed: the auth handler was handed a
 	// nil manager unconditionally, so a configured provider did nothing at all
@@ -247,7 +239,7 @@ func run() error {
 				logger.Warn("the local storage root in the database differs from the config file; the database wins",
 					"configured", cfg.Storage.Local.RootDir, "in_use", local.Location.Root)
 			}
-			localBackend, err := storage.NewLocalBackend(local.Location.Root, cfg.Storage.Local.BaseURL)
+			localBackend, err := storage.NewLocalBackend(local.Location.Root)
 			if err != nil {
 				// Not fatal. A local location is seeded on first boot whether or
 				// not anything will use it, so an S3-only deployment — the
@@ -275,10 +267,6 @@ func run() error {
 		}
 
 		if s3, err := storageConfig.Resolve(ctx, model.StorageBackendS3); err == nil {
-			presignExpiry := s3.PresignExpiry
-			if presignExpiry == 0 {
-				presignExpiry = time.Hour
-			}
 			s3Backend, err := storage.NewS3Backend(ctx, storage.S3Config{
 				Endpoint:        s3.Location.Endpoint,
 				PublicEndpoint:  s3.Location.PublicEndpoint,
@@ -287,7 +275,6 @@ func run() error {
 				AccessKeyID:     s3.Credentials.AccessKeyID,
 				SecretAccessKey: s3.Credentials.SecretAccessKey,
 				ForcePathStyle:  s3.Location.Addressing == repository.AddressingPath,
-				PresignExpiry:   presignExpiry,
 			})
 			if err != nil {
 				return fmt.Errorf("failed to init S3 storage: %w", err)
@@ -359,11 +346,11 @@ func run() error {
 	// handlers started reading those from the database.
 	const uploadTTL = 24 * time.Hour
 
-	projectHandler := handler.NewProjectHandler(projectRepo, memberRepo, folderRepo, userRepo, groupRepo, auditService, storageMgr, objectDeletionRepo, logger)
+	projectHandler := handler.NewProjectHandler(projectRepo, userRepo, groupRepo, auditService, storageMgr, objectDeletionRepo)
 	memberHandler := handler.NewMemberHandler(memberRepo, userRepo, auditService).WithRoles(authorizationRepo)
 	folderHandler := handler.NewFolderHandler(folderRepo, fileRepo, trashRepo, auditService)
 	fileHandler := handler.NewFileHandler(fileRepo, projectRepo, auditRepo, trashRepo, storageMgr, auditService, settingsService, objectDeletionRepo)
-	trashHandler := handler.NewTrashHandler(trashRepo, storageMgr, auditService, objectDeletionRepo, logger)
+	trashHandler := handler.NewTrashHandler(trashRepo, auditService, objectDeletionRepo)
 	searchHandler := handler.NewSearchHandler(fileRepo)
 	uploadHandler := handler.NewUploadHandler(fileRepo, folderRepo, projectRepo, uploadRepo, storageMgr, auditService, settingsService, authorizer, limitsService, uploadTTL, logger)
 	// Every limiter is built here rather than inside the handler that uses it,
@@ -393,12 +380,6 @@ func run() error {
 	shareHandler := handler.NewShareHandler(shareLinkRepo, fileRepo, folderRepo, projectRepo, storageMgr, auditService, settingsService, limitsService, objectDeletionRepo, dropLimiter, logger)
 	shareGrantHandler := handler.NewShareGrantHandler(shareGrantRepo, fileRepo, folderRepo, userRepo, groupRepo, auditService).WithRoles(authorizationRepo)
 	sharedHandler := handler.NewSharedHandler(shareGrantRepo, fileRepo, folderRepo, projectRepo, storageMgr, auditService, trashRepo, limitsService, settingsService, authorizer, objectDeletionRepo)
-	// features.enable_registration decides one thing: whether an identity a
-	// provider vouches for but this instance has never seen may create its own
-	// account on first sign-in. That is the only self-service way in — there is
-	// no password sign-up form, on purpose, because a file server for a named
-	// team should not accept accounts from whoever finds the URL.
-	// One bucket shared by the JSON login endpoint and the HTML form.
 	smtpRepo := repository.NewSMTPRepository(db)
 	mailService := service.NewMailService(smtpRepo, storageConfig.Keyring(), cfg.Server.BaseURL, logger)
 	defer mailService.Close()
@@ -438,7 +419,6 @@ func run() error {
 	// X-Forwarded-For for every request without asking who sent it, so anyone
 	// reaching the server directly can forge their own client address.
 	r.Use(middleware.RealIP(cfg.Server.TrustedProxies))
-	r.Use(chimw.RequestID)
 	r.Use(middleware.SecurityHeaders)
 	r.Use(middleware.RequestBodyLimit(cfg.Server.MaxRequestBodyBytes, cfg.Server.ReadTimeout))
 	// Records the client IP and user agent for the audit log. Must run after
@@ -456,11 +436,7 @@ func run() error {
 	r.Get("/health/ready", healthHandler.Readiness)
 
 	if cfg.Features.EnableMetrics {
-		metricsPath := cfg.Features.MetricsPath
-		if metricsPath == "" {
-			metricsPath = "/metrics"
-		}
-		r.Handle(metricsPath, metrics.Handler())
+		r.Handle(cfg.Features.MetricsPath, metrics.Handler())
 	}
 
 	// REST API v1
@@ -727,20 +703,11 @@ func run() error {
 	// ── HTTP server ───────────────────────────────────────────────────────
 	addr := fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.Port)
 
-	readTimeout := cfg.Server.ReadTimeout
-	if readTimeout == 0 {
-		readTimeout = 30 * time.Second
-	}
-	idleTimeout := cfg.Server.IdleTimeout
-	if idleTimeout == 0 {
-		idleTimeout = 120 * time.Second
-	}
-
 	srv := &http.Server{
 		Addr:              addr,
 		Handler:           r,
-		ReadHeaderTimeout: readTimeout,
-		IdleTimeout:       idleTimeout,
+		ReadHeaderTimeout: cfg.Server.ReadHeaderTimeout(),
+		IdleTimeout:       cfg.Server.IdleTimeout,
 		// Do not set ReadTimeout or WriteTimeout globally. Those deadlines cover
 		// the entire body or response and cut off legitimate large uploads and
 		// downloads at a fixed wall-clock time. ReadHeaderTimeout protects request

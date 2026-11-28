@@ -1,10 +1,3 @@
--- name: UpsertShareGrant :one
-INSERT INTO share_grants (id, project_id, resource_type, resource_id, subject_type, subject_id, role, created_by)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-ON CONFLICT (resource_type, resource_id, subject_type, subject_id)
-DO UPDATE SET role = EXCLUDED.role
-RETURNING *;
-
 -- name: UpsertShareGrantWithRoleID :one
 INSERT INTO share_grants (id, project_id, resource_type, resource_id, subject_type, subject_id, role_id, created_by)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
@@ -14,11 +7,6 @@ RETURNING *;
 
 -- name: GetShareGrantByID :one
 SELECT * FROM share_grants WHERE id = $1;
-
--- name: ListShareGrantsByResource :many
-SELECT * FROM share_grants
-WHERE resource_type = $1 AND resource_id = $2
-ORDER BY created_at DESC;
 
 -- name: ListShareGrantsByResourceWithRole :many
 SELECT sqlc.embed(sg), rr.slug AS role_slug, rr.display_name AS role_name

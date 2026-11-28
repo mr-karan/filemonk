@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -21,8 +20,6 @@ import (
 // ProjectHandler handles project endpoints
 type ProjectHandler struct {
 	projectRepo  *repository.ProjectRepository
-	memberRepo   *repository.MemberRepository
-	folderRepo   *repository.FolderRepository
 	userRepo     *repository.UserRepository
 	groupRepo    *repository.GroupRepository
 	auditService *service.AuditService
@@ -32,31 +29,24 @@ type ProjectHandler struct {
 	storage *storage.Manager
 	// deletions retires the objects a deleted project leaves behind.
 	deletions *repository.ObjectDeletionRepository
-	logger    *slog.Logger
 }
 
 // NewProjectHandler creates a new ProjectHandler
 func NewProjectHandler(
 	projectRepo *repository.ProjectRepository,
-	memberRepo *repository.MemberRepository,
-	folderRepo *repository.FolderRepository,
 	userRepo *repository.UserRepository,
 	groupRepo *repository.GroupRepository,
 	auditService *service.AuditService,
 	storageManager *storage.Manager,
 	deletions *repository.ObjectDeletionRepository,
-	logger *slog.Logger,
 ) *ProjectHandler {
 	return &ProjectHandler{
 		projectRepo:  projectRepo,
-		memberRepo:   memberRepo,
-		folderRepo:   folderRepo,
 		userRepo:     userRepo,
 		groupRepo:    groupRepo,
 		auditService: auditService,
 		storage:      storageManager,
 		deletions:    deletions,
-		logger:       logger.With("component", "project_handler"),
 	}
 }
 
@@ -219,20 +209,10 @@ func (h *ProjectHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var description *string
-	if req.Description != "" {
-		description = &req.Description
-	}
-
 	project := &model.Project{
-		Name: req.Name,
-		Slug: req.Slug,
-		Description: func() string {
-			if description == nil {
-				return ""
-			}
-			return *description
-		}(),
+		Name:              req.Name,
+		Slug:              req.Slug,
+		Description:       req.Description,
 		OwnerID:           user.ID,
 		StorageBackend:    req.StorageBackend,
 		StorageQuotaBytes: req.StorageQuotaBytes,

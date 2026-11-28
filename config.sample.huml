@@ -37,7 +37,6 @@ server::
   #   - "10.0.0.7/32"
 
   read_timeout: "30s"
-  write_timeout: "120s"
   idle_timeout: "120s"
   # Caps JSON, form, and other ordinary request bodies. Upload protocols use
   # their project limits instead, so this does not constrain TUS, WebDAV, or
@@ -47,7 +46,6 @@ server::
 database::
   url: "postgres://filemonk:devpassword@localhost:5432/filemonk?sslmode=disable"
   max_conns: 20
-  migrations_dir: "internal/database/migrations"
   # Runs pending migrations at startup. Convenient in development; in
   # production prefer migrating as a separate, reviewable step.
   auto_migrate: true
@@ -57,7 +55,6 @@ auth::
   jwt_secret: "change-this-in-production"
   access_token_expiry: "15m"
   refresh_token_expiry: "168h"
-  pat_prefix: "fm_pat_"
 
   # OIDC providers (optional), keyed by provider name.
   # oidc::
@@ -143,8 +140,6 @@ storage::
     secret_access_key: ""
     force_path_style: false
     disable_ssl: false
-    # Capped at 7d; SigV4 refuses to sign a longer-lived URL.
-    presign_expiry: "1h"
 
 log::
   level: "info"

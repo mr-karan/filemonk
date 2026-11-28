@@ -194,15 +194,8 @@ func (s *RangeSeeker) Close() error {
 // ExpiringPresigner is implemented by backends whose presigned URLs genuinely
 // stop working once the requested lifetime elapses.
 //
-// GetPresignedURL takes an expiry, but taking one is not the same as honouring
-// it: the local backend builds a static path under a configured base URL and
-// ignores the duration entirely. A caller that redirects to such a URL is
-// handing out a permanent, unauthenticated link to the object — one that
-// outlives link expiry, revocation, and the share kill switch, because none of
-// those are consulted again once the browser has the URL.
-//
-// Backends that cannot expire a URL simply do not implement this, and callers
-// for whom the lifetime is a security property must check before redirecting.
+// Callers must check this capability before sending a redirect. Otherwise a
+// static URL can outlive the share's expiry, revocation, or kill switch.
 type ExpiringPresigner interface {
 	PresignedURLsExpire() bool
 }

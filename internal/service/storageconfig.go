@@ -357,7 +357,7 @@ func LiveStorageProbe(ctx context.Context, loc repository.StorageLocation, creds
 			ForcePathStyle:  loc.Addressing == repository.AddressingPath,
 		})
 	case model.StorageBackendLocal:
-		backend, err = storage.NewLocalBackend(loc.Root, "")
+		backend, err = storage.NewLocalBackend(loc.Root)
 	default:
 		return fmt.Errorf("unknown storage type %q", loc.Type)
 	}
@@ -441,11 +441,10 @@ type Actor struct {
 // StorageConfigService owns storage locations: it decides what may change, what
 // is frozen, and it is the only thing that ever sees a credential in plaintext.
 type StorageConfigService struct {
-	repo    *repository.StorageLocationRepository
-	keys    *EncryptionKeyring
-	probe   StorageProbe
-	logger  *slog.Logger
-	presign time.Duration
+	repo   *repository.StorageLocationRepository
+	keys   *EncryptionKeyring
+	probe  StorageProbe
+	logger *slog.Logger
 
 	// external is the credential a location in external mode resolves to when
 	// the bootstrap config carries static keys.
@@ -491,15 +490,12 @@ func NewStorageConfigService(
 // What differs per secret is only what the ciphertext is bound to.
 func (s *StorageConfigService) Keyring() *EncryptionKeyring { return s.keys }
 
-// WithBootstrapS3 supplies the storage settings the config file provides: the
-// static credentials an external-mode location falls back to, and the presigned
-// URL lifetime, which is policy rather than identity and stays in the file.
+// WithBootstrapS3 supplies the static credentials for external-mode locations.
 func (s *StorageConfigService) WithBootstrapS3(cfg config.S3StorageConfig) *StorageConfigService {
 	s.external = StorageCredentials{
 		AccessKeyID:     cfg.AccessKeyID,
 		SecretAccessKey: cfg.SecretAccessKey,
 	}
-	s.presign = cfg.PresignExpiry
 	return s
 }
 
@@ -828,9 +824,8 @@ func (s *StorageConfigService) credentialsFor(ctx context.Context, loc repositor
 // ResolvedLocation is everything needed to build a backend, credentials
 // included. It exists for the startup wiring and stays inside the process.
 type ResolvedLocation struct {
-	Location      repository.StorageLocation
-	Credentials   StorageCredentials
-	PresignExpiry time.Duration
+	Location    repository.StorageLocation
+	Credentials StorageCredentials
 }
 
 // Resolve returns the active location for a backend type, with its credentials
@@ -846,7 +841,7 @@ func (s *StorageConfigService) Resolve(ctx context.Context, backend model.Storag
 		return nil, err
 	}
 
-	return &ResolvedLocation{Location: *loc, Credentials: creds, PresignExpiry: s.presign}, nil
+	return &ResolvedLocation{Location: *loc, Credentials: creds}, nil
 }
 
 // SeedFromConfig writes the file configuration into the table the first time,

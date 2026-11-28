@@ -177,18 +177,13 @@ func (r ResourceType) IsValid() bool {
 type ShareSubjectType string
 
 const (
-	ShareSubjectTypeUser  ShareSubjectType = "user"
-	ShareSubjectTypeGroup ShareSubjectType = "group"
+	ShareSubjectUser  ShareSubjectType = "user"
+	ShareSubjectGroup ShareSubjectType = "group"
 )
 
 func (s ShareSubjectType) IsValid() bool {
-	return s == ShareSubjectTypeUser || s == ShareSubjectTypeGroup
+	return s == ShareSubjectUser || s == ShareSubjectGroup
 }
-
-const (
-	ShareSubjectUser  = ShareSubjectTypeUser
-	ShareSubjectGroup = ShareSubjectTypeGroup
-)
 
 // ShareLink is a public, token-gated URL for a file or folder.
 type ShareLink struct {

@@ -1,5 +1,4 @@
 import { api } from '../main.js';
-import { register as registerTable } from '../table.js';
 import * as u from '../utils.js';
 
 function component() {
@@ -53,6 +52,5 @@ function component() {
 }
 
 document.addEventListener('alpine:init', () => {
-  registerTable(window.Alpine);
   window.Alpine.data('serviceAccountsView', component);
 }, { once: true });

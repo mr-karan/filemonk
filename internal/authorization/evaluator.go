@@ -40,7 +40,7 @@ func (e *Evaluator) Authorize(ctx context.Context, principal Principal, action A
 	// instance administrator as a project administrator in every HTTP surface;
 	// keeping that behavior here removes the scattered short-circuit checks.
 	if principal.IsInstanceAdmin {
-		return Decision{Allow: true, GrantedBy: GrantSourceInstanceAdmin}, nil
+		return Decision{Allow: true}, nil
 	}
 	if e == nil || e.access == nil {
 		return denied(DenialPolicyUnavailable), fmt.Errorf("authorization repository is required")
@@ -74,30 +74,17 @@ func DecideFrom(principal Principal, action Action, access repository.EffectiveA
 	required := string(PermissionFor(action))
 	for _, code := range access.PermissionCodes {
 		if code == required {
-			return Decision{Allow: true, GrantedBy: GrantSourceRoleBinding}
+			return Decision{Allow: true}
 		}
 	}
 
 	return denied(DenialActionNotGranted)
 }
 
-// Require is a convenience for command services. It returns a typed denial so
-// transports can consistently map expected authorization failures to 403/404.
-func (e *Evaluator) Require(ctx context.Context, principal Principal, action Action, resource Resource) error {
-	decision, err := e.Authorize(ctx, principal, action, resource)
-	if err != nil {
-		return err
-	}
-	if decision.Allow {
-		return nil
-	}
-	return &DeniedError{Action: action, Resource: resource, Reason: decision.Reason}
-}
-
 func denied(reason DenialReason) Decision { return Decision{Reason: reason} }
 
 func resourceIDForLookup(resource Resource) *uuid.UUID {
-	if resource.Kind == ResourceInstance || resource.Kind == ResourceProject {
+	if resource.Kind == ResourceProject {
 		return nil
 	}
 	return &resource.ID

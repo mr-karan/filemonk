@@ -36,7 +36,7 @@ func archiveFixture(t *testing.T, names ...string) []byte {
 }
 
 func TestArchiveServing(t *testing.T) {
-	backend, err := storage.NewLocalBackend(t.TempDir(), "")
+	backend, err := storage.NewLocalBackend(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +151,7 @@ func TestArchiveLimits(t *testing.T) {
 }
 
 func TestArchiveRangeBudget(t *testing.T) {
-	backend, err := storage.NewLocalBackend(t.TempDir(), "")
+	backend, err := storage.NewLocalBackend(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

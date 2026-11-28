@@ -44,14 +44,6 @@ func (m *AuthMiddleware) RequireAdmin(next http.Handler) http.Handler {
 	})
 }
 
-// BearerAuth returns a middleware that validates a JWT Bearer token and loads
-// the corresponding user into the request context.
-// Routes that require authentication must use this middleware.
-// Routes that allow unauthenticated access (e.g. share links) should not.
-func BearerAuth(jwtMgr *auth.JWTManager, userRepo *repository.UserRepository, patRepo *repository.PersonalAccessTokenRepository) func(http.Handler) http.Handler {
-	return bearerAuth(jwtMgr, userRepo, patRepo, newPATUsageTracker())
-}
-
 func bearerAuth(jwtMgr *auth.JWTManager, userRepo *repository.UserRepository, patRepo *repository.PersonalAccessTokenRepository, usage *patUsageTracker) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

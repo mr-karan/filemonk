@@ -275,7 +275,7 @@
 	{{ end }}
 
 	{{ if $perms.CanCreateShares }}
-		{{ template "share-dialog" dict "Perms" $perms }}
+		{{ template "share-dialog" }}
 	{{ end }}
 
 	{{ if $perms.CanManageMembers }}

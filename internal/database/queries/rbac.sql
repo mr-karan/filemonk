@@ -41,10 +41,6 @@ RETURNING *;
 DELETE FROM rbac_roles
 WHERE id = $1 AND is_builtin = FALSE;
 
--- name: ListRBACPermissions :many
-SELECT * FROM rbac_permissions
-ORDER BY slug;
-
 -- name: ListRBACPermissionsForScope :many
 SELECT rp.*
 FROM rbac_permissions rp
@@ -65,13 +61,6 @@ SELECT (
 -- name: ClearRBACRolePermissions :exec
 DELETE FROM rbac_role_permissions WHERE role_id = $1;
 
--- name: ListRBACRolePermissions :many
-SELECT rp.*
-FROM rbac_permissions rp
-JOIN rbac_role_permissions rrp ON rrp.permission_id = rp.id
-WHERE rrp.role_id = $1
-ORDER BY rp.slug;
-
 -- name: ListRBACRolePermissionSlugs :many
 SELECT rp.slug
 FROM rbac_permissions rp
@@ -83,10 +72,6 @@ ORDER BY rp.slug;
 INSERT INTO rbac_role_permissions (role_id, permission_id)
 VALUES ($1, $2)
 ON CONFLICT DO NOTHING;
-
--- name: RemoveRBACRolePermission :exec
-DELETE FROM rbac_role_permissions
-WHERE role_id = $1 AND permission_id = $2;
 
 -- name: ResolveEffectiveAccess :one
 -- Returns the union of permissions from every applicable binding. For built-in

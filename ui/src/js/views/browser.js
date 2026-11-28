@@ -1,8 +1,8 @@
 import { api } from '../main.js';
-import { register as registerTable } from '../table.js';
 import { membersMixin } from '../members.js';
 import { previewMixin } from '../preview.js';
-import { mixin, shareMixin } from '../share.js';
+import { mixin } from '../lib.js';
+import { shareMixin } from '../share.js';
 import { preflightUpload, terminateUpload, uploadAccept, uploadFile, uploadPolicy, uploadPolicyLabel, uploadStatusText } from '../upload.js';
 import { forgetUpload, savedUploads, uploadEndpoint } from '../upload-recovery.js';
 import * as u from '../utils.js';
@@ -419,6 +419,5 @@ function component({ slug, folderID, userID, canUpload, canDelete = false, group
 }
 
 document.addEventListener('alpine:init', () => {
-  registerTable(window.Alpine);
   window.Alpine.data('browserView', (opts) => component(opts));
 }, { once: true });

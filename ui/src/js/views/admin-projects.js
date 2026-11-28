@@ -1,5 +1,5 @@
 import { api } from '../main.js';
-import { register as registerTable } from '../table.js';
+import { deleteProject } from '../lib.js';
 import * as u from '../utils.js';
 
 // The zero UUID is how the API is told "no team": an absent field and a null
@@ -61,21 +61,10 @@ function component({ teams }) {
       u.reload(`Storage settings for “${this.target.name}” saved`);
     },
 
-    async deleteProject(slug, name) {
-      if (!(await u.confirm(
-        `Delete “${name}”? Every file, folder, share link, and membership in this project will be permanently removed.`,
-        'Delete project', 'danger',
-      ))) {
-        return;
-      }
-
-      await api('deleteProject', `/projects/${slug}`, 'DELETE');
-      u.reload(`Project “${name}” deleted`);
-    },
+    deleteProject,
   };
 }
 
 document.addEventListener('alpine:init', () => {
-  registerTable(window.Alpine);
   window.Alpine.data('adminProjectsView', (opts) => component(opts));
 }, { once: true });

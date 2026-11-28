@@ -1,8 +1,3 @@
--- name: AddProjectMember :one
-INSERT INTO project_members (project_id, user_id, role)
-VALUES ($1, $2, $3)
-RETURNING *;
-
 -- name: AddProjectMemberWithRoleID :one
 INSERT INTO project_members (project_id, user_id, role_id)
 VALUES ($1, $2, $3)
@@ -15,10 +10,6 @@ FROM project_members pm
 JOIN users u ON pm.user_id = u.id
 JOIN rbac_roles rr ON rr.id = pm.role_id
 WHERE pm.project_id = $1 AND pm.user_id = $2;
-
--- name: UpdateProjectMemberRole :one
-UPDATE project_members SET role = $3 WHERE project_id = $1 AND user_id = $2
-RETURNING *;
 
 -- name: UpdateProjectMemberRoleID :one
 UPDATE project_members SET role_id = $3 WHERE project_id = $1 AND user_id = $2

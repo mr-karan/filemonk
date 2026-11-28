@@ -164,7 +164,6 @@ key. Copy the key names exactly, underscores and all.
 | `port` | int | `8080` | |
 | `base_url` | string | none (required) | Absolute URL browsers reach. Drives CSRF and share links, and decides whether session cookies are marked `Secure`. |
 | `read_timeout` | duration | `"30s"` | Bounds request headers and ordinary request-body reads. Streaming uploads use it as an idle timeout and transfer-rate grace period. |
-| `write_timeout` | duration | `"120s"` | Retained for config compatibility. Streamed responses are not cut off by a global deadline. |
 | `idle_timeout` | duration | `"120s"` | |
 | `max_request_body_bytes` | int | `1048576` | 1 MiB default for ordinary JSON and form requests. TUS, WebDAV, and upload routes use their route-specific limits. |
 | `trusted_proxies` | list of CIDRs | none | See section 5. |
@@ -175,7 +174,6 @@ key. Copy the key names exactly, underscores and all.
 |---|---|---|---|
 | `url` | string | none (required) | One URL, not separate host/port/user fields. |
 | `max_conns` | int | `20` | Connection pool size. |
-| `migrations_dir` | string | `"internal/database/migrations"` | Displayed in the System tab. The migration runner always uses the copy embedded in the binary, so editing this key changes nothing. |
 | `auto_migrate` | bool | `false` | Runs pending migrations at startup. Convenient in development. In production, prefer migrating as a separate, reviewable step. |
 
 ### `auth`
@@ -185,7 +183,6 @@ key. Copy the key names exactly, underscores and all.
 | `jwt_secret` | string | none (required) | See section 3. |
 | `access_token_expiry` | duration | `"15m"` | |
 | `refresh_token_expiry` | duration | `"168h"` | 7 days. |
-| `pat_prefix` | string | `"fm_pat_"` | Plaintext prefix for personal access tokens, and also what WebDAV Basic auth requires. |
 | `oidc.<name>.client_id` | string | none | Providers are keyed by name (`auth.oidc.google...`). Requires `features.enable_oidc`. |
 | `oidc.<name>.client_secret` | string | none | |
 | `oidc.<name>.issuer_url` | string | none | |
@@ -208,7 +205,6 @@ key. Copy the key names exactly, underscores and all.
 | Key | Type | Default | Notes |
 |---|---|---|---|
 | `root_dir` | path | `"data/storage"` | Resolved to an absolute path at startup. This value is seeded into `storage_locations` on first boot: a path that means different things depending on the working directory cannot serve as a stable location. |
-| `base_url` | string | `""` | Prepended to keys for local "presigned" URLs. These never expire, so code that needs expiry does not redirect to them. |
 
 `storage.s3`:
 
@@ -222,7 +218,6 @@ key. Copy the key names exactly, underscores and all.
 | `secret_access_key` | string | `""` | |
 | `force_path_style` | bool | `false` | `true` for MinIO/RustFS. |
 | `disable_ssl` | bool | `false` | Reaches a scheme-less endpoint over plain HTTP. Ignored when the endpoint already has a scheme. |
-| `presign_expiry` | duration | `"1h"` | Inert today. Every download signs a fixed 2-minute URL, so nothing reads this fallback. Capped at 7 days, because SigV4 refuses to honour more. |
 
 ### `log`
 

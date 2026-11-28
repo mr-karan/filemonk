@@ -4,52 +4,8 @@
 // be opened straight from a row's menu.
 
 import { api, config } from './main.js';
+import { rolePayload, roleValue, searchUsers } from './lib.js';
 import * as u from './utils.js';
-
-// Combine component objects while preserving getters.
-//
-// Object spread *invokes* a getter and copies the resulting value, which
-// silently turns every computed property into a constant captured at
-// construction time. Copying property descriptors keeps them reactive.
-export function mixin(...parts) {
-  const out = {};
-  for (const part of parts) {
-    Object.defineProperties(out, Object.getOwnPropertyDescriptors(part));
-  }
-  return out;
-}
-
-export const KIND_ICONS = {
-  folder: 'folder',
-  image: 'image',
-  video: 'video',
-  audio: 'music',
-  document: 'file-text',
-  archive: 'file-archive',
-  code: 'file-code',
-};
-
-// Keep the browser-side fallback in step with web.FileKind. The public share
-// page uses the same classifier for entries returned after a password unlock.
-export function kindFor(name, mime = '') {
-  const ext = (name.split('.').pop() || '').toLowerCase();
-
-  if (['zip', 'tar', 'gz', 'bz2', 'xz', '7z', 'rar', 'tgz'].includes(ext)) return 'archive';
-  if (['go', 'js', 'ts', 'jsx', 'tsx', 'py', 'rb', 'rs', 'java', 'c', 'h', 'cpp', 'cs', 'php', 'sh', 'sql', 'json', 'yaml', 'yml', 'toml', 'xml', 'huml', 'css', 'html'].includes(ext)) return 'code';
-  if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'avif', 'bmp', 'ico', 'heic', 'tif', 'tiff'].includes(ext)) return 'image';
-  if (['mp4', 'mov', 'mkv', 'webm', 'avi', 'm4v'].includes(ext)) return 'video';
-  if (['mp3', 'wav', 'flac', 'ogg', 'm4a', 'aac'].includes(ext)) return 'audio';
-  if (['pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'txt', 'md', 'rtf', 'odt', 'csv'].includes(ext)) return 'document';
-
-  if (mime.startsWith('image/')) return 'image';
-  if (mime.startsWith('video/')) return 'video';
-  if (mime.startsWith('audio/')) return 'audio';
-  if (mime.startsWith('text/') || mime.includes('pdf') || mime.includes('document')
-    || mime.includes('spreadsheet') || mime.includes('presentation')) return 'document';
-  if (mime.includes('zip') || mime.includes('compressed') || mime.includes('tar')) return 'archive';
-
-  return 'generic';
-}
 
 function defaultExpiry(limits) {
   const value = Number(limits.defaultExpiryDays);
@@ -61,15 +17,6 @@ function defaultExpiry(limits) {
     return String(value);
   }
   return max > 0 ? String(max) : '7';
-}
-
-function roleValue(role) {
-  return role.id || role.slug;
-}
-
-function rolePayload(roles, value) {
-  const role = roles.find((candidate) => roleValue(candidate) === value);
-  return role?.id ? { role_id: role.id } : { role: role?.slug || value };
 }
 
 export function shareMixin({ slug, groups, roles = [] }) {
@@ -167,16 +114,14 @@ export function shareMixin({ slug, groups, roles = [] }) {
       }
 
       try {
-        // Paginated endpoints wrap their rows: api() unwraps the outer
-        // envelope, leaving { data, total, limit, offset }.
-        const out = await api('usersearch', `/users/search?q=${encodeURIComponent(q)}&limit=10`, 'GET', null, { silent: true });
+        const users = await searchUsers(q, 10, { silent: true });
 
         // Ignore a reply that a newer keystroke has already superseded.
         if (searchID !== this.userSearchID || this.userQuery !== q) {
           return;
         }
 
-        this.userResults = Array.isArray(out) ? out : (out?.data || []);
+        this.userResults = users;
       } catch {
         if (searchID === this.userSearchID && this.userQuery === q) {
           this.userResults = [];

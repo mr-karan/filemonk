@@ -41,7 +41,7 @@ func (s *Server) LoginPage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	data := loginView{
-		View:                   NewView("Sign in", "login", nil),
+		View:                   View{Title: "Sign in", PageID: "login"},
 		Next:                   safeNext(r.URL.Query().Get("next")),
 		PasswordResetAvailable: s.mail != nil && s.mail.Configured(r.Context()),
 	}
@@ -72,7 +72,7 @@ func (s *Server) LoginSubmit(w http.ResponseWriter, r *http.Request) {
 
 	fail := func(msg string) {
 		data := loginView{
-			View:  NewView("Sign in", "login", nil),
+			View:  View{Title: "Sign in", PageID: "login"},
 			Next:  next,
 			Error: msg,
 			Email: email,

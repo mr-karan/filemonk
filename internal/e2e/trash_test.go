@@ -574,7 +574,7 @@ func TestRetentionPurgesPastTheWindow(t *testing.T) {
 	}
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	reaper := jobs.NewTTLReaperJob(env.DB.Pool, env.DB.Queries, env.TrashRepo, env.ObjectDeletionRepo, env.Settings, env.StorageManager, logger)
+	reaper := jobs.NewTTLReaperJob(env.TrashRepo, env.ObjectDeletionRepo, env.Settings, logger)
 
 	if _, err := reaper.Run(ctx); err != nil {
 		t.Fatalf("the reaper failed: %v", err)
@@ -788,7 +788,7 @@ func TestExpiredFileGoesToTrashNotOblivion(t *testing.T) {
 	}
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	reaper := jobs.NewTTLReaperJob(env.DB.Pool, env.DB.Queries, env.TrashRepo, env.ObjectDeletionRepo, env.Settings, env.StorageManager, logger)
+	reaper := jobs.NewTTLReaperJob(env.TrashRepo, env.ObjectDeletionRepo, env.Settings, logger)
 
 	if _, err := reaper.Run(ctx); err != nil {
 		t.Fatalf("the reaper failed: %v", err)

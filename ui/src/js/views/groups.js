@@ -1,12 +1,11 @@
 import { api } from '../main.js';
-import { register as registerTable } from '../table.js';
+import { searchUsers } from '../lib.js';
 import * as u from '../utils.js';
 
 function component() {
   return {
     users: [],
     userSearch: '',
-    usersLoading: false,
     editing: null,
     form: { name: '', description: '' },
 
@@ -22,18 +21,7 @@ function component() {
     },
 
     async searchUsers() {
-      const query = this.userSearch.trim();
-      if (!query) {
-        this.users = [];
-        return;
-      }
-      this.usersLoading = true;
-      try {
-        const result = await api('users', `/search?q=${encodeURIComponent(query)}&limit=20`, 'GET', null, { silent: true });
-        this.users = Array.isArray(result?.data) ? result.data : [];
-      } finally {
-        this.usersLoading = false;
-      }
+      this.users = await searchUsers(this.userSearch, 20);
     },
 
     openNew() {
@@ -121,6 +109,5 @@ function component() {
 }
 
 document.addEventListener('alpine:init', () => {
-  registerTable(window.Alpine);
   window.Alpine.data('groupsView', component);
 }, { once: true });

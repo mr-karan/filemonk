@@ -3,16 +3,8 @@
 // operations don't share one screenful of code.
 
 import { api } from './main.js';
+import { rolePayload, roleValue } from './lib.js';
 import * as u from './utils.js';
-
-function roleValue(role) {
-  return role.id || role.slug;
-}
-
-function rolePayload(roles, value) {
-  const role = roles.find((candidate) => roleValue(candidate) === value);
-  return role?.id ? { role_id: role.id } : { role: role?.slug || value };
-}
 
 export function membersMixin({ slug, ownerID, roles = [] }) {
   const defaultRole = roleValue(roles[0] || { slug: 'viewer' });

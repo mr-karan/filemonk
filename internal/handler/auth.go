@@ -435,11 +435,6 @@ func (h *AuthHandler) issueTokens(r *http.Request, user *model.User) (string, st
 
 // Login initiates the OIDC login flow
 func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
-	if h.oidcManager == nil {
-		NotFound(w, "provider not found")
-		return
-	}
-
 	providerName := chi.URLParam(r, "provider")
 
 	provider, ok := h.oidcManager.GetProvider(providerName)
@@ -471,11 +466,6 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 
 // Callback handles the OIDC callback
 func (h *AuthHandler) Callback(w http.ResponseWriter, r *http.Request) {
-	if h.oidcManager == nil {
-		NotFound(w, "provider not found")
-		return
-	}
-
 	providerName := chi.URLParam(r, "provider")
 
 	provider, ok := h.oidcManager.GetProvider(providerName)

@@ -50,7 +50,7 @@
 		{{ if .IsAdmin }}
 			<li>
 				<a href="/admin/users"
-					{{ if HasPrefix $p "admin" }}aria-current="page"{{ end }} data-cy="nav-admin">
+					{{ IsNavSection $p "admin" }} data-cy="nav-admin">
 					{{ Icon "shield-check" }} Administration
 				</a>
 			</li>

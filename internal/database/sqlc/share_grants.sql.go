@@ -194,48 +194,6 @@ func (q *Queries) GetShareGrantByID(ctx context.Context, id uuid.UUID) (ShareGra
 	return i, err
 }
 
-const listShareGrantsByResource = `-- name: ListShareGrantsByResource :many
-SELECT id, project_id, resource_type, resource_id, subject_type, subject_id, role, created_by, created_at, role_id FROM share_grants
-WHERE resource_type = $1 AND resource_id = $2
-ORDER BY created_at DESC
-`
-
-type ListShareGrantsByResourceParams struct {
-	ResourceType ResourceType `db:"resource_type" json:"resource_type"`
-	ResourceID   uuid.UUID    `db:"resource_id" json:"resource_id"`
-}
-
-func (q *Queries) ListShareGrantsByResource(ctx context.Context, arg ListShareGrantsByResourceParams) ([]ShareGrant, error) {
-	rows, err := q.db.Query(ctx, listShareGrantsByResource, arg.ResourceType, arg.ResourceID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []ShareGrant{}
-	for rows.Next() {
-		var i ShareGrant
-		if err := rows.Scan(
-			&i.ID,
-			&i.ProjectID,
-			&i.ResourceType,
-			&i.ResourceID,
-			&i.SubjectType,
-			&i.SubjectID,
-			&i.Role,
-			&i.CreatedBy,
-			&i.CreatedAt,
-			&i.RoleID,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listShareGrantsByResourceWithRole = `-- name: ListShareGrantsByResourceWithRole :many
 SELECT sg.id, sg.project_id, sg.resource_type, sg.resource_id, sg.subject_type, sg.subject_id, sg.role, sg.created_by, sg.created_at, sg.role_id, rr.slug AS role_slug, rr.display_name AS role_name
 FROM share_grants sg
@@ -486,52 +444,6 @@ func (q *Queries) SubtreeHasShareGrantRootForSubject(ctx context.Context, arg Su
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
-}
-
-const upsertShareGrant = `-- name: UpsertShareGrant :one
-INSERT INTO share_grants (id, project_id, resource_type, resource_id, subject_type, subject_id, role, created_by)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-ON CONFLICT (resource_type, resource_id, subject_type, subject_id)
-DO UPDATE SET role = EXCLUDED.role
-RETURNING id, project_id, resource_type, resource_id, subject_type, subject_id, role, created_by, created_at, role_id
-`
-
-type UpsertShareGrantParams struct {
-	ID           uuid.UUID        `db:"id" json:"id"`
-	ProjectID    uuid.UUID        `db:"project_id" json:"project_id"`
-	ResourceType ResourceType     `db:"resource_type" json:"resource_type"`
-	ResourceID   uuid.UUID        `db:"resource_id" json:"resource_id"`
-	SubjectType  ShareSubjectType `db:"subject_type" json:"subject_type"`
-	SubjectID    uuid.UUID        `db:"subject_id" json:"subject_id"`
-	Role         UserRole         `db:"role" json:"role"`
-	CreatedBy    uuid.UUID        `db:"created_by" json:"created_by"`
-}
-
-func (q *Queries) UpsertShareGrant(ctx context.Context, arg UpsertShareGrantParams) (ShareGrant, error) {
-	row := q.db.QueryRow(ctx, upsertShareGrant,
-		arg.ID,
-		arg.ProjectID,
-		arg.ResourceType,
-		arg.ResourceID,
-		arg.SubjectType,
-		arg.SubjectID,
-		arg.Role,
-		arg.CreatedBy,
-	)
-	var i ShareGrant
-	err := row.Scan(
-		&i.ID,
-		&i.ProjectID,
-		&i.ResourceType,
-		&i.ResourceID,
-		&i.SubjectType,
-		&i.SubjectID,
-		&i.Role,
-		&i.CreatedBy,
-		&i.CreatedAt,
-		&i.RoleID,
-	)
-	return i, err
 }
 
 const upsertShareGrantWithRoleID = `-- name: UpsertShareGrantWithRoleID :one

@@ -1,6 +1,6 @@
-import { api, urls } from '../main.js';
+import { api, API_PREFIX } from '../main.js';
 import { previewMixin } from '../preview.js';
-import { mixin } from '../share.js';
+import { mixin } from '../lib.js';
 import { preflightUpload, uploadAccept, uploadError, uploadPolicy, uploadPolicyLabel, uploadStatusText } from '../upload.js';
 import * as u from '../utils.js';
 
@@ -112,7 +112,7 @@ function component({ folderID, canUpload }) {
 
         try {
           // eslint-disable-next-line no-await-in-loop -- deliberately serial.
-          const resp = await fetch(`${urls.api}/shared/folders/${this.folderID}/files`, {
+          const resp = await fetch(`${API_PREFIX}/shared/folders/${this.folderID}/files`, {
             method: 'POST',
             body,
           });

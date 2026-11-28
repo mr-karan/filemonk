@@ -22,9 +22,7 @@ func TestTUSStagedRecovery(t *testing.T) {
 	other := env.CreateUser("staging-other@test.com", "Other uploader", false)
 	project := env.CreateProject(owner, "Staging", "staging")
 	root := env.GetRootFolder(project)
-	if err := env.MemberRepo.Add(t.Context(), &model.ProjectMember{ProjectID: project.ID, UserID: other.ID, Role: model.RoleEditor}); err != nil {
-		t.Fatal(err)
-	}
+	env.AddMember(project.ID, other.ID, model.RoleEditor)
 	token := env.GetToken(owner)
 	otherToken := env.GetToken(other)
 	endpoint := "/api/v1/projects/" + project.Slug + "/upload/"

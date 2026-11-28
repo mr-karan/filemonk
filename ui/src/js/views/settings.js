@@ -1,8 +1,6 @@
 import { api } from '../main.js';
+import { mixin } from '../lib.js';
 import * as u from '../utils.js';
-
-const GIB = 1024 ** 3;
-const MIB = 1024 ** 2;
 
 // Settings is six pages sharing one script. Each page instantiates the one
 // component it needs, so opening Mail does not fetch storage locations.
@@ -16,9 +14,9 @@ function formBase({ settings, fields, sizes = false, filePolicy = false }) {
     const f = { ...s };
     if (sizes) {
       const maxBytes = Number(s.max_file_size_bytes || 0);
-      f.maxFileSizeGiB = Math.round((maxBytes / GIB) * 100) / 100;
+      f.maxFileSizeGiB = Math.round((maxBytes / u.BYTE_UNITS.GiB) * 100) / 100;
       f.maxFileSizeUnlimited = maxBytes === 0;
-      f.chunkSizeMiB = Math.round(Number(s.chunk_size_bytes || 0) / MIB);
+      f.chunkSizeMiB = Math.round(Number(s.chunk_size_bytes || 0) / u.BYTE_UNITS.MiB);
     }
     if (filePolicy) {
       const extensions = Array.isArray(s.allowed_file_extensions) ? s.allowed_file_extensions : [];
@@ -54,9 +52,9 @@ function formBase({ settings, fields, sizes = false, filePolicy = false }) {
             u.toast('Enter a maximum file size, or select "No maximum".', 'danger');
             return;
           }
-          payload.max_file_size_bytes = Math.round(maxFileSize * GIB);
+          payload.max_file_size_bytes = Math.round(maxFileSize * u.BYTE_UNITS.GiB);
         }
-        payload.chunk_size_bytes = Math.round(this.form.chunkSizeMiB * MIB);
+        payload.chunk_size_bytes = Math.round(this.form.chunkSizeMiB * u.BYTE_UNITS.MiB);
       }
 
       // The server clamps and validates, so re-seed from its reply rather than
@@ -83,13 +81,6 @@ function formBase({ settings, fields, sizes = false, filePolicy = false }) {
 }
 
 // Accounts adds the domain list editor and the read-only registration state.
-//
-// Composed with property descriptors rather than `{ ...formBase(opts) }`.
-// Spreading copies the *result* of a getter, not the getter, so `dirty` would
-// become a boolean fixed at whatever it was when the object was built — false,
-// always — and the Save button on this page would never enable. Everything
-// would look right: the chip appears, the warning goes, and saving silently
-// does nothing.
 function accounts(opts) {
   const base = formBase(opts);
   // Captured, not bound: calling it with `this` keeps the reactive proxy, and
@@ -97,7 +88,7 @@ function accounts(opts) {
   const baseSave = base.save;
   const baseReset = base.reset;
 
-  return Object.defineProperties(base, Object.getOwnPropertyDescriptors({
+  return mixin(base, {
     // null while unknown, so the page can say "checking" rather than claiming
     // self-registration is off before it has looked.
     registration: null,
@@ -132,7 +123,7 @@ function accounts(opts) {
       }
     },
 
-  }));
+  });
 }
 
 function storage() {

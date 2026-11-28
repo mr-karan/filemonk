@@ -47,9 +47,7 @@ func TestTeamAccessReachesProjects(t *testing.T) {
 		}
 	})
 
-	if err := env.TeamRepo.GrantAccess(ctx, team.ID, project.ID, model.RoleEditor); err != nil {
-		t.Fatalf("failed to grant team access: %v", err)
-	}
+	env.GrantTeamAccess(project.ID, team.ID, model.RoleEditor)
 
 	t.Run("a team editor can read the project without a membership row", func(t *testing.T) {
 		if m, err := env.MemberRepo.Get(ctx, project.ID, member.ID); err != nil {
@@ -267,9 +265,7 @@ func TestProjectRoleTakesTheStrongestSource(t *testing.T) {
 
 	team := env.CreateGroup(owner, "Editors")
 	env.AddGroupMember(team.ID, user.ID)
-	if err := env.TeamRepo.GrantAccess(ctx, team.ID, project.ID, model.RoleEditor); err != nil {
-		t.Fatalf("failed to grant team access: %v", err)
-	}
+	env.GrantTeamAccess(project.ID, team.ID, model.RoleEditor)
 
 	role, ok, err := env.MemberRepo.GetUserRole(ctx, project.ID, user.ID)
 	if err != nil || !ok {
@@ -287,9 +283,7 @@ func TestProjectRoleTakesTheStrongestSource(t *testing.T) {
 
 	viewers := env.CreateGroup(owner, "Viewers")
 	env.AddGroupMember(viewers.ID, admin.ID)
-	if err := env.TeamRepo.GrantAccess(ctx, viewers.ID, project.ID, model.RoleViewer); err != nil {
-		t.Fatalf("failed to grant team access: %v", err)
-	}
+	env.GrantTeamAccess(project.ID, viewers.ID, model.RoleViewer)
 
 	role, ok, err = env.MemberRepo.GetUserRole(ctx, project.ID, admin.ID)
 	if err != nil || !ok {
@@ -322,12 +316,11 @@ func TestMostRestrictiveLimitWins(t *testing.T) {
 	setGroupLimits(t, env, stingy.ID, 1<<30, 1<<20, 7)
 
 	// The generous team owns it; the stingy one merely has access.
-	if err := env.TeamRepo.SetOwnerGroup(ctx, project.ID, &generous.ID); err != nil {
+	project.OwnerGroupID = &generous.ID
+	if err := env.ProjectRepo.Update(ctx, project); err != nil {
 		t.Fatalf("failed to set owner: %v", err)
 	}
-	if err := env.TeamRepo.GrantAccess(ctx, stingy.ID, project.ID, model.RoleEditor); err != nil {
-		t.Fatalf("failed to grant access: %v", err)
-	}
+	env.GrantTeamAccess(project.ID, stingy.ID, model.RoleEditor)
 
 	limits, err := env.ProjectRepo.ResolveLimits(ctx, project.ID)
 	if err != nil {
@@ -364,9 +357,7 @@ func TestMostRestrictiveLimitWins(t *testing.T) {
 
 	t.Run("a team that sets nothing does not loosen anything", func(t *testing.T) {
 		silent := env.CreateGroup(owner, "Silent")
-		if err := env.TeamRepo.GrantAccess(ctx, silent.ID, project.ID, model.RoleViewer); err != nil {
-			t.Fatalf("failed to grant access: %v", err)
-		}
+		env.GrantTeamAccess(project.ID, silent.ID, model.RoleViewer)
 
 		limits, err := env.ProjectRepo.ResolveLimits(ctx, project.ID)
 		if err != nil {
@@ -406,7 +397,8 @@ func TestTeamQuotaHoldsUnderConcurrency(t *testing.T) {
 	// Room for exactly three files, and the project itself sets no quota at all.
 	team := env.CreateGroup(owner, "Budget")
 	setGroupLimits(t, env, team.ID, quota, 0, 0)
-	if err := env.TeamRepo.SetOwnerGroup(ctx, project.ID, &team.ID); err != nil {
+	project.OwnerGroupID = &team.ID
+	if err := env.ProjectRepo.Update(ctx, project); err != nil {
 		t.Fatalf("failed to set owner: %v", err)
 	}
 
@@ -432,7 +424,7 @@ func TestTeamQuotaHoldsUnderConcurrency(t *testing.T) {
 				UploadedBy: owner.ID,
 			}
 
-			err := env.ProjectRepo.CreateFileWithinQuota(ctx, project.ID, file, env.FileRepo)
+			err := env.PublishFile(ctx, project, file, bytes.NewReader(make([]byte, file.SizeBytes)))
 
 			mu.Lock()
 			defer mu.Unlock()
@@ -483,7 +475,8 @@ func TestTeamQuotaAppliesToAWriteSurface(t *testing.T) {
 
 	team := env.CreateGroup(owner, "Tight")
 	setGroupLimits(t, env, team.ID, 64, 0, 0)
-	if err := env.TeamRepo.SetOwnerGroup(ctx, project.ID, &team.ID); err != nil {
+	project.OwnerGroupID = &team.ID
+	if err := env.ProjectRepo.Update(ctx, project); err != nil {
 		t.Fatalf("failed to set owner: %v", err)
 	}
 
@@ -519,7 +512,8 @@ func TestDeletingATeamThatOwnsProjects(t *testing.T) {
 
 	team := env.CreateGroup(admin, "Owners")
 	other := env.CreateGroup(admin, "Others")
-	if err := env.TeamRepo.SetOwnerGroup(ctx, project.ID, &team.ID); err != nil {
+	project.OwnerGroupID = &team.ID
+	if err := env.ProjectRepo.Update(ctx, project); err != nil {
 		t.Fatalf("failed to set owner: %v", err)
 	}
 
@@ -538,9 +532,7 @@ func TestDeletingATeamThatOwnsProjects(t *testing.T) {
 	})
 
 	t.Run("a team with only access is deletable", func(t *testing.T) {
-		if err := env.TeamRepo.GrantAccess(ctx, other.ID, project.ID, model.RoleEditor); err != nil {
-			t.Fatalf("failed to grant access: %v", err)
-		}
+		env.GrantTeamAccess(project.ID, other.ID, model.RoleEditor)
 
 		rr := env.Request(http.MethodDelete, "/api/v1/groups/"+other.ID.String(), nil, token)
 		if rr.Code != http.StatusNoContent {
@@ -550,7 +542,8 @@ func TestDeletingATeamThatOwnsProjects(t *testing.T) {
 	})
 
 	t.Run("transferring the projects makes it deletable", func(t *testing.T) {
-		if err := env.TeamRepo.SetOwnerGroup(ctx, project.ID, nil); err != nil {
+		project.OwnerGroupID = nil
+		if err := env.ProjectRepo.Update(ctx, project); err != nil {
 			t.Fatalf("failed to clear the owner: %v", err)
 		}
 

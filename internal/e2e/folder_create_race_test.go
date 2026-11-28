@@ -100,15 +100,11 @@ func TestGetRootFolderConcurrentCreation(t *testing.T) {
 
 	ctx := context.Background()
 	owner := env.CreateUser("root-race@test.com", "Owner", true)
-	project := &model.Project{
-		ID:             repository.NewUUID(),
-		Name:           "Root Race",
-		Slug:           "root-race",
-		OwnerID:        owner.ID,
-		StorageBackend: model.StorageBackendLocal,
-	}
-	if err := env.ProjectRepo.Create(ctx, project); err != nil {
-		t.Fatalf("failed to create project: %v", err)
+	project := env.CreateProject(owner, "Root Race", "root-race")
+
+	// A project created before atomic owner setup can lack a root folder.
+	if _, err := env.DB.Pool.Exec(ctx, `DELETE FROM folders WHERE project_id = $1 AND path = '/'`, project.ID); err != nil {
+		t.Fatalf("failed to remove the project's root folder: %v", err)
 	}
 
 	const callers = 8

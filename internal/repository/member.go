@@ -66,11 +66,6 @@ func (r *MemberRepository) Get(ctx context.Context, projectID, userID uuid.UUID)
 	return &model.ProjectMember{ProjectID: row.ProjectID, UserID: row.UserID, RoleID: row.RoleID, Role: model.Role(row.RoleSlug), RoleName: row.RoleName, CreatedAt: row.CreatedAt.Time}, nil
 }
 
-func (r *MemberRepository) Add(ctx context.Context, member *model.ProjectMember) error {
-	_, err := r.db.Queries.AddProjectMember(ctx, sqlc.AddProjectMemberParams{ProjectID: member.ProjectID, UserID: member.UserID, Role: sqlc.UserRole(member.Role)})
-	return err
-}
-
 // AddWithRoleID creates a membership using a normalized role definition.
 func (r *MemberRepository) AddWithRoleID(ctx context.Context, member *model.ProjectMember, roleID uuid.UUID) error {
 	row, err := r.db.Queries.AddProjectMemberWithRoleID(ctx, sqlc.AddProjectMemberWithRoleIDParams{
@@ -85,11 +80,6 @@ func (r *MemberRepository) AddWithRoleID(ctx context.Context, member *model.Proj
 	member.Role = model.Role(row.Role)
 	member.CreatedAt = row.CreatedAt.Time
 	return nil
-}
-
-func (r *MemberRepository) UpdateRole(ctx context.Context, projectID, userID uuid.UUID, role model.Role) error {
-	_, err := r.db.Queries.UpdateProjectMemberRole(ctx, sqlc.UpdateProjectMemberRoleParams{ProjectID: projectID, UserID: userID, Role: sqlc.UserRole(role)})
-	return err
 }
 
 // UpdateRoleID assigns a normalized role to an existing membership.

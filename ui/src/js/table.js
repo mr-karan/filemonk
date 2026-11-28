@@ -101,7 +101,7 @@ function Table({
         return;
       }
 
-      if (el.matches(this.toggleSelector)) {
+      if (el.matches(toggleSelector)) {
         // Only what is visible, so "select all" under a filter means "all of
         // these", not "all of them".
         this.visibleBoxes().forEach((box) => {
@@ -124,10 +124,6 @@ function Table({
 
     get numSelected() {
       return this.selected.length;
-    },
-
-    get toggleSelector() {
-      return toggleSelector;
     },
 
     // Boxes on rows the filter is currently showing.

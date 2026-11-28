@@ -2,6 +2,7 @@
 // store, the app-level component bound to <body>, and the api() helper.
 
 import * as u from './utils.js';
+import { register as registerTable } from './table.js';
 import { clearUploadRecovery } from './upload-recovery.js';
 
 if (typeof document !== 'undefined') {
@@ -15,9 +16,7 @@ if (typeof document !== 'undefined') {
 
 const STORE = 'fm';
 
-export const urls = {
-  api: '/api/v1',
-};
+export const API_PREFIX = '/api/v1';
 
 // Server-injected page config (see base.html).
 export const config = (typeof window !== 'undefined' && window._FM_CONFIG) || {};
@@ -42,7 +41,7 @@ export async function api(name, uri, method = 'GET', data = null, options = {}) 
   try {
     let resp;
     try {
-      resp = await fetch(`${urls.api}${uri}`, {
+      resp = await fetch(`${API_PREFIX}${uri}`, {
         method,
         body: data ? JSON.stringify(data) : null,
         headers: {
@@ -99,6 +98,7 @@ export function currentTheme() {
 // ============================================================
 function setupAlpine() {
   const Alpine = window.Alpine;
+  registerTable(Alpine);
 
   if (!Alpine.store(STORE)) {
     Alpine.store(STORE, { loading: {} });

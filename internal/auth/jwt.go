@@ -12,10 +12,7 @@ import (
 	"github.com/mr-karan/filemonk/internal/model"
 )
 
-var (
-	ErrInvalidToken = errors.New("invalid token")
-	ErrExpiredToken = errors.New("token expired")
-)
+var ErrInvalidToken = errors.New("invalid token")
 
 // Claims represents the JWT claims
 type Claims struct {
@@ -84,9 +81,6 @@ func (m *JWTManager) ValidateAccessToken(tokenString string) (*Claims, error) {
 	}, jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}), jwt.WithIssuer("filemonk"))
 
 	if err != nil {
-		if errors.Is(err, jwt.ErrTokenExpired) {
-			return nil, ErrExpiredToken
-		}
 		return nil, ErrInvalidToken
 	}
 

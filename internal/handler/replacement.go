@@ -32,8 +32,7 @@ func respondReplacementError(w http.ResponseWriter, err error) bool {
 }
 
 // redirectOrStream hands the client a presigned URL when the backend can
-// expire one. Local files stream through the handler because their URL may
-// be permanent; previews always stream so they stay same-origin.
+// expire one. Local files and previews stream through the handler.
 func redirectOrStream(w http.ResponseWriter, r *http.Request, backend storage.Backend, file *model.File) {
 	if r.URL.Query().Get("preview") != "1" && storage.CanExpirePresignedURLs(backend) {
 		if url, err := backend.GetPresignedURL(r.Context(), file.StorageKey, file.Name, sharePresignTTL); err == nil {
