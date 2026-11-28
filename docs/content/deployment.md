@@ -56,9 +56,10 @@ audit log attributes every action to the proxy.
 
 ## 2. Storage: the first boot decides more than it looks
 
-On first boot the `storage` section of the config file seeds the
+FileMonk supports one active storage location per backend type (`local` and
+`s3`). On first boot the `storage` section of the config file seeds the
 `storage_locations` table. From then on the database is authoritative and the
-file is ignored. Bucket, endpoint, root and addressing are edited in the admin
+file is ignored. Bucket, endpoint, root, and addressing are edited in the admin
 UI, and once a location holds data they are frozen. A stored credential is
 sealed against them, and repointing a location that holds files would orphan
 everything in it.
@@ -80,22 +81,22 @@ message.
 ### The encryption key
 
 `settings.encryption_key` protects storage credentials entered through the admin
-UI. Credentials supplied in the config file (or by an instance role) never touch
-it.
+UI and the stored SMTP relay password. Storage credentials supplied in the
+config file or by an instance role never touch it.
 
 ```bash
 openssl rand -base64 32
 ```
 
 - Back it up separately from the database. Together they are equivalent to
-  the plaintext credential. Separately, neither is.
-- Losing it while any location is in "stored" mode stops the server booting.
+  the plaintext credentials. Separately, neither is.
+- Losing it while any location is in `stored` mode stops the server booting.
   Recovery needs manual SQL. Set that location's `credential_mode` to
   `external` and delete its `storage_credentials` row.
 - To rotate, move the old value to `previous_encryption_key` and put the
-  new one in `encryption_key`. Credentials re-seal under the new key the first
-  time they are read, which happens at startup. Remove the previous key on the
-  next deploy.
+  new one in `encryption_key`. Stored storage credentials and the SMTP password
+  re-seal under the new key at startup. Remove the previous key on the next
+  deploy.
 
 ---
 
@@ -135,8 +136,9 @@ including the current one. See [Version history](features/versions.md).
 ## 5. Deleting is not immediate, on purpose
 
 Purging a file does not remove its bytes. It queues them in
-`pending_object_deletions`, and a job removes them once
-`repository.ObjectDeletionGrace` (**2 hours**) has passed.
+`pending_object_deletions`, and a job removes them once the grace period
+returned by the `object_deletion_grace()` SQL function (**2 hours**) has
+passed.
 
 This exists to make backups consistent. `backup.sh` dumps the database and then
 copies the objects. Anything deleted between those two steps was in the dump
@@ -225,6 +227,7 @@ Migrating down past these destroys things. Migrating up is safe.
 | `000030` | Every staged upload session, its blocks, and every completion receipt. Migrating up also ends the sessions of the earlier upload pipeline, so deploy when nobody is mid-upload. A binary older than this migration cannot run against a schema at or past it: it writes columns that no longer exist. Rolling the image back means migrating down first. |
 | `000033` | Version history. The down migration refuses to run while any retained version or replacement upload exists, so it is not a quick exit. |
 | `000034` | `folder.rename` and `folder.delete` on **every** share-scoped role, custom ones included, not just the built-in editor. The down migration has to remove them from all of them, because leaving a role holding a permission its scope no longer allows is a state the scope trigger rejects on the next write. Re-granting a custom role's folder permissions after rolling back up is manual. |
+| `000038` | Custom role assignments. The down migration restores the legacy `role` enum column and sets it to `viewer` for every project member, team access row, and share grant holding a custom role, which is all a 0.1.x binary can read. Take a dump before deploying. |
 
 Index builds in `000013` and `000017` are not `CONCURRENTLY` (golang-migrate
 runs each migration in a transaction, which forbids it). They take an exclusive
@@ -253,10 +256,11 @@ small scale. On a table with millions of rows, build them by hand with
   download), `filemonk_pending_object_deletions` (the deletion queue not
   draining), and stalled uploads. Those are the ones nobody notices until
   somebody opens a file.
-- A sample of files is verified against their checksums every 30 minutes.
-  The reconciler re-reads ten objects a pass (skipping anything over 64 MiB) and
-  hashes them against the digest recorded at upload. On S3 this is egress, which
-  is why it samples rather than sweeps. A mismatch is reported and never
-  repaired: the correct bytes are not available to the job, and overwriting
-  either side would destroy what a restore needs. `FilemonkChecksumMismatch`
-  alerts on it.
+- A cursor-based pass verifies checksums every 30 minutes.
+  The reconciler re-reads ten objects per pass in content creation order
+  (skipping anything over 64 MiB or written in the last 15 minutes) and hashes
+  them against the digest recorded at upload. On S3 this is egress, which is
+  why it walks in small batches rather than sweeping at once. Findings persist
+  until a clean full pass completes. A mismatch is reported and never repaired:
+  the correct bytes are not available to the job, and overwriting either side
+  would destroy what a restore needs. `FilemonkChecksumMismatch` alerts on it.

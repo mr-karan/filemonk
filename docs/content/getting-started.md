@@ -262,4 +262,3 @@ Covered above. The sample value is refused at startup. Generate one.
 - [Deployment](deployment.md): required before pointing an instance at real
   data. Covers storage first-boot semantics, the encryption key, backups, and
   the rollbacks that lose data.
-</content>

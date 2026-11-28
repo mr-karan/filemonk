@@ -189,8 +189,20 @@ key. Copy the key names exactly, underscores and all.
 
 ### `rate_limit`
 
+Set any limit to `0` to turn that limiter off. The server logs a warning at
+boot for each disabled limiter. Per-address limits rely on
+`server.trusted_proxies` when FileMonk runs behind a reverse proxy.
+
 | Key | Type | Default | Notes |
 |---|---|---|---|
+| `login_attempts` | int | `10` | Failed sign-ins per client address. Successful sign-ins do not count. |
+| `login_window` | duration | `"5m"` | Window for failed sign-in attempts. |
+| `password_reset_requests` | int | `10` | Total password reset requests per client address. Throttled requests still return `202`. |
+| `password_reset_request_window` | duration | `"5m"` | Window for per-address password reset requests. |
+| `password_resets` | int | `3` | Password reset requests per account, to protect the recipient's mailbox. |
+| `password_reset_window` | duration | `"15m"` | Window for per-account password resets. |
+| `anonymous_uploads` | int | `30` | Public file-drop uploads per link and per client address. |
+| `anonymous_upload_window` | duration | `"10m"` | Window for public file-drop uploads. |
 | `share_password_failures` | int | `5` | Failed password attempts per public share link. |
 | `share_password_window` | duration | `"1m"` | Window for failed share-link password attempts. |
 
@@ -241,6 +253,20 @@ key. Copy the key names exactly, underscores and all.
 | `enable_oidc` | bool | `false` | Master switch for OIDC sign-in. |
 | `enable_metrics` | bool | `true` | Exposes a Prometheus endpoint. |
 | `metrics_path` | string | `"/metrics"` | |
+
+### Ignored keys
+
+Five keys from earlier configurations no longer exist in `internal/config` and
+are ignored if present in a HUML file or environment:
+
+- `auth.pat_prefix` (PATs always use `fm_pat_`)
+- `database.migrations_dir` (migrations are embedded in the binary)
+- `server.write_timeout` (no global write timeout; avoids cutting off large downloads)
+- `storage.local.base_url` (local files always stream through FileMonk)
+- `storage.s3.presign_expiry` (presigned download URLs use a fixed two-minute lifetime)
+
+The server still starts if these keys remain in your config file. Remove them
+when convenient.
 
 ---
 
@@ -369,11 +395,11 @@ database (sealed under `settings.encryption_key`) works too, and the ambient
 chain leaves no long-lived key anywhere FileMonk can leak it from.
 
 !!! note
-    The `storage` section of the file only matters until the first boot:
+    FileMonk keeps one active storage location per backend type (`local` and
+    `s3`). The `storage` section of the file only matters until the first boot:
     it seeds `storage_locations` once, and from then on the database is
     authoritative and the file is ignored. Editing the bucket in the file
     after that changes nothing. If the local root in the database differs
     from the file, the server logs a warning saying the database wins.
-    Bucket, endpoint, root and addressing are edited in the admin UI, and
+    Bucket, endpoint, root, and addressing are edited in the admin UI, and
     frozen once a location holds data.
-</content>
