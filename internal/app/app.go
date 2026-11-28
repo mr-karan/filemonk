@@ -273,6 +273,7 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 		Logger:              logger,
 		BaseURL:             cfg.Server.BaseURL,
 		AssetVersion:        assetVersion(logger, opts.Version),
+		Version:             opts.Version,
 		JWTManager:          jwtMgr,
 		UserRepo:            userRepo,
 		TokenRepo:           tokenRepo,

@@ -25,6 +25,7 @@ type Renderer struct {
 	// baseURL is the externally reachable URL, used for absolute share links.
 	baseURL      string
 	assetVersion string
+	version      string
 	// settings supplies the live upload constraints handed to page scripts,
 	// so the uploader chunks to a size the server currently accepts.
 	settings *service.SettingsService
@@ -102,8 +103,8 @@ func (p SharePolicy) ExpiryOptions() []expiryOption {
 }
 
 // NewRenderer treats template errors as fatal only in embedded builds.
-func NewRenderer(baseURL, assetVersion string, settings *service.SettingsService) (*Renderer, error) {
-	r := &Renderer{baseURL: baseURL, assetVersion: assetVersion, settings: settings}
+func NewRenderer(baseURL, assetVersion, version string, settings *service.SettingsService) (*Renderer, error) {
+	r := &Renderer{baseURL: baseURL, assetVersion: assetVersion, version: version, settings: settings}
 
 	tpl, err := r.parse()
 	if err != nil {

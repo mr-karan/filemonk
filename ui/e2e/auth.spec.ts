@@ -2,6 +2,25 @@ import { test, expect } from '@playwright/test'
 import { login, TEST_USER } from './helpers'
 
 test.describe('Authentication', () => {
+  test('shows the source repository and running version before and after sign-in', async ({ page }) => {
+    const health = await page.request.get('/health')
+    expect(health.ok()).toBeTruthy()
+    const { version } = await health.json()
+    expect(version).toBeTruthy()
+
+    await page.goto('/login')
+    const sourceInfo = page.locator('[data-cy="source-info"]')
+    const source = sourceInfo.getByRole('link', { name: 'Source', exact: true })
+    await expect(source).toBeInViewport()
+    await expect(source).toHaveAttribute('href', 'https://github.com/mr-karan/filemonk')
+    await expect(sourceInfo).toContainText(version)
+
+    await login(page)
+    await expect(source).toBeInViewport()
+    await expect(source).toHaveAttribute('href', 'https://github.com/mr-karan/filemonk')
+    await expect(sourceInfo).toContainText(version)
+  })
+
   test('renders the sign-in form', async ({ page }) => {
     await page.goto('/login')
 

@@ -1,0 +1,29 @@
+name: Bug report
+description: Report a problem with FileMonk.
+body:
+  - type: input
+    id: version
+    attributes:
+      label: FileMonk version
+      description: Copy the version next to Source in the footer.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Describe the steps and include any relevant settings.
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Expected and actual behavior
+      description: Explain what you expected and what happened.
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Environment and supporting details
+      description: Include relevant browser, operating system, storage backend, or logs. Remove credentials and private data.

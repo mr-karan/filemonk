@@ -23,7 +23,7 @@ func testLocation() repository.StorageLocation {
 		// both are mutable, so binding to them would invalidate the credential
 		// on a routine edit.
 		Name:           "Object storage",
-		Region:         "ap-south-1",
+		Region:         "us-east-1",
 		PublicEndpoint: "https://files.example.com",
 	}
 }

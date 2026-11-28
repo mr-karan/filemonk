@@ -46,6 +46,9 @@ test.describe('Public share links', () => {
 
     await anonPage.goto(url)
     await expect(anonPage.getByRole('heading', { name: 'public.txt' })).toBeVisible()
+    const source = anonPage.getByRole('link', { name: 'Source', exact: true })
+    await expect(source).toBeVisible()
+    await expect(source).toHaveAttribute('href', 'https://github.com/mr-karan/filemonk')
 
     const token = url.split('/s/')[1]
     const resp = await anonPage.request.get(`/api/v1/s/${token}/download`)

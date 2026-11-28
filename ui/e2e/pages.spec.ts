@@ -60,6 +60,7 @@ test.describe('Access tokens', () => {
   test('creates a token, shows it once, then revokes it', async ({ page }) => {
     await login(page)
     await page.goto('/tokens')
+    await expect(page.locator('.page-subtitle')).toContainText('Personal access tokens for the API, scripts, and WebDAV.')
 
     const name = `e2e-token-${Date.now()}`
     await page.click('[data-cy="btn-new-token"]')
