@@ -22,16 +22,13 @@ services:
       # developer's machine, so nothing exercised the S3 path until something
       # in this file did.
       - FILEMONK_STORAGE__DEFAULT_BACKEND=s3
-      - FILEMONK_STORAGE__S3__ENDPOINT=http://minio:9000
-      # Where a browser reaches MinIO. Presigned URLs are signed against this,
-      # because "minio" is a name only this network can resolve — a URL built
-      # against it is dead the moment it reaches a browser.
+      - FILEMONK_STORAGE__S3__ENDPOINT=http://seaweedfs:9000
+      # Presign against the host endpoint the browser can reach.
       - FILEMONK_STORAGE__S3__PUBLIC_ENDPOINT=http://localhost:9000
       - FILEMONK_STORAGE__S3__BUCKET=filemonk
       - FILEMONK_STORAGE__S3__ACCESS_KEY_ID=filemonk
       - FILEMONK_STORAGE__S3__SECRET_ACCESS_KEY=devpassword
       - FILEMONK_STORAGE__S3__REGION=us-east-1
-      # MinIO addresses buckets by path, not by subdomain.
       - FILEMONK_STORAGE__S3__FORCE_PATH_STYLE=true
       # The local backend is registered even when S3 is the default, so it
       # needs a writable directory regardless. The image runs as a non-root
@@ -42,7 +39,7 @@ services:
     depends_on:
       db:
         condition: service_healthy
-      minio-init:
+      s3-init:
         condition: service_completed_successfully
       seed:
         condition: service_completed_successfully
@@ -77,43 +74,46 @@ services:
       retries: 5
     restart: unless-stopped
 
-  # S3-compatible storage. This slot previously held RustFS, which nothing
-  # referenced, nothing started, and no configuration pointed at — so the S3
-  # code path had never run against a real store.
-  minio:
-    image: minio/minio:latest
-    command: server /data --console-address ":9001"
-    environment:
-      MINIO_ROOT_USER: filemonk
-      MINIO_ROOT_PASSWORD: devpassword
+  seaweedfs:
+    image: chrislusf/seaweedfs:4.55
+    command: ["mini", "-dir=/data", "-s3.port=9000", "-s3.config=/etc/seaweedfs/s3.json"]
+    configs:
+      - source: seaweedfs_s3
+        target: /etc/seaweedfs/s3.json
     volumes:
-      - minio_data:/data
+      - seaweedfs_data:/data
     ports:
-      # 9000 is the S3 API, 9001 the browser console.
       - "127.0.0.1:9000:9000"
-      - "127.0.0.1:9001:9001"
     networks:
       - filemonk
-    healthcheck:
-      test: ["CMD", "mc", "ready", "local"]
-      interval: 5s
-      timeout: 5s
-      retries: 10
     restart: unless-stopped
 
-  # Creates the bucket once, then exits. Without it the server starts, fails
-  # its bucket check and stops, which is correct but a poor first run.
-  minio-init:
-    image: minio/mc:latest
+  # Wait for the bucket before starting FileMonk.
+  s3-init:
+    image: amazon/aws-cli:2.42.5
+    environment:
+      AWS_ENDPOINT_URL: http://seaweedfs:9000
+      AWS_DEFAULT_REGION: us-east-1
+      AWS_ACCESS_KEY_ID: filemonk
+      AWS_SECRET_ACCESS_KEY: devpassword
+      AWS_PAGER: ""
     depends_on:
-      minio:
-        condition: service_healthy
-    entrypoint: >
-      /bin/sh -c "
-      mc alias set local http://minio:9000 filemonk devpassword &&
-      mc mb --ignore-existing local/filemonk &&
-      echo 'bucket ready'
-      "
+      seaweedfs:
+        condition: service_started
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        for attempt in $$(seq 1 30); do
+          if aws --cli-connect-timeout 2 --cli-read-timeout 2 --no-cli-pager \
+              s3api list-buckets >/dev/null 2>&1; then
+            aws s3api head-bucket --bucket filemonk 2>/dev/null ||
+              aws s3api create-bucket --bucket filemonk >/dev/null
+            exit 0
+          fi
+          sleep 2
+        done
+        echo "SeaweedFS S3 API did not become ready at $$AWS_ENDPOINT_URL" >&2
+        exit 1
     networks:
       - filemonk
 
@@ -132,7 +132,7 @@ services:
       # `openssl rand -base64 32` and keep its backups away from the database's.
       - FILEMONK_SETTINGS__ENCRYPTION_KEY=${FILEMONK_DEV_ENCRYPTION_KEY:-ZGV2LW9ubHkta2V5LW5vdC1mb3ItcHJvZHVjdGlvbiE=}
       - FILEMONK_STORAGE__DEFAULT_BACKEND=s3
-      - FILEMONK_STORAGE__S3__ENDPOINT=http://minio:9000
+      - FILEMONK_STORAGE__S3__ENDPOINT=http://seaweedfs:9000
       - FILEMONK_STORAGE__S3__BUCKET=filemonk
       - FILEMONK_STORAGE__S3__ACCESS_KEY_ID=filemonk
       - FILEMONK_STORAGE__S3__SECRET_ACCESS_KEY=devpassword
@@ -145,7 +145,7 @@ services:
     depends_on:
       db:
         condition: service_healthy
-      minio-init:
+      s3-init:
         condition: service_completed_successfully
     networks:
       - filemonk
@@ -161,7 +161,7 @@ services:
       - FILEMONK_AUTH__JWT_SECRET=${FILEMONK_DEV_JWT_SECRET:-dev-only-jwt-secret-do-not-use-outside-localhost}
       - FILEMONK_SETTINGS__ENCRYPTION_KEY=${FILEMONK_DEV_ENCRYPTION_KEY:-ZGV2LW9ubHkta2V5LW5vdC1mb3ItcHJvZHVjdGlvbiE=}
       - FILEMONK_STORAGE__DEFAULT_BACKEND=s3
-      - FILEMONK_STORAGE__S3__ENDPOINT=http://minio:9000
+      - FILEMONK_STORAGE__S3__ENDPOINT=http://seaweedfs:9000
       - FILEMONK_STORAGE__S3__BUCKET=filemonk
       - FILEMONK_STORAGE__S3__ACCESS_KEY_ID=filemonk
       - FILEMONK_STORAGE__S3__SECRET_ACCESS_KEY=devpassword
@@ -179,9 +179,22 @@ services:
 
 volumes:
   postgres_data:
-  minio_data:
+  seaweedfs_data:
   filemonk_data:
 
 networks:
   filemonk:
     driver: bridge
+
+configs:
+  seaweedfs_s3:
+    content: |
+      {
+        "identities": [
+          {
+            "name": "filemonk",
+            "credentials": [{"accessKey": "filemonk", "secretKey": "devpassword"}],
+            "actions": ["Admin", "Read", "Write", "List"]
+          }
+        ]
+      }

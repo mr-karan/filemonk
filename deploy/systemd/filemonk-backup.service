@@ -5,8 +5,8 @@
 #   sudo systemctl enable --now filemonk-backup.timer
 #
 # Adjust WorkingDirectory, User and the destination for your deployment.
-# scripts/backup.sh shells into this compose project's `db` and `minio-init`
-# services by name; on any other topology those are the two calls to replace.
+# scripts/backup.sh uses this Compose project's `db` and `s3-init` services.
+# For other deployments, replace the Docker Compose calls in the script.
 [Unit]
 Description=FileMonk backup
 Documentation=file:///opt/filemonk/docs/content/deployment.md

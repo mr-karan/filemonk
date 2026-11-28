@@ -121,12 +121,11 @@ storage::
     # Leave empty on AWS: the region below picks the endpoint, and pinning
     # "s3.amazonaws.com" sends every request to us-east-1 and collects a
     # redirect for buckets that live anywhere else.
-    # MinIO / RustFS: set endpoint and force_path_style: true.
+    # For SeaweedFS, set endpoint and force_path_style: true.
     endpoint: ""
-    # Where a browser reaches the store, when that differs from where the
-    # server does — a MinIO container on a private network being the usual
-    # case. Presigned download URLs are signed against this. Leave empty when
-    # they are the same.
+    # The endpoint browsers use for presigned downloads. With Docker Compose,
+    # the server uses http://seaweedfs:9000 and browsers use http://localhost:9000.
+    # Leave empty when both use the same endpoint.
     public_endpoint: ""
     region: "us-east-1"
     bucket: ""

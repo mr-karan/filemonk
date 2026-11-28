@@ -48,8 +48,8 @@ say() { printf '\n=== %s ===\n' "$1"; }
 
 # Anything left by an older run may be owned by root; clearing it through a
 # container avoids needing sudo here.
-docker run --rm -v "$WORK:/w" alpine sh -c 'rm -rf /w/* /w/.[!.]* 2>/dev/null' >/dev/null 2>&1 || true
 mkdir -p "$WORK"
+docker run --rm -v "$WORK:/w" alpine sh -c 'rm -rf /w/* /w/.[!.]* 2>/dev/null' >/dev/null 2>&1 || true
 
 say "bringing up a clean stack ($PROJECT)"
 docker compose down -v >/dev/null 2>&1 || true
@@ -122,8 +122,8 @@ done
 # drill kept passing because it only ever added.
 #
 # So before-3.txt is deleted and purged from inside the window, through the
-# hook backup.sh fires between the dump and the mirror. Doing it after the
-# script returned would prove nothing: the mirror would already have copied the
+# hook backup.sh fires between the dump and the object copy. Doing it after the
+# script returned would prove nothing: the backup would already have copied the
 # object. Its bytes must still reach the backup, because deletion is queued and
 # the object is held for repository.ObjectDeletionGrace.
 delete_during_window() {
@@ -162,8 +162,7 @@ docker compose down -v >/dev/null
 say "restoring"
 restore_started="$(date +%s)"
 
-docker compose up -d db minio >/dev/null
-until docker compose exec -T db pg_isready -U filemonk -d filemonk >/dev/null 2>&1; do sleep 1; done
+docker compose up -d --wait db seaweedfs >/dev/null
 
 # Two -c flags rather than one string with both statements: psql wraps a
 # multi-command string in an implicit transaction, and DROP DATABASE cannot run
@@ -175,22 +174,12 @@ docker compose exec -T db psql -U filemonk -d postgres \
 docker compose exec -T db pg_restore --username=filemonk --dbname=filemonk --clean --if-exists \
 	< "$WORK/backup/filemonk.dump" >/dev/null 2>&1 || true
 
-docker compose run --rm -T -e MC_CONFIG_DIR=/tmp/.mc --entrypoint sh minio-init -c "
-	mc alias set dst http://minio:9000 filemonk devpassword >/dev/null &&
-	mc mb --ignore-existing dst/filemonk >/dev/null
-" >/dev/null
+docker compose run --rm --no-deps -T s3-init >/dev/null
 
-# Mount the backup rather than piping an archive in: the mc image is minimal
-# and has no tar, which surfaces as an exit 127 from inside the container with
-# nothing said about why.
 if [[ -d "$WORK/backup/objects" ]]; then
-	docker compose run --rm -T \
-		-e MC_CONFIG_DIR=/tmp/.mc \
+	docker compose run --rm --no-deps -T \
 		-v "$WORK/backup/objects:/restore:ro" \
-		--entrypoint sh minio-init -c "
-		mc alias set dst http://minio:9000 filemonk devpassword >/dev/null &&
-		mc mirror --overwrite --quiet /restore dst/filemonk
-	" >/dev/null
+		--entrypoint aws s3-init s3 cp /restore/ s3://filemonk/ --recursive --only-show-errors
 fi
 
 docker compose up -d --build >/dev/null

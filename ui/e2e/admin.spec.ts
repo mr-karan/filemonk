@@ -149,7 +149,10 @@ test.describe('User invitations', () => {
     await expect(page.locator('[data-cy="btn-copy-token"]')).toBeVisible()
 
     // Escape must clear the one-time token and refresh exactly like Done.
-    await page.keyboard.press('Escape')
+    await Promise.all([
+      page.waitForNavigation({ waitUntil: 'load' }),
+      page.keyboard.press('Escape'),
+    ])
 
     // After the reload the new account is listed as awaiting redemption, and
     // the token is nowhere on the page.

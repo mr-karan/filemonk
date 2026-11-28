@@ -34,16 +34,18 @@ test.describe('Table sorting', () => {
     await page.goto('/admin/users')
 
     const header = page.getByRole('columnheader').filter({ has: page.getByRole('button', { name: 'User', exact: true }) })
-    const names = page.getByRole('row')
-      .filter({ has: page.getByText(TEST_USER.email, { exact: true }).or(page.getByText(OUTSIDER.email, { exact: true })) })
-      .locator('.entry-name')
+    const rows = page.getByRole('row')
+    const admin = rows.filter({ has: page.getByText(TEST_USER.email, { exact: true }) })
+    const outsider = rows.filter({ has: page.getByText(OUTSIDER.email, { exact: true }) })
+    const adminName = await admin.locator('.entry-name').innerText()
+    const names = admin.or(outsider).locator('.entry-name')
 
-    await expect(names).toHaveText(['Alex Morgan', OUTSIDER.name])
+    await expect(names).toHaveText([adminName, OUTSIDER.name])
     await expect(header).toHaveAttribute('aria-sort', 'ascending')
 
     await header.getByRole('button').click()
     await expect(header).toHaveAttribute('aria-sort', 'descending')
-    await expect(names).toHaveText([OUTSIDER.name, 'Alex Morgan'])
+    await expect(names).toHaveText([OUTSIDER.name, adminName])
   })
 
   test('keeps accounts that never signed in at the bottom either way', async ({ page }) => {

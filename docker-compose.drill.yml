@@ -14,14 +14,13 @@ services:
       - "127.0.0.1:8090:8080"
     environment:
       - FILEMONK_SERVER__BASE_URL=http://localhost:8090
-      # The browser-facing endpoint has to match the shifted MinIO port, or
+      # The browser-facing endpoint has to match the shifted SeaweedFS port, or
       # presigned URLs point at the live stack's storage instead.
       - FILEMONK_STORAGE__S3__PUBLIC_ENDPOINT=http://localhost:9010
 
-  minio:
+  seaweedfs:
     ports: !override
       - "127.0.0.1:9010:9000"
-      - "127.0.0.1:9011:9001"
 
   db:
     ports: !override

@@ -18,7 +18,7 @@
 #
 # This does not stop writes. Anything uploaded between the dump and the end of
 # the object copy is in the gap — that is the recovery point objective, and
-# restore.sh measures it.
+# restore-drill.sh measures it.
 
 set -euo pipefail
 umask 077
@@ -29,7 +29,7 @@ if [[ -z "$DEST" ]]; then
 	exit 2
 fi
 
-: "${S3_ALIAS_URL:=http://minio:9000}"
+: "${S3_ALIAS_URL:=http://seaweedfs:9000}"
 : "${S3_ACCESS_KEY:=filemonk}"
 : "${S3_SECRET_KEY:=devpassword}"
 : "${S3_BUCKET:=filemonk}"
@@ -40,17 +40,8 @@ chmod 700 "$DEST"
 started_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 echo "backup started $started_at -> $DEST"
 
-# This runs against the compose stack: it shells into the `db` and `minio-init`
-# services by name. On a deployment that is not this compose project — a managed
-# Postgres, a systemd unit, real S3 — the docker compose calls below are what
-# needs replacing, and there is no point pretending otherwise with a connection
-# string that was accepted and then ignored. A PGURL variable used to be read
-# here and never used.
-#
-# It also copies only what is in the S3 bucket. Files on the local backend are
-# not included, so an instance with any project on local storage needs those
-# directories backed up separately — the manifest would otherwise report success
-# over an incomplete copy.
+# This script uses the db and s3-init services from Docker Compose.
+# Back up local storage directories separately for projects that use them.
 
 # ── Database ────────────────────────────────────────────────────────────────
 # --clean --if-exists so the restore does not require an empty database, and
@@ -81,44 +72,28 @@ if [[ -n "${BACKUP_MIDPOINT_HOOK:-}" ]]; then
 fi
 
 # ── Objects ─────────────────────────────────────────────────────────────────
-# `mc mirror` rather than a filesystem copy of MinIO's data directory: the
-# bytes on disk are an implementation detail of the server, while the object
-# listing is the contract. This also works unchanged against real S3.
-echo "mirroring objects"
-
-# The destination is mounted into the one-shot container, so the objects land
-# on the host rather than in a container filesystem that disappears with it.
-# An earlier version mirrored to a path that was never mounted: mc reported
-# three files transferred, the script reported success, and the backup
-# contained no objects at all. A backup that lies about what it holds is worse
-# than no backup, because nobody goes looking for the real one.
+echo "copying objects"
 mkdir -p "$DEST/objects"
 DEST_ABS="$(cd "$DEST" && pwd)"
 
-# Run as the invoking user so the backup belongs to whoever took it. Without
-# this the files land owned by root: the operator cannot read their own backup
-# without sudo, and cannot delete an old one at all — which turns cleanup into
-# a job for a container and makes the whole thing feel radioactive.
-docker compose run --rm -T \
-	--user "$(id -u):$(id -g)" \
-	-e MC_CONFIG_DIR=/tmp/.mc \
-	-v "$DEST_ABS/objects:/backup" \
-	--entrypoint sh minio-init -c "
-	mc alias set src '$S3_ALIAS_URL' '$S3_ACCESS_KEY' '$S3_SECRET_KEY' >/dev/null &&
-	mc mirror --overwrite --quiet 'src/$S3_BUCKET' /backup
-"
+# Mount the destination and keep the copied objects owned by the invoking user.
+aws_s3() {
+	AWS_ACCESS_KEY_ID="$S3_ACCESS_KEY" AWS_SECRET_ACCESS_KEY="$S3_SECRET_KEY" \
+		docker compose run --rm --no-deps -T \
+		--user "$(id -u):$(id -g)" \
+		-e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY \
+		-v "$DEST_ABS/objects:/backup" \
+		--entrypoint aws s3-init --endpoint-url "$S3_ALIAS_URL" "$@"
+}
 
+aws_s3 s3 cp "s3://$S3_BUCKET/" /backup/ --recursive --only-show-errors
 objects="$(find "$DEST_ABS/objects" -type f | wc -l)"
 
-# Cross-check against the store rather than trusting the copy. The two numbers
-# disagreeing means the mirror silently dropped something, which is the failure
-# this whole script exists to prevent.
-expected="$(docker compose run --rm -T --entrypoint sh minio-init -c "
-	mc alias set src '$S3_ALIAS_URL' '$S3_ACCESS_KEY' '$S3_SECRET_KEY' >/dev/null &&
-	mc ls -r 'src/$S3_BUCKET' | wc -l
-" 2>/dev/null | tr -d '[:space:]')"
+# Compare the copy with the count across all pages of the bucket listing.
+expected="$(aws_s3 s3api list-objects-v2 --bucket "$S3_BUCKET" \
+	--query "length(Contents || \`[]\`)" --output json)"
 
-if [[ -n "$expected" && "$objects" -lt "$expected" ]]; then
+if [[ "$objects" -lt "$expected" ]]; then
 	echo "backup incomplete: copied $objects objects, store holds $expected" >&2
 	exit 1
 fi

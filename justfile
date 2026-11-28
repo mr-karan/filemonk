@@ -7,9 +7,8 @@ reset:
 # Templates reload per request. Only Go changes need a server restart.
 # Start the database, object store, server and asset watcher.
 dev:
-    docker compose up -d db minio minio-init
-    @echo "Waiting for database and object store..."
-    @sleep 2
+    docker compose up -d --wait db seaweedfs
+    docker compose run --rm --no-deps -T s3-init
     just dev-assets & assets_pid=$!; trap "kill $assets_pid 2>/dev/null; exit 0" INT TERM; just dev-backend; kill $assets_pid 2>/dev/null; exit 0
 
 # Start the server only (assumes assets are already built)
@@ -129,9 +128,7 @@ reseed:
     @until curl -sf -o /dev/null http://localhost:8080/health; do sleep 2; done
     ./scripts/seed-dev.sh
 
-# Bring up the whole stack in Docker — postgres, MinIO with its bucket, and
-# the server on S3 — then seed the browser-test accounts. This is the path that
-# should work from a clean checkout.
+# Start PostgreSQL, SeaweedFS, and FileMonk in Docker, then seed the browser-test accounts.
 dev-docker:
     docker compose up -d
     just seed
