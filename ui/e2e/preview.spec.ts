@@ -138,7 +138,7 @@ test.describe('File preview and download', () => {
     expect(response.headers()['x-frame-options']).toBe('SAMEORIGIN')
     expect(response.headers()['content-security-policy']).toContain("frame-ancestors 'self'")
     const previewHeaders = (await page.request.get(response.url(), { maxRedirects: 0 })).headers()
-    expect(previewHeaders['content-security-policy']).toContain('sandbox allow-same-origin')
+    expect(previewHeaders['content-security-policy'].split(';').map(directive => directive.trim())).toContain('sandbox')
     await expect(page.locator('iframe.preview-frame')).toBeVisible()
     await expect.poll(async () => {
       const frame = page.frames().find(frame => frame.url() === response.url())
