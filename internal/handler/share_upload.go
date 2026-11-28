@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/google/uuid"
-
 	"github.com/mr-karan/filemonk/internal/metrics"
 	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/model"
@@ -140,7 +138,7 @@ func (h *ShareHandler) uploadToLink(w http.ResponseWriter, r *http.Request, shar
 	// is the authority and it is the thing to look at again.
 	err = putAndPublishObject(r.Context(), h.deletions, backend, project.StorageBackend, record, file, func(ctx context.Context) error {
 		record.ExpiresAt = h.limits.ExpiresAt(ctx, folder.ProjectID, folder.ID, nil)
-		return h.projectRepo.CreateFileWithinQuotaChecked(ctx, project.ID, record, h.fileRepo, UploadLinkStillUsable(share.ID))
+		return h.projectRepo.CreateFileWithinQuotaChecked(ctx, project.ID, record, h.fileRepo, UploadLinkStillUsable(share, h.settings))
 	})
 	if err != nil {
 		switch {
@@ -183,13 +181,13 @@ const maxAnonymousDropBytes = 2 << 30 // 2 GiB
 var ErrShareLinkNoLongerUsable = errors.New("share link is no longer usable")
 
 // UploadLinkStillUsable re-reads the link inside the publication transaction.
-func UploadLinkStillUsable(linkID uuid.UUID) repository.FolderMutationCheck {
+func UploadLinkStillUsable(authorized *model.ShareLink, settings *service.SettingsService) repository.FolderMutationCheck {
 	return func(ctx context.Context, folder repository.FolderSnapshot, access repository.TxAccess) error {
-		usable, err := access.ShareLinkUsableForUpload(ctx, linkID, folder.ID)
+		link, err := service.ResolvePublicShareLink(ctx, access.ShareLinkByToken, settings.Get(), authorized.Token, service.ShareLinkUpload)
 		if err != nil {
 			return fmt.Errorf("re-reading upload link: %w", err)
 		}
-		if !usable {
+		if link == nil || link.ID != authorized.ID || link.ResourceID != folder.ID {
 			return ErrShareLinkNoLongerUsable
 		}
 		return nil

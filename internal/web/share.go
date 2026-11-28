@@ -44,7 +44,7 @@ type shareView struct {
 // file's name, size or type.
 func (s *Server) SharePage(w http.ResponseWriter, r *http.Request) {
 	token := chi.URLParam(r, "token")
-	share, err := service.ResolvePublicShareLink(r.Context(), s.linkRepo, s.settings.Get(), token, service.ShareLinkInfo)
+	share, err := service.ResolvePublicShareLink(r.Context(), s.linkRepo.GetByToken, s.settings.Get(), token, service.ShareLinkInfo)
 	if err != nil {
 		s.handleError(w, r, err)
 		return

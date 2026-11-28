@@ -104,7 +104,7 @@ func (h *ShareHandler) RegisterPublicRoutes(r chi.Router) {
 
 func (h *ShareHandler) withPublicLink(mode service.PublicShareMode, next func(http.ResponseWriter, *http.Request, *model.ShareLink)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		link, err := service.ResolvePublicShareLink(r.Context(), h.shareRepo, h.settings.Get(), chi.URLParam(r, "token"), mode)
+		link, err := service.ResolvePublicShareLink(r.Context(), h.shareRepo.GetByToken, h.settings.Get(), chi.URLParam(r, "token"), mode)
 		if err != nil {
 			InternalError(w, "failed to get share link")
 			return

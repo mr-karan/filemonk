@@ -4,9 +4,14 @@ import (
 	"context"
 	"log/slog"
 	"testing"
+	"testing/synctest"
+	"time"
 
+	"github.com/mr-karan/filemonk/internal/database/sqlc"
 	"github.com/mr-karan/filemonk/internal/jobs"
+	"github.com/mr-karan/filemonk/internal/metrics"
 	"github.com/mr-karan/filemonk/internal/model"
+	"github.com/mr-karan/filemonk/internal/repository"
 	"github.com/mr-karan/filemonk/internal/storage"
 	"github.com/mr-karan/filemonk/internal/testutil"
 )
@@ -114,5 +119,49 @@ func TestObjectReaperDrainsBeyondFailedEntries(t *testing.T) {
 	}
 	if remaining != jobs.ObjectReaperBatchSize {
 		t.Errorf("%d deletion entries remain, want only the %d entries that failed", remaining, jobs.ObjectReaperBatchSize)
+	}
+}
+
+type slowObjectDelete struct {
+	storage.Backend
+}
+
+func (b slowObjectDelete) Delete(ctx context.Context, key string) error {
+	time.Sleep(time.Minute)
+	return b.Backend.Delete(ctx, key)
+}
+
+func TestObjectReaperFinishesCurrentDeletionAtRunBudget(t *testing.T) {
+	env := testutil.NewTestEnv(t)
+	defer env.Close()
+
+	ctx := t.Context()
+	for _, key := range []string{"first", "second"} {
+		if err := env.ObjectDeletionRepo.EnqueueAt(ctx, model.StorageBackendLocal, []string{key}, time.Date(1999, 1, 1, 0, 0, 0, 0, time.UTC)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Keep pool activity outside synctest. The reaper only needs one connection.
+	conn, err := env.DB.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	deletions := repository.NewObjectDeletionRepository(&repository.DB{Queries: sqlc.New(conn.Conn())})
+	env.StorageManager.RegisterBackend(model.StorageBackendLocal, slowObjectDelete{env.StorageManager.GetDefaultBackend()})
+	reaper := jobs.NewObjectReaperJob(deletions, env.StorageManager, slog.New(slog.DiscardHandler))
+
+	metrics.PendingObjectDeletions.Set(2)
+	synctest.Test(t, func(t *testing.T) {
+		if got, err := reaper.Run(t.Context()); err != nil || got != 1 {
+			t.Fatalf("run at budget: deleted %d, err %v, want 1 deletion and success", got, err)
+		}
+	})
+	pending, err := env.ObjectDeletionRepo.Pending(ctx)
+	if err != nil || pending != 1 {
+		t.Fatalf("pending deletions = %d, err %v, want 1", pending, err)
+	}
+	if got := metrics.PendingObjectDeletions.Get(); got != 1 {
+		t.Errorf("pending deletion metric = %v, want 1", got)
 	}
 }

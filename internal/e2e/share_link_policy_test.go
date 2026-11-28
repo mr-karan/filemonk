@@ -15,6 +15,7 @@ import (
 	"github.com/mr-karan/filemonk/internal/database/sqlc"
 	"github.com/mr-karan/filemonk/internal/handler"
 	"github.com/mr-karan/filemonk/internal/repository"
+	"github.com/mr-karan/filemonk/internal/service"
 	"github.com/mr-karan/filemonk/internal/testutil"
 	"github.com/mr-karan/filemonk/internal/web"
 )
@@ -202,5 +203,59 @@ func TestShareFolderContentsResolvesTokenOnce(t *testing.T) {
 	}
 	if counter.lookups != 1 {
 		t.Errorf("listing shared folder resolved the token %d times, want 1", counter.lookups)
+	}
+}
+
+func TestDropLinkUploadRechecksInstancePolicy(t *testing.T) {
+	env := testutil.NewTestEnv(t)
+	defer env.Close()
+	ctx := t.Context()
+	owner := env.CreateUser("drop-policy@test.com", "Owner", true)
+	project := env.CreateProject(owner, "Drop policy", "drop-policy")
+	root := env.GetRootFolder(project)
+	settings := env.Settings.Get()
+	settings.ShareLinksEnabled = true
+	settings.ShareAllowUploadLinks = true
+	settings.ShareRequirePassword = false
+	if err := env.Settings.Save(ctx, settings, owner.ID); err != nil {
+		t.Fatal(err)
+	}
+	token := createFolderLink(t, env, "/api/v1/projects/"+project.Slug+"/share-links", env.GetToken(owner), root.ID, true)
+
+	for _, tc := range []struct {
+		name   string
+		change func(*service.Settings)
+	}{
+		{"public links disabled", func(s *service.Settings) { s.ShareLinksEnabled = false }},
+		{"drop links disabled", func(s *service.Settings) { s.ShareAllowUploadLinks = false }},
+		{"password required", func(s *service.Settings) { s.ShareRequirePassword = true }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			name := strings.ReplaceAll(tc.name, " ", "-") + ".txt"
+			req := multipartObjectWrite(t, "/api/v1/s/"+token+"/upload", name, []byte("submission"))
+			t.Cleanup(func() {
+				if err := env.Settings.Save(ctx, settings, owner.ID); err != nil {
+					t.Error(err)
+				}
+			})
+			response := requestDuringEntryMutation(t, env, project.ID, func() *httptest.ResponseRecorder {
+				rr := httptest.NewRecorder()
+				env.Router.ServeHTTP(rr, req)
+				return rr
+			}, func(pgx.Tx) {
+				changed := settings
+				tc.change(&changed)
+				if err := env.Settings.Save(ctx, changed, owner.ID); err != nil {
+					t.Fatal(err)
+				}
+			})
+			if response.Code != http.StatusNotFound {
+				t.Errorf("upload after policy change returned %d, want 404: %s", response.Code, response.Body)
+			}
+			file, err := env.FileRepo.GetByNameInFolder(ctx, root.ID, name)
+			if err != nil || file != nil {
+				t.Fatalf("upload after policy change published a file: present=%v, err=%v", file != nil, err)
+			}
+		})
 	}
 }

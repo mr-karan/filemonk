@@ -94,21 +94,20 @@ func (j *TTLReaperJob) purgeExpiredTrash(ctx context.Context) (int, error) {
 		return 0, nil
 	}
 
-	cutoff := time.Now().AddDate(0, 0, -cfg.TrashRetentionDays)
-
-	ctx, cancel := context.WithTimeout(ctx, reaperRunBudget)
-	defer cancel()
+	now := time.Now()
+	cutoff := now.AddDate(0, 0, -cfg.TrashRetentionDays)
+	deadline := now.Add(reaperRunBudget)
 
 	purged := 0
 	var after *repository.ExpiredTrashEntry
-	for {
+	for time.Now().Before(deadline) && ctx.Err() == nil {
 		entries, err := j.trashRepo.ListExpired(ctx, cutoff, after, TTLReaperBatchSize)
 		if err != nil {
 			return purged, err
 		}
 
 		for _, entry := range entries {
-			if ctx.Err() != nil {
+			if !time.Now().Before(deadline) || ctx.Err() != nil {
 				return purged, ctx.Err()
 			}
 

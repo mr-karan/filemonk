@@ -50,7 +50,11 @@ func (r *ShareRepository) Create(ctx context.Context, share *model.ShareLink) er
 
 // GetByToken retrieves a share link by its public token. Returns (nil, nil) if not found.
 func (r *ShareRepository) GetByToken(ctx context.Context, token string) (*model.ShareLink, error) {
-	row, err := r.db.Queries.GetShareLinkByToken(ctx, token)
+	return shareLinkByToken(ctx, r.db.Queries, token)
+}
+
+func shareLinkByToken(ctx context.Context, queries *sqlc.Queries, token string) (*model.ShareLink, error) {
+	row, err := queries.GetShareLinkByToken(ctx, token)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}

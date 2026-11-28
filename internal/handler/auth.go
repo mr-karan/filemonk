@@ -71,7 +71,7 @@ type AuthHandler struct {
 	resetAttempts *ratelimit.Limiter
 	// A per-account cooldown bounds mail even when requests come from many IPs.
 	resetCooldown *ratelimit.Limiter
-	resetRequests chan string
+	resetRequests chan passwordResetJob
 	cancelResets  context.CancelFunc
 	resetsDone    chan struct{}
 
@@ -107,7 +107,7 @@ func NewAuthHandler(
 		attempts:      attempts,
 		resetAttempts: resetAttempts,
 		resetCooldown: resetCooldown,
-		resetRequests: make(chan string, resetQueueDepth),
+		resetRequests: make(chan passwordResetJob, resetQueueDepth),
 		cancelResets:  cancel,
 		resetsDone:    make(chan struct{}),
 		mail:          mailService,

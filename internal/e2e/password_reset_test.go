@@ -4,8 +4,10 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -83,6 +85,62 @@ func TestPasswordResetBoundsConcurrentWorkAndWaitsAtShutdown(t *testing.T) {
 			t.Fatalf("shutdown started queued work: %d reset lookups, want 1", got)
 		}
 	})
+}
+
+func TestPasswordResetAuditsRequestFacts(t *testing.T) {
+	env := testutil.NewTestEnv(t)
+	defer env.Close()
+	owner := env.CreateUser("reset-audit@test.com", "Owner", true)
+
+	addr, _ := smtpSink(t)
+	host, portString, err := net.SplitHostPort(addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(portString)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repository.NewSMTPRepository(env.DB).Save(t.Context(), &repository.SMTPConfig{
+		Host: host, Port: port, FromAddress: "filemonk@example.test", TLSMode: repository.TLSNone,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	env.AuditService.Start(t.Context())
+	defer env.AuditService.Stop()
+
+	const ip, agent = "192.0.2.10", "FileMonk reset test"
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/auth/password-reset/request",
+		strings.NewReader(fmt.Sprintf(`{"email":%q}`, owner.Email)))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", agent)
+	req.RemoteAddr = ip + ":1234"
+	rr := httptest.NewRecorder()
+	env.Router.ServeHTTP(rr, req)
+	cancel()
+	if rr.Code != http.StatusAccepted {
+		t.Fatalf("reset returned %d, want 202: %s", rr.Code, rr.Body.String())
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		logs, _, err := env.AuditRepo.ListAll(t.Context(), repository.AuditQuery{Action: "user.password.reset_requested"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(logs) > 0 {
+			if logs[0].IPAddress != ip || logs[0].UserAgent != agent {
+				t.Fatalf("reset audit IP and user agent = %q, %q, want %q, %q", logs[0].IPAddress, logs[0].UserAgent, ip, agent)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("password reset was not audited")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 func newPasswordResetHandler(env *testutil.TestEnv, reqLimit int, onLookup func(context.Context)) (*handler.AuthHandler, func()) {

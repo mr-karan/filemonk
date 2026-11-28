@@ -17,24 +17,6 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, (
 ))
 RETURNING *;
 
--- name: ShareLinkStillUsableForUpload :one
--- Whether an upload link is still good, re-read inside the publication
--- transaction. The anonymous upload body arrives between the check at the door
--- and the write, and the link can be revoked or expire in that window.
-SELECT EXISTS (
-    SELECT 1 FROM share_links
-    WHERE id = $1
-      AND is_active = TRUE
-      AND allow_upload = TRUE
-      AND resource_type = 'folder'
-      AND resource_id = $2
-      -- clock_timestamp(), not NOW(): NOW() is the transaction's start time, so
-      -- a link that expired while this transaction waited on the project lock
-      -- would still read as live. The wait is exactly the window this check
-      -- exists to close.
-      AND (expires_at IS NULL OR expires_at > clock_timestamp())
-);
-
 -- name: GetShareLinkByToken :one
 SELECT * FROM share_links WHERE token = $1;
 

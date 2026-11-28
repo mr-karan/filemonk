@@ -56,21 +56,22 @@ func (j *ObjectReaperJob) Description() string {
 func (j *ObjectReaperJob) Schedule() string { return ObjectReaperSchedule }
 
 func (j *ObjectReaperJob) Run(ctx context.Context) (int, error) {
-	ctx, cancel := context.WithTimeout(ctx, reaperRunBudget)
-	defer cancel()
-
 	cutoff := time.Now()
+	// Stop taking new work at the budget. An in-flight deletion still has to
+	// record its result before the pass exits.
+	deadline := cutoff.Add(reaperRunBudget)
 	deleted := 0
 	var after *repository.PendingObjectDeletion
-	for {
+drain:
+	for time.Now().Before(deadline) && ctx.Err() == nil {
 		due, err := j.deletions.Due(ctx, cutoff, after, ObjectReaperBatchSize)
 		if err != nil {
 			return deleted, err
 		}
 
 		for _, item := range due {
-			if err := ctx.Err(); err != nil {
-				return deleted, err
+			if !time.Now().Before(deadline) || ctx.Err() != nil {
+				break drain
 			}
 			if j.deleteObject(ctx, item) {
 				deleted++

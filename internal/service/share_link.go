@@ -5,7 +5,6 @@ import (
 	"time"
 
 	"github.com/mr-karan/filemonk/internal/model"
-	"github.com/mr-karan/filemonk/internal/repository"
 )
 
 // PublicShareMode distinguishes link metadata and password verification from
@@ -20,12 +19,12 @@ const (
 
 // ResolvePublicShareLink returns nil when the token is unavailable for mode.
 // Callers verify the visitor's password before revealing resource details.
-func ResolvePublicShareLink(ctx context.Context, links *repository.ShareRepository, settings Settings, token string, mode PublicShareMode) (*model.ShareLink, error) {
+func ResolvePublicShareLink(ctx context.Context, lookup func(context.Context, string) (*model.ShareLink, error), settings Settings, token string, mode PublicShareMode) (*model.ShareLink, error) {
 	if !settings.ShareLinksEnabled {
 		return nil, nil
 	}
 
-	link, err := links.GetByToken(ctx, token)
+	link, err := lookup(ctx, token)
 	if err != nil {
 		return nil, err
 	}

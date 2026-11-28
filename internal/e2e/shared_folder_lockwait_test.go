@@ -170,6 +170,56 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 		}
 	}
 
+	t.Run("restore clears the TTL that expired while waiting", func(t *testing.T) {
+		for _, kind := range []string{"file", "folder"} {
+			t.Run(kind, func(t *testing.T) {
+				folder := env.CreateFolder(project, owner, "restore-"+kind, &root.ID)
+				file := env.CreateFile(folder, owner, "restore.txt", []byte("content"))
+				id := file.ID
+				trash, restore := env.TrashRepo.TrashFile, env.TrashRepo.RestoreFile
+				if kind == "folder" {
+					id = folder.ID
+					trash, restore = env.TrashRepo.TrashFolder, env.TrashRepo.RestoreFolder
+				}
+				if err := trash(ctx, project.ID, id, owner.ID); err != nil {
+					t.Fatal(err)
+				}
+
+				tx, blockerPID := holdLock(t)
+				defer func() { _ = tx.Rollback(ctx) }()
+				done := make(chan error, 1)
+				go func() {
+					_, err := restore(ctx, project.ID, id)
+					done <- err
+				}()
+				assertBlocked(t, done, blockerPID)
+
+				// Give the file a deadline after the restore transaction began
+				// and before it can issue the restore statement.
+				if _, err := tx.Exec(ctx, "UPDATE files SET expires_at = clock_timestamp() WHERE id = $1", file.ID); err != nil {
+					t.Fatal(err)
+				}
+				if err := tx.Commit(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if err := awaitResult(t, done); err != nil {
+					t.Fatal(err)
+				}
+				var expiresAt *time.Time
+				var deleted bool
+				if err := env.DB.Pool.QueryRow(ctx, "SELECT expires_at, deleted_at IS NOT NULL FROM files WHERE id = $1", file.ID).Scan(&expiresAt, &deleted); err != nil {
+					t.Fatal(err)
+				}
+				if deleted {
+					t.Fatal("restore left the file in the trash")
+				}
+				if expiresAt != nil {
+					t.Fatalf("restored file retained expired TTL %v", *expiresAt)
+				}
+			})
+		}
+	})
+
 	t.Run("a rename that waited sees the folder leave the grant", func(t *testing.T) {
 		user := env.CreateUser("lockwait-rename@test.com", "Grantee", false)
 		shared := env.CreateFolder(project, owner, "rshare", &root.ID)
@@ -482,6 +532,11 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 		// An anonymous upload has no principal to re-authorize, so the link is
 		// the authority and it is what gets looked at again. The body is the
 		// window, and the uploader controls how long it lasts.
+		settings := env.Settings.Get()
+		settings.ShareAllowUploadLinks = true
+		if err := env.Settings.Save(ctx, settings, owner.ID); err != nil {
+			t.Fatal(err)
+		}
 		dest := env.CreateFolder(project, owner, "droplink", &root.ID)
 		link := &model.ShareLink{
 			Token:        "tok-" + repository.NewUUID().String(),
@@ -506,7 +561,7 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 		done := make(chan error, 1)
 		go func() {
 			done <- env.ProjectRepo.CreateFileWithinQuotaChecked(ctx, project.ID, record, env.FileRepo,
-				handler.UploadLinkStillUsable(link.ID))
+				handler.UploadLinkStillUsable(link, env.Settings))
 		}()
 
 		assertBlocked(t, done, blockerPID)

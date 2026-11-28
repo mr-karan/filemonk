@@ -151,37 +151,6 @@ func (q *Queries) RevokeShareLink(ctx context.Context, token string) (uuid.UUID,
 	return id, err
 }
 
-const shareLinkStillUsableForUpload = `-- name: ShareLinkStillUsableForUpload :one
-SELECT EXISTS (
-    SELECT 1 FROM share_links
-    WHERE id = $1
-      AND is_active = TRUE
-      AND allow_upload = TRUE
-      AND resource_type = 'folder'
-      AND resource_id = $2
-      -- clock_timestamp(), not NOW(): NOW() is the transaction's start time, so
-      -- a link that expired while this transaction waited on the project lock
-      -- would still read as live. The wait is exactly the window this check
-      -- exists to close.
-      AND (expires_at IS NULL OR expires_at > clock_timestamp())
-)
-`
-
-type ShareLinkStillUsableForUploadParams struct {
-	ID         uuid.UUID `db:"id" json:"id"`
-	ResourceID uuid.UUID `db:"resource_id" json:"resource_id"`
-}
-
-// Whether an upload link is still good, re-read inside the publication
-// transaction. The anonymous upload body arrives between the check at the door
-// and the write, and the link can be revoked or expire in that window.
-func (q *Queries) ShareLinkStillUsableForUpload(ctx context.Context, arg ShareLinkStillUsableForUploadParams) (bool, error) {
-	row := q.db.QueryRow(ctx, shareLinkStillUsableForUpload, arg.ID, arg.ResourceID)
-	var exists bool
-	err := row.Scan(&exists)
-	return exists, err
-}
-
 const tryIncrementShareLinkDownloadCount = `-- name: TryIncrementShareLinkDownloadCount :one
 UPDATE share_links
 SET download_count = download_count + 1

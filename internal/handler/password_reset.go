@@ -24,6 +24,12 @@ const resetTTL = 45 * time.Minute
 
 const resetQueueDepth = 16
 
+type passwordResetJob struct {
+	email     string
+	ip        string
+	userAgent string
+}
+
 // PasswordResetRequest is the address to send a reset to.
 type PasswordResetRequest struct {
 	Email string `json:"email"`
@@ -40,7 +46,8 @@ type PasswordResetRequest struct {
 // Database work is queued after writing the response so lookup time cannot
 // reveal whether the account exists.
 func (h *AuthHandler) RequestPasswordReset(w http.ResponseWriter, r *http.Request) {
-	allowed := h.resetAttempts.Allow(middleware.ClientIPFromContext(r.Context()))
+	ip := middleware.ClientIPFromContext(r.Context())
+	allowed := h.resetAttempts.Allow(ip)
 
 	var req PasswordResetRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -64,7 +71,7 @@ func (h *AuthHandler) RequestPasswordReset(w http.ResponseWriter, r *http.Reques
 	}
 
 	select {
-	case h.resetRequests <- email:
+	case h.resetRequests <- passwordResetJob{email: email, ip: ip, userAgent: middleware.UserAgentFromContext(r.Context())}:
 	default:
 		metrics.AuthAttempts.WithLabelValues("password_reset", "queue_full").Inc()
 	}
@@ -76,8 +83,8 @@ func (h *AuthHandler) runPasswordResets(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case email := <-h.resetRequests:
-			h.issuePasswordReset(ctx, email)
+		case job := <-h.resetRequests:
+			h.issuePasswordReset(middleware.WithRequestInfo(ctx, job.ip, job.userAgent), job.email)
 		}
 	}
 }

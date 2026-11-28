@@ -30,10 +30,15 @@ const (
 // here so this middleware uses the address RealIP approved.
 func RequestInfo(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ctx := context.WithValue(r.Context(), clientIPKey, clientIP(r))
-		ctx = context.WithValue(ctx, userAgentKey, r.UserAgent())
+		ctx := WithRequestInfo(r.Context(), clientIP(r), r.UserAgent())
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+// WithRequestInfo attaches captured request facts to ctx.
+func WithRequestInfo(ctx context.Context, ip, userAgent string) context.Context {
+	ctx = context.WithValue(ctx, clientIPKey, ip)
+	return context.WithValue(ctx, userAgentKey, userAgent)
 }
 
 // ClientIPFromContext returns the recorded client IP, or "" if RequestInfo

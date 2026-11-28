@@ -43,14 +43,18 @@ func writeAndPublishObject(ctx context.Context, deletions *repository.ObjectDele
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	// A transfer may wait on the client or the backend without reading from
-	// the body. Refresh independently of reads and keep the row live through
-	// publication, which can also wait for a database lock.
-	ticker := time.NewTicker(repository.ObjectDeletionGrace / 4)
-	defer ticker.Stop()
+	// the body, so refresh independently of reads.
+	stop := make(chan struct{})
+	stopped := make(chan struct{})
 	go func() {
+		defer close(stopped)
+		ticker := time.NewTicker(repository.ObjectDeletionGrace / 4)
+		defer ticker.Stop()
 		for {
 			select {
 			case <-ctx.Done():
+				return
+			case <-stop:
 				return
 			case <-ticker.C:
 				if err := deletions.Extend(ctx, kind, key); err != nil {
@@ -61,8 +65,16 @@ func writeAndPublishObject(ctx context.Context, deletions *repository.ObjectDele
 		}
 	}()
 
-	if err := write(ctx); err != nil {
-		return err
+	writeErr := write(ctx)
+	if writeErr != nil {
+		cancel(nil)
+	}
+	// Publication claims the queue row. A refresh that races with the claim
+	// could mistake a committed publication for a lost lease.
+	close(stop)
+	<-stopped
+	if writeErr != nil {
+		return writeErr
 	}
 	if err := context.Cause(ctx); err != nil {
 		return fmt.Errorf("object write interrupted: %w", err)
