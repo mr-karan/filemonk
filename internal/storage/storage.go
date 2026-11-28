@@ -65,6 +65,21 @@ func NewRangeSeeker(ctx context.Context, b RangeReader, key string, size int64) 
 	return &RangeSeeker{ctx: ctx, backend: b, key: key, size: size}
 }
 
+// OpenSeekable opens the object before the response starts so a storage error
+// can be reported. Keep that body for sequential reads and use ranges after a seek.
+func OpenSeekable(ctx context.Context, b Backend, key string, size int64) (io.ReadSeekCloser, error) {
+	body, err := b.Get(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	if reader, ok := body.(io.ReadSeekCloser); ok {
+		return reader, nil
+	}
+	reader := NewRangeSeeker(ctx, b, key, size)
+	reader.body, reader.remaining = body, size
+	return reader, nil
+}
+
 type RangeSeeker struct {
 	ctx     context.Context
 	backend RangeReader
@@ -228,16 +243,8 @@ func (m *Manager) GetDefaultBackend() Backend {
 	return m.backends[m.defaultBackend]
 }
 
-// GetBackendForProject relies on project creation and startup rejecting
-// unconfigured backends. Otherwise the fallback could store files in a
-// different backend from the one named on the project.
 func (m *Manager) GetBackendForProject(project *model.Project) Backend {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	if backend, ok := m.backends[project.StorageBackend]; ok {
-		return backend
-	}
-	return m.backends[m.defaultBackend]
+	return m.GetBackend(project.StorageBackend)
 }
 
 // DefaultBackendName is the configured backend used when a project does not

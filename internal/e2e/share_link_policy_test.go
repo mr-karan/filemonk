@@ -56,9 +56,11 @@ func TestShareDropPageIsWriteOnly(t *testing.T) {
 	read := createFolderLink(t, env, path, token, folder.ID, false)
 
 	server, err := web.NewServer(web.Deps{
-		Settings: env.Settings,
-		LinkRepo: env.ShareLinkRepo,
-		Tree:     env.Tree,
+		Settings:    env.Settings,
+		LinkRepo:    env.ShareLinkRepo,
+		Tree:        env.Tree,
+		ProjectRepo: env.ProjectRepo,
+		Files:       files.New(files.Dependencies{Tree: env.Tree}),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -106,7 +108,7 @@ func TestShareLinkCanBeRevokedWhileFolderIsTrashed(t *testing.T) {
 	path := "/api/v1/projects/" + project.Slug + "/share-links"
 	link := createFolderLink(t, env, path, token, folder.ID, false)
 
-	if err := env.Tree.TrashFolder(ctx, project.ID, folder.ID, owner.ID, nil); err != nil {
+	if err := env.Tree.TrashFolder(ctx, project.ID, folder.ID, owner.ID, testutil.AllowFolderMutation); err != nil {
 		t.Fatal(err)
 	}
 
@@ -117,7 +119,7 @@ func TestShareLinkCanBeRevokedWhileFolderIsTrashed(t *testing.T) {
 		t.Errorf("revoking trashed folder link returned %d, want 204", res.Code)
 	}
 
-	if _, err := env.Tree.RestoreTrashEntry(ctx, project.ID, folder.ID, model.ResourceTypeFolder, nil); err != nil {
+	if _, err := env.Tree.RestoreTrashEntry(ctx, project.ID, folder.ID, model.ResourceTypeFolder, testutil.AllowProjectMutation); err != nil {
 		t.Fatal(err)
 	}
 	res = env.Request(http.MethodGet, "/api/v1/s/"+link, nil, "")

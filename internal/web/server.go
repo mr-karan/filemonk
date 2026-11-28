@@ -8,7 +8,7 @@ import (
 
 	"github.com/mr-karan/filemonk/internal/auth"
 	"github.com/mr-karan/filemonk/internal/authorization"
-	"github.com/mr-karan/filemonk/internal/config"
+	"github.com/mr-karan/filemonk/internal/files"
 	"github.com/mr-karan/filemonk/internal/jobs"
 	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/model"
@@ -22,7 +22,7 @@ import (
 type Server struct {
 	deps        Deps
 	renderer    *Renderer
-	auditLabels *service.AuditLabelCache
+	auditLabels *auditLabelCache
 }
 
 type Deps struct {
@@ -35,6 +35,7 @@ type Deps struct {
 	TokenRepo           *repository.TokenRepository
 	ProjectRepo         *repository.ProjectRepository
 	Tree                *repository.TreeStore
+	Files               *files.Operations
 	PATRepo             *repository.PersonalAccessTokenRepository
 	ShareRepo           *repository.ShareGrantRepository
 	LinkRepo            *repository.ShareRepository
@@ -48,8 +49,7 @@ type Deps struct {
 	Settings            *service.SettingsService
 	Limits              *service.LimitsService
 	StorageConfig       *service.StorageConfigService
-	SMTPRepo            *repository.SMTPRepository
-	SystemInfo          config.SystemInfo
+	SystemInfo          service.SystemInfo
 	RegistrationEnabled bool
 
 	PasswordLogin service.PasswordLogin
@@ -64,7 +64,7 @@ func NewServer(d Deps) (*Server, error) {
 		return nil, err
 	}
 
-	return &Server{deps: d, renderer: renderer, auditLabels: service.NewAuditLabelCache(d.AuditRepo)}, nil
+	return &Server{deps: d, renderer: renderer, auditLabels: newAuditLabelCache(d.AuditRepo)}, nil
 }
 
 // Routes returns the page router. Mount it last, at "/", so the JSON API and

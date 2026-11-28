@@ -34,53 +34,23 @@ func NewFileHandler(
 }
 
 func (h *FileHandler) Get(w http.ResponseWriter, r *http.Request) {
-	project := middleware.GetProjectFromContext(r.Context())
-	if project == nil {
-		NotFound(w, "project not found")
+	project := middleware.Project(r.Context())
+	file, ok := h.projectFile(w, r, project)
+	if !ok {
 		return
 	}
 
-	idStr := chi.URLParam(r, "id")
-	id, err := uuid.Parse(idStr)
-	if err != nil {
-		BadRequest(w, "invalid file ID")
+	if err := h.operations.ReadFile(r.Context(), requestActor(r, files.ProjectAccess), project, file.ID); err != nil {
+		writeJSONFileError(w, err, "failed to get file")
 		return
 	}
-
-	file, err := h.tree.GetProjectFile(r.Context(), id, project.ID)
-	if err != nil {
-		InternalError(w, "failed to get file")
-		return
-	}
-	if file == nil {
-		NotFound(w, "file not found")
-		return
-	}
-
 	Success(w, file)
 }
 
 func (h *FileHandler) Activity(w http.ResponseWriter, r *http.Request) {
-	project := middleware.GetProjectFromContext(r.Context())
-	if project == nil {
-		NotFound(w, "project not found")
-		return
-	}
-
-	idStr := chi.URLParam(r, "id")
-	id, err := uuid.Parse(idStr)
-	if err != nil {
-		BadRequest(w, "invalid file ID")
-		return
-	}
-
-	file, err := h.tree.GetProjectFile(r.Context(), id, project.ID)
-	if err != nil {
-		InternalError(w, "failed to get file")
-		return
-	}
-	if file == nil {
-		NotFound(w, "file not found")
+	project := middleware.Project(r.Context())
+	file, ok := h.projectFile(w, r, project)
+	if !ok {
 		return
 	}
 
@@ -138,26 +108,9 @@ func (h *FileHandler) Update(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *FileHandler) update(w http.ResponseWriter, r *http.Request, mode fileUpdateMode) {
-	project := middleware.GetProjectFromContext(r.Context())
-	if project == nil {
-		NotFound(w, "project not found")
-		return
-	}
-
-	idStr := chi.URLParam(r, "id")
-	id, err := uuid.Parse(idStr)
-	if err != nil {
-		BadRequest(w, "invalid file ID")
-		return
-	}
-
-	file, err := h.tree.GetProjectFile(r.Context(), id, project.ID)
-	if err != nil {
-		InternalError(w, "failed to get file")
-		return
-	}
-	if file == nil {
-		NotFound(w, "file not found")
+	project := middleware.Project(r.Context())
+	file, ok := h.projectFile(w, r, project)
+	if !ok {
 		return
 	}
 
@@ -171,12 +124,12 @@ func (h *FileHandler) update(w http.ResponseWriter, r *http.Request, mode fileUp
 		return
 	}
 
-	file, err = h.operations.ChangeFile(r.Context(), requestActor(r, files.ProjectAccess), project.ID, file, repository.FileChanges{
+	file, err := h.operations.ChangeFile(r.Context(), requestActor(r, files.ProjectAccess), project, file, repository.FileChanges{
 		Name: req.Name, FolderID: req.FolderID, Metadata: req.Metadata,
 		ExpiresAt: req.ExpiresAt, ClearTTL: req.ClearTTL,
 	})
 	if err != nil {
-		writeJSONFileError(w, err, fileUpdateErrors)
+		writeJSONFileError(w, err, "failed to update file")
 		return
 	}
 	Success(w, file)
@@ -200,66 +153,50 @@ func validFileUpdateForMode(req UpdateFileRequest, mode fileUpdateMode) bool {
 // Delete moves a file to the trash. Its object stays available for restore until
 // the retention sweep removes it.
 func (h *FileHandler) Delete(w http.ResponseWriter, r *http.Request) {
-	project := middleware.GetProjectFromContext(r.Context())
-	if project == nil {
-		NotFound(w, "project not found")
+	project := middleware.Project(r.Context())
+	file, ok := h.projectFile(w, r, project)
+	if !ok {
 		return
 	}
 
-	idStr := chi.URLParam(r, "id")
-	id, err := uuid.Parse(idStr)
-	if err != nil {
-		BadRequest(w, "invalid file ID")
-		return
-	}
-
-	file, err := h.tree.GetProjectFile(r.Context(), id, project.ID)
-	if err != nil {
-		InternalError(w, "failed to get file")
-		return
-	}
-	if file == nil {
-		NotFound(w, "file not found")
-		return
-	}
-
-	if err := h.operations.TrashFile(r.Context(), requestActor(r, files.ProjectAccess), project.ID, file); err != nil {
-		writeJSONFileError(w, err, fileDeleteErrors)
+	if err := h.operations.TrashFile(r.Context(), requestActor(r, files.ProjectAccess), project, file); err != nil {
+		writeJSONFileError(w, err, "failed to delete file")
 		return
 	}
 	NoContent(w)
 }
 
 func (h *FileHandler) Download(w http.ResponseWriter, r *http.Request) {
-	project := middleware.GetProjectFromContext(r.Context())
-	if project == nil {
-		NotFound(w, "project not found")
-		return
-	}
-
-	idStr := chi.URLParam(r, "id")
-	id, err := uuid.Parse(idStr)
-	if err != nil {
-		BadRequest(w, "invalid file ID")
-		return
-	}
-
-	file, err := h.tree.GetProjectFile(r.Context(), id, project.ID)
-	if err != nil {
-		InternalError(w, "failed to get file")
-		return
-	}
-	if file == nil {
-		NotFound(w, "file not found")
+	project := middleware.Project(r.Context())
+	file, ok := h.projectFile(w, r, project)
+	if !ok {
 		return
 	}
 
 	download, err := h.operations.Download(r.Context(), requestActor(r, files.ProjectAccess), project, file.ID, file.Content(), uuid.Nil)
 	if err != nil {
-		writeJSONFileError(w, err, downloadErrors)
+		writeJSONFileError(w, err, "failed to get file")
 		return
 	}
-	serveDownload(w, r, file, download)
+	serveDownload(w, r, file, download, apiDownload)
+}
+
+func (h *FileHandler) projectFile(w http.ResponseWriter, r *http.Request, project *model.Project) (*model.File, bool) {
+	id, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		BadRequest(w, "invalid file ID")
+		return nil, false
+	}
+	file, err := h.tree.GetProjectFile(r.Context(), id, project.ID)
+	if err != nil {
+		InternalError(w, "failed to get file")
+		return nil, false
+	}
+	if file == nil {
+		NotFound(w, "file not found")
+		return nil, false
+	}
+	return file, true
 }
 
 type SearchHandler struct {
@@ -275,11 +212,7 @@ func NewSearchHandler(tree *repository.TreeStore) *SearchHandler {
 // Uploaders lists the people with live files in the project. The search
 // filter panel loads it when opened, so folder views never pay for the scan.
 func (h *SearchHandler) Uploaders(w http.ResponseWriter, r *http.Request) {
-	project := middleware.GetProjectFromContext(r.Context())
-	if project == nil {
-		NotFound(w, "project not found")
-		return
-	}
+	project := middleware.Project(r.Context())
 	uploaders, err := h.tree.SearchUploaders(r.Context(), project.ID)
 	if err != nil {
 		InternalError(w, "failed to list uploaders")
@@ -290,11 +223,7 @@ func (h *SearchHandler) Uploaders(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *SearchHandler) Search(w http.ResponseWriter, r *http.Request) {
-	project := middleware.GetProjectFromContext(r.Context())
-	if project == nil {
-		NotFound(w, "project not found")
-		return
-	}
+	project := middleware.Project(r.Context())
 
 	filters, err := search.Parse(r.URL.Query())
 	if err != nil {
@@ -305,7 +234,7 @@ func (h *SearchHandler) Search(w http.ResponseWriter, r *http.Request) {
 		BadRequest(w, "provide a name query or search filter")
 		return
 	}
-	result, err := h.tree.SearchProject(r.Context(), project.ID, filters.PageQuery())
+	result, err := h.tree.SearchProject(r.Context(), project.ID, filters.SearchQuery)
 	if err != nil {
 		InternalError(w, "failed to search project")
 		return

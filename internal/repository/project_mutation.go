@@ -90,9 +90,6 @@ func (m *projectMutation) lockFileInProject(ctx context.Context, id uuid.UUID, c
 }
 
 func (m *projectMutation) checkFile(ctx context.Context, id, folderID uuid.UUID, check authorization.FileMutationCheck) error {
-	if check == nil {
-		return nil
-	}
 	return check(ctx, authorization.FileSnapshot{ID: id, ProjectID: m.projectID, FolderID: folderID}, &txAccess{queries: m.q})
 }
 
@@ -107,10 +104,15 @@ func (m *projectMutation) lockFolder(ctx context.Context, id uuid.UUID, notFound
 	return row, nil
 }
 
-func (m *projectMutation) checkFolder(ctx context.Context, row sqlc.Folder, check authorization.FolderMutationCheck) error {
-	if check == nil {
-		return nil
+func (m *projectMutation) lockMutableFolder(ctx context.Context, folderID uuid.UUID, missing error) (sqlc.Folder, error) {
+	folder, err := m.lockFolder(ctx, folderID, missing)
+	if err != nil {
+		return folder, err
 	}
+	return folder, CheckMutableFolder(folder.Path)
+}
+
+func (m *projectMutation) checkFolder(ctx context.Context, row sqlc.Folder, check authorization.FolderMutationCheck) error {
 	snapshot := authorization.FolderSnapshot{ID: row.ID, ProjectID: m.projectID, ParentID: NullableToUUIDPtr(row.ParentID), Path: row.Path}
 	return check(ctx, snapshot, &txAccess{queries: m.q})
 }

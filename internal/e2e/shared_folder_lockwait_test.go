@@ -177,9 +177,9 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 				var trashErr error
 				if kind == "folder" {
 					id = folder.ID
-					trashErr = env.Tree.TrashFolder(ctx, project.ID, id, owner.ID, nil)
+					trashErr = env.Tree.TrashFolder(ctx, project.ID, id, owner.ID, testutil.AllowFolderMutation)
 				} else {
-					trashErr = env.Tree.TrashFile(ctx, project.ID, id, owner.ID, nil)
+					trashErr = env.Tree.TrashFile(ctx, project.ID, id, owner.ID, testutil.AllowFileMutation)
 				}
 				if trashErr != nil {
 					t.Fatal(trashErr)
@@ -189,7 +189,7 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 				defer func() { _ = tx.Rollback(ctx) }()
 				done := make(chan error, 1)
 				go func() {
-					_, err := env.Tree.RestoreTrashEntry(ctx, project.ID, id, model.ResourceType(kind), nil)
+					_, err := env.Tree.RestoreTrashEntry(ctx, project.ID, id, model.ResourceType(kind), testutil.AllowProjectMutation)
 					done <- err
 				}()
 				assertBlocked(t, done, blockerPID)
@@ -233,7 +233,7 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 		check := env.Authorizer.FolderMutationCheck(authorization.PrincipalFromUser(user), authorization.ActionFolderRename)
 		done := make(chan error, 1)
 		go func() {
-			_, _, err := env.Tree.RenameFolder(ctx, project.ID, target.ID, "changed", check)
+			_, err := env.RenameFolder(ctx, project.ID, target.ID, "changed", check)
 			done <- err
 		}()
 
@@ -277,7 +277,7 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 		check := env.Authorizer.FileMutationCheck(authorization.PrincipalFromUser(user), authorization.ActionFileRename)
 		done := make(chan error, 1)
 		go func() {
-			_, err := env.Tree.RenameFile(ctx, project.ID, file.ID, "renamed.txt", check)
+			err := env.RenameFile(ctx, project.ID, file.ID, "renamed.txt", check)
 			done <- err
 		}()
 

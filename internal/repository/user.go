@@ -31,7 +31,7 @@ type EmailPolicy func(email string, isServiceAccount bool) error
 var ErrEmailNotAllowed = errors.New("email domain is not allowed on this instance")
 
 // ErrUserNotFound means an active account with the requested ID does not exist.
-var ErrUserNotFound = notFoundError("user not found")
+var ErrUserNotFound = errors.New("user not found")
 
 // CreateBootstrap bypasses the allowlist so -create-admin can recover an instance with a bad configuration.
 func (r *UserRepository) CreateBootstrap(ctx context.Context, user *model.User) error {

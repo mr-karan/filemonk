@@ -245,7 +245,7 @@ func TestSharedFolderMutations(t *testing.T) {
 
 		ttl := 9
 		sub.DefaultTTLDays = &ttl
-		if err := env.Tree.RelocateFolder(ctx, project.ID, sub); err != nil {
+		if err := env.RelocateFolder(ctx, project.ID, sub); err != nil {
 			t.Fatalf("failed to set retention: %v", err)
 		}
 
@@ -281,7 +281,7 @@ func TestSharedFolderMutations(t *testing.T) {
 			t.Fatalf("failed to reload folder: %v", err)
 		}
 		moved.ParentID = &other.ID
-		if err := env.Tree.RelocateFolder(ctx, project.ID, moved); err != nil {
+		if err := env.RelocateFolder(ctx, project.ID, moved); err != nil {
 			t.Fatalf("failed to move folder: %v", err)
 		}
 
@@ -364,7 +364,7 @@ func TestSharedFolderMutationChecks(t *testing.T) {
 			t.Fatalf("failed to reload folder: %v", err)
 		}
 		f.ParentID = &newParentID
-		if err := env.Tree.RelocateFolder(ctx, project.ID, f); err != nil {
+		if err := env.RelocateFolder(ctx, project.ID, f); err != nil {
 			t.Fatalf("failed to move folder: %v", err)
 		}
 	}
@@ -376,7 +376,7 @@ func TestSharedFolderMutationChecks(t *testing.T) {
 			t.Fatalf("failed to reload folder: %v", err)
 		}
 		f.Name = name
-		if err := env.Tree.RelocateFolder(ctx, project.ID, f); err != nil {
+		if err := env.RelocateFolder(ctx, project.ID, f); err != nil {
 			t.Fatalf("failed to rename folder: %v", err)
 		}
 	}
@@ -410,7 +410,7 @@ func TestSharedFolderMutationChecks(t *testing.T) {
 		}
 
 		check := env.Authorizer.FolderMutationCheck(authorization.PrincipalFromUser(user), authorization.ActionFolderRename)
-		_, _, err = env.Tree.RenameFolder(ctx, project.ID, target.ID, "changed", check)
+		_, err = env.RenameFolder(ctx, project.ID, target.ID, "changed", check)
 
 		var denied *authorization.DeniedError
 		if !errors.As(err, &denied) {
@@ -497,12 +497,12 @@ func TestSharedFolderMutationChecks(t *testing.T) {
 			t.Fatalf("failed to reload target: %v", err)
 		}
 		concurrent.DefaultTTLDays = &ttl
-		if err := env.Tree.RelocateFolder(ctx, project.ID, concurrent); err != nil {
+		if err := env.RelocateFolder(ctx, project.ID, concurrent); err != nil {
 			t.Fatalf("failed to set retention: %v", err)
 		}
 
 		check := env.Authorizer.FolderMutationCheck(authorization.PrincipalFromUser(user), authorization.ActionFolderRename)
-		newPath, _, err := env.Tree.RenameFolder(ctx, project.ID, target.ID, "ptarget-renamed", check)
+		newPath, err := env.RenameFolder(ctx, project.ID, target.ID, "ptarget-renamed", check)
 		if err != nil {
 			t.Fatalf("rename inside the grant failed: %v", err)
 		}

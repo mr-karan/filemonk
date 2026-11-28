@@ -2,7 +2,6 @@ package handler
 
 import (
 	"bytes"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -79,20 +78,5 @@ func TestServeFileDownloadPreservesRangesAndHeaders(t *testing.T) {
 	}
 	if got := w.Header().Get("Content-Range"); got != "bytes 1-3/6" {
 		t.Errorf("Content-Range = %q, want %q", got, "bytes 1-3/6")
-	}
-}
-
-func TestServeFileDownloadRejectsNonSeekableReader(t *testing.T) {
-	file := &model.File{Name: "report.txt", SizeBytes: 7}
-	r := httptest.NewRequest(http.MethodGet, "/download", nil)
-	w := httptest.NewRecorder()
-
-	serveFileDownload(w, r, file.Content(), io.NopCloser(strings.NewReader("content")))
-
-	if w.Code != http.StatusInternalServerError {
-		t.Fatalf("status = %d, want %d", w.Code, http.StatusInternalServerError)
-	}
-	if !strings.Contains(w.Body.String(), "non-seekable") {
-		t.Errorf("error body = %q, want a controlled non-seekable error", w.Body.String())
 	}
 }

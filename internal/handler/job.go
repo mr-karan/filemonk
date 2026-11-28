@@ -8,14 +8,16 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/mr-karan/filemonk/internal/jobs"
+	"github.com/mr-karan/filemonk/internal/repository"
 )
 
 type JobHandler struct {
 	runner *jobs.Runner
+	repo   *repository.JobRepository
 }
 
-func NewJobHandler(runner *jobs.Runner) *JobHandler {
-	return &JobHandler{runner: runner}
+func NewJobHandler(runner *jobs.Runner, repo *repository.JobRepository) *JobHandler {
+	return &JobHandler{runner: runner, repo: repo}
 }
 
 func (h *JobHandler) RegisterRoutes(r chi.Router) {
@@ -31,10 +33,6 @@ func (h *JobHandler) List(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		InternalError(w, "failed to list jobs")
 		return
-	}
-
-	for i := range jobsList {
-		jobsList[i].ScheduleHuman = jobs.DescribeCronSchedule(jobsList[i].Schedule)
 	}
 
 	Success(w, jobsList)
@@ -53,7 +51,6 @@ func (h *JobHandler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	job.ScheduleHuman = jobs.DescribeCronSchedule(job.Schedule)
 	Success(w, job)
 }
 
@@ -86,7 +83,7 @@ func (h *JobHandler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if req.Enabled != nil {
-		if err := h.runner.SetJobEnabled(r.Context(), jobID, *req.Enabled); err != nil {
+		if err := h.repo.SetJobEnabled(r.Context(), jobID, *req.Enabled); err != nil {
 			InternalError(w, "failed to update job")
 			return
 		}
@@ -102,7 +99,6 @@ func (h *JobHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	job.ScheduleHuman = jobs.DescribeCronSchedule(job.Schedule)
 	Success(w, job)
 }
 
@@ -111,7 +107,7 @@ func (h *JobHandler) ListRuns(w http.ResponseWriter, r *http.Request) {
 
 	limit, offset := pageParams(r, 20, 100)
 
-	runs, total, err := h.runner.GetJobRuns(r.Context(), jobID, limit, offset)
+	runs, total, err := h.repo.GetJobRuns(r.Context(), jobID, limit, offset)
 	if err != nil {
 		InternalError(w, "failed to list job runs")
 		return

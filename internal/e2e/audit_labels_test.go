@@ -2,6 +2,10 @@ package e2e
 
 import (
 	"context"
+	"encoding/json"
+	"github.com/jackc/pgx/v5"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/mr-karan/filemonk/internal/model"
@@ -64,5 +68,80 @@ func TestAuditRepositoryFillsDurableLabels(t *testing.T) {
 	// erasure, while the captured actor label keeps the event readable.
 	if got.ProjectID == nil || *got.ProjectID != project.ID || got.UserID != nil {
 		t.Errorf("historical references = project %v, actor %v", got.ProjectID, got.UserID)
+	}
+}
+
+func TestSharedFileAuditCapturesProjectNameBeforeMutation(t *testing.T) {
+	env := testutil.NewTestEnv(t)
+	defer env.Close()
+
+	owner := env.CreateUser("audit-owner@test.com", "Owner", false)
+	editor := env.CreateUser("audit-editor@test.com", "Editor", false)
+	project := env.CreateProject(owner, "Original name", "shared-audit")
+	root := env.GetRootFolder(project)
+	file := env.CreateFile(root, owner, "file.txt", []byte("data"))
+	if err := env.CreateShareGrant(t.Context(), &model.ShareGrant{
+		ProjectID: project.ID, ResourceType: model.ResourceTypeFile, ResourceID: file.ID,
+		SubjectType: model.ShareSubjectUser, SubjectID: editor.ID, Role: model.RoleEditor, CreatedBy: owner.ID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	token := env.GetToken(editor)
+	response := requestDuringEntryMutation(t, env, project.ID, func() *httptest.ResponseRecorder {
+		return env.Request(http.MethodPatch, "/api/v1/shared/files/"+file.ID.String(), map[string]string{"name": "renamed.txt"}, token)
+	}, func(tx pgx.Tx) {
+		if _, err := tx.Exec(t.Context(), "UPDATE projects SET name = 'New name' WHERE id = $1", project.ID); err != nil {
+			t.Fatal(err)
+		}
+	})
+	env.AssertStatus(response, http.StatusOK)
+	env.AuditService.Stop()
+
+	events, _, err := env.AuditRepo.List(t.Context(), repository.AuditQuery{
+		ResourceID: &file.ID, Action: string(model.AuditFileRename), ProjectLabel: project.Name, ActorLabel: editor.Email,
+	})
+	if err != nil || len(events) != 1 {
+		t.Fatalf("audit events under original name and editor label = %d, want 1 (error: %v)", len(events), err)
+	}
+}
+
+func TestPublicDownloadAuditCapturesProjectAndAnonymousActor(t *testing.T) {
+	env := testutil.NewTestEnv(t)
+	defer env.Close()
+
+	owner := env.CreateUser("audit-link-owner@test.com", "Owner", true)
+	project := env.CreateProject(owner, "Original name", "link-audit")
+	root := env.GetRootFolder(project)
+	file := env.CreateFile(root, owner, "file.txt", []byte("data"))
+
+	created := env.Request(http.MethodPost, "/api/v1/projects/"+project.Slug+"/share-links", map[string]any{
+		"resource_type": "file", "resource_id": file.ID, "max_downloads": 1,
+	}, env.GetToken(owner))
+	env.AssertStatus(created, http.StatusCreated)
+	var payload struct{ Data model.ShareLink }
+	if err := json.Unmarshal(created.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	backend := env.StorageManager.GetBackendForProject(project)
+	env.StorageManager.RegisterBackend(model.StorageBackendLocal, beforeReadBackend{
+		Backend: backend,
+		beforeRead: func(ctx context.Context) error {
+			_, err := env.DB.Pool.Exec(ctx, "UPDATE projects SET name = 'New name' WHERE id = $1", project.ID)
+			return err
+		},
+	})
+	response := env.Request(http.MethodGet, "/api/v1/s/"+payload.Data.Token+"/download", nil, "")
+	env.AssertStatus(response, http.StatusOK)
+	env.AuditService.Stop()
+
+	events, _, err := env.AuditRepo.List(t.Context(), repository.AuditQuery{
+		ResourceID: &file.ID, Action: string(model.AuditShareAccess),
+	})
+	if err != nil || len(events) != 1 {
+		t.Fatalf("public download audit events = %d, want 1 (error: %v)", len(events), err)
+	}
+	event := events[0]
+	if event.ProjectLabel != project.Name || event.ActorLabel != "anonymous via share link" || event.UserID != nil {
+		t.Errorf("audit project/actor labels = %q/%q, user = %v", event.ProjectLabel, event.ActorLabel, event.UserID)
 	}
 }

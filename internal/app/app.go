@@ -54,7 +54,7 @@ type Application struct {
 	Settings       *service.SettingsService
 	AuditService   *service.AuditService
 	JobRunner      *jobs.Runner
-	UploadHandler  *handler.UploadHandler
+	UploadSessions *files.UploadSessions
 
 	UserRepo           *repository.UserRepository
 	ProjectRepo        *repository.ProjectRepository
@@ -127,7 +127,13 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 	case cfg.Features.EnableOIDC && len(cfg.Auth.OIDC) == 0:
 		return nil, fmt.Errorf("features.enable_oidc is set but no providers are configured under auth.oidc")
 	case cfg.Features.EnableOIDC:
-		oidcMgr, err = auth.NewOIDCManager(ctx, cfg.Auth.OIDC, strings.TrimRight(cfg.Server.BaseURL, "/")+apiV1Path+authPath)
+		providers := make(map[string]auth.OIDCProviderConfig, len(cfg.Auth.OIDC))
+		for name, provider := range cfg.Auth.OIDC {
+			providers[name] = auth.OIDCProviderConfig{
+				ClientID: provider.ClientID, ClientSecret: provider.ClientSecret, IssuerURL: provider.IssuerURL,
+			}
+		}
+		oidcMgr, err = auth.NewOIDCManager(ctx, providers, strings.TrimRight(cfg.Server.BaseURL, "/")+apiV1Path+authPath)
 		if err != nil {
 			return nil, fmt.Errorf("failed to init OIDC: %w", err)
 		}
@@ -198,16 +204,17 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 	memberHandler := handler.NewMemberHandler(memberRepo, userRepo, auditService, authorizationRepo, authorizer)
 	folderHandler := handler.NewFolderHandler(operations, tree)
 	fileHandler := handler.NewFileHandler(operations, tree, auditRepo)
-	trashHandler := handler.NewTrashHandler(operations, tree, auditService)
+	trashHandler := handler.NewTrashHandler(operations, tree)
 	searchHandler := handler.NewSearchHandler(tree)
-	uploadHandler := handler.NewUploadHandler(operations, tree, uploadRepo, storageMgr, settingsService, limitsService, uploadTTL, logger)
-	cleanup.UploadHandler = uploadHandler
+	uploadSessions := files.NewUploadSessions(operations, uploadRepo, uploadTTL, logger)
+	uploadHandler := handler.NewUploadHandler(uploadSessions)
+	cleanup.UploadSessions = uploadSessions
 	rl := cfg.RateLimit
 	loginAttempts := ratelimit.New(rl.LoginAttempts, rl.LoginWindow)
 	resetAttempts := ratelimit.New(rl.PasswordResetRequests, rl.PasswordResetRequestWindow)
 	resetCooldown := ratelimit.New(rl.PasswordResets, rl.PasswordResetWindow)
 	dropLimiter := ratelimit.New(rl.AnonymousUploads, rl.AnonymousUploadWindow)
-	sharePasswordLimiter := ratelimit.New(config.SharePasswordFailures, config.SharePasswordWindow)
+	sharePasswordLimiter := ratelimit.New(rl.SharePasswordFailures, rl.SharePasswordWindow)
 
 	// Said out loud at boot. A limiter switched off is a deliberate act, and
 	// six months later nobody remembers which environment it was done in.
@@ -219,6 +226,7 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 		{"rate_limit.password_reset_requests", "one client address can fill the password reset queue", rl.PasswordResetRequests},
 		{"rate_limit.password_resets", "one address can flood a colleague's mailbox", rl.PasswordResets},
 		{"rate_limit.anonymous_uploads", "a public file-drop link accepts uploads without a ceiling", rl.AnonymousUploads},
+		{"rate_limit.share_password_failures", "public share password guessing is unbounded", rl.SharePasswordFailures},
 	} {
 		if off.limit <= 0 {
 			logger.Warn("a rate limiter is disabled", "key", off.key, "risk", off.risk)
@@ -226,10 +234,13 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 	}
 
 	shareGrantHandler := handler.NewShareGrantHandler(shareGrantRepo, tree, userRepo, groupRepo, auditService, authorizationRepo, authorizer)
-	sharedHandler := handler.NewSharedHandler(operations, shareGrantRepo, tree, projectRepo, authorizer)
+	sharedHandler := handler.NewSharedHandler(operations, shareGrantRepo, tree, projectRepo)
 	smtpRepo := repository.NewSMTPRepository(db)
 	mailService := service.NewMailService(smtpRepo, keyring, cfg.Server.BaseURL, logger)
 	cleanup.mail = mailService
+	if err := mailService.RotatePassword(ctx); err != nil {
+		return nil, fmt.Errorf("rotate smtp password: %w", err)
+	}
 
 	passwordLogin := service.PasswordLogin{Users: userRepo, Tokens: tokenRepo, JWT: jwtMgr, Attempts: loginAttempts}
 	authHandler := handler.NewAuthHandler(oidcMgr, cfg.Features.EnableRegistration, jwtMgr, userRepo, tokenRepo, auditService, cfg.Server.BaseURL, passwordLogin, resetAttempts, resetCooldown, mailService, logger)
@@ -241,14 +252,14 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 	patHandler := handler.NewPersonalAccessTokenHandler(patRepo)
 	auditHandler := handler.NewAuditHandler(auditRepo)
 	smtpHandler := handler.NewSMTPHandler(userRepo, mailService, auditService)
-	systemInfo := cfg.SystemInfo()
+	systemInfo := service.DescribeSystem(cfg)
 	settingsHandler := handler.NewSettingsHandler(settingsService, auditService, systemInfo, storageConfig)
-	webdavHandler := handler.NewWebDAVHandler(operations, tree, authorizer)
+	webdavHandler := handler.NewWebDAVHandler(operations, tree)
 
 	jobRepo := repository.NewJobRepository(db.Pool)
 	jobRunner := jobs.NewRunner(jobRepo, logger, jobs.RunnerOptions{})
 	cleanup.JobRunner = jobRunner
-	jobHandler := handler.NewJobHandler(jobRunner)
+	jobHandler := handler.NewJobHandler(jobRunner, jobRepo)
 
 	projectMW := middleware.NewProjectMiddleware(projectRepo, authorizer)
 	authMW := middleware.NewAuthenticator(jwtMgr, userRepo, patRepo)
@@ -266,6 +277,7 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 		TokenRepo:           tokenRepo,
 		ProjectRepo:         projectRepo,
 		Tree:                tree,
+		Files:               operations,
 		PATRepo:             patRepo,
 		ShareRepo:           shareGrantRepo,
 		LinkRepo:            shareLinkRepo,
@@ -279,7 +291,6 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 		Settings:            settingsService,
 		Limits:              limitsService,
 		StorageConfig:       storageConfig,
-		SMTPRepo:            smtpRepo,
 		SystemInfo:          systemInfo,
 		RegistrationEnabled: cfg.Features.EnableRegistration,
 	})
@@ -505,10 +516,7 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 							r.Use(projectMW.RequireAction(authorization.ActionTrashRestore))
 							r.Post("/{id}/restore", trashHandler.Restore)
 						})
-						r.Group(func(r chi.Router) {
-							r.Use(projectMW.RequireAction(authorization.ActionTrashPurge))
-							r.Delete("/{id}", trashHandler.Purge)
-						})
+						r.Delete("/{id}", trashHandler.Purge)
 					})
 
 					r.With(
@@ -539,6 +547,12 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 	r.With(bodyLimit).Mount("/", webServer.Routes())
 
 	for _, job := range []jobs.Job{
+		{
+			ID:          "upload_cleanup",
+			Description: "Removes expired upload sessions and completion receipts",
+			Schedule:    "0 */5 * * * *",
+			Run:         uploadSessions.CleanupExpiredUploads,
+		},
 		jobs.NewTTLReaperJob(tree, settingsService.TrashRetentionDays, logger),
 		jobs.NewObjectReaperJob(objectDeletionRepo, storageMgr, logger),
 		jobs.NewTokenCleanupJob(tokenRepo, logger),
@@ -579,8 +593,8 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 // jobs and password reset work finish before mail, audit and the database.
 func (a *Application) Close() {
 	a.closeOnce.Do(func() {
-		if a.UploadHandler != nil {
-			a.UploadHandler.Wait()
+		if a.UploadSessions != nil {
+			a.UploadSessions.Wait()
 		}
 		if a.JobRunner != nil {
 			a.JobRunner.Stop()

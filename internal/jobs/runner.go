@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -310,44 +311,55 @@ func (r *Runner) renewLeaseUntilDone(ctx context.Context, jobID string, owner uu
 }
 
 func (r *Runner) ListJobs(ctx context.Context) ([]model.JobStatus, error) {
-	return r.store.ListJobs(ctx)
+	list, err := r.store.ListJobs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for i := range list {
+		list[i].ScheduleHuman = describeCronSchedule(list[i].Schedule)
+	}
+	return list, nil
 }
 
 func (r *Runner) GetJob(ctx context.Context, jobID string) (*model.JobStatus, error) {
-	return r.store.GetJob(ctx, jobID)
+	job, err := r.store.GetJob(ctx, jobID)
+	if err != nil || job == nil {
+		return nil, err
+	}
+	job.ScheduleHuman = describeCronSchedule(job.Schedule)
+	return job, nil
 }
 
-func (r *Runner) SetJobEnabled(ctx context.Context, jobID string, enabled bool) error {
-	return r.store.SetJobEnabled(ctx, jobID, enabled)
-}
-
-func (r *Runner) GetJobRuns(ctx context.Context, jobID string, limit, offset int) ([]model.JobRun, int, error) {
-	return r.store.GetJobRuns(ctx, jobID, limit, offset)
-}
-
-func DescribeCronSchedule(schedule string) string {
+func describeCronSchedule(schedule string) string {
 	parts := strings.Fields(schedule)
-	if len(parts) != 6 {
+	if len(parts) != 6 || parts[0] != "0" || parts[3] != "*" || parts[4] != "*" || parts[5] != "*" {
 		return schedule
 	}
 
-	sec, min, hour, _, _, _ := parts[0], parts[1], parts[2], parts[3], parts[4], parts[5]
-
-	if sec == "0" && min == "0" && hour == "*" {
-		return "Every hour"
+	minute, hour := parts[1], parts[2]
+	if step, ok := strings.CutPrefix(minute, "*/"); ok && hour == "*" {
+		if n, err := strconv.Atoi(step); err == nil && n > 0 && n < 60 {
+			if n == 1 {
+				return "Every minute"
+			}
+			return fmt.Sprintf("Every %d minutes", n)
+		}
 	}
-	if sec == "0" && min == "*/5" && hour == "*" {
-		return "Every 5 minutes"
+	if minute == "0" {
+		if hour == "*" || hour == "*/1" {
+			return "Every hour"
+		}
+		if step, ok := strings.CutPrefix(hour, "*/"); ok {
+			if n, err := strconv.Atoi(step); err == nil && n > 1 && n < 24 {
+				return fmt.Sprintf("Every %d hours", n)
+			}
+		}
+		if n, err := strconv.Atoi(hour); err == nil && n >= 0 && n < 24 {
+			if n == 0 {
+				return "Daily at midnight"
+			}
+			return fmt.Sprintf("Daily at %02d:00", n)
+		}
 	}
-	if sec == "0" && min == "*/15" && hour == "*" {
-		return "Every 15 minutes"
-	}
-	if sec == "0" && min == "0" && hour == "0" {
-		return "Daily at midnight"
-	}
-	if sec == "0" && min == "0" && hour == "*/6" {
-		return "Every 6 hours"
-	}
-
 	return schedule
 }

@@ -5,7 +5,6 @@ import (
 	cryptoRand "crypto/rand"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -130,18 +129,14 @@ type CreateShareRequest struct {
 }
 
 func (h *ShareHandler) Create(w http.ResponseWriter, r *http.Request) {
-	project := middleware.GetProjectFromContext(r.Context())
-	if project == nil {
-		NotFound(w, "project not found")
-		return
-	}
+	project := middleware.Project(r.Context())
 
 	if !h.linksEnabled() {
 		Forbidden(w, "public share links are disabled")
 		return
 	}
 
-	user := middleware.GetUserFromContext(r.Context())
+	user := middleware.User(r.Context())
 
 	var req CreateShareRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -177,7 +172,7 @@ func (h *ShareHandler) Create(w http.ResponseWriter, r *http.Request) {
 
 	switch req.ResourceType {
 	case model.ResourceTypeFile:
-		file, err := h.tree.GetFile(r.Context(), req.ResourceID)
+		file, err := h.tree.GetProjectFile(r.Context(), req.ResourceID, project.ID)
 		if err != nil {
 			InternalError(w, "failed to get file")
 			return
@@ -186,18 +181,13 @@ func (h *ShareHandler) Create(w http.ResponseWriter, r *http.Request) {
 			NotFound(w, "file not found")
 			return
 		}
-		folder, err := h.tree.GetFolder(r.Context(), file.FolderID)
-		if err != nil || folder == nil || folder.ProjectID != project.ID {
-			NotFound(w, "file not found")
-			return
-		}
 	case model.ResourceTypeFolder:
-		folder, err := h.tree.GetFolder(r.Context(), req.ResourceID)
+		folder, err := h.tree.GetProjectFolder(r.Context(), req.ResourceID, project.ID)
 		if err != nil {
 			InternalError(w, "failed to get folder")
 			return
 		}
-		if folder == nil || folder.ProjectID != project.ID {
+		if folder == nil {
 			NotFound(w, "folder not found")
 			return
 		}
@@ -249,11 +239,7 @@ func (h *ShareHandler) Create(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *ShareHandler) List(w http.ResponseWriter, r *http.Request) {
-	project := middleware.GetProjectFromContext(r.Context())
-	if project == nil {
-		NotFound(w, "project not found")
-		return
-	}
+	project := middleware.Project(r.Context())
 
 	shares, err := h.shareRepo.ListByProject(r.Context(), project.ID)
 	if err != nil {
@@ -265,13 +251,9 @@ func (h *ShareHandler) List(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *ShareHandler) Revoke(w http.ResponseWriter, r *http.Request) {
-	project := middleware.GetProjectFromContext(r.Context())
-	if project == nil {
-		NotFound(w, "project not found")
-		return
-	}
+	project := middleware.Project(r.Context())
 
-	user := middleware.GetUserFromContext(r.Context())
+	user := middleware.User(r.Context())
 	token := chi.URLParam(r, "token")
 
 	share, err := h.shareRepo.GetByToken(r.Context(), token)
@@ -333,16 +315,15 @@ func (h *ShareHandler) accessLink(w http.ResponseWriter, r *http.Request, share 
 
 	switch share.ResourceType {
 	case model.ResourceTypeFile:
-		file, err := h.tree.GetFile(r.Context(), share.ResourceID)
-		if err != nil || file == nil {
-			NotFound(w, "file not found")
+		file, ok := h.readLinkedFile(w, r, share)
+		if !ok {
 			return
 		}
 		response.Name = file.Name
 		response.Size = file.SizeBytes
 		response.MimeType = file.MimeType
 	case model.ResourceTypeFolder:
-		folder, err := h.tree.GetFolder(r.Context(), share.ResourceID)
+		folder, err := h.tree.GetProjectFolder(r.Context(), share.ResourceID, share.ProjectID)
 		if err != nil || folder == nil {
 			NotFound(w, "folder not found")
 			return
@@ -417,9 +398,8 @@ func (h *ShareHandler) listContents(w http.ResponseWriter, r *http.Request, shar
 	}
 
 	if share.ResourceType == model.ResourceTypeFile {
-		file, err := h.tree.GetFile(r.Context(), share.ResourceID)
-		if err != nil || file == nil {
-			NotFound(w, "file not found")
+		file, ok := h.readLinkedFile(w, r, share)
+		if !ok {
 			return
 		}
 		w.Header().Set("Cache-Control", "private, no-store")
@@ -435,14 +415,18 @@ func (h *ShareHandler) listContents(w http.ResponseWriter, r *http.Request, shar
 		return
 	}
 
-	contents, err := listing.Read(r.Context(), h.tree, targetFolder)
+	project, ok := h.linkProject(w, r, share)
+	if !ok {
+		return
+	}
+	contents, err := h.operations.ReadFolder(r.Context(), linkActor(r, share), project, targetFolder, true)
 	if err != nil {
-		InternalError(w, "failed to list folder contents")
+		writeJSONFileError(w, err, "failed to list folder contents")
 		return
 	}
 	if html {
 		w.Header().Set("Cache-Control", "private, no-store")
-		if err := h.renderContents(w, share, targetFolder.Name, contents, nil); err != nil {
+		if err := h.renderContents(w, share, targetFolder.Name, contents.Contents, nil); err != nil {
 			h.logger.Error("failed to render public folder", "error", err)
 			InternalError(w, "could not load this folder")
 		}
@@ -473,128 +457,43 @@ func (h *ShareHandler) downloadFile(w http.ResponseWriter, r *http.Request, shar
 		return
 	}
 
-	rootFolder, err := h.tree.GetFolder(r.Context(), share.ResourceID)
-	if err != nil || rootFolder == nil {
-		NotFound(w, "folder not found")
-		return
-	}
-
-	file, err := h.tree.GetFile(r.Context(), fileID)
-	if err != nil || file == nil {
+	result, err := h.tree.GetFileWithProject(r.Context(), fileID)
+	if err != nil || result == nil {
 		NotFound(w, "file not found")
 		return
 	}
+	h.serveSharedFile(w, r, share, result.File, result.Project)
+}
 
-	fileFolder, err := h.tree.GetFolder(r.Context(), file.FolderID)
-	if err != nil || fileFolder == nil {
+func (h *ShareHandler) readLinkedFile(w http.ResponseWriter, r *http.Request, share *model.ShareLink) (*model.File, bool) {
+	result, err := h.tree.GetFileWithProject(r.Context(), share.ResourceID)
+	if err != nil || result == nil {
 		NotFound(w, "file not found")
-		return
+		return nil, false
 	}
-	if fileFolder.ProjectID != rootFolder.ProjectID || !isPathWithin(rootFolder.Path, fileFolder.Path) {
-		Forbidden(w, "file not in share")
-		return
+	if err := h.operations.ReadFile(r.Context(), linkActor(r, share), result.Project, result.File.ID); err != nil {
+		writeJSONFileError(w, err, "failed to get file")
+		return nil, false
 	}
+	return result.File, true
+}
 
-	project, err := h.projectRepo.GetByID(r.Context(), rootFolder.ProjectID)
+func (h *ShareHandler) linkProject(w http.ResponseWriter, r *http.Request, share *model.ShareLink) (*model.Project, bool) {
+	project, err := h.projectRepo.GetByID(r.Context(), share.ProjectID)
 	if err != nil || project == nil {
 		InternalError(w, "failed to get project")
-		return
+		return nil, false
 	}
-
-	h.serveSharedFile(w, r, share, file, project)
+	return project, true
 }
 
-// A presigned URL can be fetched repeatedly without passing the download
-// counter or the password check. The browser also needs CORS on the bucket to
-// follow a cross-origin redirect with the password header.
-func (h *ShareHandler) serveSharedFile(
-	w http.ResponseWriter,
-	r *http.Request,
-	share *model.ShareLink,
-	file *model.File,
-	project *model.Project,
-) {
-	ctx := r.Context()
-	download := h.operations.SharedDownload(requestActor(r, files.ResourceAccess), project, file, share)
-	record := func(entry string) bool {
-		err := download.Record(ctx, entry)
-		switch {
-		case errors.Is(err, repository.ErrShareLinkNotFound):
-			NotFound(w, "share link not found")
-		case err != nil:
-			h.logger.Error("failed to reserve a share download", "trace_id", middleware.GetTraceID(ctx), "share_id", share.ID, "error", err)
-			InternalError(w, "failed to process download")
-		}
-		return err == nil
-	}
-	if serveArchive(w, r, file, download.Backend, record) {
-		return
-	}
-	if r.URL.Query().Get("preview") != "1" {
-		if url := download.Redirect(ctx); url != "" {
-			if record("") {
-				http.Redirect(w, r, url, http.StatusTemporaryRedirect)
-			}
-			return
-		}
-	}
-
-	reader, err := download.Open(ctx, false)
+func (h *ShareHandler) serveSharedFile(w http.ResponseWriter, r *http.Request, share *model.ShareLink, file *model.File, project *model.Project) {
+	download, err := h.operations.Download(r.Context(), linkActor(r, share), project, file.ID, file.Content(), uuid.Nil)
 	if err != nil {
-		InternalError(w, "failed to get file")
+		writeJSONFileError(w, err, "failed to get file")
 		return
 	}
-	defer func() { _ = reader.Close() }()
-	if !record("") {
-		return
-	}
-	w.Header().Set("Content-Type", file.MimeType)
-	w.Header().Set("Content-Disposition", storage.AttachmentDisposition(file.Name))
-	if seeker, ok := reader.(io.ReadSeeker); ok {
-		http.ServeContent(w, r, file.Name, file.UpdatedAt, seeker)
-		return
-	}
-	w.Header().Set("Content-Length", fmt.Sprintf("%d", file.SizeBytes))
-	if _, err := io.Copy(w, reader); err != nil {
-		h.logger.Warn("share download interrupted", "trace_id", middleware.GetTraceID(ctx), "share_id", share.ID, "file_id", file.ID, "error", err)
-	}
-}
-
-// countDownload reserves one download while the link is still usable. It writes
-// the response and returns false when the caller must stop.
-func (h *ShareHandler) countDownload(w http.ResponseWriter, r *http.Request, share *model.ShareLink) bool {
-	ok, err := h.shareRepo.TryIncrementDownloadCount(r.Context(), share.ID)
-	if err != nil {
-		h.logger.Error("failed to reserve a share download",
-			"trace_id", middleware.GetTraceID(r.Context()),
-			"share_id", share.ID,
-			"error", err,
-		)
-		InternalError(w, "failed to process download")
-		return false
-	}
-	if !ok {
-		NotFound(w, "share link not found")
-		return false
-	}
-	return true
-}
-
-func (h *ShareHandler) logShareAccess(
-	r *http.Request,
-	project *model.Project,
-	resourceType string,
-	resourceID uuid.UUID,
-	metadata model.JSONB,
-) {
-	h.auditService.Log(middleware.RequestFacts(r.Context()), service.AuditEntry{
-		UserID:       nil,
-		Action:       model.AuditShareAccess,
-		ResourceType: resourceType,
-		ResourceID:   resourceID,
-		ProjectID:    project.ID,
-		Metadata:     metadata,
-	})
+	serveDownload(w, r, file, download, linkDownload)
 }
 
 func (h *ShareHandler) downloadFolder(w http.ResponseWriter, r *http.Request, share *model.ShareLink) {
@@ -603,19 +502,18 @@ func (h *ShareHandler) downloadFolder(w http.ResponseWriter, r *http.Request, sh
 		return
 	}
 
-	project, err := h.projectRepo.GetByID(r.Context(), targetFolder.ProjectID)
-	if err != nil || project == nil {
-		InternalError(w, "failed to get project")
+	project, ok := h.linkProject(w, r, share)
+	if !ok {
 		return
 	}
-
-	files, err := h.tree.ListByFolderPath(r.Context(), targetFolder.ProjectID, targetFolder.Path)
+	actor := linkActor(r, share)
+	entries, err := h.operations.LinkFolderFiles(r.Context(), actor, project, targetFolder)
 	if err != nil {
-		InternalError(w, "failed to list folder files")
+		writeJSONFileError(w, err, "failed to list folder files")
 		return
 	}
 
-	if len(files) == 0 {
+	if len(entries) == 0 {
 		w.Header().Set("Content-Type", "application/zip")
 		w.Header().Set("Content-Disposition", storage.AttachmentDisposition(targetFolder.Name+".zip"))
 		zipWriter := zip.NewWriter(w)
@@ -633,7 +531,7 @@ func (h *ShareHandler) downloadFolder(w http.ResponseWriter, r *http.Request, sh
 	backend := h.storageManager.GetBackendForProject(project)
 	var zipWriter *zip.Writer
 
-	for i, file := range files {
+	for i, file := range entries {
 		reader, err := backend.Get(r.Context(), file.StorageKey)
 		if err != nil {
 			if i == 0 {
@@ -643,12 +541,10 @@ func (h *ShareHandler) downloadFolder(w http.ResponseWriter, r *http.Request, sh
 		}
 
 		if i == 0 {
-			if !h.countDownload(w, r, share) {
+			if !writeDownloadRecordError(w, r, h.operations.RecordLinkFolderDownload(r.Context(), actor, project, targetFolder)) {
 				_ = reader.Close()
 				return
 			}
-			h.logShareAccess(r, project, "folder", targetFolder.ID,
-				model.JSONB{"folder_id": targetFolder.ID.String(), "folder_name": targetFolder.Name})
 
 			// Closing the ZIP writes to the response, so create it only after
 			// opening the first file and reserving a download.
@@ -681,21 +577,14 @@ func (h *ShareHandler) downloadFolder(w http.ResponseWriter, r *http.Request, sh
 }
 
 func (h *ShareHandler) resolveSharedFolder(w http.ResponseWriter, r *http.Request, share *model.ShareLink) (*model.Folder, bool) {
-	rootFolder, err := h.tree.GetFolder(r.Context(), share.ResourceID)
-	if err != nil || rootFolder == nil {
-		NotFound(w, "folder not found")
-		return nil, false
-	}
-
-	folderIDStr := r.URL.Query().Get("folder_id")
-	if folderIDStr == "" {
-		return rootFolder, true
-	}
-
-	folderID, err := uuid.Parse(folderIDStr)
-	if err != nil {
-		BadRequest(w, "invalid folder id")
-		return nil, false
+	folderID := share.ResourceID
+	if raw := r.URL.Query().Get("folder_id"); raw != "" {
+		id, err := uuid.Parse(raw)
+		if err != nil {
+			BadRequest(w, "invalid folder id")
+			return nil, false
+		}
+		folderID = id
 	}
 
 	folder, err := h.tree.GetFolder(r.Context(), folderID)
@@ -703,11 +592,6 @@ func (h *ShareHandler) resolveSharedFolder(w http.ResponseWriter, r *http.Reques
 		NotFound(w, "folder not found")
 		return nil, false
 	}
-	if folder.ProjectID != rootFolder.ProjectID || !isPathWithin(rootFolder.Path, folder.Path) {
-		Forbidden(w, "folder not in share")
-		return nil, false
-	}
-
 	return folder, true
 }
 
@@ -739,17 +623,6 @@ func (h *ShareHandler) validateSharePassword(w http.ResponseWriter, r *http.Requ
 	return true
 }
 
-func isPathWithin(rootPath, targetPath string) bool {
-	if rootPath == "/" {
-		return strings.HasPrefix(targetPath, "/")
-	}
-	if targetPath == rootPath {
-		return true
-	}
-	return strings.HasPrefix(targetPath, rootPath+"/")
-}
-
-// Public share tokens carry 32 bytes of entropy to prevent enumeration.
 func generateShareToken() (string, error) {
 	b := make([]byte, 32)
 	if _, err := io.ReadFull(cryptoRand.Reader, b); err != nil {

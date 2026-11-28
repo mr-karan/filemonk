@@ -12,8 +12,8 @@ import (
 	"github.com/mr-karan/filemonk/internal/repository"
 )
 
-func (o *Operations) CreateFolder(ctx context.Context, actor Actor, projectID uuid.UUID, parentID *uuid.UUID, name string, ttl *int) (*model.Folder, error) {
-	if name == "" && actor.Access == ProjectAccess {
+func (o *Operations) CreateFolder(ctx context.Context, actor Actor, project *model.Project, parentID *uuid.UUID, name string, ttl *int) (*model.Folder, error) {
+	if name == "" {
 		return nil, ErrMissingName
 	}
 	if !ValidName(name) {
@@ -23,10 +23,10 @@ func (o *Operations) CreateFolder(ctx context.Context, actor Actor, projectID uu
 		return nil, ErrInvalidTTL
 	}
 	if parentID == nil {
-		if _, err := o.require(ctx, actor, authorization.ProjectResource(projectID), authorization.ActionFolderCreate); err != nil {
+		if _, err := o.require(ctx, actor, authorization.ProjectResource(project.ID), authorization.ActionFolderCreate); err != nil {
 			return nil, err
 		}
-		root, err := o.deps.Tree.GetRootFolder(ctx, projectID, actor.Principal.ID)
+		root, err := o.deps.Tree.GetRootFolder(ctx, project.ID, actor.Principal.ID)
 		if err != nil {
 			return nil, err
 		}
@@ -34,15 +34,15 @@ func (o *Operations) CreateFolder(ctx context.Context, actor Actor, projectID uu
 	}
 
 	const permission = authorization.ActionFolderCreate
-	role, err := o.require(ctx, actor, authorization.FolderResource(projectID, *parentID), permission)
+	role, err := o.require(ctx, actor, authorization.FolderResource(project.ID, *parentID), permission)
 	if err != nil {
 		return nil, err
 	}
-	folder := &model.Folder{ProjectID: projectID, ParentID: parentID, Name: name, DefaultTTLDays: ttl, CreatedBy: actor.Principal.ID}
+	folder := &model.Folder{ProjectID: project.ID, ParentID: parentID, Name: name, DefaultTTLDays: ttl, CreatedBy: actor.Principal.ID}
 	if err := o.deps.Tree.CreateFolder(ctx, folder, folderCheck(actor, permission)); err != nil {
 		return nil, err
 	}
-	o.record(actor, role, model.AuditFolderCreate, authorization.FolderResource(projectID, folder.ID), model.JSONB{"name": folder.Name, "path": folder.Path})
+	o.record(actor, project, role, model.AuditFolderCreate, authorization.FolderResource(project.ID, folder.ID), model.JSONB{"name": folder.Name, "path": folder.Path})
 	return folder, nil
 }
 
@@ -60,19 +60,19 @@ func fileChangeActions(changes repository.FileChanges) []authorization.Action {
 	return actions
 }
 
-func (o *Operations) ChangeFile(ctx context.Context, actor Actor, projectID uuid.UUID, previous *model.File, changes repository.FileChanges) (*model.File, error) {
+func (o *Operations) ChangeFile(ctx context.Context, actor Actor, project *model.Project, previous *model.File, changes repository.FileChanges) (*model.File, error) {
 	actions := fileChangeActions(changes)
 	if len(actions) == 0 {
 		return nil, ErrNoChanges
 	}
-	role, err := o.require(ctx, actor, authorization.FileResource(projectID, previous.ID), actions[0], actions[1:]...)
+	role, err := o.require(ctx, actor, authorization.FileResource(project.ID, previous.ID), actions[0], actions[1:]...)
 	if err != nil {
 		return nil, err
 	}
-	return o.applyFileChanges(ctx, actor, projectID, previous, changes, nil, role, actions)
+	return o.applyFileChanges(ctx, actor, project, previous, changes, nil, role, actions)
 }
 
-func (o *Operations) applyFileChanges(ctx context.Context, actor Actor, projectID uuid.UUID, previous *model.File, changes repository.FileChanges, move *repository.EntryMove, role string, actions []authorization.Action) (*model.File, error) {
+func (o *Operations) applyFileChanges(ctx context.Context, actor Actor, project *model.Project, previous *model.File, changes repository.FileChanges, move *repository.EntryMove, role string, actions []authorization.Action) (*model.File, error) {
 	if changes.Name != nil && !ValidName(*changes.Name) {
 		return nil, ErrInvalidName
 	}
@@ -81,10 +81,10 @@ func (o *Operations) applyFileChanges(ctx context.Context, actor Actor, projectI
 	var file *model.File
 	var err error
 	if move != nil {
-		file, err = o.deps.Tree.MoveFile(ctx, projectID, previous.ID, *move, policy.Allows, check)
+		file, err = o.deps.Tree.MoveFile(ctx, project.ID, previous.ID, *move, policy.Allows, check)
 	} else {
 		changes.NameAllowed = policy.Allows
-		file, err = o.deps.Tree.UpdateFile(ctx, projectID, previous.ID, changes, check)
+		file, err = o.deps.Tree.UpdateFile(ctx, project.ID, previous.ID, changes, check)
 	}
 	if errors.Is(err, repository.ErrFileNameNotAllowed) {
 		name := changes.Name
@@ -108,7 +108,7 @@ func (o *Operations) applyFileChanges(ctx context.Context, actor Actor, projectI
 	case changes.Name != nil:
 		action = model.AuditFileRename
 	}
-	o.record(actor, role, action, authorization.FileResource(projectID, file.ID), metadata)
+	o.record(actor, project, role, action, authorization.FileResource(project.ID, file.ID), metadata)
 	return file, nil
 }
 
@@ -126,8 +126,8 @@ func folderChangeActions(changes repository.FolderChanges) []authorization.Actio
 	return actions
 }
 
-func (o *Operations) ChangeFolder(ctx context.Context, actor Actor, previous *model.Folder, changes repository.FolderChanges) (*model.Folder, error) {
-	resource := authorization.FolderResource(previous.ProjectID, previous.ID)
+func (o *Operations) ChangeFolder(ctx context.Context, actor Actor, project *model.Project, previous *model.Folder, changes repository.FolderChanges) (*model.Folder, error) {
+	resource := authorization.FolderResource(project.ID, previous.ID)
 	actions := folderChangeActions(changes)
 	if len(actions) == 0 {
 		return nil, ErrNoChanges
@@ -136,14 +136,11 @@ func (o *Operations) ChangeFolder(ctx context.Context, actor Actor, previous *mo
 	if err != nil {
 		return nil, err
 	}
-	return o.applyFolderChanges(ctx, actor, previous, changes, nil, role, actions)
+	return o.applyFolderChanges(ctx, actor, project, previous, changes, nil, role, actions)
 }
 
-func (o *Operations) applyFolderChanges(ctx context.Context, actor Actor, previous *model.Folder, changes repository.FolderChanges, move *repository.EntryMove, role string, actions []authorization.Action) (*model.Folder, error) {
-	resource := authorization.FolderResource(previous.ProjectID, previous.ID)
-	if previous.Path == "/" {
-		return nil, repository.ErrModifyRoot
-	}
+func (o *Operations) applyFolderChanges(ctx context.Context, actor Actor, project *model.Project, previous *model.Folder, changes repository.FolderChanges, move *repository.EntryMove, role string, actions []authorization.Action) (*model.Folder, error) {
+	resource := authorization.FolderResource(project.ID, previous.ID)
 	if changes.Name != nil && !ValidName(*changes.Name) {
 		return nil, ErrInvalidName
 	}
@@ -154,9 +151,9 @@ func (o *Operations) applyFolderChanges(ctx context.Context, actor Actor, previo
 	var folder *model.Folder
 	var err error
 	if move != nil {
-		folder, err = o.deps.Tree.MoveFolder(ctx, previous.ProjectID, previous.ID, *move, check)
+		folder, err = o.deps.Tree.MoveFolder(ctx, project.ID, previous.ID, *move, check)
 	} else {
-		folder, err = o.deps.Tree.UpdateFolder(ctx, previous.ProjectID, previous.ID, changes, check)
+		folder, err = o.deps.Tree.UpdateFolder(ctx, project.ID, previous.ID, changes, check)
 	}
 	if err != nil {
 		return nil, err
@@ -170,21 +167,21 @@ func (o *Operations) applyFolderChanges(ctx context.Context, actor Actor, previo
 	if move != nil {
 		metadata["from"], metadata["to"] = move.SourcePath, folder.Path
 	}
-	o.record(actor, role, action, resource, metadata)
+	o.record(actor, project, role, action, resource, metadata)
 	return folder, nil
 }
 
-func (o *Operations) TrashFile(ctx context.Context, actor Actor, projectID uuid.UUID, file *model.File) error {
+func (o *Operations) TrashFile(ctx context.Context, actor Actor, project *model.Project, file *model.File) error {
 	const permission = authorization.ActionFileDelete
-	resource := authorization.FileResource(projectID, file.ID)
+	resource := authorization.FileResource(project.ID, file.ID)
 	role, err := o.require(ctx, actor, resource, permission)
 	if err != nil {
 		return err
 	}
-	if err := o.deps.Tree.TrashFile(ctx, projectID, file.ID, actor.Principal.ID, fileCheck(actor, permission)); err != nil {
+	if err := o.deps.Tree.TrashFile(ctx, project.ID, file.ID, actor.Principal.ID, fileCheck(actor, permission)); err != nil {
 		return err
 	}
-	o.record(actor, role, model.AuditFileDelete, resource, model.JSONB{"name": file.Name, "size_bytes": file.SizeBytes})
+	o.record(actor, project, role, model.AuditFileDelete, resource, model.JSONB{"name": file.Name, "size_bytes": file.SizeBytes})
 	return nil
 }
 
@@ -195,27 +192,27 @@ func (o *Operations) deleteFolderCheck(actor Actor) authorization.FolderMutation
 	return o.deps.Authorizer.FolderDeleteCheck(actor.Principal)
 }
 
-func (o *Operations) TrashFolder(ctx context.Context, actor Actor, folder *model.Folder) error {
-	resource := authorization.FolderResource(folder.ProjectID, folder.ID)
+func (o *Operations) TrashFolder(ctx context.Context, actor Actor, project *model.Project, folder *model.Folder) error {
+	resource := authorization.FolderResource(project.ID, folder.ID)
 	role, err := o.require(ctx, actor, resource, authorization.ActionFolderDelete)
 	if err != nil {
 		return err
 	}
-	if err := o.deps.Tree.TrashFolder(ctx, folder.ProjectID, folder.ID, actor.Principal.ID, o.deleteFolderCheck(actor)); err != nil {
+	if err := o.deps.Tree.TrashFolder(ctx, project.ID, folder.ID, actor.Principal.ID, o.deleteFolderCheck(actor)); err != nil {
 		return err
 	}
-	o.record(actor, role, model.AuditFolderDelete, resource, model.JSONB{"name": folder.Name, "path": folder.Path})
+	o.record(actor, project, role, model.AuditFolderDelete, resource, model.JSONB{"name": folder.Name, "path": folder.Path})
 	return nil
 }
 
-func (o *Operations) Restore(ctx context.Context, actor Actor, projectID uuid.UUID, entry *repository.TrashEntry) (string, error) {
+func (o *Operations) Restore(ctx context.Context, actor Actor, project *model.Project, entry *repository.TrashEntry) (string, error) {
 	const permission = authorization.ActionTrashRestore
-	resource := authorization.Resource{Kind: authorization.ResourceKind(entry.Kind), ProjectID: projectID, ID: entry.ID}
+	resource := authorization.Resource{Kind: authorization.ResourceKind(entry.Kind), ProjectID: project.ID, ID: entry.ID}
 	if _, err := o.require(ctx, actor, resource, permission); err != nil {
 		return "", err
 	}
-	name, err := o.deps.Tree.RestoreTrashEntry(ctx, projectID, entry.ID, entry.Kind, func(ctx context.Context, access authorization.TxAccess) error {
-		return authorization.RequireMutation(ctx, actor.Principal, authorization.ProjectResource(projectID), access, permission)
+	name, err := o.deps.Tree.RestoreTrashEntry(ctx, project.ID, entry.ID, entry.Kind, func(ctx context.Context, access authorization.TxAccess) error {
+		return authorization.RequireMutation(ctx, actor.Principal, authorization.ProjectResource(project.ID), access, permission)
 	})
 	if err != nil {
 		return "", err
@@ -224,6 +221,30 @@ func (o *Operations) Restore(ctx context.Context, actor Actor, projectID uuid.UU
 	if entry.Kind == model.ResourceTypeFolder {
 		action = model.AuditFolderRestore
 	}
-	o.record(actor, "", action, resource, model.JSONB{"original_path": entry.OriginalPath, "restored_as": name})
+	o.record(actor, project, "", action, resource, model.JSONB{"original_path": entry.OriginalPath, "restored_as": name})
 	return name, nil
+}
+
+func (o *Operations) Purge(ctx context.Context, actor Actor, project *model.Project, id uuid.UUID) error {
+	const permission = authorization.ActionTrashPurge
+	if _, err := o.require(ctx, actor, authorization.ProjectResource(project.ID), permission); err != nil {
+		return err
+	}
+	entry, err := o.deps.Tree.GetTrashEntry(ctx, project.ID, id)
+	if err != nil {
+		return err
+	}
+	keys, err := o.deps.Tree.Purge(ctx, project.ID, id, entry.Kind, func(ctx context.Context, access authorization.TxAccess) error {
+		return authorization.RequireMutation(ctx, actor.Principal, authorization.ProjectResource(project.ID), access, permission)
+	})
+	if err != nil {
+		return err
+	}
+	action := model.AuditFilePurge
+	if entry.Kind == model.ResourceTypeFolder {
+		action = model.AuditFolderPurge
+	}
+	resource := authorization.Resource{Kind: authorization.ResourceKind(entry.Kind), ProjectID: project.ID, ID: id}
+	o.record(actor, project, "", action, resource, model.JSONB{"original_path": entry.OriginalPath, "objects": len(keys)})
+	return nil
 }

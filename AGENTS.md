@@ -27,9 +27,11 @@ just build-backend          # go build -o bin/server ./cmd/server
 just build-frontend         # cd ui && bun run build
 just build-prod             # Single binary, assets compiled in → bin/filemonk-server
 
-# Test - Backend
-just test-backend                                    # All tests
-go test -v ./internal/handler -run TestDownload     # Single test
+# Tests
+just test                           # Backend and frontend unit tests
+just test-backend                   # Go tests
+just test-frontend-unit             # Bun tests
+go test -v ./internal/handler -run TestServeFileDownloadPreservesRangesAndHeaders
 go test -v ./internal/e2e/... -count=1              # E2E tests (needs TEST_DATABASE_URL)
 
 # Test - Frontend (Playwright; needs a running server)
@@ -40,6 +42,8 @@ just lint-backend           # golangci-lint run ./...
 just fmt                    # go fmt ./...
 
 # Database
+just sqlc                   # Regenerate the Go query layer
+just sqlc-check             # Verify generated code matches the queries
 just db-up                  # Start PostgreSQL
 just db-reset               # Drop and recreate
 just db-shell               # psql shell
@@ -48,15 +52,29 @@ just db-shell               # psql shell
 ## Directory Structure
 
 ```
-cmd/server/main.go          # Entry point
+cmd/server/main.go          # CLI, bootstrap, and HTTP server lifecycle
 internal/
-  handler/                  # HTTP handlers (chi) - use response helpers
-  middleware/               # Auth, project context, RBAC
-  model/models.go           # All domain models
-  repository/               # Database operations (pgx)
-  storage/                  # S3, local backends
-  web/                      # SSR page handlers, renderer, template funcs
-  e2e/                      # Backend E2E tests
+  app/                      # Application wiring and routes
+  auth/                     # JWT and OAuth providers
+  authorization/            # Action catalogue, evaluator, and capabilities
+  config/                   # Bootstrap config loading and validation
+  database/                 # Migrations, SQL queries, and generated sqlc code
+  files/                    # File and folder operations
+  handler/                  # HTTP API handlers
+  httpx/                    # Shared HTTP response helpers
+  jobs/                     # Scheduled maintenance and leases
+  listing/                  # Entry listings for the project and share pages
+  metrics/                  # Prometheus instrumentation
+  middleware/               # Authentication, project context, and project gates
+  model/                    # Core entities, request facts, and audit action names
+  ratelimit/                # Request limiters
+  repository/               # PostgreSQL stores and query types such as TrashEntry, FileChanges, SearchQuery and Limits
+  search/                   # Project search filters and results
+  service/                  # Settings, mail, audit, storage configuration
+  storage/                  # S3 and local byte stores
+  testutil/                 # Test fixtures
+  web/                      # SSR page handlers, renderer, and template functions
+  e2e/                      # Backend integration tests
 ui/
   views/                    # One .html per page, each a {{ define "page-*" }}
   partials/                 # Reusable fragments (sidebar, entry-row, admin-nav)
@@ -95,19 +113,18 @@ if errors.Is(err, pgx.ErrNoRows) {
 ```
 
 ### Handler Pattern
+
+This example assumes `LoadProject` has run.
+
 ```go
 func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
     project := middleware.GetProjectFromContext(r.Context())
-    if project == nil {
-        NotFound(w, "project not found")
-        return  // ALWAYS return after response
-    }
     id, err := uuid.Parse(chi.URLParam(r, "id"))
     if err != nil {
         BadRequest(w, "invalid ID")
         return
     }
-    result, err := h.repo.GetByID(r.Context(), id)
+    result, err := h.tree.GetProjectFile(r.Context(), id, project.ID)
     if err != nil {
         InternalError(w, "failed to get resource")  // User-friendly, don't expose err
         return
@@ -120,7 +137,7 @@ func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
 }
 ```
 
-### Response Helpers (handler package)
+### Response Helpers
 ```go
 Success(w, data)       // 200    BadRequest(w, msg)     // 400
 Created(w, data)       // 201    Unauthorized(w, msg)   // 401
@@ -209,7 +226,6 @@ Add `data-cy` to anything a test drives, and `data-name` to list rows.
 - Use npm/yarn → use **bun**
 - Use YAML/JSON config → use **HUML**
 - Return 500 for not found → use `NotFound()` (404)
-- Skip nil checks on context values
 - Commit without running linters
 - Render state in JS that the server already knows → put it in the template
 - Hardcode colours → use Oat's tokens
@@ -217,18 +233,26 @@ Add `data-cy` to anything a test drives, and `data-name` to list rows.
 ### ALWAYS Do
 - Wrap errors with context: `fmt.Errorf("action failed: %w", err)`
 - Return after writing HTTP response
-- Use middleware for RBAC, not handler logic
-- Gate controls on `model.GetPermissions(role)`, exposed as `.Perms` in
-  project-scoped templates
+- Rely on middleware to set the context values it guarantees. Check for
+  missing values only when the route can run without them, such as the user
+  on a public page.
+- Use `RequireAction` for project route gates. Use the authorization evaluator
+  through `files.Operations` for resource checks.
+- Gate controls on `.Perms`, the `authorization.Capabilities` produced by the
+  evaluator for the current project or shared folder.
 - Use `NewUUID()` for new row IDs (random v4 — never derive them)
 
 ## RBAC Roles
 
-| Role | Permissions |
-|------|-------------|
-| viewer | view, download |
-| editor | + upload, create folders, rename, delete, share |
-| admin | + manage members, delete project, view audit |
+| Scope | Built-in roles |
+|-------|----------------|
+| Project | `viewer` reads and downloads. `editor` changes and shares content. `admin` also manages members, deletes projects, reads audit logs, and purges trash. |
+| Share grant | `viewer` reads and downloads. `uploader` can also upload files and create folders. `editor` can also modify content within the grant. |
+
+Instance administrators can define custom project and share roles. The
+evaluator uses the permission codes from the applicable role bindings.
+Instance administrators bypass project permission checks. On `/shared`
+routes they follow the applicable grants.
 
 ## Production Deployment
 

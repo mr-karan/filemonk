@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/mr-karan/filemonk/internal/authorization"
+	"github.com/mr-karan/filemonk/internal/files"
 	"github.com/mr-karan/filemonk/internal/listing"
 	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/model"
@@ -123,7 +124,6 @@ type folderView struct {
 	Viewer         listing.Viewer
 	Role           model.Role
 	ProjectName    string
-	Public         *publicShareView
 	Folder         *model.Folder
 	Crumbs         []crumb
 	Entries        []listing.Entry
@@ -159,7 +159,7 @@ func (v folderView) FolderIDs() []uuid.UUID {
 }
 
 func (v folderView) CurrentURL() string {
-	if v.Folder.ParentID == nil {
+	if v.Viewer.Surface == listing.Project && v.Folder.ParentID == nil {
 		return "/p/" + v.Project.Slug
 	}
 	return v.Viewer.FolderURL(v.Folder.ID)
@@ -198,7 +198,7 @@ func (s *Server) BrowserPage(w http.ResponseWriter, r *http.Request) {
 	var contents listing.Contents
 
 	if filters.Active {
-		result, searchErr := s.deps.Tree.SearchProject(r.Context(), project.ID, filters.PageQuery())
+		result, searchErr := s.deps.Tree.SearchProject(r.Context(), project.ID, filters.SearchQuery)
 		err = searchErr
 		if err != nil {
 			s.handleError(w, r, err)
@@ -206,11 +206,12 @@ func (s *Server) BrowserPage(w http.ResponseWriter, r *http.Request) {
 		}
 		contents, total = listing.Contents{Files: result.Files, Folders: result.Folders}, result.Total
 	} else {
-		contents, err = listing.Read(r.Context(), s.deps.Tree, folder)
+		read, err := s.deps.Files.ReadFolder(r.Context(), pageFileActor(r, files.ProjectAccess), project, folder, true)
 		if err != nil {
 			s.handleError(w, r, err)
 			return
 		}
+		contents = read.Contents
 	}
 
 	var replaceTargets []replaceTarget
@@ -253,15 +254,23 @@ func (s *Server) BrowserPage(w http.ResponseWriter, r *http.Request) {
 		SearchFilters:  searchFilterLinks(r.URL.Path, r.URL.Query()),
 	}
 	if filters.Active {
-		data.SearchPage = searchPageNav(r, filters.Offset, filters.Limit, total)
+		data.SearchPage = searchPageNav(r, filters.Offset, filters.PageSize, total)
 	}
 
 	if data.Perms.CanCreateShares {
 		data.ShareGroups = s.shareGroups(r)
-		data.ShareRoles = s.roleOptions(r.Context(), "share")
+		data.ShareRoles, err = s.deps.AuthorizationRepo.ListRoles(r.Context(), "share")
+		if err != nil {
+			s.handleError(w, r, err)
+			return
+		}
 	}
 	if data.Perms.CanManageMembers {
-		data.ProjectRoles = s.roleOptions(r.Context(), "project")
+		data.ProjectRoles, err = s.deps.AuthorizationRepo.ListRoles(r.Context(), "project")
+		if err != nil {
+			s.handleError(w, r, err)
+			return
+		}
 	}
 
 	s.render(w, r, "page-folder", data)
@@ -278,13 +287,12 @@ func (s *Server) resolveFolder(r *http.Request, projectID, userID uuid.UUID) (*m
 		return nil, errNotFound
 	}
 
-	folder, err := s.deps.Tree.GetFolder(r.Context(), id)
+	folder, err := s.deps.Tree.GetProjectFolder(r.Context(), id, projectID)
 	if err != nil {
 		return nil, err
 	}
 
-	// Guard against reaching another project's folder by ID.
-	if folder == nil || folder.ProjectID != projectID {
+	if folder == nil {
 		return nil, errNotFound
 	}
 

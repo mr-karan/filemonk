@@ -1,5 +1,4 @@
 import { api } from './main.js';
-import { rolePayload } from './lib.js';
 import * as u from './utils.js';
 
 export function membersMixin({ slug, ownerID, defaultRole }) {
@@ -9,10 +8,6 @@ export function membersMixin({ slug, ownerID, defaultRole }) {
     members: [],
     membersLoading: false,
     memberForm: { email: '', roleValue: defaultRole },
-
-    memberRoleValue(member) {
-      return member.role_id || `role:${member.role}`;
-    },
 
     async openMembers() {
       this.$refs.membersDialog.showModal();
@@ -27,7 +22,7 @@ export function membersMixin({ slug, ownerID, defaultRole }) {
     async addMember() {
       const payload = {
         email: this.memberForm.email,
-        ...rolePayload(this.memberForm.roleValue),
+        role_id: this.memberForm.roleValue,
       };
       const added = await api('members', `/projects/${slug}/members`, 'POST', payload);
       this.members.push(added);
@@ -37,8 +32,7 @@ export function membersMixin({ slug, ownerID, defaultRole }) {
 
     async changeRole(member, value) {
       try {
-        const payload = rolePayload(value);
-        const updated = await api('members', `/projects/${slug}/members/${member.user_id}`, 'PATCH', payload);
+        const updated = await api('members', `/projects/${slug}/members/${member.user_id}`, 'PATCH', { role_id: value });
         member.role = updated.role;
         member.role_id = updated.role_id;
         member.role_name = updated.role_name;

@@ -437,6 +437,51 @@ test.describe('File-drop links', () => {
     return (await resp.json()).data.token as string
   }
 
+  test('a rejected file does not affect the result of a later upload', async ({ page, browser }) => {
+    const token = await dropLink(page)
+    const policy = await page.request.put('/api/v1/admin/settings', {
+      data: { allowed_file_extensions: ['.txt'], allow_extensionless_files: false },
+    })
+    expect(policy.ok(), await policy.text()).toBeTruthy()
+    const ctx = await browser.newContext()
+    try {
+      const guest = await ctx.newPage()
+      await guest.goto(`/s/${token}`)
+      const input = guest.locator('input[type="file"]')
+      await input.setInputFiles({ name: 'reject.exe', mimeType: 'application/octet-stream', buffer: Buffer.from('invalid') })
+      await expect(guest.locator('.upload-item', { hasText: 'reject.exe' })).toContainText('Not uploaded')
+      await input.setInputFiles({ name: 'accept.txt', mimeType: 'text/plain', buffer: Buffer.from('valid') })
+      await expect(guest.getByText('Files sent', { exact: true })).toBeVisible()
+    } finally {
+      await ctx.close()
+      await page.request.put('/api/v1/admin/settings', { data: { allowed_file_extensions: [] } })
+    }
+  })
+
+  test('an aborted upload does not offer to resume', async ({ page, browser }) => {
+    const token = await dropLink(page)
+    const ctx = await browser.newContext()
+    try {
+      const guest = await ctx.newPage()
+      await guest.goto(`/s/${token}`)
+      await guest.evaluate(() => {
+        window.AbortController = class extends AbortController {
+          constructor() {
+            super()
+            queueMicrotask(() => this.abort())
+          }
+        }
+      })
+      await guest.locator('input[type="file"]').setInputFiles({
+        name: 'interrupted.txt', mimeType: 'text/plain', buffer: Buffer.from('data'),
+      })
+      const item = guest.locator('.upload-item', { hasText: 'interrupted.txt' })
+      await expect(item.getByRole('status')).toHaveText('Upload interrupted. Select the file to try again.')
+    } finally {
+      await ctx.close()
+    }
+  })
+
   test('an anonymous visitor can send a file but cannot read the folder', async ({ page, browser }) => {
     const token = await dropLink(page)
 

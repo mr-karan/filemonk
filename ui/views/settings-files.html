@@ -3,8 +3,7 @@
 
 <section x-data="settingsFilesForm({
 		settings: {{ ToJSON .Settings }},
-		fields: ['max_file_size_bytes', 'chunk_size_bytes', 'allowed_file_extensions', 'allow_extensionless_files', 'default_ttl_days', 'trash_retention_days', 'file_version_limit'],
-		sizes: true
+		fields: ['allow_extensionless_files', 'default_ttl_days', 'trash_retention_days', 'file_version_limit']
 	})">
 	{{ template "settings-header" . }}
 

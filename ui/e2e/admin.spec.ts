@@ -33,6 +33,27 @@ test.describe('Admin projects & quotas', () => {
     await deleteProject(page, slug)
   })
 
+  test('orders projects by fraction of quota used on first load', async ({ page }) => {
+    await login(page)
+    const roomier = await createProject(page, 'A Headroom')
+    const fuller = await createProject(page, 'Z Nearly Full')
+    try {
+      for (const [slug, quota] of [[roomier, 1000], [fuller, 20]]) {
+        const result = await page.request.patch(`/api/v1/projects/${slug}`, { data: { storage_quota_bytes: quota } })
+        expect(result.ok(), await result.text()).toBeTruthy()
+        await page.goto(`/p/${slug}`)
+        await uploadFile(page, 'data.txt', '1234567890')
+      }
+
+      await page.goto('/admin/projects')
+      const rows = page.locator(`tr[data-slug="${roomier}"], tr[data-slug="${fuller}"]`)
+      await expect(rows.first()).toHaveAttribute('data-slug', fuller)
+    } finally {
+      await deleteProject(page, roomier)
+      await deleteProject(page, fuller)
+    }
+  })
+
   test('project creation does not expose a backend choice', async ({ page }) => {
     await login(page)
     // The project list is the root page, not /projects — which 404s.

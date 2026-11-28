@@ -20,10 +20,6 @@ export function mixin(...parts) {
   return out;
 }
 
-export function rolePayload(value) {
-  return value.startsWith('role:') ? { role: value.slice(5) } : { role_id: value };
-}
-
 export async function deleteProject(slug, name) {
   if (!(await confirm(
     `Delete “${name}”? Every file, folder, share link, and membership in this project will be permanently removed.`,

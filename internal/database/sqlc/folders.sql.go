@@ -161,6 +161,34 @@ func (q *Queries) GetFolderByID(ctx context.Context, id uuid.UUID) (Folder, erro
 	return i, err
 }
 
+const getFolderByIDForProject = `-- name: GetFolderByIDForProject :one
+SELECT id, project_id, parent_id, name, path, default_ttl_days, created_by, created_at, updated_at, deleted_at, deleted_by FROM folders WHERE id = $1 AND project_id = $2 AND deleted_at IS NULL
+`
+
+type GetFolderByIDForProjectParams struct {
+	ID        uuid.UUID `db:"id" json:"id"`
+	ProjectID uuid.UUID `db:"project_id" json:"project_id"`
+}
+
+func (q *Queries) GetFolderByIDForProject(ctx context.Context, arg GetFolderByIDForProjectParams) (Folder, error) {
+	row := q.db.QueryRow(ctx, getFolderByIDForProject, arg.ID, arg.ProjectID)
+	var i Folder
+	err := row.Scan(
+		&i.ID,
+		&i.ProjectID,
+		&i.ParentID,
+		&i.Name,
+		&i.Path,
+		&i.DefaultTtlDays,
+		&i.CreatedBy,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.DeletedAt,
+		&i.DeletedBy,
+	)
+	return i, err
+}
+
 const getFolderByPath = `-- name: GetFolderByPath :one
 SELECT id, project_id, parent_id, name, path, default_ttl_days, created_by, created_at, updated_at, deleted_at, deleted_by FROM folders WHERE project_id = $1 AND path = $2 AND deleted_at IS NULL
 `

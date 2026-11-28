@@ -56,6 +56,7 @@ test.describe('Upload extension policy', () => {
     const picked = page.locator('[data-cy="upload-item"][data-name="script.sh"]').getByRole('status')
     await expect(picked).toContainText('Not uploaded')
     await expect(picked).toContainText('Allowed file types: PDF')
+    await expect(page.locator('.toast').getByText('Allowed file types: PDF', { exact: false })).toBeVisible()
 
     await page.evaluate(() => {
       const transfer = new DataTransfer()

@@ -83,9 +83,9 @@ func TestManager_GetBackendForProject(t *testing.T) {
 			wantBackend:    localBackend,
 		},
 		{
-			name:           "project with unregistered backend falls back to default",
+			name:           "project with unregistered backend has no backend",
 			projectBackend: model.StorageBackendS3,
-			wantBackend:    localBackend,
+			wantBackend:    nil,
 		},
 	}
 

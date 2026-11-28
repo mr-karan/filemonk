@@ -86,7 +86,7 @@ func newStorageFixture(t *testing.T, cfg *config.Config) *storageFixture {
 	admin := env.CreateUser("storage-admin@example.com", "Storage Admin", true)
 
 	authMW := middleware.NewAuthenticator(env.JWTManager, env.UserRepo, env.PATRepo)
-	h := handler.NewSettingsHandler(env.Settings, env.AuditService, cfg.SystemInfo(), svc)
+	h := handler.NewSettingsHandler(env.Settings, env.AuditService, service.DescribeSystem(cfg), svc)
 
 	r := chi.NewRouter()
 	r.Use(middleware.RequestInfo)
@@ -345,7 +345,7 @@ func TestStorageCredentials_BoundToTheirLocation(t *testing.T) {
 		Root:           t.TempDir(),
 		Addressing:     repository.AddressingVirtual,
 		CredentialMode: repository.CredentialModeExternal,
-		State:          repository.StorageStateDisabled,
+		State:          "disabled",
 	}
 	if err := f.repo.Create(ctx, &other); err != nil {
 		t.Fatalf("failed to create the second location: %v", err)

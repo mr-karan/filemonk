@@ -1,5 +1,5 @@
 import { api, config } from './main.js';
-import { rolePayload, searchUsers } from './lib.js';
+import { searchUsers } from './lib.js';
 import * as u from './utils.js';
 
 export function shareMixin({ slug, groups, defaultRole, expiry, linksEnabled }) {
@@ -140,7 +140,7 @@ export function shareMixin({ slug, groups, defaultRole, expiry, linksEnabled }) 
       await api('grants', `/projects/${slug}/shares`, 'POST', {
         resource_type: target.isFolder ? 'folder' : 'file',
         resource_id: target.id,
-        ...rolePayload(this.grantForm.roleValue),
+        role_id: this.grantForm.roleValue,
         subjects: [{ type, id }],
       });
 

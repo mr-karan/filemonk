@@ -57,7 +57,8 @@ func TestARunThatLosesItsLeaseStopsAndCannotOverwriteTheWinner(t *testing.T) {
 	ctx := context.Background()
 
 	// A lease clock short enough to watch. The production TTL is two minutes.
-	runner := jobs.NewRunner(repository.NewJobRepository(env.DB.Pool), slog.New(slog.DiscardHandler), jobs.RunnerOptions{
+	jobRepo := repository.NewJobRepository(env.DB.Pool)
+	runner := jobs.NewRunner(jobRepo, slog.New(slog.DiscardHandler), jobs.RunnerOptions{
 		LeaseTTL: 2 * time.Second, LeaseRenewInterval: 100 * time.Millisecond,
 	})
 	defer runner.Stop()
@@ -105,7 +106,7 @@ func TestARunThatLosesItsLeaseStopsAndCannotOverwriteTheWinner(t *testing.T) {
 	// not.
 	deadline = time.Now().Add(15 * time.Second)
 	for {
-		runs, total, err := runner.GetJobRuns(ctx, job.id, 1, 0)
+		runs, total, err := jobRepo.GetJobRuns(ctx, job.id, 1, 0)
 		if err != nil {
 			t.Fatalf("failed to read the run history: %v", err)
 		}

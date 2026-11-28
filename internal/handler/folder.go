@@ -8,7 +8,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/mr-karan/filemonk/internal/files"
-	"github.com/mr-karan/filemonk/internal/listing"
 	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
@@ -38,13 +37,9 @@ type FolderContents struct {
 
 // GetTree returns folder tree up to 3 levels deep
 func (h *FolderHandler) GetTree(w http.ResponseWriter, r *http.Request) {
-	project := middleware.GetProjectFromContext(r.Context())
-	if project == nil {
-		NotFound(w, "project not found")
-		return
-	}
+	project := middleware.Project(r.Context())
 
-	user := middleware.GetUserFromContext(r.Context())
+	user := middleware.User(r.Context())
 
 	root, err := h.tree.GetRootFolder(r.Context(), project.ID, user.ID)
 	if err != nil {
@@ -62,13 +57,9 @@ func (h *FolderHandler) GetTree(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *FolderHandler) ListRoot(w http.ResponseWriter, r *http.Request) {
-	project := middleware.GetProjectFromContext(r.Context())
-	if project == nil {
-		NotFound(w, "project not found")
-		return
-	}
+	project := middleware.Project(r.Context())
 
-	user := middleware.GetUserFromContext(r.Context())
+	user := middleware.User(r.Context())
 
 	root, err := h.tree.GetRootFolder(r.Context(), project.ID, user.ID)
 	if err != nil {
@@ -76,9 +67,9 @@ func (h *FolderHandler) ListRoot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	contents, err := listing.Read(r.Context(), h.tree, root)
+	contents, err := h.operations.ReadFolder(r.Context(), requestActor(r, files.ProjectAccess), project, root, true)
 	if err != nil {
-		InternalError(w, "failed to list folder contents")
+		writeJSONFileError(w, err, "failed to list folder contents")
 		return
 	}
 
@@ -98,11 +89,7 @@ type CreateFolderRequest struct {
 }
 
 func (h *FolderHandler) Create(w http.ResponseWriter, r *http.Request) {
-	project := middleware.GetProjectFromContext(r.Context())
-	if project == nil {
-		NotFound(w, "project not found")
-		return
-	}
+	project := middleware.Project(r.Context())
 
 	var req CreateFolderRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -110,48 +97,32 @@ func (h *FolderHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	folder, err := h.operations.CreateFolder(r.Context(), requestActor(r, files.ProjectAccess), project.ID, req.ParentID, req.Name, req.DefaultTTLDays)
+	folder, err := h.operations.CreateFolder(r.Context(), requestActor(r, files.ProjectAccess), project, req.ParentID, req.Name, req.DefaultTTLDays)
 	if err != nil {
-		writeJSONFileError(w, err, folderCreateErrors)
+		writeJSONFileError(w, err, "failed to create folder")
 		return
 	}
 	Created(w, folder)
 }
 
 func (h *FolderHandler) Get(w http.ResponseWriter, r *http.Request) {
-	project := middleware.GetProjectFromContext(r.Context())
-	if project == nil {
-		NotFound(w, "project not found")
+	project := middleware.Project(r.Context())
+	folder, ok := h.projectFolder(w, r, project)
+	if !ok {
 		return
 	}
 
-	idStr := chi.URLParam(r, "id")
-	id, err := uuid.Parse(idStr)
+	contents, err := h.operations.ReadFolder(r.Context(), requestActor(r, files.ProjectAccess), project, folder, true)
 	if err != nil {
-		BadRequest(w, "invalid folder ID")
-		return
-	}
-
-	folder, err := h.tree.GetFolder(r.Context(), id)
-	if err != nil {
-		InternalError(w, "failed to get folder")
-		return
-	}
-	if folder == nil || folder.ProjectID != project.ID {
-		NotFound(w, "folder not found")
-		return
-	}
-
-	contents, err := listing.Read(r.Context(), h.tree, folder)
-	if err != nil {
-		InternalError(w, "failed to list folder contents")
+		writeJSONFileError(w, err, "failed to list folder contents")
 		return
 	}
 
 	// The folder page uses ancestor IDs for breadcrumbs.
 	ancestorIDs, err := h.tree.GetAncestorIDs(r.Context(), project.ID, folder.Path)
 	if err != nil {
-		ancestorIDs = nil
+		InternalError(w, "failed to list folder ancestors")
+		return
 	}
 
 	result := &FolderContents{
@@ -199,31 +170,9 @@ func (h *FolderHandler) Update(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *FolderHandler) update(w http.ResponseWriter, r *http.Request, mode folderUpdateMode) {
-	project := middleware.GetProjectFromContext(r.Context())
-	if project == nil {
-		NotFound(w, "project not found")
-		return
-	}
-
-	idStr := chi.URLParam(r, "id")
-	id, err := uuid.Parse(idStr)
-	if err != nil {
-		BadRequest(w, "invalid folder ID")
-		return
-	}
-
-	folder, err := h.tree.GetFolder(r.Context(), id)
-	if err != nil {
-		InternalError(w, "failed to get folder")
-		return
-	}
-	if folder == nil || folder.ProjectID != project.ID {
-		NotFound(w, "folder not found")
-		return
-	}
-
-	if folder.Path == "/" {
-		BadRequest(w, "cannot modify root folder")
+	project := middleware.Project(r.Context())
+	folder, ok := h.projectFolder(w, r, project)
+	if !ok {
 		return
 	}
 
@@ -237,11 +186,11 @@ func (h *FolderHandler) update(w http.ResponseWriter, r *http.Request, mode fold
 		return
 	}
 
-	folder, err = h.operations.ChangeFolder(r.Context(), requestActor(r, files.ProjectAccess), folder, repository.FolderChanges{
+	folder, err := h.operations.ChangeFolder(r.Context(), requestActor(r, files.ProjectAccess), project, folder, repository.FolderChanges{
 		Name: req.Name, ParentID: req.ParentID, DefaultTTLDays: req.DefaultTTLDays, ClearTTL: req.ClearTTL,
 	})
 	if err != nil {
-		writeJSONFileError(w, err, folderUpdateErrors)
+		writeJSONFileError(w, err, "failed to update folder")
 		return
 	}
 	Success(w, folder)
@@ -265,37 +214,33 @@ func validFolderUpdateForMode(req UpdateFolderRequest, mode folderUpdateMode) bo
 // Delete moves a subtree to the trash as one unit so restoring a folder also
 // restores its contents.
 func (h *FolderHandler) Delete(w http.ResponseWriter, r *http.Request) {
-	project := middleware.GetProjectFromContext(r.Context())
-	if project == nil {
-		NotFound(w, "project not found")
+	project := middleware.Project(r.Context())
+	folder, ok := h.projectFolder(w, r, project)
+	if !ok {
 		return
 	}
 
-	idStr := chi.URLParam(r, "id")
-	id, err := uuid.Parse(idStr)
-	if err != nil {
-		BadRequest(w, "invalid folder ID")
-		return
-	}
-
-	folder, err := h.tree.GetFolder(r.Context(), id)
-	if err != nil {
-		InternalError(w, "failed to get folder")
-		return
-	}
-	if folder == nil || folder.ProjectID != project.ID {
-		NotFound(w, "folder not found")
-		return
-	}
-
-	if folder.Path == "/" {
-		BadRequest(w, "cannot delete root folder")
-		return
-	}
-
-	if err := h.operations.TrashFolder(r.Context(), requestActor(r, files.ProjectAccess), folder); err != nil {
-		writeJSONFileError(w, err, folderDeleteErrors)
+	if err := h.operations.TrashFolder(r.Context(), requestActor(r, files.ProjectAccess), project, folder); err != nil {
+		writeJSONFileError(w, err, "failed to delete folder")
 		return
 	}
 	NoContent(w)
+}
+
+func (h *FolderHandler) projectFolder(w http.ResponseWriter, r *http.Request, project *model.Project) (*model.Folder, bool) {
+	id, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		BadRequest(w, "invalid folder ID")
+		return nil, false
+	}
+	folder, err := h.tree.GetProjectFolder(r.Context(), id, project.ID)
+	if err != nil {
+		InternalError(w, "failed to get folder")
+		return nil, false
+	}
+	if folder == nil {
+		NotFound(w, "folder not found")
+		return nil, false
+	}
+	return folder, true
 }

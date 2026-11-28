@@ -1,5 +1,5 @@
 import { api } from '../main.js';
-import { rolePayload, searchUsers } from '../lib.js';
+import { searchUsers } from '../lib.js';
 import * as u from '../utils.js';
 
 function component({ group, members, projects, grantRole }) {
@@ -68,7 +68,7 @@ function component({ group, members, projects, grantRole }) {
     async grant() {
       await api('team', `/groups/${this.group.id}/projects`, 'POST', {
         project_id: this.grantProjectID,
-        ...rolePayload(this.grantRoleValue),
+        role_id: this.grantRoleValue,
       });
 
       u.reload('Access granted');

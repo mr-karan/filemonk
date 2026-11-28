@@ -27,7 +27,7 @@ var ErrProjectSlugExists = errors.New("project slug already exists")
 
 // ErrProjectNotFound means the project disappeared before a mutating operation
 // could complete.
-var ErrProjectNotFound = notFoundError("project not found")
+var ErrProjectNotFound = errors.New("project not found")
 
 func NewProjectRepository(db *DB) *ProjectRepository {
 	return &ProjectRepository{db: db}

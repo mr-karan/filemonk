@@ -11,14 +11,13 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/mr-karan/filemonk/internal/auth"
-	"github.com/mr-karan/filemonk/internal/config"
 	"github.com/mr-karan/filemonk/internal/handler"
 	"github.com/mr-karan/filemonk/internal/service"
 )
 
 func TestOAuthLoginRedirectUsesFreshURLSafeState(t *testing.T) {
 	const baseURL = "https://files.example.com"
-	providers, err := auth.NewOIDCManager(t.Context(), map[string]config.OIDCProviderConfig{
+	providers, err := auth.NewOIDCManager(t.Context(), map[string]auth.OIDCProviderConfig{
 		"github": {ClientID: "test-client", ClientSecret: "test-secret"},
 	}, baseURL+"/api/v1/auth")
 	if err != nil {

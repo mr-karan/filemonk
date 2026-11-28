@@ -41,11 +41,6 @@ func (db *DB) Close() {
 	db.Pool.Close()
 }
 
-type Transaction interface {
-	Commit(ctx context.Context) error
-	Rollback(ctx context.Context) error
-}
-
 func (db *DB) BeginTx(ctx context.Context) (pgx.Tx, *sqlc.Queries, error) {
 	tx, err := db.Pool.Begin(ctx)
 	if err != nil {

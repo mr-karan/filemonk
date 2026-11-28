@@ -80,3 +80,16 @@ func (r *SMTPRepository) Delete(ctx context.Context) error {
 	}
 	return nil
 }
+
+// ReplacePasswordEnvelope only updates the password read by the caller. A
+// concurrent save or deletion must win over credential rotation.
+func (r *SMTPRepository) ReplacePasswordEnvelope(ctx context.Context, old, next *SealedSecret) error {
+	version := int32(next.FormatVersion)
+	if err := r.db.Queries.ReplaceSMTPPasswordEnvelope(ctx, sqlc.ReplaceSMTPPasswordEnvelopeParams{
+		NewFormatVersion: &version, NewKeyID: &next.KeyID, NewNonce: next.Nonce, NewCiphertext: next.Ciphertext,
+		OldKeyID: &old.KeyID, OldNonce: old.Nonce, OldCiphertext: old.Ciphertext,
+	}); err != nil {
+		return fmt.Errorf("failed to replace the smtp password envelope: %w", err)
+	}
+	return nil
+}

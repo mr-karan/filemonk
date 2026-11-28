@@ -24,6 +24,7 @@ import (
 	"github.com/mr-karan/filemonk/internal/jobs"
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
+	"github.com/mr-karan/filemonk/internal/storage"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -94,7 +95,8 @@ func cleanDatabase(ctx context.Context, db *repository.DB) error {
 		files, folders, project_members, projects,
 		group_members, groups, personal_access_tokens,
 		refresh_tokens, audit_logs, users,
-		job_runs, background_jobs, reconciliation_cursors, pending_object_deletions
+		job_runs, background_jobs, reconciliation_cursors, pending_object_deletions,
+		settings, smtp_config, storage_locations, storage_credentials
 		RESTART IDENTITY CASCADE`); err != nil {
 		return fmt.Errorf("truncate mutable tables: %w", err)
 	}
@@ -195,16 +197,9 @@ func (e *TestEnv) CreateFolder(project *model.Project, createdBy *model.User, na
 	e.T.Helper()
 	ctx := context.Background()
 
-	path := "/" + name
-	if parentID != nil {
-		parent, _ := e.Tree.GetFolder(ctx, *parentID)
-		if parent != nil {
-			if parent.Path == "/" {
-				path = "/" + name
-			} else {
-				path = parent.Path + "/" + name
-			}
-		}
+	if parentID == nil {
+		root := e.GetRootFolder(project)
+		parentID = &root.ID
 	}
 
 	folder := &model.Folder{
@@ -212,11 +207,10 @@ func (e *TestEnv) CreateFolder(project *model.Project, createdBy *model.User, na
 		ProjectID: project.ID,
 		ParentID:  parentID,
 		Name:      name,
-		Path:      path,
 		CreatedBy: createdBy.ID,
 	}
 
-	err := e.Tree.CreateFolder(ctx, folder, nil)
+	err := e.Tree.CreateFolder(ctx, folder, AllowFolderMutation)
 	if err != nil {
 		e.T.Fatalf("Failed to create folder: %v", err)
 	}
@@ -233,7 +227,7 @@ func (e *TestEnv) CreateFile(folder *model.Folder, uploadedBy *model.User, name 
 		e.T.Fatalf("Failed to find the file's project: %v", err)
 	}
 
-	storageKey := fmt.Sprintf("%s/%s/%s", project.ID, folder.ID, name)
+	storageKey := storage.NewObjectKey(project.ID)
 
 	file := &model.File{
 		ID:         repository.NewUUID(),
@@ -270,7 +264,7 @@ func (e *TestEnv) PublishFile(ctx context.Context, project *model.Project, file 
 	if err := backend.Put(ctx, file.StorageKey, content, file.SizeBytes, file.MimeType); err != nil {
 		return fmt.Errorf("store test file: %w", err)
 	}
-	return e.Tree.CreateFileWithinQuota(ctx, project.ID, file, nil)
+	return e.Tree.CreateFileWithinQuota(ctx, project.ID, file, AllowFolderMutation)
 }
 
 func (e *TestEnv) CreateGroup(createdBy *model.User, name string) *model.Group {

@@ -13,8 +13,8 @@ import (
 )
 
 var (
-	ErrStorageLocationNotFound   = notFoundError("storage location not found")
-	ErrStorageCredentialNotFound = notFoundError("storage credential not found")
+	ErrStorageLocationNotFound   = errors.New("storage location not found")
+	ErrStorageCredentialNotFound = errors.New("storage credential not found")
 )
 
 type StorageLocation struct {
@@ -38,7 +38,6 @@ const (
 	CredentialModeExternal = "external"
 	CredentialModeStored   = "stored"
 	StorageStateActive     = "active"
-	StorageStateDisabled   = "disabled"
 	AddressingPath         = "path"
 	AddressingVirtual      = "virtual"
 )

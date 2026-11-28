@@ -2,10 +2,12 @@ package middleware
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"time"
 
+	"github.com/mr-karan/filemonk/internal/auth"
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
 )
@@ -70,7 +72,11 @@ func (a *Authenticator) SessionAuth(tokenRepo *repository.TokenRepository, baseU
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			var user *model.User
 			if cookie, err := r.Cookie(SessionCookie); a != nil && err == nil && cookie.Value != "" {
-				user, _ = a.accessUser(r.Context(), cookie.Value)
+				user, err = a.accessUser(r.Context(), cookie.Value)
+				if err != nil && !optional && !errors.Is(err, auth.ErrInvalidToken) {
+					http.Error(w, "internal server error", http.StatusInternalServerError)
+					return
+				}
 			}
 
 			if user == nil {
@@ -81,7 +87,11 @@ func (a *Authenticator) SessionAuth(tokenRepo *repository.TokenRepository, baseU
 					http.Error(w, "session refresh already in progress", http.StatusConflict)
 					return
 				}
-				if !optional && (err != nil || user == nil) {
+				if !optional && err != nil {
+					http.Error(w, "internal server error", http.StatusInternalServerError)
+					return
+				}
+				if !optional && user == nil {
 					redirectToLogin(w, r)
 					return
 				}
@@ -108,6 +118,29 @@ func (a *Authenticator) renewSession(w http.ResponseWriter, r *http.Request, tok
 		return nil, nil
 	}
 
+	// Load the account and prepare its access token before spending the refresh
+	// token. A failed lookup must leave the browser able to retry with its cookie.
+	stored, err := tokenRepo.GetByToken(r.Context(), c.Value)
+	if err != nil {
+		return nil, fmt.Errorf("load session refresh token: %w", err)
+	}
+	if stored == nil {
+		ClearSession(w, baseURL)
+		return nil, nil
+	}
+	user, err := a.activeUser(r.Context(), stored.UserID)
+	if err != nil {
+		return nil, err
+	}
+	if user == nil {
+		ClearSession(w, baseURL)
+		return nil, nil
+	}
+	accessToken, err := a.jwtManager.GenerateAccessToken(user)
+	if err != nil {
+		return nil, fmt.Errorf("generate session access token: %w", err)
+	}
+
 	rotation, err := tokenRepo.RotateOrJoin(r.Context(), c.Value, a.jwtManager.GenerateRefreshToken)
 	if err != nil {
 		if errors.Is(err, repository.ErrRefreshTokenRotating) {
@@ -118,17 +151,6 @@ func (a *Authenticator) renewSession(w http.ResponseWriter, r *http.Request, tok
 		}
 		ClearSession(w, baseURL)
 		return nil, nil
-	}
-
-	user, err := a.activeUser(r.Context(), rotation.Stored.UserID)
-	if err != nil || user == nil {
-		ClearSession(w, baseURL)
-		return nil, err
-	}
-
-	accessToken, err := a.jwtManager.GenerateAccessToken(user)
-	if err != nil {
-		return nil, err
 	}
 
 	SetSession(w, baseURL, accessToken, rotation.Token, a.jwtManager.GetAccessExpiry(), time.Until(rotation.ExpiresAt))

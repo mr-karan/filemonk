@@ -33,7 +33,7 @@ import (
 func TestPublicationOutlivesTheRequest(t *testing.T) {
 	env := testutil.NewTestEnv(t)
 	defer env.Close()
-	env.UploadHandler.WithPublishWait(50 * time.Millisecond)
+	env.UploadSessions.WithPublishWait(50 * time.Millisecond)
 
 	slow := storagetest.NewFaultyBackend(env.StorageManager.GetDefaultBackend())
 	slow.Delay("Put", 300*time.Millisecond)
@@ -108,7 +108,7 @@ func TestPublicationOutlivesTheRequest(t *testing.T) {
 		t.Fatalf("expected one staged block and one assembly, got %d Puts", puts)
 	}
 	// Let publication enqueue the event, then drain the audit queue to disk.
-	env.UploadHandler.Wait()
+	env.UploadSessions.Wait()
 	env.AuditService.Stop()
 	logs, _, err := env.AuditRepo.List(t.Context(), repository.AuditQuery{
 		ProjectID: &project.ID,
@@ -141,7 +141,7 @@ func (b pausedAssemblyBackend) Get(ctx context.Context, key string) (io.ReadClos
 func TestUploadReplacementRechecksPermissionAtPublication(t *testing.T) {
 	env := testutil.NewTestEnv(t)
 	defer env.Close()
-	env.UploadHandler.WithPublishWait(50 * time.Millisecond)
+	env.UploadSessions.WithPublishWait(50 * time.Millisecond)
 
 	owner := env.CreateUser("owner@publication.test", "Owner", false)
 	editor := env.CreateUser("editor@publication.test", "Editor", false)
@@ -172,7 +172,7 @@ func TestUploadReplacementRechecksPermissionAtPublication(t *testing.T) {
 	release := sync.OnceFunc(func() { close(resume) })
 	defer func() {
 		release()
-		env.UploadHandler.Wait()
+		env.UploadSessions.Wait()
 	}()
 
 	patch := httptest.NewRequest(http.MethodPatch, created.Header().Get("Location"), strings.NewReader("new"))
@@ -193,7 +193,7 @@ func TestUploadReplacementRechecksPermissionAtPublication(t *testing.T) {
 		t.Fatal(err)
 	}
 	release()
-	env.UploadHandler.Wait()
+	env.UploadSessions.Wait()
 
 	env.StorageManager.RegisterBackend(model.StorageBackendLocal, backend)
 	download := env.Request(http.MethodGet, base+"/files/"+file.ID.String()+"/download", nil, env.GetToken(owner))

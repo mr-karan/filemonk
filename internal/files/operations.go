@@ -18,6 +18,7 @@ const (
 	ProjectAccess Access = iota
 	SharedAccess
 	ResourceAccess
+	LinkAccess
 )
 
 type Actor struct {
@@ -25,6 +26,7 @@ type Actor struct {
 	Facts     model.RequestFacts
 	Access    Access
 	Via       string
+	Link      *model.ShareLink
 }
 
 type Dependencies struct {
@@ -53,6 +55,8 @@ func (o *Operations) require(ctx context.Context, actor Actor, resource authoriz
 		resource = authorization.ProjectResource(resource.ProjectID)
 	case SharedAccess:
 		return o.deps.Authorizer.RequireShared(ctx, actor.Principal, resource, action, additional...)
+	case LinkAccess:
+		return "", o.requireLink(ctx, actor, resource, action)
 	}
 	return "", o.deps.Authorizer.Require(ctx, actor.Principal, action, resource, additional...)
 }
@@ -76,7 +80,7 @@ func folderCheck(actor Actor, action authorization.Action, additional ...authori
 	}
 }
 
-func (o *Operations) record(actor Actor, role string, action model.AuditAction, resource authorization.Resource, metadata model.JSONB) {
+func (o *Operations) record(actor Actor, project *model.Project, role string, action model.AuditAction, resource authorization.Resource, metadata model.JSONB) {
 	if actor.Via != "" {
 		metadata["via"] = actor.Via
 	}
@@ -84,11 +88,16 @@ func (o *Operations) record(actor Actor, role string, action model.AuditAction, 
 		metadata["shared"] = true
 		metadata["role"] = role
 	}
-	o.deps.Audit.Log(actor.Facts, service.AuditEntry{
+	entry := service.AuditEntry{
 		UserID: actor.Facts.UserID, ActorLabel: actor.Facts.ActorLabel,
 		Action: action, ResourceType: string(resource.Kind), ResourceID: resource.ID,
-		ProjectID: resource.ProjectID, Metadata: metadata,
-	})
+		ProjectID: project.ID, ProjectLabel: project.Name, Metadata: metadata,
+	}
+	if actor.Access == LinkAccess {
+		entry.UserID = nil
+		entry.ActorLabel = "anonymous via share link"
+	}
+	o.deps.Audit.Log(actor.Facts, entry)
 }
 
 var (
@@ -107,9 +116,6 @@ func (e *FileTypeError) Error() string { return "file type not allowed" }
 func (e *FileTypeError) Unwrap() error { return repository.ErrFileNameNotAllowed }
 
 func (o *Operations) UploadPolicy() service.UploadPolicy {
-	if o.deps.Settings == nil {
-		return service.UploadPolicy{}
-	}
 	return o.deps.Settings.UploadPolicy()
 }
 

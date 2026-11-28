@@ -38,3 +38,21 @@ func WithUser(ctx context.Context, user *model.User) context.Context {
 func WithProject(ctx context.Context, project *model.Project) context.Context {
 	return context.WithValue(ctx, projectContextKey, project)
 }
+
+// User returns the user on a route guarded by authentication middleware.
+func User(ctx context.Context) *model.User {
+	user := GetUserFromContext(ctx)
+	if user == nil {
+		panic("authenticated user missing from request context")
+	}
+	return user
+}
+
+// Project returns the project on a route guarded by LoadProject.
+func Project(ctx context.Context) *model.Project {
+	project := GetProjectFromContext(ctx)
+	if project == nil {
+		panic("loaded project missing from request context")
+	}
+	return project
+}

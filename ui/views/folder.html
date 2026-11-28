@@ -1,14 +1,4 @@
 {{ define "page-folder" }}
-{{ if .Public }}
-	{{ template "bare-header" . }}
-	{{ template "public-share" . }}
-	{{ template "bare-footer" . }}
-{{ else }}
-	{{ template "folder-browser" . }}
-{{ end }}
-{{ end }}
-
-{{ define "folder-browser" }}
 {{ template "header" . }}
 {{- $p := .Project -}}
 {{- $project := eq .Viewer.Surface "project" -}}
@@ -18,15 +8,13 @@
 {{- $upload := UploadPolicy -}}
 
 <section
-	x-data="folderView({
-		surface: {{ ToJSON .Viewer.Surface }},
-		transport: {{ if $project }}'tus'{{ else }}'multipart'{{ end }},
+	x-data="{{ if $project }}projectFolderView{{ else }}sharedFolderView{{ end }}({
 		basePath: {{ ToJSON .Viewer.APIPath }},
+		folderID: {{ ToJSON .Folder.ID }},
+		canUpload: {{ $perms.CanUpload }},{{ if $project }}
 		folderIDs: {{ ToJSON .FolderIDs }},
 		slug: {{ ToJSON $p.Slug }},
-		folderID: {{ ToJSON .Folder.ID }},
 		userID: {{ ToJSON .User.ID }},
-		canUpload: {{ $perms.CanUpload }},
 		replaceTargets: {{ ToJSON .ReplaceTargets }},
 		canDelete: {{ $perms.CanDeleteFiles }},
 		groups: {{ ToJSON .ShareGroups }},
@@ -34,7 +22,7 @@
 		grantRole: {{ ToJSON (DefaultRole .ShareRoles "") }},
 		shareExpiry: {{ ToJSON $share.DefaultExpiry }},
 		linksEnabled: {{ $share.LinksEnabled }},
-		ownerID: {{ ToJSON $p.OwnerID }}
+		ownerID: {{ ToJSON $p.OwnerID }}{{ end }}
 	})"
 	{{ if $project }}
 	@dragenter.window="onDragEnter" @dragover.window="onDragOver" @dragleave.window="onDragLeave" @drop.window="onDrop"
@@ -270,7 +258,7 @@
 								<span class="badge" data-role="admin">Owner</span>
 							</template>
 							<template x-if="m.user_id !== ownerID">
-								<select class="member-role" :value="memberRoleValue(m)" data-cy="member-role"
+								<select class="member-role" :value="m.role_id" data-cy="member-role"
 									@change="changeRole(m, $event.target.value)"
 									:aria-label="`Role for ${m.user ? m.user.name : 'member'}`">
 									{{ template "role-options" $pRoles }}
@@ -323,7 +311,7 @@
 					<p class="text-light" style="font-size: var(--text-7);"
 						x-text="expiryTarget.isFolder
 							? 'Applies to files uploaded here from now on. Files already in the folder keep their own expiry.'
-							: 'Once it expires the file is deleted permanently by the cleanup job.'"></p>
+							: 'When the file expires, it is moved to the trash.'"></p>
 					<p x-show="!expiryTarget.isFolder && expiryTarget.expiresAt" x-cloak class="section-hint">
 						Expires <strong x-text="currentExpiryLabel()"></strong>. Leave "Keep current expiry"
 						selected to save without changing it.

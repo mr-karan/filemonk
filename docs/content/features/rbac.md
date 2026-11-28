@@ -80,7 +80,7 @@ every matching team role, exact resource grants, and inherited grants on
 ancestor folders. Role rank is presentation metadata only. It never grants
 authority.
 
-The gates, as wired in `cmd/server/main.go`:
+The gates, as wired in `internal/app/app.go`:
 
 | Route group under `/api/v1/projects/{slug}` | Gate |
 |---|---|
@@ -99,7 +99,7 @@ Three surfaces, one rulebook:
 - **Server-rendered pages** project persisted permission codes into capability
   flags. Templates hide unavailable controls, while the API enforces again.
 - **`/api/v1/shared/*`** resolves exact and inherited grants for the requested
-  resource without turning them into project-wide access.
+  resource. Instance administrators on shared routes follow their grants.
 
 When assigning a role, every permission in the target role must also be in the
 caller's effective project permissions. This closes privilege escalation via

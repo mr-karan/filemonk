@@ -35,7 +35,6 @@ func (r *Renderer) funcs() template.FuncMap {
 		"UploadPolicy": r.settings.UploadPolicy,
 		"UploadAccept": func(p service.UploadPolicy) string { return strings.Join(p.AllowedExtensions, ",") },
 		"UploadHint":   uploadHint,
-		"RoleValue":    roleValue,
 		"DefaultRole":  defaultRole,
 
 		"Icon": func(name string) template.HTML {

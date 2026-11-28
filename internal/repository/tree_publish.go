@@ -163,10 +163,8 @@ func (r *TreeStore) replaceFileContentWithinQuota(ctx context.Context, projectID
 		if source != nil {
 			// A MOVE deletes the source. Its original folder can also move out of the
 			// caller's reach while the bytes are being copied.
-			if sourceCheck != nil {
-				if err := m.lockFileInProject(ctx, source.ID, sourceCheck, ErrRevisionConflict); err != nil {
-					return err
-				}
+			if err := m.lockFileInProject(ctx, source.ID, sourceCheck, ErrRevisionConflict); err != nil {
+				return err
 			}
 
 			rows, err := queries.TrashRevisionMoveSource(ctx, sqlc.TrashRevisionMoveSourceParams{ID: source.ID, RevisionID: source.RevisionID, FolderID: source.FolderID, Name: source.Name, ProjectID: projectID, DeletedBy: UUIDToNullable(&next.UploadedBy)})
@@ -265,21 +263,17 @@ func (r *TreeStore) createFile(ctx context.Context, q *sqlc.Queries, file *model
 // through a share it no longer belongs to.
 func (r *TreeStore) CreateFolder(ctx context.Context, folder *model.Folder, check authorization.FolderMutationCheck) error {
 	result, err := mutateProject(ctx, r.db, folder.ProjectID, false, func(m *projectMutation) (sqlc.Folder, error) {
-		if folder.ParentID != nil {
-			parent, err := m.lockFolder(ctx, *folder.ParentID, ErrInvalidEntryParent)
-			if err != nil {
-				return sqlc.Folder{}, err
-			}
-			if err := m.checkFolder(ctx, parent, check); err != nil {
-				return sqlc.Folder{}, err
-			}
-			folder.Path = entryPath(parent.Path, folder.Name)
-		} else {
-			if check != nil {
-				return sqlc.Folder{}, errMissingCreateParent
-			}
-			folder.Path = entryPath(rootPath, folder.Name)
+		if folder.ParentID == nil {
+			return sqlc.Folder{}, ErrInvalidEntryParent
 		}
+		parent, err := m.lockFolder(ctx, *folder.ParentID, ErrInvalidEntryParent)
+		if err != nil {
+			return sqlc.Folder{}, err
+		}
+		if err := m.checkFolder(ctx, parent, check); err != nil {
+			return sqlc.Folder{}, err
+		}
+		folder.Path = entryPath(parent.Path, folder.Name)
 
 		if folder.ID == uuid.Nil {
 			folder.ID = NewUUID()

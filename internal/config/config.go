@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"net/url"
 	"os"
-	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -158,11 +156,6 @@ type S3StorageConfig struct {
 	DisableSSL bool `koanf:"disable_ssl"`
 }
 
-const (
-	SharePasswordFailures = 5
-	SharePasswordWindow   = time.Minute
-)
-
 // RateLimitConfig bounds how often one caller may attempt something.
 //
 // Per-client limits use the address reported by
@@ -209,6 +202,9 @@ type RateLimitConfig struct {
 	// AnonymousUploadWindow is how long the file-drop allowance lasts
 	// (default 10m).
 	AnonymousUploadWindow time.Duration `koanf:"anonymous_upload_window"`
+
+	SharePasswordFailures int           `koanf:"share_password_failures"`
+	SharePasswordWindow   time.Duration `koanf:"share_password_window"`
 }
 
 type LogConfig struct {
@@ -219,7 +215,7 @@ type LogConfig struct {
 }
 
 type FeaturesConfig struct {
-	// EnableRegistration allows new users to self-register (default true)
+	// EnableRegistration allows new users to self-register (default false)
 	EnableRegistration bool `koanf:"enable_registration"`
 	// EnableOIDC enables OIDC/OAuth2 login (default false)
 	EnableOIDC bool `koanf:"enable_oidc"`
@@ -309,23 +305,23 @@ func decode(k *koanf.Koanf) (*Config, error) {
 		return nil, fmt.Errorf("failed to unmarshal config: %w", err)
 	}
 
-	if cfg.Auth.AccessTokenExpiry == 0 {
-		cfg.Auth.AccessTokenExpiry = 15 * time.Minute
-	}
-	if cfg.Auth.RefreshTokenExpiry == 0 {
-		cfg.Auth.RefreshTokenExpiry = 7 * 24 * time.Hour
-	}
-	if cfg.Server.IdleTimeout == 0 {
-		cfg.Server.IdleTimeout = 120 * time.Second
-	}
-	if cfg.Storage.S3.Region == "" {
-		cfg.Storage.S3.Region = DefaultS3Region
-	}
-	if cfg.Features.MetricsPath == "" {
-		cfg.Features.MetricsPath = "/metrics"
-	}
+	// These bootstrap settings previously treated explicit empty or zero
+	// values as absent. Keep that behavior without defining defaults twice.
+	cfg.Auth.AccessTokenExpiry = valueOrDefault(cfg.Auth.AccessTokenExpiry, defaultAccessTokenExpiry)
+	cfg.Auth.RefreshTokenExpiry = valueOrDefault(cfg.Auth.RefreshTokenExpiry, defaultRefreshTokenExpiry)
+	cfg.Server.IdleTimeout = valueOrDefault(cfg.Server.IdleTimeout, defaultIdleTimeout)
+	cfg.Storage.S3.Region = valueOrDefault(cfg.Storage.S3.Region, DefaultS3Region)
+	cfg.Features.MetricsPath = valueOrDefault(cfg.Features.MetricsPath, defaultMetricsPath)
 
 	return &cfg, nil
+}
+
+func valueOrDefault[T comparable](value, fallback T) T {
+	var empty T
+	if value == empty {
+		return fallback
+	}
+	return value
 }
 
 // trackedKeys are the keys whose provenance the System section reports. All of
@@ -345,196 +341,6 @@ func envNameFor(key string) string {
 
 // Origin says where a tracked key's value came from, or "" when nothing set it.
 func (c *Config) Origin(key string) string { return c.origins[key] }
-
-// SystemInfo is the bootstrap configuration as an administrator may see it.
-//
-// Bootstrap values cannot move into the database — the database URL cannot be
-// read from the database, and the JWT secret gates the session of the
-// administrator who would edit it — but not being editable is no reason to be
-// invisible, which is what prompted "why can't I see all the settings here".
-//
-// Every value in here has passed through redaction. Nothing that constructs a
-// SystemItem may take a secret's value: secrets are reported as configured or
-// not, plus where they came from.
-type SystemInfo struct {
-	Sections []SystemSection `json:"sections"`
-}
-
-type SystemSection struct {
-	Title string       `json:"title"`
-	Note  string       `json:"note,omitempty"`
-	Items []SystemItem `json:"items"`
-}
-
-// SystemItem is one setting. Value is display text and is never a secret.
-type SystemItem struct {
-	Key    string `json:"key"`
-	Label  string `json:"label"`
-	Value  string `json:"value"`
-	Secret bool   `json:"secret,omitempty"`
-	// Source is where a secret came from — file or environment.
-	Source string `json:"source,omitempty"`
-}
-
-func (c *Config) SystemInfo() SystemInfo {
-	return SystemInfo{Sections: []SystemSection{
-		{
-			Title: "Server",
-			Items: []SystemItem{
-				{Key: "server.host / server.port", Label: "Listen address", Value: fmt.Sprintf("%s:%d", c.Server.Host, c.Server.Port)},
-				{Key: "server.base_url", Label: "Base URL", Value: c.Server.BaseURL},
-				{Key: "server.trusted_proxies", Label: "Trusted proxies", Value: orNone(strings.Join(c.Server.TrustedProxies, ", "), "none — X-Forwarded-For is ignored")},
-				{Key: "server.read_timeout", Label: "Read timeout", Value: c.Server.ReadTimeout.String()},
-				{Key: "server.idle_timeout", Label: "Idle timeout", Value: c.Server.IdleTimeout.String()},
-				{Key: "server.max_request_body_bytes", Label: "Max request body", Value: orNone(bytesOrEmpty(c.Server.MaxRequestBodyBytes), "unlimited")},
-			},
-		},
-		{
-			Title: "Database",
-			Note:  "The connection string routinely carries a password, so only the scheme, host and database name are shown.",
-			Items: []SystemItem{
-				{Key: "database.url", Label: "Connection", Value: RedactDatabaseURL(c.Database.URL), Secret: true, Source: c.Origin("database.url")},
-				{Key: "database.max_conns", Label: "Pool size", Value: strconv.Itoa(c.Database.MaxConns)},
-				{Key: "database.auto_migrate", Label: "Migrate on start", Value: yesNo(c.Database.AutoMigrate)},
-			},
-		},
-		{
-			Title: "Authentication",
-			Items: []SystemItem{
-				{Key: "auth.jwt_secret", Label: "JWT secret", Value: configuredOrNot(c.Auth.JWTSecret), Secret: true, Source: c.Origin("auth.jwt_secret")},
-				{Key: "auth.access_token_expiry", Label: "Access token expiry", Value: c.Auth.AccessTokenExpiry.String()},
-				{Key: "auth.refresh_token_expiry", Label: "Refresh token expiry", Value: c.Auth.RefreshTokenExpiry.String()},
-				{Key: "auth.oidc", Label: "OIDC providers", Value: orNone(strings.Join(c.oidcProviderNames(), ", "), "none configured")},
-			},
-		},
-		{
-			Title: "Credential encryption",
-			Note:  "Storage credentials entered in the UI are encrypted with this key. Keep it out of the database backup, or it protects nothing.",
-			Items: []SystemItem{
-				{Key: "settings.encryption_key", Label: "Encryption key", Value: configuredOrNot(c.Settings.EncryptionKey), Secret: true, Source: c.Origin("settings.encryption_key")},
-				{Key: "settings.previous_encryption_key", Label: "Previous key (accepted for decryption)", Value: configuredOrNot(c.Settings.PreviousEncryptionKey), Secret: true, Source: c.Origin("settings.previous_encryption_key")},
-			},
-		},
-		{
-			Title: "Storage bootstrap",
-			Note:  "Seeded into the storage locations below on first start. After that the locations are what the server uses.",
-			Items: []SystemItem{
-				{Key: "storage.default_backend", Label: "Default backend", Value: c.Storage.DefaultBackend},
-				{Key: "storage.local.root_dir", Label: "Local root", Value: c.Storage.Local.RootDir},
-				{Key: "storage.s3.endpoint", Label: "S3 endpoint", Value: orNone(c.Storage.S3.Endpoint, "AWS default for the region")},
-				{Key: "storage.s3.public_endpoint", Label: "S3 public endpoint", Value: orNone(c.Storage.S3.PublicEndpoint, "same as the endpoint")},
-				{Key: "storage.s3.bucket", Label: "S3 bucket", Value: orNone(c.Storage.S3.Bucket, "not configured")},
-				{Key: "storage.s3.region", Label: "S3 region", Value: c.Storage.S3.Region},
-				{Key: "storage.s3.force_path_style", Label: "S3 addressing", Value: pathStyleLabel(c.Storage.S3.ForcePathStyle)},
-				{Key: "storage.s3.secret_access_key", Label: "S3 static credentials", Value: configuredOrNot(c.Storage.S3.SecretAccessKey), Secret: true, Source: c.Origin("storage.s3.secret_access_key")},
-			},
-		},
-		{
-			Title: "Rate limits",
-			Note: "Client addresses are only accurate when " +
-				"server.trusted_proxies names the proxies in front. Zero turns a limiter off.",
-			Items: []SystemItem{
-				{Key: "rate_limit.login_attempts", Label: "Failed sign-ins",
-					Value: rateLimitLabel(c.RateLimit.LoginAttempts, c.RateLimit.LoginWindow, "client address")},
-				{Key: "rate_limit.password_reset_requests", Label: "Password reset requests",
-					Value: rateLimitLabel(c.RateLimit.PasswordResetRequests, c.RateLimit.PasswordResetRequestWindow, "client address")},
-				{Key: "rate_limit.password_resets", Label: "Password resets",
-					Value: rateLimitLabel(c.RateLimit.PasswordResets, c.RateLimit.PasswordResetWindow, "account")},
-				{Key: "rate_limit.anonymous_uploads", Label: "File-drop uploads",
-					Value: rateLimitLabel(c.RateLimit.AnonymousUploads, c.RateLimit.AnonymousUploadWindow, "link and address")},
-			},
-		},
-		{
-			Title: "Logging",
-			Items: []SystemItem{
-				{Key: "log.level", Label: "Level", Value: c.Log.Level},
-				{Key: "log.format", Label: "Format", Value: c.Log.Format},
-			},
-		},
-		{
-			Title: "Features",
-			Items: []SystemItem{
-				{Key: "features.enable_registration", Label: "Self-registration via OIDC", Value: yesNo(c.Features.EnableRegistration)},
-				{Key: "features.enable_oidc", Label: "OIDC sign-in", Value: yesNo(c.Features.EnableOIDC)},
-				{Key: "features.enable_metrics", Label: "Prometheus metrics", Value: yesNo(c.Features.EnableMetrics)},
-				{Key: "features.metrics_path", Label: "Metrics path", Value: c.Features.MetricsPath},
-			},
-		},
-	}}
-}
-
-// oidcProviderNames lists the configured providers. Names only — a client
-// secret sits next to each one.
-func (c *Config) oidcProviderNames() []string {
-	names := make([]string, 0, len(c.Auth.OIDC))
-	for name := range c.Auth.OIDC {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	return names
-}
-
-// RedactDatabaseURL reduces a connection string to scheme, host and database
-// name.
-//
-// `postgres://user:hunter2@db:5432/filemonk?sslmode=disable` is the ordinary
-// shape of this value, and it is enough to identify the server without handing
-// the password to anyone who can open an admin page or a screenshot of one.
-// Anything unparseable is reported as configured rather than echoed, because
-// the parse failing says nothing about whether a password is in there.
-func RedactDatabaseURL(raw string) string {
-	if raw == "" {
-		return "not configured"
-	}
-
-	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" {
-		return "configured (not a URL this can safely summarise)"
-	}
-
-	out := u.Scheme + "://" + u.Host + u.Path
-	if u.User != nil {
-		// Name the account without its password: knowing which role the server
-		// connects as is often the point of looking.
-		out = u.Scheme + "://" + u.User.Username() + ":***@" + u.Host + u.Path
-	}
-	return out
-}
-
-func configuredOrNot(v string) string {
-	if v == "" {
-		return "not configured"
-	}
-	return "configured"
-}
-
-func yesNo(v bool) string {
-	if v {
-		return "yes"
-	}
-	return "no"
-}
-
-func orNone(v, fallback string) string {
-	if v == "" {
-		return fallback
-	}
-	return v
-}
-
-func bytesOrEmpty(n int64) string {
-	if n <= 0 {
-		return ""
-	}
-	return strconv.FormatInt(n, 10) + " bytes"
-}
-
-func pathStyleLabel(forcePathStyle bool) string {
-	if forcePathStyle {
-		return "path-style"
-	}
-	return "virtual-hosted"
-}
 
 // sampleJWTSecret is the value config.sample.huml ships with. It is refused
 // rather than warned about: a warning scrolls past, and this one string is
@@ -579,6 +385,13 @@ func validate(cfg *Config) error {
 	return nil
 }
 
+const (
+	defaultAccessTokenExpiry  = 15 * time.Minute
+	defaultRefreshTokenExpiry = 7 * 24 * time.Hour
+	defaultIdleTimeout        = 120 * time.Second
+	defaultMetricsPath        = "/metrics"
+)
+
 func defaultsProvider() koanf.Provider {
 	return &mapProvider{m: map[string]interface{}{
 		"rate_limit.password_reset_requests":       10,
@@ -587,6 +400,9 @@ func defaultsProvider() koanf.Provider {
 		"server.host":                   "0.0.0.0",
 		"server.port":                   8080,
 		"server.read_timeout":           defaultReadTimeout,
+		"server.idle_timeout":           defaultIdleTimeout,
+		"auth.access_token_expiry":      defaultAccessTokenExpiry,
+		"auth.refresh_token_expiry":     defaultRefreshTokenExpiry,
 		"server.max_request_body_bytes": int64(1 << 20),
 		"database.max_conns":            20,
 		"database.auto_migrate":         false,
@@ -597,14 +413,18 @@ func defaultsProvider() koanf.Provider {
 		"rate_limit.password_reset_window":   "15m",
 		"rate_limit.anonymous_uploads":       30,
 		"rate_limit.anonymous_upload_window": "10m",
+		"rate_limit.share_password_failures": 5,
+		"rate_limit.share_password_window":   "1m",
 		"storage.default_backend":            "local",
 		"storage.local.root_dir":             "data/storage",
+		"storage.s3.region":                  DefaultS3Region,
 		"log.level":                          "info",
 		"log.format":                         "json",
 		// Invite-only by default. An identity known only to the OIDC provider
 		// cannot create an account on first sign-in.
 		"features.enable_registration": false,
 		"features.enable_metrics":      true,
+		"features.metrics_path":        defaultMetricsPath,
 	}}
 }
 
@@ -619,15 +439,4 @@ func (m *mapProvider) ReadBytes() ([]byte, error) { return nil, nil }
 // For example {"server.port": 8080} becomes {"server": {"port": 8080}}.
 func (m *mapProvider) Read() (map[string]interface{}, error) {
 	return maps.Unflatten(m.m, "."), nil
-}
-
-// rateLimitLabel renders one ceiling for the read-only system view.
-//
-// Zero is spelled out rather than shown as a number: "0" next to "failed
-// sign-ins" reads as a lockout, which is the exact opposite of what it does.
-func rateLimitLabel(limit int, window time.Duration, per string) string {
-	if limit <= 0 {
-		return "unlimited — this limiter is off"
-	}
-	return fmt.Sprintf("%d per %s, per %s", limit, window, per)
 }

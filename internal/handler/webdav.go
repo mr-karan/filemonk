@@ -19,7 +19,6 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
-	"github.com/mr-karan/filemonk/internal/authorization"
 	"github.com/mr-karan/filemonk/internal/files"
 	"github.com/mr-karan/filemonk/internal/metrics"
 	"github.com/mr-karan/filemonk/internal/middleware"
@@ -159,19 +158,16 @@ type WebDAVHandler struct {
 	operations   *files.Operations
 	tree         *repository.TreeStore
 	pathResolver *service.PathResolver
-	authorizer   *authorization.Evaluator
 }
 
 func NewWebDAVHandler(
 	operations *files.Operations,
 	tree *repository.TreeStore,
-	authorizer *authorization.Evaluator,
 ) *WebDAVHandler {
 	return &WebDAVHandler{
 		operations:   operations,
 		tree:         tree,
 		pathResolver: service.NewPathResolver(tree),
-		authorizer:   authorizer,
 	}
 }
 
@@ -235,28 +231,30 @@ func (h *WebDAVHandler) handleOptions(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (h *WebDAVHandler) handleHead(w http.ResponseWriter, r *http.Request) {
-	project, user := h.projectAndUser(w, r)
-	if project == nil {
-		return
-	}
+	project := middleware.Project(r.Context())
+	user := middleware.User(r.Context())
 
 	result, err := h.pathResolver.Resolve(r.Context(), project, h.resourcePath(r), user.ID)
 	if err != nil {
 		h.internalError(w, "failed to resolve path", err)
 		return
 	}
-	if !h.authorizeResult(w, r, user, project, result, authorization.ActionFileRead, authorization.ActionFolderRead) {
-		return
-	}
-
 	switch result.Kind {
 	case service.ResourceRoot, service.ResourceFolder:
+		if _, err := h.operations.ReadFolder(r.Context(), davActor(r), project, result.Folder, false); err != nil {
+			h.writeDAVFileError(w, r, err)
+			return
+		}
 		w.Header().Set("Content-Type", "httpd/unix-directory")
 		w.Header().Set("ETag", folderETag(result.Folder))
 		w.Header().Set("Last-Modified", result.Folder.UpdatedAt.UTC().Format(httpDateFormat))
 		w.WriteHeader(http.StatusOK)
 
 	case service.ResourceFile:
+		if err := h.operations.ReadFile(r.Context(), davActor(r), project, result.File.ID); err != nil {
+			h.writeDAVFileError(w, r, err)
+			return
+		}
 		h.setFileHeaders(w, result.File)
 		w.WriteHeader(http.StatusOK)
 
@@ -266,22 +264,20 @@ func (h *WebDAVHandler) handleHead(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *WebDAVHandler) handleGet(w http.ResponseWriter, r *http.Request) {
-	project, user := h.projectAndUser(w, r)
-	if project == nil {
-		return
-	}
+	project := middleware.Project(r.Context())
+	user := middleware.User(r.Context())
 
 	result, err := h.pathResolver.Resolve(r.Context(), project, h.resourcePath(r), user.ID)
 	if err != nil {
 		h.internalError(w, "failed to resolve path", err)
 		return
 	}
-	if result.Kind != service.ResourceFile && !h.authorizeResult(w, r, user, project, result, authorization.ActionFileDownload, authorization.ActionFolderRead) {
-		return
-	}
-
 	switch result.Kind {
 	case service.ResourceRoot, service.ResourceFolder:
+		if _, err := h.operations.ReadFolder(r.Context(), davActor(r), project, result.Folder, false); err != nil {
+			h.writeDAVFileError(w, r, err)
+			return
+		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; base-uri 'none'; frame-ancestors 'none'")
 		w.Header().Set("ETag", folderETag(result.Folder))
@@ -292,25 +288,11 @@ func (h *WebDAVHandler) handleGet(w http.ResponseWriter, r *http.Request) {
 		file := result.File
 		download, err := h.operations.Download(r.Context(), davActor(r), project, file.ID, file.Content(), uuid.Nil)
 		if err != nil {
-			h.writeDAVFileError(w, r, err, true)
+			h.writeDAVFileError(w, r, err)
 			return
 		}
-		_ = download.Record(r.Context(), "")
-		reader, err := download.Open(r.Context(), true)
-		if err != nil {
-			h.internalError(w, "failed to retrieve file", err)
-			return
-		}
-		defer func() { _ = reader.Close() }()
-
 		h.setFileHeaders(w, file)
-		if seeker, ok := reader.(io.ReadSeeker); ok {
-			http.ServeContent(w, r, file.Name, file.UpdatedAt, seeker)
-			return
-		}
-		if _, err := io.Copy(w, reader); err != nil {
-			slog.WarnContext(r.Context(), "WebDAV download interrupted", "file", file.ID, "error", err)
-		}
+		serveDownload(w, r, nil, download, davDownload)
 
 	case service.ResourceNotFound:
 		http.Error(w, "not found", http.StatusNotFound)
@@ -336,10 +318,8 @@ func (h *WebDAVHandler) setFileHeaders(w http.ResponseWriter, file *model.File) 
 }
 
 func (h *WebDAVHandler) handlePropfind(w http.ResponseWriter, r *http.Request) {
-	project, user := h.projectAndUser(w, r)
-	if project == nil {
-		return
-	}
+	project := middleware.Project(r.Context())
+	user := middleware.User(r.Context())
 
 	depth := strings.ToLower(strings.TrimSpace(r.Header.Get("Depth")))
 	if depth == "" {
@@ -361,43 +341,33 @@ func (h *WebDAVHandler) handlePropfind(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
-	if !h.authorizeResult(w, r, user, project, result, authorization.ActionFileRead, authorization.ActionFolderRead) {
-		return
-	}
-
 	baseHref := r.URL.EscapedPath()
 	var responses []davResponse
 
 	switch result.Kind {
 	case service.ResourceRoot, service.ResourceFolder:
-		folder := result.Folder
-		responses = append(responses, folderResponse(baseHref, folder))
-
+		read, err := h.operations.ReadFolder(r.Context(), davActor(r), project, result.Folder, depth == "1")
+		if err != nil {
+			h.writeDAVFileError(w, r, err)
+			return
+		}
+		responses = append(responses, folderResponse(baseHref, result.Folder))
+		prefix := strings.TrimSuffix(baseHref, "/") + "/"
+		for _, folder := range read.Folders {
+			responses = append(responses, folderResponse(prefix+url.PathEscape(folder.Name)+"/", folder))
+		}
+		for _, file := range read.Files {
+			responses = append(responses, fileResponse(prefix+url.PathEscape(file.Name), file))
+		}
 		if depth == "1" {
-			children, err := h.tree.ListByParent(r.Context(), project.ID, &folder.ID)
-			if err != nil {
-				h.internalError(w, "failed to list sub-folders", err)
-				return
-			}
-			for _, child := range children {
-				childHref := strings.TrimSuffix(baseHref, "/") + "/" + url.PathEscape(child.Name) + "/"
-				responses = append(responses, folderResponse(childHref, child))
-			}
-
-			files, err := h.tree.ListByFolder(r.Context(), folder.ID)
-			if err != nil {
-				h.internalError(w, "failed to list files", err)
-				return
-			}
-			for _, file := range files {
-				fileHref := strings.TrimSuffix(baseHref, "/") + "/" + url.PathEscape(file.Name)
-				responses = append(responses, fileResponse(fileHref, file))
-			}
-
-			metrics.WebDAVPropfindChildren.Add(len(children) + len(files))
+			metrics.WebDAVPropfindChildren.Add(len(read.Folders) + len(read.Files))
 		}
 
 	case service.ResourceFile:
+		if err := h.operations.ReadFile(r.Context(), davActor(r), project, result.File.ID); err != nil {
+			h.writeDAVFileError(w, r, err)
+			return
+		}
 		responses = append(responses, fileResponse(baseHref, result.File))
 	}
 
@@ -417,10 +387,8 @@ func (h *WebDAVHandler) handlePropfind(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *WebDAVHandler) handlePut(w http.ResponseWriter, r *http.Request) {
-	project, user := h.projectAndUser(w, r)
-	if project == nil {
-		return
-	}
+	project := middleware.Project(r.Context())
+	user := middleware.User(r.Context())
 
 	resourcePath := h.resourcePath(r)
 	parentFolder, filename, err := h.pathResolver.ResolveParent(r.Context(), project, resourcePath, user.ID)
@@ -435,11 +403,11 @@ func (h *WebDAVHandler) handlePut(w http.ResponseWriter, r *http.Request) {
 
 	actor := davActor(r)
 	if _, err := h.operations.AuthorizeUpload(r.Context(), actor, project.ID, parentFolder.ID); err != nil {
-		h.writeDAVFileError(w, r, err, true)
+		h.writeDAVFileError(w, r, err)
 		return
 	}
 	if err := h.operations.ValidateUploadName(filename); err != nil {
-		h.writeDAVFileError(w, r, err, true)
+		h.writeDAVFileError(w, r, err)
 		return
 	}
 	existing, err := h.tree.GetByNameInFolder(r.Context(), parentFolder.ID, filename)
@@ -465,10 +433,10 @@ func (h *WebDAVHandler) handlePut(w http.ResponseWriter, r *http.Request) {
 		file, err = h.operations.ReplaceUpload(r.Context(), actor, project, existing, input)
 		status = http.StatusNoContent
 	} else {
-		file, err = h.operations.Upload(r.Context(), actor, project, input, nil)
+		file, err = h.operations.Upload(r.Context(), actor, project, input)
 	}
 	if err != nil {
-		h.writeDAVFileError(w, r, err, true)
+		h.writeDAVFileError(w, r, err)
 		return
 	}
 	w.Header().Set("ETag", fileETag(file))
@@ -476,10 +444,8 @@ func (h *WebDAVHandler) handlePut(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *WebDAVHandler) handleDelete(w http.ResponseWriter, r *http.Request) {
-	project, user := h.projectAndUser(w, r)
-	if project == nil {
-		return
-	}
+	project := middleware.Project(r.Context())
+	user := middleware.User(r.Context())
 
 	result, err := h.pathResolver.Resolve(r.Context(), project, h.resourcePath(r), user.ID)
 	if err != nil {
@@ -492,26 +458,21 @@ func (h *WebDAVHandler) handleDelete(w http.ResponseWriter, r *http.Request) {
 	case service.ResourceNotFound:
 		http.Error(w, "not found", http.StatusNotFound)
 		return
-	case service.ResourceRoot:
-		http.Error(w, "cannot delete the project root", http.StatusForbidden)
-		return
-	case service.ResourceFolder:
-		err = h.operations.TrashFolder(r.Context(), actor, result.Folder)
+	case service.ResourceRoot, service.ResourceFolder:
+		err = h.operations.TrashFolder(r.Context(), actor, project, result.Folder)
 	case service.ResourceFile:
-		err = h.operations.TrashFile(r.Context(), actor, project.ID, result.File)
+		err = h.operations.TrashFile(r.Context(), actor, project, result.File)
 	}
 	if err != nil {
-		h.writeDAVFileError(w, r, err, true)
+		h.writeDAVFileError(w, r, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
 func (h *WebDAVHandler) handleMkcol(w http.ResponseWriter, r *http.Request) {
-	project, user := h.projectAndUser(w, r)
-	if project == nil {
-		return
-	}
+	project := middleware.Project(r.Context())
+	user := middleware.User(r.Context())
 
 	// RFC 4918 §9.3 assigns 415 to unsupported MKCOL request bodies.
 	if r.ContentLength > 0 {
@@ -530,19 +491,17 @@ func (h *WebDAVHandler) handleMkcol(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	_, err = h.operations.CreateFolder(r.Context(), davActor(r), project.ID, &parentFolder.ID, name, nil)
+	_, err = h.operations.CreateFolder(r.Context(), davActor(r), project, &parentFolder.ID, name, nil)
 	if err != nil {
-		h.writeDAVFileError(w, r, err, true)
+		h.writeDAVFileError(w, r, err)
 		return
 	}
 	w.WriteHeader(http.StatusCreated)
 }
 
 func (h *WebDAVHandler) handleTransfer(w http.ResponseWriter, r *http.Request) {
-	project, user := h.projectAndUser(w, r)
-	if project == nil {
-		return
-	}
+	project := middleware.Project(r.Context())
+	user := middleware.User(r.Context())
 	destPath, err := h.destinationPath(r, project)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -567,25 +526,19 @@ func (h *WebDAVHandler) handleTransfer(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "COPY of collections not supported", http.StatusBadRequest)
 		return
 	}
-	if src.Kind == service.ResourceRoot {
-		http.Error(w, "cannot move the project root", http.StatusForbidden)
-		return
-	}
 	parent, name, err := h.pathResolver.ResolveParent(ctx, project, destPath, user.ID)
 	if err != nil {
 		h.internalError(w, "failed to resolve destination parent", err)
 		return
 	}
-	if parent == nil {
-		http.Error(w, "destination parent does not exist", http.StatusConflict)
-		return
+	destination := files.Destination{Parent: parent, Name: name, Overwrite: !strings.EqualFold(r.Header.Get("Overwrite"), "F")}
+	if parent != nil {
+		destination.Existing, err = h.pathResolver.Resolve(ctx, project, destPath, user.ID)
+		if err != nil {
+			h.internalError(w, "failed to resolve destination", err)
+			return
+		}
 	}
-	existing, err := h.pathResolver.Resolve(ctx, project, destPath, user.ID)
-	if err != nil {
-		h.internalError(w, "failed to resolve destination", err)
-		return
-	}
-	destination := files.Destination{Parent: parent, Name: name, Existing: existing, Overwrite: strings.ToUpper(r.Header.Get("Overwrite")) != "F"}
 	actor := davActor(r)
 	var result files.TransferResult
 	if r.Method == "COPY" {
@@ -594,7 +547,7 @@ func (h *WebDAVHandler) handleTransfer(w http.ResponseWriter, r *http.Request) {
 		result, err = h.operations.Move(ctx, actor, project, src, destination)
 	}
 	if err != nil {
-		h.writeDAVFileError(w, r, err, destination.Overwrite)
+		h.writeDAVFileError(w, r, err)
 		return
 	}
 	if result.Revision != nil {
@@ -605,52 +558,6 @@ func (h *WebDAVHandler) handleTransfer(w http.ResponseWriter, r *http.Request) {
 		status = http.StatusCreated
 	}
 	w.WriteHeader(status)
-}
-
-func (h *WebDAVHandler) projectAndUser(w http.ResponseWriter, r *http.Request) (*model.Project, *model.User) {
-	project := middleware.GetProjectFromContext(r.Context())
-	if project == nil {
-		http.Error(w, "project not found", http.StatusNotFound)
-		return nil, nil
-	}
-	user := middleware.GetUserFromContext(r.Context())
-	if user == nil {
-		w.Header().Set("WWW-Authenticate", `Basic realm="FileMonk WebDAV", charset="UTF-8"`)
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return nil, nil
-	}
-	return project, user
-}
-
-func writeDAVAuthorizationError(w http.ResponseWriter, err error) bool {
-	switch {
-	case err == nil:
-		return false
-	case authorization.IsDenied(err):
-		http.Error(w, "insufficient permissions", http.StatusForbidden)
-	default:
-		http.Error(w, "authorization unavailable", http.StatusInternalServerError)
-	}
-	return true
-}
-
-// The caller selects the DAV status for ResourceNotFound.
-func (h *WebDAVHandler) authorizeResult(
-	w http.ResponseWriter,
-	r *http.Request,
-	user *model.User,
-	project *model.Project,
-	result *service.ResolveResult,
-	fileAction, folderAction authorization.Action,
-) bool {
-	switch result.Kind {
-	case service.ResourceRoot, service.ResourceFolder:
-		return !writeDAVAuthorizationError(w, h.authorizer.Require(r.Context(), authorization.PrincipalFromUser(user), folderAction, authorization.FolderResource(project.ID, result.Folder.ID)))
-	case service.ResourceFile:
-		return !writeDAVAuthorizationError(w, h.authorizer.Require(r.Context(), authorization.PrincipalFromUser(user), fileAction, authorization.FileResource(project.ID, result.File.ID)))
-	default:
-		return true
-	}
 }
 
 func (h *WebDAVHandler) resourcePath(r *http.Request) string {

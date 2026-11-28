@@ -106,26 +106,3 @@ func TestEvaluatorFailsClosedWithoutPolicyStore(t *testing.T) {
 		t.Fatalf("Require() error = %v, want policy-store failure", err)
 	}
 }
-
-func TestBuiltInRolePermissionsRemainMigrationReference(t *testing.T) {
-	if got := BuiltInRolePermissions(ScopeProject, "unknown"); got != nil {
-		t.Errorf("unknown role permissions = %v, want nil", got)
-	}
-
-	uploader := BuiltInRolePermissions(ScopeShare, "uploader")
-	if !contains(uploader, ActionFileUpload) || contains(uploader, ActionFileDelete) {
-		t.Errorf("uploader permissions = %v, want upload without delete", uploader)
-	}
-	if got := BuiltInRolePermissions(ScopeProject, "uploader"); got != nil {
-		t.Errorf("project uploader permissions = %v, want nil", got)
-	}
-}
-
-func contains(permissions []Action, want Action) bool {
-	for _, permission := range permissions {
-		if permission == want {
-			return true
-		}
-	}
-	return false
-}

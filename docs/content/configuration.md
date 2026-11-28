@@ -187,6 +187,13 @@ key. Copy the key names exactly, underscores and all.
 | `oidc.<name>.client_secret` | string | none | |
 | `oidc.<name>.issuer_url` | string | none | |
 
+### `rate_limit`
+
+| Key | Type | Default | Notes |
+|---|---|---|---|
+| `share_password_failures` | int | `5` | Failed password attempts per public share link. |
+| `share_password_window` | duration | `"1m"` | Window for failed share-link password attempts. |
+
 ### `settings`
 
 | Key | Type | Default | Notes |
@@ -267,19 +274,13 @@ machines share that range.
 
 ## 6. `settings.encryption_key`
 
-This key encrypts exactly one thing: storage credentials entered through the
-admin UI (`credential_mode: "stored"`). Credentials supplied in the config
-file or by an instance role never touch it. An instance whose credentials
-all come from the environment does not need the key at all.
+This key encrypts storage credentials saved in the admin UI and the stored
+SMTP relay password. Deployments that use external storage credentials and
+an unauthenticated SMTP relay can leave it empty.
 
-Mechanics, from `internal/service/storageconfig.go`:
-
-- AES-256-GCM. Each stored row is an envelope (format version, key id,
-  nonce, ciphertext).
-- The ciphertext is bound to the location's identity: type, endpoint,
-  bucket, root, and addressing, all added as authenticated data. A
-  credential lifted onto another location does not decrypt into that
-  location's keys. It does not decrypt at all.
+Both secrets use AES-256-GCM. A storage credential is bound to the
+location type, endpoint, bucket, root, and addressing. The SMTP password is
+bound to the relay host, port, username, and sender address.
 
 ```bash
 openssl rand -base64 32
@@ -306,9 +307,8 @@ Set that location's `credential_mode` to `external`, delete its
 
 1. Move the old value to `settings.previous_encryption_key`.
 2. Put the new one in `settings.encryption_key`.
-3. Deploy. Both keys are accepted for decryption, and each credential is
-   re-sealed under the current key the first time it is read, which happens
-   at startup.
+3. Deploy. Startup accepts both keys for decryption and re-seals stored
+   storage credentials and the SMTP password under the current key.
 4. Remove `previous_encryption_key` on the next deploy.
 
 The previous key is accepted for decryption and never for encryption, so

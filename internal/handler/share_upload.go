@@ -22,7 +22,7 @@ func (h *ShareHandler) uploadToLink(w http.ResponseWriter, r *http.Request, shar
 		return
 	}
 
-	folder, err := h.tree.GetFolder(r.Context(), share.ResourceID)
+	folder, err := h.tree.GetProjectFolder(r.Context(), share.ResourceID, share.ProjectID)
 	if err != nil || folder == nil {
 		NotFound(w, "share link not found")
 		return
@@ -47,18 +47,18 @@ func (h *ShareHandler) uploadToLink(w http.ResponseWriter, r *http.Request, shar
 	}
 	defer func() { _ = part.Close() }()
 
-	name, err := sanitizeFilename(header.Filename)
+	name, err := files.SanitizeUploadName(header.Filename)
 	if err != nil {
 		BadRequest(w, "invalid filename")
 		return
 	}
 
-	actor := requestActor(r, files.ResourceAccess)
+	actor := linkActor(r, share)
 	record, err := h.operations.Upload(r.Context(), actor, project, files.Upload{
 		FolderID: folder.ID, Name: name, Size: header.Size, MimeType: header.Header.Get("Content-Type"), Body: part,
-	}, share)
+	})
 	if err != nil {
-		writeJSONFileError(w, err, publicUploadErrors)
+		writeJSONUploadError(w, err, "failed to upload file")
 		return
 	}
 	metrics.UploadOperations.WithLabelValues("share_link", "completed").Inc()

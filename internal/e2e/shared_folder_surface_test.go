@@ -52,11 +52,11 @@ func TestTrashedGrantConfersNothing(t *testing.T) {
 		t.Fatalf("failed to reload target: %v", err)
 	}
 	tgt.ParentID = &elsewhere.ID
-	if err := env.Tree.RelocateFolder(ctx, project.ID, tgt); err != nil {
+	if err := env.RelocateFolder(ctx, project.ID, tgt); err != nil {
 		t.Fatalf("failed to move target out: %v", err)
 	}
 
-	if err := env.Tree.TrashFolder(ctx, project.ID, shared.ID, owner.ID, nil); err != nil {
+	if err := env.Tree.TrashFolder(ctx, project.ID, shared.ID, owner.ID, testutil.AllowFolderMutation); err != nil {
 		t.Fatalf("failed to trash the granted folder: %v", err)
 	}
 
@@ -66,7 +66,7 @@ func TestTrashedGrantConfersNothing(t *testing.T) {
 		t.Fatalf("failed to reload target: %v", err)
 	}
 	tgt.ParentID = &reused.ID
-	if err := env.Tree.RelocateFolder(ctx, project.ID, tgt); err != nil {
+	if err := env.RelocateFolder(ctx, project.ID, tgt); err != nil {
 		t.Fatalf("failed to move target back: %v", err)
 	}
 
@@ -80,7 +80,7 @@ func TestTrashedGrantConfersNothing(t *testing.T) {
 
 	// The grant now points at a trashed folder, so it confers nothing.
 	check := env.Authorizer.FolderMutationCheck(authorization.PrincipalFromUser(user), authorization.ActionFolderRename)
-	_, _, err = env.Tree.RenameFolder(ctx, project.ID, target.ID, "changed", check)
+	_, err = env.RenameFolder(ctx, project.ID, target.ID, "changed", check)
 
 	var denied *authorization.DeniedError
 	if !errors.As(err, &denied) {

@@ -15,7 +15,6 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"golang.org/x/crypto/bcrypt"
-	"golang.org/x/oauth2"
 
 	"github.com/mr-karan/filemonk/internal/auth"
 	"github.com/mr-karan/filemonk/internal/metrics"
@@ -25,10 +24,6 @@ import (
 	"github.com/mr-karan/filemonk/internal/repository"
 	"github.com/mr-karan/filemonk/internal/service"
 )
-
-var oauthHTTPClient = &http.Client{
-	Timeout: 10 * time.Second,
-}
 
 type AuthHandler struct {
 	oidcManager  *auth.OIDCManager
@@ -423,25 +418,8 @@ func (h *AuthHandler) Callback(w http.ResponseWriter, r *http.Request) {
 
 	userInfo, err := provider.GetUserInfo(r.Context(), token)
 	if err != nil {
-		if providerName == "github" {
-			userInfo, err = h.getGitHubUserInfo(r.Context(), provider, token)
-			if err != nil {
-				InternalError(w, "failed to get user info")
-				return
-			}
-		} else {
-			InternalError(w, "failed to get user info")
-			return
-		}
-	}
-	// GitHub omits private addresses from /user. When that happens, use the
-	// verified primary address from /user/emails. Without this fallback,
-	// resolveOIDCUser rejects an account that GitHub can identify.
-	if providerName == "github" && userInfo != nil && userInfo.Email == "" {
-		if email, emailErr := h.getGitHubPrimaryEmail(r.Context(), token.AccessToken); emailErr == nil {
-			userInfo.Email = email
-			userInfo.EmailVerified = true
-		}
+		InternalError(w, "failed to get user info")
+		return
 	}
 
 	user, err := h.resolveOIDCUser(r.Context(), middleware.RequestFacts(r.Context()), providerName, userInfo)
@@ -557,102 +535,6 @@ func (h *AuthHandler) resolveOIDCUser(ctx context.Context, facts model.RequestFa
 	})
 
 	return created, nil
-}
-
-func (h *AuthHandler) getGitHubUserInfo(ctx context.Context, provider *auth.OIDCProvider, token *oauth2.Token) (*auth.UserInfo, error) {
-	req, err := http.NewRequestWithContext(ctx, "GET", "https://api.github.com/user", nil)
-	if err != nil {
-		return nil, err
-	}
-
-	req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", token.AccessToken))
-	req.Header.Set("Accept", "application/json")
-
-	resp, err := oauthHTTPClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("github API returned status %d", resp.StatusCode)
-	}
-
-	var ghUser struct {
-		ID        int64  `json:"id"`
-		Login     string `json:"login"`
-		Name      string `json:"name"`
-		Email     string `json:"email"`
-		AvatarURL string `json:"avatar_url"`
-	}
-
-	if err := json.NewDecoder(resp.Body).Decode(&ghUser); err != nil {
-		return nil, err
-	}
-
-	if ghUser.Email == "" {
-		ghUser.Email, _ = h.getGitHubPrimaryEmail(ctx, token.AccessToken)
-	}
-
-	name := ghUser.Name
-	if name == "" {
-		name = ghUser.Login
-	}
-
-	return &auth.UserInfo{
-		Subject: fmt.Sprintf("%d", ghUser.ID),
-		Email:   ghUser.Email,
-		// Both sources are verified addresses: GitHub only publishes an address
-		// on the profile once it is confirmed, and the fallback below filters
-		// on the verified flag.
-		EmailVerified: ghUser.Email != "",
-		Name:          name,
-		AvatarURL:     ghUser.AvatarURL,
-	}, nil
-}
-
-func (h *AuthHandler) getGitHubPrimaryEmail(ctx context.Context, accessToken string) (string, error) {
-	req, err := http.NewRequestWithContext(ctx, "GET", "https://api.github.com/user/emails", nil)
-	if err != nil {
-		return "", err
-	}
-
-	req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", accessToken))
-	req.Header.Set("Accept", "application/json")
-
-	resp, err := oauthHTTPClient.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("github API returned status %d", resp.StatusCode)
-	}
-
-	var emails []struct {
-		Email    string `json:"email"`
-		Primary  bool   `json:"primary"`
-		Verified bool   `json:"verified"`
-	}
-
-	if err := json.NewDecoder(resp.Body).Decode(&emails); err != nil {
-		return "", err
-	}
-
-	for _, email := range emails {
-		if email.Primary && email.Verified {
-			return email.Email, nil
-		}
-	}
-
-	for _, email := range emails {
-		if email.Verified {
-			return email.Email, nil
-		}
-	}
-
-	return "", fmt.Errorf("no verified email found")
 }
 
 type RefreshRequest struct {

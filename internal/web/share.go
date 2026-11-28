@@ -6,12 +6,20 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/mr-karan/filemonk/internal/files"
 	"github.com/mr-karan/filemonk/internal/listing"
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/service"
 )
 
 type publicShareView struct {
+	View
+	Viewer  listing.Viewer
+	Entries []listing.Entry
+	Public  shareDetailsView
+}
+
+type shareDetailsView struct {
 	Name          string
 	File          *model.File
 	IsFolder      bool
@@ -37,15 +45,15 @@ func (s *Server) SharePage(w http.ResponseWriter, r *http.Request) {
 
 	public := shareDetails(share)
 	public.NeedsPassword = share.HasPassword
-	data := folderView{
-		ProjectView: ProjectView{View: s.page(r, "Shared file", "")},
-		Viewer:      listing.Viewer{Surface: listing.Public, Token: token},
-		Public:      &public,
+	data := publicShareView{
+		View:   s.page(r, "Shared file", ""),
+		Viewer: listing.Viewer{Surface: listing.Public, Token: token},
 	}
 
 	if !public.NeedsPassword {
+		actor := files.Actor{Access: files.LinkAccess, Link: share}
 		if public.IsFolder {
-			folder, err := s.deps.Tree.GetFolder(r.Context(), share.ResourceID)
+			folder, err := s.deps.Tree.GetProjectFolder(r.Context(), share.ResourceID, share.ProjectID)
 			if err != nil {
 				s.handleError(w, r, err)
 				return
@@ -57,7 +65,16 @@ func (s *Server) SharePage(w http.ResponseWriter, r *http.Request) {
 			}
 			public.Name = folder.Name
 			if !public.AllowUpload {
-				contents, err := listing.Read(r.Context(), s.deps.Tree, folder)
+				project, err := s.deps.ProjectRepo.GetByID(r.Context(), share.ProjectID)
+				if err != nil {
+					s.handleError(w, r, err)
+					return
+				}
+				if project == nil {
+					s.handleError(w, r, errNotFound)
+					return
+				}
+				contents, err := s.deps.Files.ReadFolder(r.Context(), actor, project, folder, true)
 				if err != nil {
 					s.handleError(w, r, err)
 					return
@@ -65,22 +82,27 @@ func (s *Server) SharePage(w http.ResponseWriter, r *http.Request) {
 				data.Entries = contents.Entries(data.Viewer, true)
 			}
 		} else {
-			file, err := s.deps.Tree.GetFile(r.Context(), share.ResourceID)
+			result, err := s.deps.Tree.GetFileWithProject(r.Context(), share.ResourceID)
 			if err != nil {
 				s.handleError(w, r, err)
 				return
 			}
-			if file == nil {
+			if result == nil {
 				s.errorPage(w, r, http.StatusNotFound, "Link unavailable",
 					"The file behind this link no longer exists.")
 				return
 			}
-			public.Name, public.File = file.Name, file
+			if err := s.deps.Files.ReadFile(r.Context(), actor, result.Project, result.File.ID); err != nil {
+				s.handleError(w, r, err)
+				return
+			}
+			public.Name, public.File = result.File.Name, result.File
 		}
 		data.Title = public.Name
 	}
 
-	s.render(w, r, "page-folder", data)
+	data.Public = public
+	s.render(w, r, "page-share", data)
 }
 
 // RenderPublicContents renders the same markup for the initial page and for
@@ -88,16 +110,16 @@ func (s *Server) SharePage(w http.ResponseWriter, r *http.Request) {
 func (s *Server) RenderPublicContents(w http.ResponseWriter, share *model.ShareLink, name string, contents listing.Contents, file *model.File) error {
 	public := shareDetails(share)
 	public.Name, public.File = name, file
-	view := folderView{
+	view := publicShareView{
 		Viewer: listing.Viewer{Surface: listing.Public, Token: share.Token},
-		Public: &public,
+		Public: public,
 	}
 	view.Entries = contents.Entries(view.Viewer, true)
 	return s.renderer.HTML(w, http.StatusOK, "public-contents", view)
 }
 
-func shareDetails(share *model.ShareLink) publicShareView {
-	view := publicShareView{
+func shareDetails(share *model.ShareLink) shareDetailsView {
+	view := shareDetailsView{
 		IsFolder:    share.ResourceType == model.ResourceTypeFolder,
 		AllowUpload: share.AllowUpload,
 		ExpiresAt:   share.ExpiresAt,

@@ -27,6 +27,14 @@ type TransferResult struct {
 }
 
 func (o *Operations) Move(ctx context.Context, actor Actor, project *model.Project, source *service.ResolveResult, dst Destination) (TransferResult, error) {
+	if source.Folder != nil {
+		if err := repository.CheckMutableFolder(source.Folder.Path); err != nil {
+			return TransferResult{}, err
+		}
+	}
+	if dst.Parent == nil {
+		return TransferResult{}, repository.ErrInvalidEntryParent
+	}
 	if !ValidName(dst.Name) {
 		return TransferResult{}, ErrInvalidName
 	}
@@ -65,7 +73,7 @@ func (o *Operations) Move(ctx context.Context, actor Actor, project *model.Proje
 			current, err := o.replaceFromFile(ctx, actor, project, file, target, &contentMove{source: file, destination: target, sourceActions: actions})
 			return TransferResult{Revision: current}, err
 		}
-		_, err = o.applyFileChanges(ctx, actor, project.ID, file, changes, &move, role, actions)
+		_, err = o.applyFileChanges(ctx, actor, project, file, changes, &move, role, actions)
 		return TransferResult{Created: created}, err
 	}
 
@@ -89,7 +97,7 @@ func (o *Operations) Move(ctx context.Context, actor Actor, project *model.Proje
 	if err := o.checkMoveDestination(ctx, actor, project, dst, &move); err != nil {
 		return TransferResult{}, err
 	}
-	_, err = o.applyFolderChanges(ctx, actor, folder, changes, &move, role, actions)
+	_, err = o.applyFolderChanges(ctx, actor, project, folder, changes, &move, role, actions)
 	return TransferResult{Created: created}, err
 }
 
@@ -130,6 +138,9 @@ func (o *Operations) checkMoveDestination(ctx context.Context, actor Actor, proj
 }
 
 func (o *Operations) Copy(ctx context.Context, actor Actor, project *model.Project, source *model.File, dst Destination, sourcePath string) (TransferResult, error) {
+	if dst.Parent == nil {
+		return TransferResult{}, repository.ErrInvalidEntryParent
+	}
 	if _, err := o.require(ctx, actor, authorization.FileResource(project.ID, source.ID), authorization.ActionFileRead); err != nil {
 		return TransferResult{}, err
 	}
@@ -168,7 +179,7 @@ func (o *Operations) Copy(ctx context.Context, actor Actor, project *model.Proje
 	if err := o.writeNew(ctx, project, file, folderCheck(actor, authorization.ActionFileUpload), nil, source.StorageKey, replacement); err != nil {
 		return TransferResult{}, err
 	}
-	o.record(actor, role, model.AuditFileCopy, authorization.FileResource(project.ID, file.ID),
+	o.record(actor, project, role, model.AuditFileCopy, authorization.FileResource(project.ID, file.ID),
 		model.JSONB{"from": sourcePath, "to": path.Join(dst.Parent.Path, dst.Name), "name": dst.Name})
 	return TransferResult{Created: created}, nil
 }

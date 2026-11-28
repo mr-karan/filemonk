@@ -1,12 +1,13 @@
 package web_test
 
 import (
-	"context"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
 
+	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/testutil"
 )
 
@@ -22,11 +23,6 @@ func TestLoginPageRendersCurrentUploadPolicy(t *testing.T) {
 	env := webTestEnv(t)
 	admin := env.CreateUser("settings-admin@example.com", "Admin", true)
 	original := env.Settings.Get()
-	t.Cleanup(func() {
-		if err := env.Settings.Save(context.Background(), original, admin.ID); err != nil {
-			t.Errorf("restore upload policy: %v", err)
-		}
-	})
 
 	for _, ext := range []string{".pdf", ".txt"} {
 		settings := original
@@ -42,5 +38,29 @@ func TestLoginPageRendersCurrentUploadPolicy(t *testing.T) {
 		if !strings.Contains(res.Body.String(), `"allowedExtensions":["`+ext+`"]`) {
 			t.Errorf("login page did not render the current upload extension %q", ext)
 		}
+	}
+}
+
+func TestJobErrorStaysInItsSortableRow(t *testing.T) {
+	env := webTestEnv(t)
+	admin := env.CreateUser("jobs-admin@example.com", "Admin", true)
+	errText := "storage reconciliation failed"
+	if _, err := env.DB.Pool.Exec(t.Context(), "UPDATE background_jobs SET status = 'failed', last_error = $1 WHERE id = 'storage_reconciler'", errText); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/admin/jobs", nil)
+	req.AddCookie(&http.Cookie{Name: middleware.SessionCookie, Value: env.GetToken(admin)})
+	res := httptest.NewRecorder()
+	env.Router.ServeHTTP(res, req)
+	if res.Code != http.StatusOK {
+		t.Fatalf("jobs status = %d", res.Code)
+	}
+	_, remaining, found := strings.Cut(res.Body.String(), `data-name="storage_reconciler"`)
+	row, _, _ := strings.Cut(remaining, "</tr>")
+	if !found || !strings.Contains(row, `role="alert"`) || !strings.Contains(row, errText) {
+		t.Error("job's error is not visible inside its own sortable row")
+	}
+	if !strings.Contains(row, "Every 30 minutes") {
+		t.Error("reconciliation schedule should be described in minutes")
 	}
 }

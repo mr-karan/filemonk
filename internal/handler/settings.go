@@ -8,7 +8,6 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
-	"github.com/mr-karan/filemonk/internal/config"
 	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
@@ -20,14 +19,14 @@ import (
 type SettingsHandler struct {
 	settings *service.SettingsService
 	audit    *service.AuditService
-	system   config.SystemInfo
+	system   service.SystemInfo
 	storage  *service.StorageConfigService
 }
 
 func NewSettingsHandler(
 	settings *service.SettingsService,
 	audit *service.AuditService,
-	system config.SystemInfo,
+	system service.SystemInfo,
 	storage *service.StorageConfigService,
 ) *SettingsHandler {
 	return &SettingsHandler{settings: settings, audit: audit, system: system, storage: storage}
@@ -83,7 +82,7 @@ func (h *SettingsHandler) Update(w http.ResponseWriter, r *http.Request) {
 	Success(w, h.settings.Get())
 }
 
-// System exposes only the bootstrap configuration redacted by config.SystemInfo.
+// System exposes only the bootstrap configuration redacted by service.SystemInfo.
 func (h *SettingsHandler) System(w http.ResponseWriter, r *http.Request) {
 	Success(w, h.system)
 }

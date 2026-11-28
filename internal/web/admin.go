@@ -16,7 +16,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/mr-karan/filemonk/internal/authorization"
-	"github.com/mr-karan/filemonk/internal/jobs"
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
 	"github.com/mr-karan/filemonk/internal/service"
@@ -414,6 +413,12 @@ func (s *Server) AdminGroupPage(w http.ResponseWriter, r *http.Request) {
 		s.deps.Logger.Warn("failed to list projects for the team picker", "error", err)
 	}
 
+	roles, err := s.deps.AuthorizationRepo.ListRoles(r.Context(), "project")
+	if err != nil {
+		s.handleError(w, r, err)
+		return
+	}
+
 	data := adminGroupView{
 		View:         s.page(r, group.Name, "admin.groups"),
 		Group:        *group,
@@ -421,7 +426,7 @@ func (s *Server) AdminGroupPage(w http.ResponseWriter, r *http.Request) {
 		TeamProjects: projects,
 		Limits:       s.deps.Limits.ForGroup(group),
 		AllProjects:  all,
-		ProjectRoles: s.roleOptions(r.Context(), "project"),
+		ProjectRoles: roles,
 	}
 
 	s.render(w, r, "page-admin-group", data)
@@ -521,10 +526,6 @@ func (s *Server) AdminJobsPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	for i := range list {
-		list[i].ScheduleHuman = jobs.DescribeCronSchedule(list[i].Schedule)
-	}
-
 	data := adminJobsView{
 		View: s.page(r, "Background jobs", "admin.jobs"),
 		Jobs: list,
@@ -621,7 +622,7 @@ func (s *Server) AdminAuditPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	actors, projects, err := s.auditLabels.DistinctLabels(r.Context())
+	actors, projects, err := s.auditLabels.distinctLabels(r.Context())
 	if err != nil {
 		// The pickers are a convenience; losing them should not lose the page.
 		s.deps.Logger.Warn("could not load audit filter options", "error", err)

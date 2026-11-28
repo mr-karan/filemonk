@@ -1,11 +1,15 @@
+{{ define "page-share" }}
+{{ template "bare-header" . }}
+{{ template "public-share" . }}
+{{ template "bare-footer" . }}
+{{ end }}
+
 {{ define "public-share" }}
 {{- $upload := UploadPolicy -}}
 <div class="centered-page">
 	<div class="panel" {{ if and .Public.IsFolder (not .Public.AllowUpload) (not .Public.NeedsPassword) }}style="max-width: 48rem"{{ end }}
 		:style="{ 'max-width': (isFolder && !locked && !allowUpload) ? '48rem' : '30rem' }"
-		x-data="folderView({
-			surface: 'public',
-			transport: 'multipart',
+		x-data="publicShareView({
 			basePath: {{ ToJSON .Viewer.APIPath }},
 			canUpload: {{ .Public.AllowUpload }},
 			locked: {{ .Public.NeedsPassword }},
@@ -118,7 +122,7 @@
 		{{ end }}
 	</div>
 </div>
-<script type="module" src="/static/js/views/folder.js?v={{ AssetVersion }}" defer></script>
+<script type="module" src="/static/js/views/public-link.js?v={{ AssetVersion }}" defer></script>
 {{ end }}
 
 {{ define "public-contents" }}

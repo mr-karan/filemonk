@@ -45,6 +45,41 @@ func (q *Queries) GetSMTPConfig(ctx context.Context) (SmtpConfig, error) {
 	return i, err
 }
 
+const replaceSMTPPasswordEnvelope = `-- name: ReplaceSMTPPasswordEnvelope :exec
+UPDATE smtp_config
+SET format_version = $1,
+    key_id = $2,
+    nonce = $3,
+    ciphertext = $4
+WHERE id = TRUE
+  AND key_id = $5
+  AND nonce = $6
+  AND ciphertext = $7
+`
+
+type ReplaceSMTPPasswordEnvelopeParams struct {
+	NewFormatVersion *int32  `db:"new_format_version" json:"new_format_version"`
+	NewKeyID         *string `db:"new_key_id" json:"new_key_id"`
+	NewNonce         []byte  `db:"new_nonce" json:"new_nonce"`
+	NewCiphertext    []byte  `db:"new_ciphertext" json:"new_ciphertext"`
+	OldKeyID         *string `db:"old_key_id" json:"old_key_id"`
+	OldNonce         []byte  `db:"old_nonce" json:"old_nonce"`
+	OldCiphertext    []byte  `db:"old_ciphertext" json:"old_ciphertext"`
+}
+
+func (q *Queries) ReplaceSMTPPasswordEnvelope(ctx context.Context, arg ReplaceSMTPPasswordEnvelopeParams) error {
+	_, err := q.db.Exec(ctx, replaceSMTPPasswordEnvelope,
+		arg.NewFormatVersion,
+		arg.NewKeyID,
+		arg.NewNonce,
+		arg.NewCiphertext,
+		arg.OldKeyID,
+		arg.OldNonce,
+		arg.OldCiphertext,
+	)
+	return err
+}
+
 const upsertSMTPConfig = `-- name: UpsertSMTPConfig :exec
 INSERT INTO smtp_config (
     id, host, port, username, from_address, from_name, tls_mode,

@@ -32,16 +32,15 @@ func (a *Authenticator) Authenticate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		token := extractBearerToken(r)
 		var user *model.User
+		var err error
 		if strings.HasPrefix(token, repository.PersonalAccessTokenPrefix) {
-			// Bearer PAT failures all produce the same challenge.
-			user, _ = a.patUser(r.Context(), token, "")
+			user, err = a.patUser(r.Context(), token, "")
 		} else if token != "" {
-			var err error
 			user, err = a.accessUser(r.Context(), token)
-			if err != nil && !errors.Is(err, auth.ErrInvalidToken) {
-				httpx.Error(w, http.StatusInternalServerError, "internal server error")
-				return
-			}
+		}
+		if err != nil && !errors.Is(err, auth.ErrInvalidToken) && !errors.Is(err, errPATRevoked) && !errors.Is(err, errPATExpired) {
+			httpx.Error(w, http.StatusInternalServerError, "internal server error")
+			return
 		}
 		if user == nil {
 			httpx.Error(w, http.StatusUnauthorized, "unauthorized")

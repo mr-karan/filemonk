@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -272,6 +273,11 @@ func NewStorageConfigService(
 		backends: storage.NewManager(model.StorageBackend(cfg.DefaultBackend)),
 		external: StorageCredentials{AccessKeyID: cfg.S3.AccessKeyID, SecretAccessKey: cfg.S3.SecretAccessKey},
 	}
+	root, err := filepath.Abs(cfg.Local.RootDir)
+	if err != nil {
+		return nil, fmt.Errorf("resolve configured local storage root: %w", err)
+	}
+	cfg.Local.RootDir = root
 	if err := s.seedFromConfig(ctx, cfg); err != nil {
 		return nil, fmt.Errorf("failed to seed storage locations: %w", err)
 	}

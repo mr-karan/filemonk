@@ -712,6 +712,11 @@ a:hover {
     white-space: nowrap;
   }
 
+  .job-list :is(.entry-name, .entry-meta) {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
 }
 
 @layer components {

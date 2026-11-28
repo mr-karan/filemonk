@@ -50,7 +50,7 @@ func (m EntryMove) replace(ctx context.Context, tx *projectMutation) error {
 		if parentID == nil || *parentID != m.ParentID || row.Name != m.Name || row.Path != entryPath(m.ParentPath, m.Name) {
 			return ErrMovePathChanged
 		}
-		if isDescendantPath(m.SourcePath, row.Path) {
+		if m.SourcePath != row.Path && PathWithin(m.SourcePath, row.Path) {
 			return ErrFolderMoveCycle
 		}
 		if err := tx.checkFolder(ctx, row, target.FolderCheck); err != nil {
@@ -84,14 +84,6 @@ type FileChanges struct {
 	ExpiresAt   *time.Time
 	ClearTTL    bool
 	NameAllowed func(string) bool
-}
-
-func (r *TreeStore) RenameFile(ctx context.Context, projectID, fileID uuid.UUID, newName string, check authorization.FileMutationCheck) (time.Time, error) {
-	file, err := r.UpdateFile(ctx, projectID, fileID, FileChanges{Name: &newName}, check)
-	if err != nil {
-		return time.Time{}, err
-	}
-	return file.UpdatedAt, nil
 }
 
 func (r *TreeStore) UpdateFile(ctx context.Context, projectID, fileID uuid.UUID, changes FileChanges, check authorization.FileMutationCheck) (*model.File, error) {
@@ -158,8 +150,8 @@ func (r *TreeStore) updateFile(ctx context.Context, projectID, fileID uuid.UUID,
 }
 
 var (
-	ErrEntryNotFound      = notFoundError("entry not found")
-	ErrInvalidEntryParent = notFoundError("destination folder not found")
+	ErrEntryNotFound      = errors.New("entry not found")
+	ErrInvalidEntryParent = errors.New("destination folder not found")
 	ErrFolderMoveCycle    = errors.New("cannot move a folder into itself or its descendant")
 	ErrModifyRoot         = errors.New("cannot modify root folder")
 )
@@ -169,28 +161,6 @@ type FolderChanges struct {
 	ParentID       *uuid.UUID
 	DefaultTTLDays *int
 	ClearTTL       bool
-
-	setParent bool // Relocate can explicitly set a nil parent.
-}
-
-func (r *TreeStore) RelocateFolder(ctx context.Context, projectID uuid.UUID, folder *model.Folder) error {
-	current, err := r.UpdateFolder(ctx, projectID, folder.ID, FolderChanges{
-		Name: &folder.Name, ParentID: folder.ParentID, setParent: true,
-		DefaultTTLDays: folder.DefaultTTLDays, ClearTTL: folder.DefaultTTLDays == nil,
-	}, nil)
-	if err != nil {
-		return err
-	}
-	*folder = *current
-	return nil
-}
-
-func (r *TreeStore) RenameFolder(ctx context.Context, projectID, folderID uuid.UUID, newName string, check authorization.FolderMutationCheck) (string, time.Time, error) {
-	folder, err := r.UpdateFolder(ctx, projectID, folderID, FolderChanges{Name: &newName}, check)
-	if err != nil {
-		return "", time.Time{}, err
-	}
-	return folder.Path, folder.UpdatedAt, nil
 }
 
 func (r *TreeStore) UpdateFolder(ctx context.Context, projectID, folderID uuid.UUID, changes FolderChanges, check authorization.FolderMutationCheck) (*model.Folder, error) {
@@ -204,12 +174,9 @@ func (r *TreeStore) MoveFolder(ctx context.Context, projectID, folderID uuid.UUI
 func (r *TreeStore) updateFolder(ctx context.Context, projectID, folderID uuid.UUID, changes FolderChanges, check authorization.FolderMutationCheck, move *EntryMove) (*model.Folder, error) {
 	return mutateProject(ctx, r.db, projectID, false, func(m *projectMutation) (*model.Folder, error) {
 		q := m.q
-		row, err := m.lockFolder(ctx, folderID, ErrEntryNotFound)
+		row, err := m.lockMutableFolder(ctx, folderID, ErrEntryNotFound)
 		if err != nil {
 			return nil, err
-		}
-		if row.Path == rootPath {
-			return nil, ErrModifyRoot
 		}
 
 		folder := folderToModel(row)
@@ -220,7 +187,7 @@ func (r *TreeStore) updateFolder(ctx context.Context, projectID, folderID uuid.U
 		if changes.Name != nil {
 			folder.Name = *changes.Name
 		}
-		if changes.ParentID != nil || changes.setParent {
+		if changes.ParentID != nil {
 			folder.ParentID = changes.ParentID
 		}
 		if changes.ClearTTL {
@@ -233,7 +200,7 @@ func (r *TreeStore) updateFolder(ctx context.Context, projectID, folderID uuid.U
 		if err != nil {
 			return nil, err
 		}
-		if isDescendantPath(newPath, row.Path) {
+		if newPath != row.Path && PathWithin(newPath, row.Path) {
 			return nil, ErrFolderMoveCycle
 		}
 

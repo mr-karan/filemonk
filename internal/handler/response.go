@@ -4,14 +4,11 @@ import (
 	"net/http"
 
 	"github.com/mr-karan/filemonk/internal/httpx"
-	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/service"
 )
 
 type Response struct {
-	Data    interface{} `json:"data,omitempty"`
-	Error   string      `json:"error,omitempty"`
-	Message string      `json:"message,omitempty"`
+	Data interface{} `json:"data,omitempty"`
 }
 
 type PaginatedResponse struct {
@@ -61,15 +58,6 @@ func Conflict(w http.ResponseWriter, message string) {
 	Error(w, http.StatusConflict, message)
 }
 
-func UploadNameConflict(w http.ResponseWriter, policy model.UploadConflictPolicy) {
-	code := "filename_conflict"
-	if policy == model.UploadConflictSkip {
-		code = "upload_skipped"
-	}
-	w.Header().Set("Upload-Conflict", code)
-	JSON(w, http.StatusConflict, httpx.Failure{Code: code, Error: "A file or folder with that name already exists"})
-}
-
 func TooManyRequests(w http.ResponseWriter, message string) {
 	Error(w, http.StatusTooManyRequests, message)
 }
@@ -81,15 +69,15 @@ func InternalError(w http.ResponseWriter, message string) {
 // FileTypeNotAllowed provides a stable, machine-readable response for
 // extension-policy rejections.
 func FileTypeNotAllowed(w http.ResponseWriter, filename string, policy service.UploadPolicy) {
-	JSON(w, http.StatusUnsupportedMediaType, struct {
+	JSON(w, fileTypeFailure.status, struct {
 		Error                   string   `json:"error"`
 		Code                    string   `json:"code"`
 		Filename                string   `json:"filename"`
 		AllowedExtensions       []string `json:"allowed_extensions"`
 		AllowExtensionlessFiles bool     `json:"allow_extensionless_files"`
 	}{
-		Error:                   "This file type is not allowed.",
-		Code:                    "file_type_not_allowed",
+		Error:                   fileTypeFailure.message,
+		Code:                    fileTypeFailure.code,
 		Filename:                filename,
 		AllowedExtensions:       policy.AllowedExtensions,
 		AllowExtensionlessFiles: policy.AllowExtensionlessFiles,

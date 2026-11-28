@@ -3,6 +3,7 @@ package handler
 import (
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/mr-karan/filemonk/internal/authorization"
 	"github.com/mr-karan/filemonk/internal/files"
@@ -15,10 +16,14 @@ import (
 func requestActor(r *http.Request, access files.Access) files.Actor {
 	ctx := r.Context()
 	return files.Actor{
-		Principal: authorization.PrincipalFromUser(middleware.GetUserFromContext(ctx)),
+		Principal: authorization.PrincipalFromUser(middleware.User(ctx)),
 		Facts:     middleware.RequestFacts(ctx),
 		Access:    access,
 	}
+}
+
+func linkActor(r *http.Request, link *model.ShareLink) files.Actor {
+	return files.Actor{Access: files.LinkAccess, Link: link, Facts: middleware.RequestFacts(r.Context())}
 }
 
 func davActor(r *http.Request) files.Actor {
@@ -29,105 +34,75 @@ func davActor(r *http.Request) files.Actor {
 
 type operationError struct {
 	status  int
+	code    string
 	message string
 }
 
-type jsonOperationErrors struct {
-	fallback       string
-	messages       map[error]operationError
-	conflict       string
-	uploadConflict bool
-}
+var (
+	fileTypeFailure     = operationError{http.StatusUnsupportedMediaType, "file_type_not_allowed", "This file type is not allowed."}
+	filenameConflict    = operationError{http.StatusConflict, "filename_conflict", "A file or folder with that name already exists"}
+	fileOperationErrors = []struct {
+		cause error
+		reply operationError
+	}{
+		{files.ErrNoChanges, operationError{http.StatusBadRequest, "", files.ErrNoChanges.Error()}},
+		{files.ErrMissingName, operationError{http.StatusBadRequest, "", files.ErrMissingName.Error()}},
+		{files.ErrInvalidName, operationError{http.StatusBadRequest, "", files.ErrInvalidName.Error()}},
+		{files.ErrInvalidTTL, operationError{http.StatusBadRequest, "", files.ErrInvalidTTL.Error()}},
+		{files.ErrFileTooLarge, operationError{http.StatusRequestEntityTooLarge, "", files.ErrFileTooLarge.Error()}},
+		{files.ErrShareLinkNoLongerUsable, operationError{http.StatusNotFound, "", "share link not found"}},
+		{files.ErrReplacementForbidden, operationError{http.StatusForbidden, "", files.ErrReplacementForbidden.Error()}},
+		{files.ErrOutsideLink, operationError{http.StatusForbidden, "", files.ErrOutsideLink.Error()}},
+		{files.ErrSameEntry, operationError{http.StatusForbidden, "", files.ErrSameEntry.Error()}},
+		{files.ErrDestinationExists, operationError{http.StatusPreconditionFailed, "", files.ErrDestinationExists.Error()}},
+		{repository.ErrEntryNotFound, operationError{http.StatusNotFound, "", repository.ErrEntryNotFound.Error()}},
+		{repository.ErrTrashEntryNotFound, operationError{http.StatusNotFound, "", repository.ErrTrashEntryNotFound.Error()}},
+		{repository.ErrShareLinkNotFound, operationError{http.StatusNotFound, "", repository.ErrShareLinkNotFound.Error()}},
+		{repository.ErrInvalidEntryParent, operationError{http.StatusBadRequest, "", "destination folder not found"}},
+		{repository.ErrFolderMoveCycle, operationError{http.StatusConflict, "", repository.ErrFolderMoveCycle.Error()}},
+		{repository.ErrModifyRoot, operationError{http.StatusForbidden, "", repository.ErrModifyRoot.Error()}},
+		{repository.ErrMovePathChanged, operationError{http.StatusPreconditionFailed, "", repository.ErrMovePathChanged.Error()}},
+		{repository.ErrRevisionConflict, operationError{http.StatusConflict, "revision_conflict", repository.ErrRevisionConflict.Error()}},
+		{repository.ErrUploadSkipped, operationError{http.StatusConflict, "upload_skipped", filenameConflict.message}},
+		{repository.ErrOffsetConflict, operationError{http.StatusConflict, "", "upload lease changed; check the offset before resuming"}},
+		{repository.ErrUploadFolderGone, operationError{http.StatusConflict, "", "the destination folder no longer exists"}},
+		{repository.ErrQuotaExceeded, operationError{http.StatusInsufficientStorage, "", repository.ErrQuotaExceeded.Error()}},
+		{repository.ErrFileNameNotAllowed, fileTypeFailure},
+		{authorization.ErrFolderIsGrantRoot, operationError{http.StatusForbidden, "", "a folder shared with you cannot be deleted; ask its owner"}},
+	}
+)
 
 func isDuplicateError(err error) bool {
 	return errors.Is(err, repository.ErrUploadNameConflict) || repository.IsUniqueViolation(err)
 }
 
-var fileUpdateErrors = jsonOperationErrors{
-	fallback: "failed to update file",
-	messages: map[error]operationError{
-		files.ErrInvalidName:             {http.StatusBadRequest, "invalid file name"},
-		repository.ErrEntryNotFound:      {http.StatusNotFound, "file not found"},
-		repository.ErrInvalidEntryParent: {http.StatusBadRequest, "invalid destination folder"},
-	},
-	conflict: "file with this name already exists in the destination folder",
-}
-
-var sharedFileUpdateErrors = jsonOperationErrors{
-	fallback: fileUpdateErrors.fallback,
-	messages: fileUpdateErrors.messages,
-	conflict: "file with this name already exists",
-}
-
-var folderCreateErrors = jsonOperationErrors{
-	fallback: "failed to create folder",
-	messages: map[error]operationError{
-		files.ErrMissingName:             {http.StatusBadRequest, "name is required"},
-		files.ErrInvalidName:             {http.StatusBadRequest, "invalid folder name"},
-		files.ErrInvalidTTL:              {http.StatusBadRequest, files.ErrInvalidTTL.Error()},
-		repository.ErrInvalidEntryParent: {http.StatusBadRequest, "invalid parent folder"},
-	},
-	conflict: "folder with this name already exists",
-}
-
-var folderUpdateErrors = jsonOperationErrors{
-	fallback: "failed to update folder",
-	messages: map[error]operationError{
-		files.ErrInvalidName:             {http.StatusBadRequest, "invalid folder name"},
-		files.ErrInvalidTTL:              {http.StatusBadRequest, files.ErrInvalidTTL.Error()},
-		repository.ErrEntryNotFound:      {http.StatusNotFound, "folder not found"},
-		repository.ErrInvalidEntryParent: {http.StatusBadRequest, "invalid parent folder"},
-		repository.ErrFolderMoveCycle:    {http.StatusBadRequest, repository.ErrFolderMoveCycle.Error()},
-		repository.ErrModifyRoot:         {http.StatusBadRequest, "cannot modify root folder"},
-	},
-	conflict: "folder with this name already exists",
-}
-
-var sharedFolderUpdateErrors = jsonOperationErrors{
-	fallback: folderUpdateErrors.fallback,
-	messages: map[error]operationError{
-		files.ErrInvalidName:        {http.StatusBadRequest, "invalid folder name"},
-		repository.ErrEntryNotFound: {http.StatusNotFound, "folder not found"},
-		repository.ErrModifyRoot:    {http.StatusForbidden, "the project root cannot be renamed"},
-	},
-	conflict: folderUpdateErrors.conflict,
-}
-
-var fileDeleteErrors = jsonOperationErrors{
-	fallback: "failed to delete file",
-	messages: map[error]operationError{
-		repository.ErrTrashEntryNotFound: {http.StatusNotFound, "file not found"},
-	},
-}
-
-var folderDeleteErrors = jsonOperationErrors{
-	fallback: "failed to delete folder",
-	messages: map[error]operationError{
-		repository.ErrTrashEntryNotFound:   {http.StatusNotFound, "folder not found"},
-		repository.ErrCannotTrashRoot:      {http.StatusForbidden, "the project root cannot be deleted"},
-		authorization.ErrFolderIsGrantRoot: {http.StatusForbidden, "a folder shared with you cannot be deleted; ask its owner"},
-	},
-}
-
-var restoreErrors = jsonOperationErrors{
-	fallback: "failed to restore",
-	messages: map[error]operationError{
-		repository.ErrTrashEntryNotFound: {http.StatusNotFound, "trash entry not found"},
-		repository.ErrQuotaExceeded:      {http.StatusInsufficientStorage, "restoring this would exceed the project's storage quota; free space first"},
-	},
-}
-
-func writeJSONFileError(w http.ResponseWriter, err error, responses jsonOperationErrors) {
-	if errors.Is(err, repository.ErrRevisionConflict) {
-		writeRevisionConflict(w)
-		return
-	}
-	if responses.uploadConflict && isDuplicateError(err) {
-		UploadNameConflict(w, model.UploadConflictError)
-		return
-	}
+func classifyFileError(err error) operationError {
 	if authorization.IsDenied(err) {
-		Forbidden(w, "access denied")
+		return operationError{http.StatusForbidden, "", "access denied"}
+	}
+	for _, spec := range fileOperationErrors {
+		if errors.Is(err, spec.cause) {
+			return spec.reply
+		}
+	}
+	if isDuplicateError(err) {
+		return filenameConflict
+	}
+	return operationError{}
+}
+
+func writeJSONFileError(w http.ResponseWriter, err error, fallback string) {
+	writeJSONOperationError(w, err, fallback, false)
+}
+
+func writeJSONUploadError(w http.ResponseWriter, err error, fallback string) {
+	writeJSONOperationError(w, err, fallback, true)
+}
+
+func writeJSONOperationError(w http.ResponseWriter, err error, fallback string, upload bool) {
+	reply := classifyFileError(err)
+	if reply.status == 0 {
+		InternalError(w, fallback)
 		return
 	}
 	var fileType *files.FileTypeError
@@ -135,97 +110,49 @@ func writeJSONFileError(w http.ResponseWriter, err error, responses jsonOperatio
 		FileTypeNotAllowed(w, fileType.Name, fileType.Policy)
 		return
 	}
-	for cause, reply := range responses.messages {
-		if errors.Is(err, cause) {
-			Error(w, reply.status, reply.message)
-			return
-		}
+	writeOperationFailure(w, reply, upload)
+}
+
+func writeOperationFailure(w http.ResponseWriter, reply operationError, upload bool) {
+	if reply.code == "revision_conflict" || (upload && (reply.code == "filename_conflict" || reply.code == "upload_skipped")) {
+		w.Header().Set("Upload-Conflict", reply.code)
 	}
-	if responses.conflict != "" && isDuplicateError(err) {
-		Conflict(w, responses.conflict)
+	JSON(w, reply.status, httpx.Failure{Error: reply.message, Code: reply.code})
+}
+
+func (h *WebDAVHandler) writeDAVFileError(w http.ResponseWriter, r *http.Request, err error) {
+	reply := classifyFileError(err)
+	if reply.status == 0 {
+		h.internalError(w, "file operation failed", err)
 		return
 	}
-	InternalError(w, responses.fallback)
-}
-
-var sharedUploadErrors = jsonOperationErrors{
-	fallback: "failed to upload file",
-	messages: map[error]operationError{
-		files.ErrInvalidName:           {http.StatusBadRequest, "invalid filename"},
-		files.ErrFileTooLarge:          {http.StatusRequestEntityTooLarge, "file too large"},
-		repository.ErrQuotaExceeded:    {http.StatusInsufficientStorage, "storage quota exceeded"},
-		repository.ErrUploadFolderGone: {http.StatusNotFound, "folder not found"},
-	},
-	conflict: "a file with that name already exists",
-}
-
-var publicUploadErrors = jsonOperationErrors{
-	uploadConflict: true,
-	fallback:       "failed to upload file",
-	messages: map[error]operationError{
-		files.ErrInvalidName:             {http.StatusBadRequest, "invalid filename"},
-		files.ErrFileTooLarge:            {http.StatusRequestEntityTooLarge, "file too large"},
-		repository.ErrQuotaExceeded:      {http.StatusInsufficientStorage, "storage quota exceeded"},
-		files.ErrShareLinkNoLongerUsable: {http.StatusNotFound, "share link not found"},
-		repository.ErrUploadFolderGone:   {http.StatusNotFound, "share link not found"},
-	},
-}
-
-var revisionRestoreErrors = jsonOperationErrors{
-	fallback: "failed to restore version",
-	messages: map[error]operationError{
-		repository.ErrQuotaExceeded: {http.StatusInsufficientStorage, "storage quota exceeded"},
-		repository.ErrEntryNotFound: {http.StatusNotFound, "file not found"},
-	},
-}
-
-var davFileErrors = map[error]operationError{
-	files.ErrInvalidName:               {http.StatusBadRequest, "invalid name"},
-	files.ErrFileTooLarge:              {http.StatusRequestEntityTooLarge, "file too large"},
-	files.ErrSameEntry:                 {http.StatusForbidden, "source and destination are the same entry"},
-	files.ErrDestinationExists:         {http.StatusPreconditionFailed, "destination already exists"},
-	repository.ErrFileNameNotAllowed:   {http.StatusUnsupportedMediaType, "file type not allowed"},
-	repository.ErrQuotaExceeded:        {http.StatusInsufficientStorage, "storage quota exceeded"},
-	repository.ErrInvalidEntryParent:   {http.StatusConflict, "destination parent does not exist"},
-	repository.ErrUploadFolderGone:     {http.StatusConflict, "destination parent does not exist"},
-	repository.ErrFolderMoveCycle:      {http.StatusConflict, repository.ErrFolderMoveCycle.Error()},
-	repository.ErrMovePathChanged:      {http.StatusPreconditionFailed, repository.ErrMovePathChanged.Error()},
-	repository.ErrRevisionConflict:     {http.StatusPreconditionFailed, repository.ErrRevisionConflict.Error()},
-	repository.ErrEntryNotFound:        {http.StatusNotFound, "source not found"},
-	repository.ErrTrashEntryNotFound:   {http.StatusNotFound, "not found"},
-	repository.ErrModifyRoot:           {http.StatusForbidden, repository.ErrModifyRoot.Error()},
-	repository.ErrCannotTrashRoot:      {http.StatusForbidden, "cannot delete the project root"},
-	authorization.ErrFolderIsGrantRoot: {http.StatusForbidden, "a folder shared with you cannot be deleted"},
-}
-
-func (h *WebDAVHandler) writeDAVFileError(w http.ResponseWriter, r *http.Request, err error, overwrite bool) {
-	if authorization.IsDenied(err) {
-		http.Error(w, "forbidden", http.StatusForbidden)
-		return
-	}
-	for cause, reply := range davFileErrors {
-		if errors.Is(err, cause) {
-			http.Error(w, reply.message, reply.status)
-			return
-		}
-	}
-	if isDuplicateError(err) {
-		status := http.StatusConflict
+	switch {
+	case errors.Is(err, repository.ErrInvalidEntryParent):
+		// DAV requires a conflict when an intermediate collection is absent.
+		reply.status = http.StatusConflict
+	case errors.Is(err, repository.ErrRevisionConflict):
+		reply.status = http.StatusPreconditionFailed
+	case reply.code == filenameConflict.code:
 		switch {
 		case r.Method == "MKCOL":
-			status = http.StatusMethodNotAllowed
-		case r.Method == "MOVE" && !overwrite:
-			status = http.StatusPreconditionFailed
+			reply.status = http.StatusMethodNotAllowed
+		case r.Method == "MOVE" && strings.EqualFold(r.Header.Get("Overwrite"), "F"):
+			reply.status = http.StatusPreconditionFailed
 		}
-		http.Error(w, "destination already exists", status)
-		return
+		reply.message = "destination already exists"
 	}
-	h.internalError(w, "file operation failed", err)
+	http.Error(w, reply.message, reply.status)
 }
 
-var downloadErrors = jsonOperationErrors{fallback: "failed to get file"}
-
-func writeRevisionConflict(w http.ResponseWriter) {
-	w.Header().Set("Upload-Conflict", "revision_conflict")
-	JSON(w, http.StatusConflict, httpx.Failure{Error: repository.ErrRevisionConflict.Error(), Code: "revision_conflict"})
+func writeTUSPublicationError(w http.ResponseWriter, err error) bool {
+	reply := classifyFileError(err)
+	if reply.status == 0 {
+		return false
+	}
+	if errors.Is(err, repository.ErrOffsetConflict) || errors.Is(err, repository.ErrUploadFolderGone) {
+		http.Error(w, reply.message, reply.status)
+	} else {
+		writeOperationFailure(w, reply, true)
+	}
+	return true
 }

@@ -15,7 +15,7 @@ import (
 var (
 	ErrRoleBuiltIn  = errors.New("built-in role cannot be changed")
 	ErrRoleInUse    = errors.New("role is assigned and cannot be deleted")
-	ErrRoleNotFound = notFoundError("role not found")
+	ErrRoleNotFound = errors.New("role not found")
 )
 
 // RoleDefinition is an administrator-editable named permission set. Rank is

@@ -81,10 +81,11 @@ type MailService struct {
 	closed bool
 
 	mu     sync.RWMutex
-	loaded *repository.SMTPConfig
+	loaded bool
+	relay  *repository.SMTPConfig
 	// gen counts invalidations. A cache fill that began before an
 	// administrator changed the relay must not install what it read: see
-	// config.
+	// Relay.
 	gen uint64
 }
 
@@ -184,16 +185,19 @@ func (s *MailService) Configured(ctx context.Context) bool {
 
 func (s *MailService) Relay(ctx context.Context) (*repository.SMTPConfig, error) {
 	s.mu.RLock()
-	cached, gen := s.loaded, s.gen
+	loaded, cached, gen := s.loaded, s.relay, s.gen
 	s.mu.RUnlock()
-	if cached != nil {
+	if loaded {
+		if cached == nil {
+			return nil, repository.ErrSMTPNotConfigured
+		}
 		return cached, nil
 	}
 
 	// Read outside the lock: this is a database round trip and holding a lock
 	// across it would serialise every send behind it.
 	cfg, err := s.repo.Get(ctx)
-	if err != nil {
+	if err != nil && !errors.Is(err, repository.ErrSMTPNotConfigured) {
 		return nil, err
 	}
 
@@ -205,10 +209,64 @@ func (s *MailService) Relay(ctx context.Context) (*repository.SMTPConfig, error)
 	// already happened. Every later invitation and reset token would go on
 	// travelling through a relay believed to be gone.
 	if s.gen == gen {
-		s.loaded = cfg
+		s.loaded, s.relay = true, cfg
 	}
 	s.mu.Unlock()
-	return cfg, nil
+	return cfg, err
+}
+
+// SMTPView exposes whether a password exists. It must never expose the password
+// itself.
+type SMTPView struct {
+	Configured         bool   `json:"configured"`
+	Host               string `json:"host"`
+	Port               int    `json:"port"`
+	Username           string `json:"username"`
+	FromAddress        string `json:"from_address"`
+	FromName           string `json:"from_name"`
+	TLSMode            string `json:"tls_mode"`
+	PasswordConfigured bool   `json:"password_configured"`
+}
+
+func (s *MailService) RelayView(ctx context.Context) (SMTPView, error) {
+	cfg, err := s.Relay(ctx)
+	if errors.Is(err, repository.ErrSMTPNotConfigured) {
+		return SMTPView{Port: 587, TLSMode: repository.TLSStartTLS, FromName: "FileMonk"}, nil
+	}
+	if err != nil {
+		return SMTPView{}, err
+	}
+	return SMTPView{
+		Configured: true, Host: cfg.Host, Port: cfg.Port, Username: cfg.Username,
+		FromAddress: cfg.FromAddress, FromName: cfg.FromName, TLSMode: cfg.TLSMode,
+		PasswordConfigured: cfg.Password != nil,
+	}, nil
+}
+
+// RotatePassword re-seals a password under the new key during startup.
+func (s *MailService) RotatePassword(ctx context.Context) error {
+	if s.keys == nil || s.keys.current == nil || s.keys.previous == nil {
+		return nil
+	}
+	cfg, err := s.repo.Get(ctx)
+	if errors.Is(err, repository.ErrSMTPNotConfigured) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if cfg.Password == nil || cfg.Password.KeyID == s.keys.current.id {
+		return nil
+	}
+	envelope, err := s.RebindPassword(cfg, cfg)
+	if err != nil {
+		return err
+	}
+	if err := s.repo.ReplacePasswordEnvelope(ctx, cfg.Password, envelope); err != nil {
+		return err
+	}
+	s.invalidateRelay()
+	return nil
 }
 
 func (s *MailService) SaveRelay(ctx context.Context, cfg *repository.SMTPConfig) error {
@@ -229,7 +287,7 @@ func (s *MailService) DeleteRelay(ctx context.Context) error {
 
 func (s *MailService) invalidateRelay() {
 	s.mu.Lock()
-	s.loaded = nil
+	s.loaded, s.relay = false, nil
 	s.gen++
 	s.mu.Unlock()
 }

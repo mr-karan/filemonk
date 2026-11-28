@@ -20,7 +20,7 @@
 	{{ template "admin-nav" . }}
 
 	{{ if .Rows }}
-		<div class="card page-content has-table" {{ if eq .Page.Pages 1 }}x-data="table({ sort: 'name' })"{{ end }}>
+		<div class="card page-content has-table" {{ if eq .Page.Pages 1 }}x-data="table()"{{ end }}>
 			{{ if eq .Page.Pages 1 }}
 			<div class="table-toolbar">
 				<input type="search" placeholder="Filter by project, owner or team" aria-label="Filter projects"

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/mr-karan/filemonk/internal/authorization"
+	"github.com/mr-karan/filemonk/internal/files"
 	"github.com/mr-karan/filemonk/internal/handler"
 	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/model"
@@ -110,7 +111,8 @@ func TestWebDAVAuthorizationWithoutPolicyStore(t *testing.T) {
 	owner := env.CreateUser("dav-admin@example.com", "Admin", true)
 	member := env.CreateUser("dav-member@example.com", "Member", false)
 	project := env.CreateProject(owner, "DAV", "dav-test")
-	h := handler.NewWebDAVHandler(nil, env.Tree, authorization.NewEvaluator(nil))
+	operations := files.New(files.Dependencies{Tree: env.Tree, Authorizer: authorization.NewEvaluator(nil)})
+	h := handler.NewWebDAVHandler(operations, env.Tree)
 
 	for _, tc := range []struct {
 		user *model.User
@@ -127,4 +129,27 @@ func TestWebDAVAuthorizationWithoutPolicyStore(t *testing.T) {
 			env.AssertStatus(res, tc.want)
 		})
 	}
+}
+
+func TestWebDAVRoutingRequiresAuthenticationAndProject(t *testing.T) {
+	env := handlerTestEnv(t)
+	owner := env.CreateUser("dav-routing@example.com", "Owner", true)
+	project := env.CreateProject(owner, "DAV", "dav-routing")
+	_, pat, err := env.PATRepo.Create(t.Context(), owner.ID, "webdav", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	noAuth := httptest.NewRecorder()
+	env.Router.ServeHTTP(noAuth, httptest.NewRequest(http.MethodGet, "/dav/"+project.Slug+"/", nil))
+	env.AssertStatus(noAuth, http.StatusUnauthorized)
+	if noAuth.Header().Get("WWW-Authenticate") == "" {
+		t.Error("expected WWW-Authenticate header")
+	}
+
+	missing := httptest.NewRequest(http.MethodGet, "/dav/missing-project/", nil)
+	missing.SetBasicAuth(owner.Email, pat)
+	response := httptest.NewRecorder()
+	env.Router.ServeHTTP(response, missing)
+	env.AssertStatus(response, http.StatusNotFound)
 }

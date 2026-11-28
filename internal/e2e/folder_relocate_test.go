@@ -38,7 +38,7 @@ func TestFolderRelocate(t *testing.T) {
 		// one, which is how this bug survived its first test.
 		parent.Name = "after"
 
-		if err := env.Tree.RelocateFolder(ctx, project.ID, parent); err != nil {
+		if err := env.RelocateFolder(ctx, project.ID, parent); err != nil {
 			t.Fatalf("relocate failed: %v", err)
 		}
 
@@ -66,7 +66,7 @@ func TestFolderRelocate(t *testing.T) {
 
 		moving.ParentID = &target.ID
 
-		if err := env.Tree.RelocateFolder(ctx, project.ID, moving); err != nil {
+		if err := env.RelocateFolder(ctx, project.ID, moving); err != nil {
 			t.Fatalf("relocate failed: %v", err)
 		}
 
@@ -101,7 +101,7 @@ func TestFolderRelocate(t *testing.T) {
 
 		wild.Name = "renamed"
 
-		if err := env.Tree.RelocateFolder(ctx, project.ID, wild); err != nil {
+		if err := env.RelocateFolder(ctx, project.ID, wild); err != nil {
 			t.Fatalf("relocate failed: %v", err)
 		}
 

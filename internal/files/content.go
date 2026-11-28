@@ -47,6 +47,10 @@ func (o *Operations) ValidateUploadName(name string) error {
 	if !ValidName(name) {
 		return ErrInvalidName
 	}
+	return o.validateUploadType(name)
+}
+
+func (o *Operations) validateUploadType(name string) error {
 	policy := o.UploadPolicy()
 	if !policy.Allows(name) {
 		return &FileTypeError{Name: name, Policy: policy}
@@ -58,37 +62,31 @@ func (o *Operations) AuthorizeUpload(ctx context.Context, actor Actor, projectID
 	return o.require(ctx, actor, authorization.FolderResource(projectID, folderID), authorization.ActionFileUpload)
 }
 
-func (o *Operations) Upload(ctx context.Context, actor Actor, project *model.Project, input Upload, link *model.ShareLink) (*model.File, error) {
-	var role string
+func (o *Operations) Upload(ctx context.Context, actor Actor, project *model.Project, input Upload) (*model.File, error) {
+	role, err := o.AuthorizeUpload(ctx, actor, project.ID, input.FolderID)
+	if err != nil {
+		return nil, err
+	}
 	check := folderCheck(actor, authorization.ActionFileUpload)
 	action := model.AuditFileUpload
 	uploader := actor.Principal.ID
 	metadata := model.JSONB{}
-	if link != nil {
-		check = UploadLinkStillUsable(link, o.deps.Settings)
+	switch actor.Access {
+	case LinkAccess:
+		check = UploadLinkStillUsable(actor.Link, o.deps.Settings)
 		action = model.AuditShareUpload
-		uploader = link.CreatedBy
+		uploader = actor.Link.CreatedBy
 		metadata["uploaded_via"] = "share_link"
-		actor.Facts.UserID = nil
-		actor.Facts.ActorLabel = "anonymous via share link"
-		actor.Facts.ProjectLabel = project.Name
-	} else {
-		var err error
-		role, err = o.AuthorizeUpload(ctx, actor, project.ID, input.FolderID)
-		if err != nil {
-			return nil, err
-		}
-		if actor.Access == SharedAccess {
-			metadata["uploaded_via"] = "share_grant"
-		}
+	case SharedAccess:
+		metadata["uploaded_via"] = "share_grant"
 	}
 	if err := o.ValidateUploadName(input.Name); err != nil {
 		return nil, err
 	}
-	if err := o.validateSize(ctx, actor, project.ID, input.Size, link != nil); err != nil {
+	if err := o.validateSize(ctx, actor, project.ID, input.Size); err != nil {
 		return nil, err
 	}
-	if link != nil {
+	if actor.Access == LinkAccess {
 		if err := o.CheckUploadQuota(ctx, project, input.Size); err != nil {
 			return nil, err
 		}
@@ -98,15 +96,18 @@ func (o *Operations) Upload(ctx context.Context, actor Actor, project *model.Pro
 		MimeType: input.MimeType, StorageKey: storage.NewObjectKey(project.ID), Metadata: metadata, UploadedBy: uploader,
 	}
 	if err := o.writeNew(ctx, project, file, check, input.Body, "", nil); err != nil {
+		if actor.Access == LinkAccess && errors.Is(err, repository.ErrUploadFolderGone) {
+			return nil, ErrShareLinkNoLongerUsable
+		}
 		return nil, err
 	}
-	o.record(actor, role, action, authorization.FileResource(project.ID, file.ID), model.JSONB{"name": file.Name, "size_bytes": file.SizeBytes})
+	o.record(actor, project, role, action, authorization.FileResource(project.ID, file.ID), model.JSONB{"name": file.Name, "size_bytes": file.SizeBytes})
 	return file, nil
 }
 
-func (o *Operations) validateSize(ctx context.Context, actor Actor, projectID uuid.UUID, size int64, link bool) error {
+func (o *Operations) validateSize(ctx context.Context, actor Actor, projectID uuid.UUID, size int64) error {
 	var limit int64
-	if link || actor.Access == SharedAccess {
+	if actor.Access == LinkAccess || actor.Access == SharedAccess {
 		limit = o.SharedUploadLimit(ctx, projectID)
 	} else {
 		limit = o.deps.Limits.ForProject(ctx, projectID).MaxFileSizeBytes
@@ -168,7 +169,7 @@ func (o *Operations) ReplaceUpload(ctx context.Context, actor Actor, project *mo
 	if err := o.ValidateUploadName(input.Name); err != nil {
 		return nil, err
 	}
-	if err := o.validateSize(ctx, actor, project.ID, input.Size, false); err != nil {
+	if err := o.validateSize(ctx, actor, project.ID, input.Size); err != nil {
 		return nil, err
 	}
 	return o.replace(ctx, actor, project, replacement{
@@ -232,7 +233,7 @@ func (o *Operations) replace(ctx context.Context, actor Actor, project *model.Pr
 		return nil, repository.ErrEntryNotFound
 	}
 	request.metadata["revision_id"] = current.RevisionID
-	o.record(actor, role, request.action, resource, request.metadata)
+	o.record(actor, project, role, request.action, resource, request.metadata)
 	return current, nil
 }
 

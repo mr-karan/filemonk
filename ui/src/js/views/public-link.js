@@ -1,7 +1,9 @@
 import { api, API_PREFIX } from '../main.js';
 import * as u from '../utils.js';
+import { mixin } from '../lib.js';
+import { multipartUpload, uploadQueue } from '../upload-queue.js';
 
-export function publicShare({ basePath, locked, isFolder, canUpload, name }) {
+function shareContents({ basePath, locked, isFolder, canUpload, name }) {
   return {
     locked,
     isFolder,
@@ -107,3 +109,32 @@ export function publicShare({ basePath, locked, isFolder, canUpload, name }) {
     },
   };
 }
+
+function publicShareView(options) {
+  return mixin(
+    shareContents(options),
+    uploadQueue({
+      canUpload: options.canUpload,
+      waiting: 'Waiting',
+      working: 'Sending…',
+      onBatchSettled({ uploaded, failed, firstError }) {
+        if (failed === 0) {
+          u.toast('Files sent');
+        } else if (uploaded > 0) {
+          u.toast(`Sent ${uploaded}, ${failed} failed`, 'warning');
+        } else {
+          u.toastError(firstError);
+        }
+      },
+    }),
+    {
+      sendUpload(up) {
+        return multipartUpload(`${options.basePath}/upload`, up, this.shareHeaders, 'Sent', 'Could not send this file');
+      },
+    },
+  );
+}
+
+document.addEventListener('alpine:init', () => {
+  window.Alpine.data('publicShareView', publicShareView);
+}, { once: true });

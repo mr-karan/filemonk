@@ -249,10 +249,9 @@ above 1000 for an hour.
 Downloads from S3 can be served as presigned GET URLs. The browser fetches
 straight from the bucket and the bytes never pass through the server.
 
-Every download path currently signs a fixed **2-minute** URL. Both call sites
-pass that value, in `internal/handler/replacement.go` and
-`internal/handler/share.go`. The window only has to outlive the redirect the
-browser is about to follow.
+File downloads use two-minute URLs. The download code in
+`internal/files/download.go` sets their lifetime. The URL needs to stay
+valid long enough for the browser to follow the redirect.
 
 ### `public_endpoint` vs `endpoint`
 

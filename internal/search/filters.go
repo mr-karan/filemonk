@@ -18,13 +18,8 @@ const MaxOffset = 9999
 
 type Filters struct {
 	repository.SearchQuery
-	Active bool
-}
-
-func (f Filters) PageQuery() repository.SearchQuery {
-	query := f.SearchQuery
-	query.Limit = min(query.Limit, MaxOffset+1-query.Offset)
-	return query
+	Active   bool
+	PageSize int
 }
 
 func Parse(values url.Values) (Filters, error) {
@@ -106,6 +101,8 @@ func Parse(values url.Values) (Filters, error) {
 	if f.Offset > MaxOffset {
 		return f, fmt.Errorf("search is limited to the first 10000 results; narrow your filters")
 	}
+	f.PageSize = f.Limit
+	f.Limit = min(f.Limit, MaxOffset+1-f.Offset)
 	f.Active = values.Get("search") == "1" || f.Query != "" || f.Kind != "" || f.FileOnly() || f.ModifiedFrom != nil || f.ModifiedBefore != nil
 	return f, nil
 }

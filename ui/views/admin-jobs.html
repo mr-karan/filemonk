@@ -17,7 +17,7 @@
 	{{ template "admin-nav" . }}
 
 	{{ if .Jobs }}
-		<div class="card page-content has-table" x-data="table({ sort: 'name' })">
+		<div class="card page-content has-table job-list" x-data="table({ sort: 'name' })">
 			<table>
 				<thead>
 					<tr>
@@ -46,6 +46,9 @@
 									<div>
 										<div class="entry-name mono">{{ .ID }}</div>
 										<div class="entry-meta">{{ .Description }}</div>
+										{{ with .LastError }}
+											<div role="alert" data-variant="error" class="entry-meta mono">{{ . }}</div>
+										{{ end }}
 									</div>
 								</div>
 							</td>
@@ -61,8 +64,6 @@
 								{{ end }}
 							</td>
 							<td class="hide-sm">
-								{{/* DescribeCronSchedule falls back to the raw expression for
-								     patterns it can't phrase; don't print it twice. */}}
 								{{ if eq .ScheduleHuman .Schedule }}
 									<div class="mono">{{ .Schedule }}</div>
 								{{ else }}
@@ -89,15 +90,6 @@
 							</td>
 						</tr>
 
-						{{ with .LastError }}
-							<tr>
-								<td colspan="7" style="padding-top: 0;">
-									<div role="alert" data-variant="error" class="mono" style="font-size: var(--text-8); overflow-wrap: anywhere;">
-										{{ . }}
-									</div>
-								</td>
-							</tr>
-						{{ end }}
 					{{ end }}
 				</tbody>
 			</table>

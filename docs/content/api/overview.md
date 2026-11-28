@@ -8,7 +8,7 @@ FileMonk serves a JSON API, WebDAV and the web UI from one binary. This page
 documents the JSON API: how to authenticate, what responses look like, and
 every route under `/api/v1`. Details that matter, such as which role may call
 what and which status a failure returns, come from the route table in
-`cmd/server/main.go`. WebDAV is documented separately in
+`internal/app/app.go`. WebDAV is documented separately in
 [WebDAV](webdav.md). Resumable uploads are documented in [Uploads](../features/uploads.md).
 
 ---
@@ -49,7 +49,7 @@ Returns an access token and a refresh token:
 {
   "data": {
     "access_token": "eyJ...",
-    "refresh_token": "eyJ...",
+    "refresh_token": "...",
     "expires_in": 900,
     "user": { "id": "...", "email": "you@example.com", "name": "...", "is_admin": false }
   }
@@ -68,15 +68,15 @@ Send it on every call:
 Authorization: Bearer <access_token>
 ```
 
-When it expires, spend the refresh token. The token itself is not rotated,
-only the access token is reissued:
+When the access token expires, exchange the refresh token for a new token
+pair. Save the returned refresh token for the next exchange.
 
 ```
 POST /api/v1/auth/refresh
 {"refresh_token": "..."}
 ```
 
-`POST /api/v1/auth/logout` with the refresh token revokes it server-side and
+`POST /api/v1/auth/logout` with the current refresh token revokes it server-side and
 returns `204`. Access tokens cannot be revoked early. They are short-lived
 instead.
 
@@ -102,8 +102,8 @@ response shows the token exactly once, and only its hash is stored:
 ```
 
 Every PAT starts with `fm_pat_`. Use it as a Bearer token exactly like a JWT.
-The server tries the JWT first, then falls back to a PAT lookup, so one
-`Authorization` header serves both. `GET /api/v1/tokens` lists yours
+The `fm_pat_` prefix selects the PAT lookup. Other bearer tokens are validated
+as JWTs. `GET /api/v1/tokens` lists yours
 (paginated), `DELETE /api/v1/tokens/{id}` revokes one and returns `204`.
 Revocation is immediate. Expiry is checked on every use.
 
@@ -238,7 +238,7 @@ bypass project checks entirely.
 | POST | `/auth/login` | Email + password → JWT pair |
 | POST | `/auth/password-reset/request` | `{"email"}` → generic `202` whether the request is accepted, throttled, or for an unknown address |
 | POST | `/auth/invite/redeem` | Single-use invitation or password-reset token + new password → JWT pair |
-| POST | `/auth/refresh` | Refresh token → new access token |
+| POST | `/auth/refresh` | Exchanges the refresh token for a new access and refresh token |
 | POST | `/auth/logout` | Revokes the refresh token, returns `204` |
 | GET | `/auth/login/{provider}` · `/auth/callback/{provider}` | OIDC browser flow, exists only when OIDC is configured |
 
@@ -259,9 +259,9 @@ bypass project checks entirely.
 
 | Method | Path | Role | Notes |
 |---|---|---|---|
-| GET/POST | `/projects` | Any user | POST: any authenticated user creates one and becomes its admin |
+| GET/POST | `/projects` | Any user | The creator becomes project admin. The instance chooses the storage backend. |
 | GET | `/projects/{slug}` | Member | Includes file count and storage used |
-| PATCH | `/projects/{slug}` | `uploader`+ | Quota/team changes need instance admin. Backend change needs project admin and an empty project |
+| PATCH | `/projects/{slug}` | `project.update` | Quota and team changes also require instance admin. Storage is configured for the instance. |
 | DELETE | `/projects/{slug}` | `admin` | Objects are queued for deletion after a grace period |
 
 ### Members
@@ -276,8 +276,11 @@ bypass project checks entirely.
 | Method | Path | Role | Notes |
 |---|---|---|---|
 | GET | `/projects/{slug}/folders` · `/folders/tree` · `/folders/{id}` | Member | Root contents, the tree (3 levels), or one folder with contents |
-| POST | `/projects/{slug}/folders` | `uploader`+ | `{"name", "parent_id"?, "default_ttl_days"?}` |
-| PATCH | `/projects/{slug}/folders/{id}` | `editor`+ | Rename, move, or set/clear TTL (`clear_ttl: true`) |
+| POST | `/projects/{slug}/folders` | `folder.create` | `{"name", "parent_id"?, "default_ttl_days"?}` |
+| PATCH | `/projects/{slug}/folders/{id}/name` | `folder.rename` | Rename |
+| PATCH | `/projects/{slug}/folders/{id}/move` | `folder.move` | Move to another parent |
+| PATCH | `/projects/{slug}/folders/{id}/retention` | `folder.retention.edit` | Set or clear the default lifetime (`clear_ttl: true`) |
+| PATCH | `/projects/{slug}/folders/{id}` | All three folder update permissions | Combined update |
 | DELETE | `/projects/{slug}/folders/{id}` | `editor`+ | Subtree goes to trash as one unit |
 | GET | `/projects/{slug}/files/{id}` | Member | File metadata |
 | GET | `/projects/{slug}/files/{id}/activity` | `admin` | Per-file audit entries |
@@ -285,7 +288,11 @@ bypass project checks entirely.
 | GET | `/projects/{slug}/files/{id}/revisions` | Member | Version history: uploader, time, size, checksum |
 | GET | `/projects/{slug}/files/{id}/revisions/{revisionID}/download` | `viewer`+ | Download one historical version |
 | POST | `/projects/{slug}/files/{id}/revisions/{revisionID}/restore` | `editor`+ | `{"expected_revision_id"}` required. Publishes the version as the new current one |
-| PATCH/DELETE | `/projects/{slug}/files/{id}` | `editor`+ | Rename, move, metadata, expiry / to trash, not gone |
+| PATCH | `/projects/{slug}/files/{id}/name` | `file.rename` | Rename |
+| PATCH | `/projects/{slug}/files/{id}/move` | `file.move` | Move to another folder |
+| PATCH | `/projects/{slug}/files/{id}/metadata` | `file.metadata.edit` | Update metadata or expiry |
+| PATCH | `/projects/{slug}/files/{id}` | All three file update permissions | Combined update |
+| DELETE | `/projects/{slug}/files/{id}` | `file.delete` | Move the file to trash |
 | GET | `/projects/{slug}/search` | Project file/folder read | Name and metadata filters, `folder_id`, paging |
 | GET | `/projects/{slug}/search/uploaders` | Project file/folder read | People with live files, for the uploader filter |
 
@@ -434,7 +441,7 @@ TOKEN=$(curl -s http://localhost:8080/api/v1/auth/login \
 curl -s -X POST http://localhost:8080/api/v1/projects \
   -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' \
-  -d '{"name":"Field photos","storage_backend":"s3","storage_quota_bytes":53687091200}'
+  -d '{"name":"Field photos","storage_quota_bytes":53687091200}'
 ```
 
 `201` with the project in `data`. The slug is generated from the name

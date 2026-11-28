@@ -6,21 +6,13 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-var ErrNotFound = errors.New("not found")
-
-type notFoundError string
-
-func (e notFoundError) Error() string { return string(e) }
-func (e notFoundError) Unwrap() error { return ErrNotFound }
-
 var (
-	ErrGroupNotFound               = notFoundError("group not found")
-	ErrPersonalAccessTokenNotFound = notFoundError("personal access token not found")
-	ErrShareGrantNotFound          = notFoundError("share grant not found")
-	ErrShareLinkNotFound           = notFoundError("share link not found")
-	ErrUploadNotFound              = notFoundError("upload not found")
+	ErrGroupNotFound               = errors.New("group not found")
+	ErrPersonalAccessTokenNotFound = errors.New("personal access token not found")
+	ErrShareGrantNotFound          = errors.New("share grant not found")
+	ErrShareLinkNotFound           = errors.New("share link not found")
+	ErrUploadNotFound              = errors.New("upload not found")
 
-	errMissingCreateParent  = errors.New("a checked create needs a parent folder")
 	errIdentityLinked       = errors.New("account already has a linked identity")
 	errUnknownPermission    = errors.New("unknown permission")
 	errObjectNotPublishable = errors.New("object is no longer eligible for publication")

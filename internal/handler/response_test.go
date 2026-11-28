@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/mr-karan/filemonk/internal/httpx"
 	"github.com/mr-karan/filemonk/internal/service"
 )
 
@@ -32,7 +33,7 @@ func TestJSON(t *testing.T) {
 		{
 			name:     "error response",
 			status:   http.StatusBadRequest,
-			data:     Response{Error: "bad request"},
+			data:     httpx.Failure{Error: "bad request"},
 			wantBody: `{"error":"bad request"}`,
 		},
 	}
@@ -95,7 +96,7 @@ func TestSuccess(t *testing.T) {
 		t.Errorf("Success() status = %v, want %v", w.Code, http.StatusOK)
 	}
 
-	var resp Response
+	var resp httpx.Failure
 	if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
 		t.Fatalf("Failed to decode response: %v", err)
 	}
@@ -136,7 +137,7 @@ func TestError(t *testing.T) {
 		t.Errorf("Error() status = %v, want %v", w.Code, http.StatusInternalServerError)
 	}
 
-	var resp Response
+	var resp httpx.Failure
 	if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
 		t.Fatalf("Failed to decode response: %v", err)
 	}

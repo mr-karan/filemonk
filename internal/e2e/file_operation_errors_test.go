@@ -120,3 +120,82 @@ func TestWebDAVRecordsActualStatusAndUnifiedAudit(t *testing.T) {
 		t.Errorf("unexpected WebDAV audit event: %+v", event)
 	}
 }
+
+func TestRootFolderRejectsModification(t *testing.T) {
+	env := testutil.NewTestEnv(t)
+	defer env.Close()
+
+	owner := env.CreateUser("root-mutation@test.com", "Owner", false)
+	project := env.CreateProject(owner, "Root mutation", "root-mutation")
+	root := env.GetRootFolder(project)
+	token := env.GetToken(owner)
+	folderURL := "/api/v1/projects/" + project.Slug + "/folders/" + root.ID.String()
+	pat := davMovePAT(t, env, owner)
+
+	t.Run("REST rename", func(t *testing.T) {
+		env.AssertStatus(env.Request(http.MethodPatch, folderURL+"/name", map[string]string{"name": "other"}, token), http.StatusForbidden)
+	})
+	t.Run("REST delete", func(t *testing.T) {
+		env.AssertStatus(env.Request(http.MethodDelete, folderURL, nil, token), http.StatusForbidden)
+	})
+	t.Run("DAV move", func(t *testing.T) {
+		env.AssertStatus(davMove(env, project, owner, pat, "/", "/other", "T"), http.StatusForbidden)
+	})
+	t.Run("DAV move to an existing destination", func(t *testing.T) {
+		env.CreateFolder(project, owner, "existing", &root.ID)
+		env.AssertStatus(davMove(env, project, owner, pat, "/", "/existing", "F"), http.StatusForbidden)
+	})
+	t.Run("DAV move to an absent parent", func(t *testing.T) {
+		env.AssertStatus(davMove(env, project, owner, pat, "/", "/missing/other", "T"), http.StatusForbidden)
+	})
+	t.Run("DAV delete", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodDelete, "/dav/"+project.Slug+"/", nil)
+		req.SetBasicAuth(owner.Email, pat)
+		response := httptest.NewRecorder()
+		env.Router.ServeHTTP(response, req)
+		env.AssertStatus(response, http.StatusForbidden)
+	})
+}
+
+func TestFolderMoveCycleReturnsConflict(t *testing.T) {
+	env := testutil.NewTestEnv(t)
+	defer env.Close()
+
+	owner := env.CreateUser("folder-cycle@test.com", "Owner", false)
+	project := env.CreateProject(owner, "Folder cycle", "folder-cycle")
+	root := env.GetRootFolder(project)
+	parent := env.CreateFolder(project, owner, "parent", &root.ID)
+	child := env.CreateFolder(project, owner, "child", &parent.ID)
+
+	url := "/api/v1/projects/" + project.Slug + "/folders/" + parent.ID.String() + "/move"
+	env.AssertStatus(env.Request(http.MethodPatch, url, map[string]string{"parent_id": child.ID.String()}, env.GetToken(owner)), http.StatusConflict)
+}
+
+func TestSharedUploadConflictsWhenDestinationDisappears(t *testing.T) {
+	env := testutil.NewTestEnv(t)
+	defer env.Close()
+
+	owner := env.CreateUser("upload-conflict-owner@test.com", "Owner", false)
+	editor := env.CreateUser("upload-conflict-editor@test.com", "Editor", false)
+	project := env.CreateProject(owner, "Upload conflict", "shared-upload-conflict")
+	root := env.GetRootFolder(project)
+	folder := env.CreateFolder(project, owner, "drop", &root.ID)
+	if err := env.CreateShareGrant(t.Context(), &model.ShareGrant{
+		ProjectID: project.ID, ResourceType: model.ResourceTypeFolder, ResourceID: folder.ID,
+		SubjectType: model.ShareSubjectUser, SubjectID: editor.ID, Role: model.RoleEditor, CreatedBy: owner.ID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	req := multipartObjectWrite(t, "/api/v1/shared/folders/"+folder.ID.String()+"/files", "new.txt", []byte("data"))
+	req.Header.Set("Authorization", "Bearer "+env.GetToken(editor))
+	response := requestDuringEntryMutation(t, env, project.ID, func() *httptest.ResponseRecorder {
+		res := httptest.NewRecorder()
+		env.Router.ServeHTTP(res, req)
+		return res
+	}, func(tx pgx.Tx) {
+		if _, err := tx.Exec(t.Context(), "UPDATE folders SET deleted_at = statement_timestamp() WHERE id = $1", folder.ID); err != nil {
+			t.Fatal(err)
+		}
+	})
+	env.AssertStatus(response, http.StatusConflict)
+}

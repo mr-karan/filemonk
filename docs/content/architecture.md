@@ -14,7 +14,7 @@ is usually a failure mode that shape prevents.
 
 `filemonk-server` is a single Go process. It serves:
 
-- the JSON API under `/api/v1` (chi router, `cmd/server/main.go`)
+- the JSON API under `/api/v1` (chi router, `internal/app/app.go`)
 - server-rendered pages at `/` (`internal/web`, Go `html/template` plus Alpine.js, no SPA, no frontend dev server)
 - WebDAV under `/dav/{slug}`
 - TUS resumable uploads under `/api/v1/projects/{slug}/upload`
@@ -74,13 +74,15 @@ Order matters. Each layer assumes the ones before it.
 |---|---|---|
 | 1 | `RealIP(trusted_proxies)` | Rewrites `RemoteAddr` from `X-Forwarded-For` only when the peer is a configured proxy. The list is walked from the right, skipping trusted proxies, since the leftmost entry is client-controlled and forging it is a bypass. With no proxies configured, nothing is trusted. |
 | 2 | `SecurityHeaders` | Sets security headers for every response. |
-| 3 | `RequestBodyLimit` | Caps ordinary request bodies and applies the configured read timeout. |
-| 4 | `RequestInfo` | Stashes the client IP and user agent into the request context, for the audit log. It runs after RealIP so it sees the resolved address. One place decides what "the client's address" is. |
-| 5 | `CSRF(base_url)` | Compares `Origin` (fallback `Referer`) against `server.base_url` on unsafe methods. Requests with an `Authorization` header are exempt, since a bearer token is not something a browser attaches for a stranger. A wrong `base_url` turns every login into a 403. |
-| 6 | `Logging` | Structured request log with trace id, duration, and status. Exports request metrics. Redacts tokens from logged paths. |
-| 7 | `Recoverer` (chi) | A panic becomes a 500, not a dead connection. |
+| 3 | `RequestInfo` | Stashes the client IP and user agent into the request context, for the audit log. It runs after RealIP so it sees the resolved address. One place decides what "the client's address" is. |
+| 4 | `CSRF(base_url)` | Compares `Origin` (fallback `Referer`) against `server.base_url` on unsafe methods. Requests with an `Authorization` header are exempt, since a bearer token is not something a browser attaches for a stranger. A wrong `base_url` turns every login into a 403. |
+| 5 | `Logging` | Structured request log with trace id, duration, and status. Exports request metrics. Redacts tokens from logged paths. |
+| 6 | `Recoverer` (chi) | A panic becomes a 500, not a dead connection. |
 
 ### Then the routes
+
+Ordinary API handlers use `RequestBodyLimit` to cap body size and read time.
+Upload routes apply `UploadReadTimeout` and enforce their own size limits.
 
 - `/health`, `/health/live`, `/health/ready`: unauthenticated. Readiness
   checks the database and storage.
@@ -88,15 +90,15 @@ Order matters. Each layer assumes the ones before it.
 - `/api/v1/s/*`: public share-link endpoints, no auth (tokens and optional
   passwords are the gate).
 - `/api/v1/auth/*`: login, refresh, OIDC callbacks.
-- `/api/v1/*` (the rest): `bearerAuth`, a JWT from the `Authorization`
+- `/api/v1/*` (the rest): `Authenticator.Authenticate` reads a JWT from the `Authorization`
   header, a personal access token, or the session cookie set by the
   server-rendered login. Admin-only subtrees add `RequireAdmin`.
 - `/dav/{slug}/*`: HTTP Basic auth where the username is the account email
   and the password is a PAT (`fm_pat_` prefix), then the same project
   context as the API.
 - `/`: the SSR frontend, mounted last so it only sees paths nothing above
-  claimed. Pages use cookie sessions (`SessionAuth`). Public share pages use
-  `OptionalSessionAuth` instead, since a signed-in viewer sees more.
+  claimed. Pages use cookie sessions through `SessionAuth`. Public share
+  pages use the same middleware in optional mode.
 
 ### Project context and RBAC
 
@@ -116,8 +118,8 @@ union only for the granted file, folder, or descendant.
 Built-in project roles (`viewer`, `editor`, `admin`) and share roles (`viewer`,
 `uploader`, `editor`) are immutable defaults. Administrators can create custom
 project and share roles under Administration -> Roles. Rank orders labels in
-the UI only. Authorization never compares role rank. The one explicit bypass
-is `user.is_admin`, the instance's root administrator and recovery path.
+the UI only. The evaluator grants instance administrators full project
+access. On `/shared` routes the same users follow their share grants.
 
 Share grants and share links use similar names but mean different things:
 
@@ -210,26 +212,20 @@ folder, the way a real filesystem does.
 
 ## 6. Storage: one interface, two backends, one authoritative table
 
-`storage.Backend` (`internal/storage/storage.go`) is small: `Put`, `Get`,
-`Delete`, `GetPresignedURL`, `Exists`, `Copy`. Every backend implements it the
-same way, so upload staging (section 4) never needs to know which one it is
-talking to. Capabilities beyond that are optional interfaces a caller
-discovers by type assertion:
+`storage.Backend` in `internal/storage/storage.go` defines object reads,
+writes, copies, deletes, and presigned URLs. Both local and S3 storage
+implement it.
 
-- `RangeReader`: serves part of an object without transferring the rest.
-  `RangeSeeker` adapts it into an `io.ReadSeeker` over 8 MiB windows, which
-  `http.ServeContent` turns into correct `Range`/`206` handling. This is why
-  a WebDAV mount feels like a disk: seeking into a video reads a window, not
-  the whole object. (A naive suffix request would bill you 10 GiB to serve
-  five bytes.)
-- `ExpiringPresigner`: whether presigned URLs genuinely expire. S3's do
-  (SigV4 expiry). The local backend builds static paths that never do, so it
-  does not implement the interface, and code for whom link lifetime is a
-  security property checks `CanExpirePresignedURLs` before redirecting.
+`RangeReader` is optional. `RangeSeeker` reads objects in 8 MiB windows so
+`http.ServeContent` can serve range requests without reading the rest of the
+object. WebDAV uses this when a client seeks within a file.
 
-There is no interface for multipart uploads. S3 still splits a large `Put`
-into parts internally, but that is private to the S3 backend. No caller sees
-a multipart capability or branches on it.
+`Backend.PresignedURLsExpire` reports whether a presigned URL genuinely
+expires. S3 signs its expiry with SigV4. The local backend builds static
+paths. Download code checks `CanExpirePresignedURLs` before redirecting
+when the link must expire.
+
+S3 splits large `Put` calls into parts internally.
 
 The S3 backend validates its bucket with a `HeadBucket` at construction.
 That is why a transient object-store outage at boot stops the server, and
@@ -237,8 +233,8 @@ why `restart: unless-stopped` self-heals it. It also signs presigned URLs
 against `public_endpoint`, not `endpoint`, when configured.
 
 The `storage_locations` table owns backend configuration. On first boot
-the `storage` section of the config file seeds it (`SeedFromConfig`,
-`internal/service/storageconfig.go`). From then on the database is
+the `storage` section of the config file seeds it through `seedFromConfig` in
+`internal/service/storageconfig.go`. From then on the database is
 authoritative and the file is ignored. The copy an administrator can see and
 edit is the one the server follows. A location's identity (type, endpoint,
 bucket, root, addressing) freezes once a file or an incomplete upload lives
@@ -253,11 +249,9 @@ on it, for two reasons:
 Credentials can rotate live. The process re-resolves its backends after a
 settings change.
 
-At startup, `checkProjectBackends` refuses to run if any project names a
-backend that is not registered. The fallback in `GetBackendForProject` would
-otherwise quietly store a project's files somewhere other than where the
-project says they are. That is not a failure. It just puts data where
-nobody will look for it.
+At startup, `checkProjectBackends` refuses to run if any project names an
+unregistered backend. `GetBackendForProject` only returns the backend named
+by the project.
 
 ---
 
@@ -311,14 +305,13 @@ and every entry left in the queue is storage being paid for.
 
 ## 8. The audit pipeline
 
-`internal/service/audit.go`. Handlers call `auditService.Log(ctx, entry)`. The
-entry is enriched from the request context (actor label, project label,
-client IP from `RequestInfo`, user agent) and pushed onto a **buffered
-channel of 10,000** that a single writer goroutine drains to Postgres.
+Handlers pass `model.RequestFacts` and the audit entry to `AuditService.Log`
+in `internal/service/audit.go`. The request facts carry the client IP and user
+agent. A single writer drains the buffered channel of 10,000 entries to
+PostgreSQL.
 
-Buffering means an audit write never sits in the request path. The trade is
-spelled out: when the buffer is full, the enqueue waits two seconds, and
-if the log still cannot be preserved it is dropped loudly:
+When the channel fills, enqueue waits up to 100 ms. A dropped entry
+increments a counter and produces a log message.
 
 - an `error`-level log line with the action and running drop count,
 - `filemonk_audit_logs_dropped_total` incremented.
@@ -403,6 +396,6 @@ the folder and then reaches its files. Run those two at once without a lock
 they both take first and each holds what the other wants next, which Postgres
 resolves by killing one of them.
 
-`repository.AdvisoryLockFolderMutation` names the domain, and is exported so
-nothing carries a second copy of the number.
+The repository owns the project advisory lock. File and folder handlers
+use repository operations that acquire it inside their transaction.
 

@@ -7,12 +7,20 @@ import (
 
 const rootPath = "/"
 
+func CheckMutableFolder(folderPath string) error {
+	if folderPath == rootPath {
+		return ErrModifyRoot
+	}
+	return nil
+}
+
 func entryPath(parentPath, name string) string {
 	return strings.TrimSuffix(parentPath, rootPath) + rootPath + name
 }
 
-func isDescendantPath(child, ancestor string) bool {
-	return child != ancestor && strings.HasPrefix(child, entryPath(ancestor, ""))
+// PathWithin reports containment of canonical tree paths, including equality.
+func PathWithin(child, ancestor string) bool {
+	return child == ancestor || strings.HasPrefix(child, entryPath(ancestor, ""))
 }
 
 func ancestorPaths(folderPath string) []string {

@@ -59,7 +59,7 @@ func TestCreateDoesNotBuildOnAPathThatIsMoving(t *testing.T) {
 	}
 
 	created := make(chan error, 1)
-	go func() { created <- env.Tree.CreateFolder(ctx, child, nil) }()
+	go func() { created <- env.Tree.CreateFolder(ctx, child, testutil.AllowFolderMutation) }()
 
 	pid := backendPID(t, tx)
 	for {

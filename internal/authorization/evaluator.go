@@ -65,7 +65,7 @@ func require(ctx context.Context, principal Principal, resource Resource, resolv
 		return EffectiveAccess{}, &DeniedError{Action: action, Resource: resource, Reason: DenialNoBinding}
 	}
 	for _, required := range actions {
-		if !principal.IsInstanceAdmin && !slices.Contains(access.PermissionCodes, string(required)) {
+		if !slices.Contains(access.PermissionCodes, string(required)) {
 			return EffectiveAccess{}, &DeniedError{Action: required, Resource: resource, Reason: DenialActionNotGranted}
 		}
 	}
@@ -217,9 +217,6 @@ func (e *Evaluator) FolderDeleteCheck(principal Principal) FolderMutationCheck {
 func AllFileMutationChecks(checks ...FileMutationCheck) FileMutationCheck {
 	return func(ctx context.Context, file FileSnapshot, access TxAccess) error {
 		for _, check := range checks {
-			if check == nil {
-				continue
-			}
 			if err := check(ctx, file, access); err != nil {
 				return err
 			}

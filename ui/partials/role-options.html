@@ -1,3 +1,3 @@
 {{ define "role-options" }}
-	{{ range . }}<option value="{{ RoleValue . }}">{{ .DisplayName }}</option>{{ end }}
+	{{ range . }}<option value="{{ .ID }}">{{ .DisplayName }}</option>{{ end }}
 {{ end }}

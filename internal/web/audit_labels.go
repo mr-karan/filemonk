@@ -1,4 +1,4 @@
-package service
+package web
 
 import (
 	"context"
@@ -10,7 +10,7 @@ import (
 
 const auditLabelTTL = time.Minute
 
-type AuditLabelCache struct {
+type auditLabelCache struct {
 	repo     *repository.AuditRepository
 	mu       sync.Mutex
 	loadedAt time.Time
@@ -18,11 +18,11 @@ type AuditLabelCache struct {
 	projects []string
 }
 
-func NewAuditLabelCache(repo *repository.AuditRepository) *AuditLabelCache {
-	return &AuditLabelCache{repo: repo}
+func newAuditLabelCache(repo *repository.AuditRepository) *auditLabelCache {
+	return &auditLabelCache{repo: repo}
 }
 
-func (c *AuditLabelCache) DistinctLabels(ctx context.Context) (actors, projects []string, err error) {
+func (c *auditLabelCache) distinctLabels(ctx context.Context) (actors, projects []string, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if time.Since(c.loadedAt) < auditLabelTTL {

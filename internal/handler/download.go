@@ -2,55 +2,76 @@ package handler
 
 import (
 	"io"
+	"log/slog"
 	"net/http"
 	"strconv"
 
 	"github.com/mr-karan/filemonk/internal/files"
+	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/storage"
 )
 
-func serveDownload(w http.ResponseWriter, r *http.Request, file *model.File, download *files.Download) {
-	if file != nil && serveArchive(w, r, file, download.Backend, func(entry string) bool {
-		return download.Record(r.Context(), entry) == nil
-	}) {
+type downloadMode uint8
+
+const (
+	apiDownload downloadMode = iota
+	linkDownload
+	davDownload
+)
+
+func serveDownload(w http.ResponseWriter, r *http.Request, file *model.File, download *files.Download, mode downloadMode) {
+	ctx := r.Context()
+	record := func(entry string) bool {
+		return writeDownloadRecordError(w, r, download.Record(ctx, entry))
+	}
+	if file != nil && serveArchive(w, r, file, download.Backend, record) {
 		return
 	}
-	_ = download.Record(r.Context(), "")
-	if r.URL.Query().Get("preview") != "1" {
-		if url := download.Redirect(r.Context()); url != "" {
-			http.Redirect(w, r, url, http.StatusTemporaryRedirect)
+	if mode != linkDownload && !record("") {
+		return
+	}
+	if mode != davDownload && r.URL.Query().Get("preview") != "1" {
+		if url := download.Redirect(ctx); url != "" {
+			if mode != linkDownload || record("") {
+				http.Redirect(w, r, url, http.StatusTemporaryRedirect)
+			}
 			return
 		}
 	}
-	reader, err := download.Open(r.Context(), false)
+	reader, err := download.Open(ctx, mode == davDownload)
 	if err != nil {
-		InternalError(w, "failed to get file")
+		writeJSONFileError(w, err, "failed to get file")
+		return
+	}
+	// Public links reserve the download after confirming the object is readable.
+	if mode == linkDownload && !record("") {
+		_ = reader.Close()
 		return
 	}
 	serveFileDownload(w, r, download.Content, reader)
 }
 
-// ServeContent needs a seekable reader to handle range requests.
-func serveFileDownload(w http.ResponseWriter, r *http.Request, file model.FileContent, reader io.ReadCloser) {
+func writeDownloadRecordError(w http.ResponseWriter, r *http.Request, err error) bool {
+	if err == nil {
+		return true
+	}
+	if classifyFileError(err).status == 0 {
+		slog.ErrorContext(r.Context(), "failed to record download", "trace_id", middleware.GetTraceID(r.Context()), "error", err)
+	}
+	writeJSONFileError(w, err, "failed to process download")
+	return false
+}
+
+func serveFileDownload(w http.ResponseWriter, r *http.Request, file model.FileContent, reader io.ReadSeekCloser) {
 	defer func() { _ = reader.Close() }()
 
-	w.Header().Set("Content-Type", file.MimeType)
-	w.Header().Set("Content-Disposition", storage.AttachmentDisposition(file.Name))
-	w.Header().Set("Content-Length", strconv.FormatInt(file.SizeBytes, 10))
-
-	seeker, ok := reader.(io.ReadSeeker)
-	if !ok {
-		// S3 response bodies are sequential streams. Normal downloads use a
-		// presigned redirect, but same-origin bounded previews deliberately proxy
-		// through this handler and do not require range seeking.
-		if r.URL.Query().Get("preview") == "1" {
-			_, _ = io.Copy(w, reader)
-			return
-		}
-		InternalError(w, "storage backend returned a non-seekable file")
-		return
+	headers := w.Header()
+	if headers.Get("Content-Type") == "" {
+		headers.Set("Content-Type", file.MimeType)
 	}
+	headers.Set("Content-Disposition", storage.AttachmentDisposition(file.Name))
+	headers.Set("Content-Length", strconv.FormatInt(file.SizeBytes, 10))
 
-	http.ServeContent(w, r, file.Name, file.UpdatedAt, seeker)
+	http.ServeContent(w, r, file.Name, file.UpdatedAt, reader)
 }

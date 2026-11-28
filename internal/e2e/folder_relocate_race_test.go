@@ -80,7 +80,7 @@ func TestConcurrentRelocatesKeepTheTreeConsistent(t *testing.T) {
 				}
 
 				current.Name = name + "-" + string(rune('a'+round))
-				if err := env.Tree.RelocateFolder(ctx, project.ID, current); err != nil {
+				if err := env.RelocateFolder(ctx, project.ID, current); err != nil {
 					// A relocate that loses a race may legitimately fail — but
 					// not with a deadlock. Renames serialize per project
 					// precisely so that a user never sees one.

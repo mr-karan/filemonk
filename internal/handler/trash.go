@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"errors"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
@@ -11,33 +10,25 @@ import (
 	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
-	"github.com/mr-karan/filemonk/internal/service"
 )
 
 type TrashHandler struct {
-	operations   *files.Operations
-	tree         *repository.TreeStore
-	auditService *service.AuditService
+	operations *files.Operations
+	tree       *repository.TreeStore
 }
 
 func NewTrashHandler(
 	operations *files.Operations,
 	tree *repository.TreeStore,
-	auditService *service.AuditService,
 ) *TrashHandler {
 	return &TrashHandler{
-		operations:   operations,
-		tree:         tree,
-		auditService: auditService,
+		operations: operations,
+		tree:       tree,
 	}
 }
 
 func (h *TrashHandler) List(w http.ResponseWriter, r *http.Request) {
-	project := middleware.GetProjectFromContext(r.Context())
-	if project == nil {
-		NotFound(w, "project not found")
-		return
-	}
+	project := middleware.Project(r.Context())
 
 	entries, err := h.tree.ListTrash(r.Context(), project.ID, repository.TrashListLimit)
 	if err != nil {
@@ -51,15 +42,15 @@ func (h *TrashHandler) List(w http.ResponseWriter, r *http.Request) {
 // Restore puts one entry back where it came from, or as close to it as the
 // live tree still allows.
 func (h *TrashHandler) Restore(w http.ResponseWriter, r *http.Request) {
-	project, _, entry, ok := h.resolve(w, r)
+	project, entry, ok := h.resolve(w, r)
 	if !ok {
 		return
 	}
 	id := entry.ID
 
-	name, err := h.operations.Restore(r.Context(), requestActor(r, files.ProjectAccess), project.ID, entry)
+	name, err := h.operations.Restore(r.Context(), requestActor(r, files.ProjectAccess), project, entry)
 	if err != nil {
-		writeJSONFileError(w, err, restoreErrors)
+		writeJSONFileError(w, err, "failed to restore")
 		return
 	}
 
@@ -68,70 +59,34 @@ func (h *TrashHandler) Restore(w http.ResponseWriter, r *http.Request) {
 	Success(w, map[string]any{"id": id, "kind": entry.Kind, "name": name})
 }
 
-// Purge destroys one entry now, rather than waiting out retention. Gated on
-// project admin: this is the one action in the trash that cannot be undone.
 func (h *TrashHandler) Purge(w http.ResponseWriter, r *http.Request) {
-	project, user, entry, ok := h.resolve(w, r)
-	if !ok {
-		return
-	}
-	id := entry.ID
-
-	keys, err := h.tree.Purge(
-		r.Context(), project.ID, id, entry.Kind,
-	)
+	project := middleware.Project(r.Context())
+	id, err := uuid.Parse(chi.URLParam(r, "id"))
 	if err != nil {
-		if errors.Is(err, repository.ErrTrashEntryNotFound) {
-			NotFound(w, "trash entry not found")
-			return
-		}
-		InternalError(w, "failed to purge")
+		BadRequest(w, "invalid trash entry ID")
 		return
 	}
-
-	action := model.AuditFilePurge
-	if entry.Kind == model.ResourceTypeFolder {
-		action = model.AuditFolderPurge
+	if err := h.operations.Purge(r.Context(), requestActor(r, files.ProjectAccess), project, id); err != nil {
+		writeJSONFileError(w, err, "failed to purge")
+		return
 	}
-	h.auditService.Log(middleware.RequestFacts(r.Context()), service.AuditEntry{
-		UserID:       &user.ID,
-		Action:       action,
-		ResourceType: string(entry.Kind),
-		ResourceID:   id,
-		ProjectID:    project.ID,
-		Metadata: model.JSONB{
-			"original_path": entry.OriginalPath,
-			"objects":       len(keys),
-		},
-	})
-
 	NoContent(w)
 }
 
-func (h *TrashHandler) resolve(w http.ResponseWriter, r *http.Request) (*model.Project, *model.User, *repository.TrashEntry, bool) {
-	project := middleware.GetProjectFromContext(r.Context())
-	if project == nil {
-		NotFound(w, "project not found")
-		return nil, nil, nil, false
-	}
-
-	user := middleware.GetUserFromContext(r.Context())
+func (h *TrashHandler) resolve(w http.ResponseWriter, r *http.Request) (*model.Project, *repository.TrashEntry, bool) {
+	project := middleware.Project(r.Context())
 
 	id, err := uuid.Parse(chi.URLParam(r, "id"))
 	if err != nil {
 		BadRequest(w, "invalid trash entry ID")
-		return nil, nil, nil, false
+		return nil, nil, false
 	}
 
 	entry, err := h.tree.GetTrashEntry(r.Context(), project.ID, id)
 	if err != nil {
-		if errors.Is(err, repository.ErrTrashEntryNotFound) {
-			NotFound(w, "trash entry not found")
-			return nil, nil, nil, false
-		}
-		InternalError(w, "failed to get trash entry")
-		return nil, nil, nil, false
+		writeJSONFileError(w, err, "failed to get trash entry")
+		return nil, nil, false
 	}
 
-	return project, user, entry, true
+	return project, entry, true
 }

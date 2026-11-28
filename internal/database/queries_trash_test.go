@@ -25,10 +25,10 @@ func TestTreeReadsHideTrashedEntries(t *testing.T) {
 	keptFile := env.CreateFile(root, owner, "kept.txt", []byte("current"))
 	child := env.CreateFile(trashFolder, owner, "child.txt", []byte("old"))
 
-	if err := env.Tree.TrashFile(ctx, project.ID, trashFile.ID, owner.ID, nil); err != nil {
+	if err := env.Tree.TrashFile(ctx, project.ID, trashFile.ID, owner.ID, testutil.AllowFileMutation); err != nil {
 		t.Fatal(err)
 	}
-	if err := env.Tree.TrashFolder(ctx, project.ID, trashFolder.ID, owner.ID, nil); err != nil {
+	if err := env.Tree.TrashFolder(ctx, project.ID, trashFolder.ID, owner.ID, testutil.AllowFolderMutation); err != nil {
 		t.Fatal(err)
 	}
 

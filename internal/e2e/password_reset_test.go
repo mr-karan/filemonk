@@ -27,11 +27,11 @@ import (
 
 func TestPasswordResetChargesEveryRequestPerClientIP(t *testing.T) {
 	env := testutil.NewTestEnv(t)
-	defer env.Close()
+	mail := configuredResetMail(t, env)
 
 	synctest.Test(t, func(t *testing.T) {
 		var lookups atomic.Int32
-		h, closeHandler := newPasswordResetHandler(env, 2, func(context.Context) {
+		h, closeHandler := newPasswordResetHandler(env, mail, 2, func(context.Context) {
 			lookups.Add(1)
 		})
 		defer closeHandler()
@@ -54,12 +54,12 @@ func TestPasswordResetChargesEveryRequestPerClientIP(t *testing.T) {
 
 func TestPasswordResetBoundsConcurrentWorkAndWaitsAtShutdown(t *testing.T) {
 	env := testutil.NewTestEnv(t)
-	defer env.Close()
+	mail := configuredResetMail(t, env)
 
 	synctest.Test(t, func(t *testing.T) {
 		var started, finished atomic.Int32
 		release := make(chan struct{})
-		h, closeHandler := newPasswordResetHandler(env, 0, func(ctx context.Context) {
+		h, closeHandler := newPasswordResetHandler(env, mail, 0, func(ctx context.Context) {
 			started.Add(1)
 			select {
 			case <-ctx.Done():
@@ -141,34 +141,45 @@ func TestPasswordResetAuditsRequestFacts(t *testing.T) {
 	}
 }
 
-func newPasswordResetHandler(env *testutil.TestEnv, reqLimit int, onLookup func(context.Context)) (*handler.AuthHandler, func()) {
-	// Pause or count the SMTP lookup at the database boundary. Returning no
-	// configuration removes the need for a relay or socket I/O in synctest.
+func configuredResetMail(t *testing.T, env *testutil.TestEnv) *service.MailService {
+	t.Helper()
+	repo := repository.NewSMTPRepository(env.DB)
+	mail := service.NewMailService(repo, nil, "http://localhost:8080", slog.New(slog.DiscardHandler))
+	t.Cleanup(mail.Close)
+	if err := mail.SaveRelay(t.Context(), &repository.SMTPConfig{
+		Host: "relay.example.test", Port: 25, FromAddress: "filemonk@example.test", TLSMode: repository.TLSNone,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mail.Relay(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	return mail
+}
+
+func newPasswordResetHandler(env *testutil.TestEnv, mail *service.MailService, reqLimit int, onLookup func(context.Context)) (*handler.AuthHandler, func()) {
+	// Intercept the account lookup so each admitted reset reaches the probe.
+	// No matching account means there is no socket I/O inside synctest.
 	db := &repository.DB{Pool: env.DB.Pool, Queries: sqlc.New(queryRowHook{
 		DBTX: env.DB.Pool,
 		queryRow: func(ctx context.Context, sql string, args ...any) pgx.Row {
-			if strings.HasPrefix(sql, "-- name: GetSMTPConfig ") {
+			if strings.HasPrefix(sql, "-- name: GetActiveUserByEmail ") {
 				onLookup(ctx)
-				return unconfiguredSMTPRow{}
+				return noResetAccountRow{}
 			}
 			return env.DB.Pool.QueryRow(ctx, sql, args...)
 		},
 	})}
 	logger := slog.New(slog.DiscardHandler)
-	const baseURL = "http://localhost:8080"
-	mail := service.NewMailService(repository.NewSMTPRepository(db), nil, baseURL, logger)
 	login := service.PasswordLogin{Users: env.UserRepo, Tokens: env.TokenRepo, JWT: env.JWTManager, Attempts: ratelimit.New(10, time.Minute)}
-	h := handler.NewAuthHandler(nil, false, env.JWTManager, env.UserRepo, env.TokenRepo, env.AuditService, baseURL,
+	h := handler.NewAuthHandler(nil, false, env.JWTManager, repository.NewUserRepository(db, nil), env.TokenRepo, env.AuditService, "http://localhost:8080",
 		login, ratelimit.New(reqLimit, time.Minute), ratelimit.New(3, time.Minute), mail, logger)
-	return h, func() {
-		h.Close()
-		mail.Close()
-	}
+	return h, h.Close
 }
 
-type unconfiguredSMTPRow struct{}
+type noResetAccountRow struct{}
 
-func (unconfiguredSMTPRow) Scan(...any) error { return pgx.ErrNoRows }
+func (noResetAccountRow) Scan(...any) error { return pgx.ErrNoRows }
 
 func requestPasswordReset(t *testing.T, h *handler.AuthHandler, ip string, n int) string {
 	t.Helper()

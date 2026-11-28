@@ -9,6 +9,9 @@ RETURNING *;
 -- name: GetFolderByID :one
 SELECT * FROM folders WHERE id = $1 AND deleted_at IS NULL;
 
+-- name: GetFolderByIDForProject :one
+SELECT * FROM folders WHERE id = $1 AND project_id = $2 AND deleted_at IS NULL;
+
 -- name: GetFolderByPath :one
 SELECT * FROM folders WHERE project_id = $1 AND path = $2 AND deleted_at IS NULL;
 -- name: ListFoldersByParent :many

@@ -43,7 +43,7 @@ func testAdminUser() *model.User {
 // ─── Unit tests ───────────────────────────────────────────────────────────────
 
 func TestWebDAVOptions(t *testing.T) {
-	h := NewWebDAVHandler(nil, nil, nil)
+	h := NewWebDAVHandler(nil, nil)
 
 	project := testProject()
 	user := testAdminUser()
@@ -67,7 +67,7 @@ func TestWebDAVOptions(t *testing.T) {
 }
 
 func TestWebDAVMetricMethodIsBounded(t *testing.T) {
-	h := NewWebDAVHandler(nil, nil, nil)
+	h := NewWebDAVHandler(nil, nil)
 	other := metrics.WebDAVRequestsTotal.WithLabelValues("OTHER", "405")
 	before := other.Get()
 	w := httptest.NewRecorder()
@@ -81,7 +81,7 @@ func TestWebDAVMetricMethodIsBounded(t *testing.T) {
 }
 
 func TestWebDAVLockReturns501(t *testing.T) {
-	h := NewWebDAVHandler(nil, nil, nil)
+	h := NewWebDAVHandler(nil, nil)
 
 	project := testProject()
 	user := testAdminUser()
@@ -97,7 +97,7 @@ func TestWebDAVLockReturns501(t *testing.T) {
 }
 
 func TestWebDAVPropfindInfinityForbidden(t *testing.T) {
-	h := NewWebDAVHandler(nil, nil, nil)
+	h := NewWebDAVHandler(nil, nil)
 
 	project := testProject()
 	user := testAdminUser()
@@ -113,7 +113,7 @@ func TestWebDAVPropfindInfinityForbidden(t *testing.T) {
 }
 
 func TestWebDAVRejectsInvalidDestination(t *testing.T) {
-	h := NewWebDAVHandler(nil, nil, nil)
+	h := NewWebDAVHandler(nil, nil)
 	for _, destination := range []string{
 		"/dav/other-project/file.txt",
 		"/dav/test-project-archive/file.txt",
@@ -132,39 +132,5 @@ func TestWebDAVRejectsInvalidDestination(t *testing.T) {
 				t.Fatalf("status = %d, want 400: %s", w.Code, w.Body.String())
 			}
 		})
-	}
-}
-
-func TestWebDAVNoProject(t *testing.T) {
-	h := NewWebDAVHandler(nil, nil, nil)
-
-	r := httptest.NewRequest("GET", "/dav/missing-project/", nil)
-	ctx := middleware.WithUser(r.Context(), testAdminUser())
-	r = r.WithContext(ctx)
-
-	w := httptest.NewRecorder()
-	h.ServeHTTP(w, r)
-
-	if w.Code != http.StatusNotFound {
-		t.Errorf("expected 404, got %d", w.Code)
-	}
-}
-
-func TestWebDAVNoUser(t *testing.T) {
-	h := NewWebDAVHandler(nil, nil, nil)
-
-	project := testProject()
-	r := httptest.NewRequest("GET", "/dav/test-project/file.txt", nil)
-	ctx := middleware.WithProject(r.Context(), project)
-	r = r.WithContext(ctx)
-
-	w := httptest.NewRecorder()
-	h.ServeHTTP(w, r)
-
-	if w.Code != http.StatusUnauthorized {
-		t.Errorf("expected 401, got %d", w.Code)
-	}
-	if w.Header().Get("WWW-Authenticate") == "" {
-		t.Error("expected WWW-Authenticate header")
 	}
 }

@@ -5,20 +5,24 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
 	"strings"
+	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
-	"github.com/mr-karan/filemonk/internal/config"
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/github"
 )
 
+type OIDCProviderConfig struct {
+	ClientID     string
+	ClientSecret string
+	IssuerURL    string
+}
+
 type OIDCProvider struct {
-	Name         string
-	OAuth2Config *oauth2.Config
-	Verifier     *oidc.IDTokenVerifier
-	UserInfoURL  string
-	IsOIDC       bool
+	OAuth2Config  *oauth2.Config
+	fetchUserInfo func(context.Context, *oauth2.Token) (*UserInfo, error)
 }
 
 const (
@@ -31,7 +35,7 @@ type OIDCManager struct {
 	authURL   string
 }
 
-func NewOIDCManager(ctx context.Context, providers map[string]config.OIDCProviderConfig, authURL string) (*OIDCManager, error) {
+func NewOIDCManager(ctx context.Context, providers map[string]OIDCProviderConfig, authURL string) (*OIDCManager, error) {
 	m := &OIDCManager{
 		providers: make(map[string]*OIDCProvider),
 		authURL:   strings.TrimRight(authURL, "/"),
@@ -52,85 +56,43 @@ func (m *OIDCManager) LoginURL(name string) string {
 	return m.authURL + OIDCLoginPath + "/" + name
 }
 
-func (m *OIDCManager) setupProvider(ctx context.Context, name string, cfg config.OIDCProviderConfig) (*OIDCProvider, error) {
+func (m *OIDCManager) setupProvider(ctx context.Context, name string, cfg OIDCProviderConfig) (*OIDCProvider, error) {
 	redirectURL := m.authURL + OIDCCallbackPath + "/" + name
-
-	switch name {
-	case "google":
-		return m.setupGoogleProvider(ctx, cfg, redirectURL)
-	case "github":
-		return m.setupGitHubProvider(cfg, redirectURL)
-	default:
-		return m.setupGenericOIDCProvider(ctx, name, cfg, redirectURL)
+	oauthConfig := &oauth2.Config{
+		ClientID: cfg.ClientID, ClientSecret: cfg.ClientSecret, RedirectURL: redirectURL,
 	}
-}
-
-func (m *OIDCManager) setupGoogleProvider(ctx context.Context, cfg config.OIDCProviderConfig, redirectURL string) (*OIDCProvider, error) {
-	provider, err := oidc.NewProvider(ctx, "https://accounts.google.com")
-	if err != nil {
-		return nil, fmt.Errorf("failed to create Google OIDC provider: %w", err)
-	}
-
-	oauth2Config := &oauth2.Config{
-		ClientID:     cfg.ClientID,
-		ClientSecret: cfg.ClientSecret,
-		RedirectURL:  redirectURL,
-		Endpoint:     provider.Endpoint(),
-		Scopes:       []string{oidc.ScopeOpenID, "profile", "email"},
+	if name == "github" {
+		oauthConfig.Endpoint = github.Endpoint
+		oauthConfig.Scopes = []string{"user:email", "read:user"}
+		return &OIDCProvider{
+			OAuth2Config: oauthConfig,
+			fetchUserInfo: func(ctx context.Context, token *oauth2.Token) (*UserInfo, error) {
+				ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+				defer cancel()
+				return fetchGitHubUserInfo(ctx, oauthConfig.Client(ctx, token))
+			},
+		}, nil
 	}
 
-	verifier := provider.Verifier(&oidc.Config{ClientID: cfg.ClientID})
-
-	return &OIDCProvider{
-		Name:         "google",
-		OAuth2Config: oauth2Config,
-		Verifier:     verifier,
-		IsOIDC:       true,
-	}, nil
-}
-
-func (m *OIDCManager) setupGitHubProvider(cfg config.OIDCProviderConfig, redirectURL string) (*OIDCProvider, error) {
-	oauth2Config := &oauth2.Config{
-		ClientID:     cfg.ClientID,
-		ClientSecret: cfg.ClientSecret,
-		RedirectURL:  redirectURL,
-		Endpoint:     github.Endpoint,
-		Scopes:       []string{"user:email", "read:user"},
+	issuer := cfg.IssuerURL
+	if name == "google" {
+		issuer = "https://accounts.google.com"
 	}
-
-	return &OIDCProvider{
-		Name:         "github",
-		OAuth2Config: oauth2Config,
-		UserInfoURL:  "https://api.github.com/user",
-		IsOIDC:       false, // GitHub uses OAuth2, not OIDC
-	}, nil
-}
-
-func (m *OIDCManager) setupGenericOIDCProvider(ctx context.Context, name string, cfg config.OIDCProviderConfig, redirectURL string) (*OIDCProvider, error) {
-	if cfg.IssuerURL == "" {
+	if issuer == "" {
 		return nil, fmt.Errorf("issuer URL required for provider %s", name)
 	}
-
-	provider, err := oidc.NewProvider(ctx, cfg.IssuerURL)
+	provider, err := oidc.NewProvider(ctx, issuer)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create OIDC provider: %w", err)
+		return nil, fmt.Errorf("discover OIDC issuer: %w", err)
 	}
-
-	oauth2Config := &oauth2.Config{
-		ClientID:     cfg.ClientID,
-		ClientSecret: cfg.ClientSecret,
-		RedirectURL:  redirectURL,
-		Endpoint:     provider.Endpoint(),
-		Scopes:       []string{oidc.ScopeOpenID, "profile", "email"},
-	}
-
+	oauthConfig.Endpoint = provider.Endpoint()
+	oauthConfig.Scopes = []string{oidc.ScopeOpenID, "profile", "email"}
 	verifier := provider.Verifier(&oidc.Config{ClientID: cfg.ClientID})
-
 	return &OIDCProvider{
-		Name:         name,
-		OAuth2Config: oauth2Config,
-		Verifier:     verifier,
-		IsOIDC:       true,
+		OAuth2Config: oauthConfig,
+		fetchUserInfo: func(ctx context.Context, token *oauth2.Token) (*UserInfo, error) {
+			return fetchOIDCUserInfo(ctx, verifier, token)
+		},
 	}, nil
 }
 
@@ -175,19 +137,16 @@ func (b *claimBool) UnmarshalJSON(data []byte) error {
 }
 
 func (p *OIDCProvider) GetUserInfo(ctx context.Context, token *oauth2.Token) (*UserInfo, error) {
-	if p.IsOIDC {
-		return p.getOIDCUserInfo(ctx, token)
-	}
-	return p.getOAuth2UserInfo(ctx, token)
+	return p.fetchUserInfo(ctx, token)
 }
 
-func (p *OIDCProvider) getOIDCUserInfo(ctx context.Context, token *oauth2.Token) (*UserInfo, error) {
+func fetchOIDCUserInfo(ctx context.Context, verifier *oidc.IDTokenVerifier, token *oauth2.Token) (*UserInfo, error) {
 	rawIDToken, ok := token.Extra("id_token").(string)
 	if !ok {
 		return nil, fmt.Errorf("no id_token in token response")
 	}
 
-	idToken, err := p.Verifier.Verify(ctx, rawIDToken)
+	idToken, err := verifier.Verify(ctx, rawIDToken)
 	if err != nil {
 		return nil, fmt.Errorf("failed to verify id_token: %w", err)
 	}
@@ -213,46 +172,67 @@ func (p *OIDCProvider) getOIDCUserInfo(ctx context.Context, token *oauth2.Token)
 	}, nil
 }
 
-func (p *OIDCProvider) getOAuth2UserInfo(ctx context.Context, token *oauth2.Token) (*UserInfo, error) {
-	client := p.OAuth2Config.Client(ctx, token)
-	resp, err := client.Get(p.UserInfoURL)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get user info: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if p.Name == "github" {
-		return parseGitHubUserInfo(resp.Body)
-	}
-
-	return nil, fmt.Errorf("unknown OAuth2 provider: %s", p.Name)
-}
-
-func parseGitHubUserInfo(body io.ReadCloser) (*UserInfo, error) {
-	var ghUser struct {
+func fetchGitHubUserInfo(ctx context.Context, client *http.Client) (*UserInfo, error) {
+	var profile struct {
 		ID        int64  `json:"id"`
 		Login     string `json:"login"`
 		Name      string `json:"name"`
 		Email     string `json:"email"`
 		AvatarURL string `json:"avatar_url"`
 	}
-
-	if err := json.NewDecoder(body).Decode(&ghUser); err != nil {
-		return nil, fmt.Errorf("failed to decode GitHub user: %w", err)
+	if err := readGitHubJSON(ctx, client, "/user", &profile); err != nil {
+		return nil, fmt.Errorf("load GitHub profile: %w", err)
 	}
-
-	name := ghUser.Name
-	if name == "" {
-		name = ghUser.Login
+	if profile.ID <= 0 {
+		return nil, fmt.Errorf("GitHub profile is missing its account ID")
 	}
-
+	if profile.Email == "" {
+		var emails []struct {
+			Email    string `json:"email"`
+			Primary  bool   `json:"primary"`
+			Verified bool   `json:"verified"`
+		}
+		// An already linked account can still sign in by subject if its
+		// private address is unavailable.
+		if err := readGitHubJSON(ctx, client, "/user/emails", &emails); err == nil {
+			for _, address := range emails {
+				if !address.Verified || address.Email == "" {
+					continue
+				}
+				if profile.Email == "" || address.Primary {
+					profile.Email = address.Email
+				}
+				if address.Primary {
+					break
+				}
+			}
+		}
+	}
+	if profile.Name == "" {
+		profile.Name = profile.Login
+	}
 	return &UserInfo{
-		Subject: fmt.Sprintf("%d", ghUser.ID),
-		Email:   ghUser.Email,
-		// GitHub only publishes an address on the profile once it has been
-		// confirmed, so an address arriving here at all is a verified one.
-		EmailVerified: ghUser.Email != "",
-		Name:          name,
-		AvatarURL:     ghUser.AvatarURL,
+		Subject: fmt.Sprintf("%d", profile.ID), Email: profile.Email,
+		EmailVerified: profile.Email != "", Name: profile.Name, AvatarURL: profile.AvatarURL,
 	}, nil
+}
+
+func readGitHubJSON(ctx context.Context, client *http.Client, path string, dst any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.github.com"+path, nil)
+	if err != nil {
+		return fmt.Errorf("create GitHub request: %w", err)
+	}
+	req.Header.Set("Accept", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("send GitHub request: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("GitHub API returned status %d", resp.StatusCode)
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(dst); err != nil {
+		return fmt.Errorf("decode GitHub response: %w", err)
+	}
+	return nil
 }

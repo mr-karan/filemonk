@@ -2,7 +2,6 @@ package handler
 
 import (
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/mail"
 	"strings"
@@ -35,19 +34,6 @@ func (h *SMTPHandler) RegisterRoutes(r chi.Router) {
 	r.Post("/test", h.Test)
 }
 
-// SMTPView exposes whether a password exists. It must never expose the password
-// itself.
-type SMTPView struct {
-	Configured         bool   `json:"configured"`
-	Host               string `json:"host"`
-	Port               int    `json:"port"`
-	Username           string `json:"username"`
-	FromAddress        string `json:"from_address"`
-	FromName           string `json:"from_name"`
-	TLSMode            string `json:"tls_mode"`
-	PasswordConfigured bool   `json:"password_configured"`
-}
-
 type SMTPRequest struct {
 	Host        string `json:"host"`
 	Port        int    `json:"port"`
@@ -62,26 +48,12 @@ type SMTPRequest struct {
 }
 
 func (h *SMTPHandler) Get(w http.ResponseWriter, r *http.Request) {
-	cfg, err := h.mail.Relay(r.Context())
-	if errors.Is(err, repository.ErrSMTPNotConfigured) {
-		Success(w, SMTPView{Configured: false, Port: 587, TLSMode: repository.TLSStartTLS, FromName: "FileMonk"})
-		return
-	}
+	view, err := h.mail.RelayView(r.Context())
 	if err != nil {
 		InternalError(w, "failed to read the mail configuration")
 		return
 	}
-
-	Success(w, SMTPView{
-		Configured:         true,
-		Host:               cfg.Host,
-		Port:               cfg.Port,
-		Username:           cfg.Username,
-		FromAddress:        cfg.FromAddress,
-		FromName:           cfg.FromName,
-		TLSMode:            cfg.TLSMode,
-		PasswordConfigured: cfg.Password != nil,
-	})
+	Success(w, view)
 }
 
 func (h *SMTPHandler) Save(w http.ResponseWriter, r *http.Request) {

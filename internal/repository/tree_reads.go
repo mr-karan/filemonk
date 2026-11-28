@@ -122,6 +122,17 @@ func (r *TreeStore) GetFolder(ctx context.Context, id uuid.UUID) (*model.Folder,
 	return folderToModel(result), nil
 }
 
+func (r *TreeStore) GetProjectFolder(ctx context.Context, id, projectID uuid.UUID) (*model.Folder, error) {
+	result, err := r.db.Queries.GetFolderByIDForProject(ctx, sqlc.GetFolderByIDForProjectParams{ID: id, ProjectID: projectID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to get folder for project: %w", err)
+	}
+	return folderToModel(result), nil
+}
+
 func (r *TreeStore) GetRootFolder(ctx context.Context, projectID, createdBy uuid.UUID) (*model.Folder, error) {
 	root, err := getRootFolder(ctx, r.db.Queries, projectID)
 	if !errors.Is(err, pgx.ErrNoRows) {

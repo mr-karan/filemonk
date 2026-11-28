@@ -16,3 +16,14 @@ ON CONFLICT (id) DO UPDATE SET
 
 -- name: DeleteSMTPConfig :exec
 DELETE FROM smtp_config WHERE id = TRUE;
+
+-- name: ReplaceSMTPPasswordEnvelope :exec
+UPDATE smtp_config
+SET format_version = sqlc.arg(new_format_version),
+    key_id = sqlc.arg(new_key_id),
+    nonce = sqlc.arg(new_nonce),
+    ciphertext = sqlc.arg(new_ciphertext)
+WHERE id = TRUE
+  AND key_id = sqlc.arg(old_key_id)
+  AND nonce = sqlc.arg(old_nonce)
+  AND ciphertext = sqlc.arg(old_ciphertext);

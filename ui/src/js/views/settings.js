@@ -5,23 +5,7 @@ import * as u from '../utils.js';
 // The form pages save only their own fields. PUT /admin/settings merges a
 // partial body over the current values, so sending the whole struct from every
 // page would mean whichever tab you saved last silently overwrote the others.
-function formBase({ settings, fields, sizes = false, filePolicy = false }) {
-  const toForm = (s) => {
-    const f = { ...s };
-    if (sizes) {
-      const maxBytes = Number(s.max_file_size_bytes || 0);
-      f.maxFileSizeGiB = Math.round((maxBytes / u.BYTE_UNITS.GiB) * 100) / 100;
-      f.maxFileSizeUnlimited = maxBytes === 0;
-      f.chunkSizeMiB = Math.round(Number(s.chunk_size_bytes || 0) / u.BYTE_UNITS.MiB);
-    }
-    if (filePolicy) {
-      const extensions = Array.isArray(s.allowed_file_extensions) ? s.allowed_file_extensions : [];
-      f.restrictFileTypes = extensions.length > 0;
-      f.allowedFileExtensionsText = extensions.join(', ');
-    }
-    return f;
-  };
-
+function formBase({ settings, fields, toForm = value => ({ ...value }), toPayload = (_, payload) => payload }) {
   return {
     saved: toForm(settings),
     form: toForm(settings),
@@ -35,45 +19,55 @@ function formBase({ settings, fields, sizes = false, filePolicy = false }) {
     },
 
     async save() {
-      const payload = {};
-      for (const key of fields) payload[key] = this.form[key];
-
-      // Edited in GiB/MiB, stored in bytes.
-      if (sizes) {
-        if (this.form.maxFileSizeUnlimited) {
-          payload.max_file_size_bytes = 0;
-        } else {
-          const maxFileSize = Number(this.form.maxFileSizeGiB);
-          if (!Number.isFinite(maxFileSize) || maxFileSize <= 0) {
-            u.toast('Enter a maximum file size, or select "No maximum".', 'danger');
-            return;
-          }
-          payload.max_file_size_bytes = Math.round(maxFileSize * u.BYTE_UNITS.GiB);
-        }
-        payload.chunk_size_bytes = Math.round(this.form.chunkSizeMiB * u.BYTE_UNITS.MiB);
-      }
-
-      // The server clamps and validates, so re-seed from its reply rather than
-      // assuming what was sent is what was stored.
-      if (filePolicy) {
-        const extensions = this.form.allowedFileExtensionsText
-          .split(/[\n,]/)
-          .map((extension) => extension.trim())
-          .filter(Boolean);
-        if (this.form.restrictFileTypes && extensions.length === 0) {
-          u.toast('Enter at least one file extension while restriction is enabled.', 'danger');
-          return;
-        }
-        payload.allowed_file_extensions = this.form.restrictFileTypes ? extensions : [];
-      }
+      const selected = {};
+      for (const key of fields) selected[key] = this.form[key];
+      const payload = toPayload(this.form, selected);
+      if (!payload) return;
 
       const out = await api('settings', '/admin/settings', 'PUT', payload);
-
       this.saved = toForm(out);
       this.form = { ...this.saved };
       u.toast('Settings saved');
     },
   };
+}
+
+function settingsFilesForm(options) {
+  return formBase({
+    ...options,
+    toForm(settings) {
+      const maxBytes = Number(settings.max_file_size_bytes || 0);
+      const extensions = settings.allowed_file_extensions ?? [];
+      return {
+        ...settings,
+        maxFileSizeGiB: Math.round((maxBytes / u.BYTE_UNITS.GiB) * 100) / 100,
+        maxFileSizeUnlimited: maxBytes === 0,
+        chunkSizeMiB: Math.round(Number(settings.chunk_size_bytes || 0) / u.BYTE_UNITS.MiB),
+        restrictFileTypes: extensions.length > 0,
+        allowedFileExtensionsText: extensions.join(', '),
+      };
+    },
+    toPayload(form, fields) {
+      const maxFileSize = Number(form.maxFileSizeGiB);
+      if (!form.maxFileSizeUnlimited && (!Number.isFinite(maxFileSize) || maxFileSize <= 0)) {
+        u.toast('Enter a maximum file size, or select "No maximum".', 'danger');
+        return null;
+      }
+
+      const extensions = form.allowedFileExtensionsText.split(/[\n,]/).map(ext => ext.trim()).filter(Boolean);
+      if (form.restrictFileTypes && extensions.length === 0) {
+        u.toast('Enter at least one file extension while restriction is enabled.', 'danger');
+        return null;
+      }
+
+      return {
+        ...fields,
+        max_file_size_bytes: form.maxFileSizeUnlimited ? 0 : Math.round(maxFileSize * u.BYTE_UNITS.GiB),
+        chunk_size_bytes: Math.round(form.chunkSizeMiB * u.BYTE_UNITS.MiB),
+        allowed_file_extensions: form.restrictFileTypes ? extensions : [],
+      };
+    },
+  });
 }
 
 function accounts(opts) {
@@ -215,7 +209,7 @@ function mail(smtp, testTo) {
 document.addEventListener('alpine:init', () => {
   const A = window.Alpine;
   A.data('settingsForm', (opts) => formBase(opts));
-  A.data('settingsFilesForm', (opts) => formBase({ ...opts, filePolicy: true }));
+  A.data('settingsFilesForm', settingsFilesForm);
   A.data('settingsAccounts', (opts) => accounts(opts));
   A.data('settingsStorage', storage);
   A.data('settingsMail', mail);

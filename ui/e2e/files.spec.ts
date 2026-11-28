@@ -233,6 +233,7 @@ test.describe('Expiry', () => {
 
     await page.locator('tr[data-name="perishable.txt"] .row-actions > ot-dropdown > button').click()
     await page.click('tr[data-name="perishable.txt"] [data-cy="btn-expiry"]')
+    await expect(page.locator('dialog[open]')).toContainText('moved to the trash')
     await page.selectOption('[data-cy="expiry-days"]', '7')
     await page.click('[data-cy="btn-save-expiry"]')
 

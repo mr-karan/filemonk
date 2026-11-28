@@ -13,11 +13,7 @@ import (
 )
 
 func (h *FileHandler) Revisions(w http.ResponseWriter, r *http.Request) {
-	project := middleware.GetProjectFromContext(r.Context())
-	if project == nil {
-		NotFound(w, "project not found")
-		return
-	}
+	project := middleware.Project(r.Context())
 	id, err := uuid.Parse(chi.URLParam(r, "id"))
 	if err != nil {
 		BadRequest(w, "invalid file ID")
@@ -37,11 +33,7 @@ func (h *FileHandler) Revisions(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *FileHandler) revisionObject(w http.ResponseWriter, r *http.Request) (*model.Project, *model.RevisionObject) {
-	project := middleware.GetProjectFromContext(r.Context())
-	if project == nil {
-		NotFound(w, "project not found")
-		return nil, nil
-	}
+	project := middleware.Project(r.Context())
 	id, err := uuid.Parse(chi.URLParam(r, "id"))
 	if err != nil {
 		BadRequest(w, "invalid file ID")
@@ -69,28 +61,18 @@ func (h *FileHandler) DownloadRevision(w http.ResponseWriter, r *http.Request) {
 	if file == nil {
 		return
 	}
-	user := middleware.GetUserFromContext(r.Context())
-	if user == nil {
-		Unauthorized(w, "not authenticated")
-		return
-	}
 	download, err := h.operations.Download(r.Context(), requestActor(r, files.ProjectAccess), project, file.FileID, file.FileContent, file.RevisionID)
 	if err != nil {
-		writeJSONFileError(w, err, downloadErrors)
+		writeJSONFileError(w, err, "failed to get file")
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	serveDownload(w, r, nil, download)
+	serveDownload(w, r, nil, download, apiDownload)
 }
 
 func (h *FileHandler) RestoreRevision(w http.ResponseWriter, r *http.Request) {
 	project, file := h.revisionObject(w, r)
 	if file == nil {
-		return
-	}
-	user := middleware.GetUserFromContext(r.Context())
-	if user == nil {
-		Unauthorized(w, "not authenticated")
 		return
 	}
 	var input struct {
@@ -103,7 +85,7 @@ func (h *FileHandler) RestoreRevision(w http.ResponseWriter, r *http.Request) {
 
 	current, err := h.operations.RestoreRevision(r.Context(), requestActor(r, files.ProjectAccess), project, file, input.ExpectedRevisionID)
 	if err != nil {
-		writeJSONFileError(w, err, revisionRestoreErrors)
+		writeJSONFileError(w, err, "failed to restore version")
 		return
 	}
 	Success(w, current)
