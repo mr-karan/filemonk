@@ -70,7 +70,6 @@ func (j *ttlReaper) run(ctx context.Context) (int, error) {
 	return totalDeleted, nil
 }
 
-// purgeExpiredTrash purges entries past retention and queues their objects for deletion.
 func (j *ttlReaper) purgeExpiredTrash(ctx context.Context) (int, error) {
 	days := j.retentionDays()
 	if days <= 0 {
@@ -126,7 +125,6 @@ func (j *ttlReaper) purgeExpiredTrash(ctx context.Context) (int, error) {
 		if len(entries) < TTLReaperBatchSize {
 			break
 		}
-		// Advance past the last attempted entry even if its purge failed.
 		after = entries[len(entries)-1]
 	}
 

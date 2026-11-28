@@ -1,11 +1,5 @@
-// Package handler contains the WebDAV handler for FileMonk.
-//
-// Supported methods (DAV class 1):
-//
-//	OPTIONS, HEAD, GET, PROPFIND, PUT, DELETE, MKCOL, MOVE, COPY
-//
-// LOCK/UNLOCK return 501 Not Implemented.
-// PROPFIND with Depth: infinity returns 403 Forbidden.
+// FileMonk supports DAV class 1. LOCK and UNLOCK return 501, and PROPFIND with
+// Depth: infinity returns 403.
 package handler
 
 import (
@@ -41,36 +35,28 @@ func init() {
 	}
 }
 
-// ─── XML types ───────────────────────────────────────────────────────────────
-
-// davResourceType encodes the <D:resourcetype> element.
-// For collections it contains a <D:collection/> child; for files it is empty.
 type davResourceType struct {
 	Collection *struct{} `xml:"collection,omitempty"`
 }
 
-// davPropStat groups properties with a status line.
 type davPropStat struct {
 	XMLName xml.Name    `xml:"D:propstat"`
 	Props   interface{} `xml:"D:prop"`
 	Status  string      `xml:"D:status"`
 }
 
-// davResponse is one <D:response> element inside a multistatus body.
 type davResponse struct {
 	XMLName   xml.Name      `xml:"D:response"`
 	Href      string        `xml:"D:href"`
 	PropStats []davPropStat `xml:"D:propstat"`
 }
 
-// davMultistatus is the top-level 207 response body.
 type davMultistatus struct {
 	XMLName   xml.Name      `xml:"D:multistatus"`
 	XMLNS     string        `xml:"xmlns:D,attr"`
 	Responses []davResponse `xml:"D:response"`
 }
 
-// liveFolderProps holds the live properties for a folder resource.
 type liveFolderProps struct {
 	XMLName      xml.Name        `xml:"D:prop"`
 	DisplayName  string          `xml:"D:displayname"`
@@ -81,7 +67,6 @@ type liveFolderProps struct {
 	ContentType  string          `xml:"D:getcontenttype"`
 }
 
-// liveFileProps holds the live properties for a file resource.
 type liveFileProps struct {
 	XMLName       xml.Name        `xml:"D:prop"`
 	DisplayName   string          `xml:"D:displayname"`
@@ -93,14 +78,11 @@ type liveFileProps struct {
 	CreationDate  string          `xml:"D:creationdate"`
 }
 
-// fmFileProps holds FileMonk-specific extra properties for a file.
 type fmFileProps struct {
 	XMLName        xml.Name `xml:"D:prop"`
 	ResourceID     string   `xml:"FM:resource-id"`
 	ChecksumSHA256 string   `xml:"FM:sha256,omitempty"`
 }
-
-// ─── ETag helpers ────────────────────────────────────────────────────────────
 
 func fileETag(f *model.File) string {
 	return fmt.Sprintf(`"%s:%d:%d"`, f.ID, f.UpdatedAt.Unix(), f.SizeBytes)
@@ -109,8 +91,6 @@ func fileETag(f *model.File) string {
 func folderETag(folder *model.Folder) string {
 	return fmt.Sprintf(`W/"%s:%d"`, folder.ID, folder.UpdatedAt.Unix())
 }
-
-// ─── Property builders ───────────────────────────────────────────────────────
 
 const (
 	httpDateFormat = "Mon, 02 Jan 2006 15:04:05 GMT"
@@ -175,9 +155,6 @@ func fileResponse(href string, file *model.File) davResponse {
 	}
 }
 
-// ─── WebDAVHandler ───────────────────────────────────────────────────────────
-
-// WebDAVHandler handles all WebDAV requests for a project.
 type WebDAVHandler struct {
 	operations   *files.Operations
 	tree         *repository.TreeStore
@@ -185,7 +162,6 @@ type WebDAVHandler struct {
 	authorizer   *authorization.Evaluator
 }
 
-// NewWebDAVHandler creates a new WebDAVHandler.
 func NewWebDAVHandler(
 	operations *files.Operations,
 	tree *repository.TreeStore,
@@ -199,13 +175,11 @@ func NewWebDAVHandler(
 	}
 }
 
-// ServeHTTP dispatches WebDAV methods.
 func (h *WebDAVHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	writer := &davResponseWriter{ResponseWriter: w, status: http.StatusOK}
 	w = writer
 
-	// Set DAV compliance header on every response.
 	w.Header().Set("DAV", "1")
 	w.Header().Set("MS-Author-Via", "DAV")
 
@@ -254,15 +228,11 @@ func webDAVMetricMethod(method string) string {
 	}
 }
 
-// ─── OPTIONS ─────────────────────────────────────────────────────────────────
-
 func (h *WebDAVHandler) handleOptions(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Allow", "OPTIONS, HEAD, GET, PROPFIND, PUT, DELETE, MKCOL, MOVE, COPY")
 	w.Header().Set("Content-Length", "0")
 	w.WriteHeader(http.StatusOK)
 }
-
-// ─── HEAD / GET ───────────────────────────────────────────────────────────────
 
 func (h *WebDAVHandler) handleHead(w http.ResponseWriter, r *http.Request) {
 	project, user := h.projectAndUser(w, r)
@@ -312,7 +282,6 @@ func (h *WebDAVHandler) handleGet(w http.ResponseWriter, r *http.Request) {
 
 	switch result.Kind {
 	case service.ResourceRoot, service.ResourceFolder:
-		// Respond with a minimal directory listing for folder GETs.
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; base-uri 'none'; frame-ancestors 'none'")
 		w.Header().Set("ETag", folderETag(result.Folder))
@@ -366,8 +335,6 @@ func (h *WebDAVHandler) setFileHeaders(w http.ResponseWriter, file *model.File) 
 	}
 }
 
-// ─── PROPFIND ────────────────────────────────────────────────────────────────
-
 func (h *WebDAVHandler) handlePropfind(w http.ResponseWriter, r *http.Request) {
 	project, user := h.projectAndUser(w, r)
 	if project == nil {
@@ -407,7 +374,6 @@ func (h *WebDAVHandler) handlePropfind(w http.ResponseWriter, r *http.Request) {
 		responses = append(responses, folderResponse(baseHref, folder))
 
 		if depth == "1" {
-			// Child folders
 			children, err := h.tree.ListByParent(r.Context(), project.ID, &folder.ID)
 			if err != nil {
 				h.internalError(w, "failed to list sub-folders", err)
@@ -418,7 +384,6 @@ func (h *WebDAVHandler) handlePropfind(w http.ResponseWriter, r *http.Request) {
 				responses = append(responses, folderResponse(childHref, child))
 			}
 
-			// Child files
 			files, err := h.tree.ListByFolder(r.Context(), folder.ID)
 			if err != nil {
 				h.internalError(w, "failed to list files", err)
@@ -450,8 +415,6 @@ func (h *WebDAVHandler) handlePropfind(w http.ResponseWriter, r *http.Request) {
 		slog.WarnContext(r.Context(), "WebDAV multistatus response interrupted", "error", err)
 	}
 }
-
-// ─── PUT ─────────────────────────────────────────────────────────────────────
 
 func (h *WebDAVHandler) handlePut(w http.ResponseWriter, r *http.Request) {
 	project, user := h.projectAndUser(w, r)
@@ -512,8 +475,6 @@ func (h *WebDAVHandler) handlePut(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(status)
 }
 
-// ─── DELETE ───────────────────────────────────────────────────────────────────
-
 func (h *WebDAVHandler) handleDelete(w http.ResponseWriter, r *http.Request) {
 	project, user := h.projectAndUser(w, r)
 	if project == nil {
@@ -546,15 +507,13 @@ func (h *WebDAVHandler) handleDelete(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// ─── MKCOL ───────────────────────────────────────────────────────────────────
-
 func (h *WebDAVHandler) handleMkcol(w http.ResponseWriter, r *http.Request) {
 	project, user := h.projectAndUser(w, r)
 	if project == nil {
 		return
 	}
 
-	// MKCOL MUST NOT have a request body per RFC 4918 §9.3.
+	// RFC 4918 §9.3 assigns 415 to unsupported MKCOL request bodies.
 	if r.ContentLength > 0 {
 		http.Error(w, "MKCOL request body not supported", http.StatusUnsupportedMediaType)
 		return
@@ -578,8 +537,6 @@ func (h *WebDAVHandler) handleMkcol(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(http.StatusCreated)
 }
-
-// ─── MOVE ────────────────────────────────────────────────────────────────────
 
 func (h *WebDAVHandler) handleTransfer(w http.ResponseWriter, r *http.Request) {
 	project, user := h.projectAndUser(w, r)
@@ -650,11 +607,6 @@ func (h *WebDAVHandler) handleTransfer(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(status)
 }
 
-// ─── Helpers ─────────────────────────────────────────────────────────────────
-
-// projectAndUser extracts the project and user from the request context.
-// Both must be non-nil; if either is missing it writes an appropriate error and
-// returns (nil, nil).
 func (h *WebDAVHandler) projectAndUser(w http.ResponseWriter, r *http.Request) (*model.Project, *model.User) {
 	project := middleware.GetProjectFromContext(r.Context())
 	if project == nil {
@@ -682,9 +634,7 @@ func writeDAVAuthorizationError(w http.ResponseWriter, err error) bool {
 	return true
 }
 
-// authorizeResult maps a path resolver result to its concrete authorization
-// resource. Callers must still handle ResourceNotFound with the DAV-specific
-// status they want to return.
+// The caller selects the DAV status for ResourceNotFound.
 func (h *WebDAVHandler) authorizeResult(
 	w http.ResponseWriter,
 	r *http.Request,
@@ -703,12 +653,9 @@ func (h *WebDAVHandler) authorizeResult(
 	}
 }
 
-// resourcePath extracts the path segment after the project slug from the
-// request URL (the part after /dav/{slug}).
 func (h *WebDAVHandler) resourcePath(r *http.Request) string {
 	p := r.URL.Path
 
-	// Strip leading /dav/{slug}/ prefix if present.
 	// chi stores the full path in r.URL.Path; the route pattern is /dav/{slug}/*
 	// so the wildcard part starts after the slug.
 	idx := strings.Index(p, "/dav/")
@@ -716,7 +663,6 @@ func (h *WebDAVHandler) resourcePath(r *http.Request) string {
 		return p
 	}
 	after := p[idx+len("/dav/"):]
-	// after is now "{slug}/rest/of/path"
 	slashIdx := strings.Index(after, "/")
 	if slashIdx == -1 {
 		return "/"
@@ -728,10 +674,6 @@ func (h *WebDAVHandler) resourcePath(r *http.Request) string {
 	return rest
 }
 
-// destinationPath parses the Destination header and returns the path component
-// that is relative to the project's WebDAV root (i.e. strips the /dav/{slug}
-// prefix).  Returns an error if the destination is for a different project
-// (cross-project operations are forbidden).
 func (h *WebDAVHandler) destinationPath(r *http.Request, project *model.Project) (string, error) {
 	dest := r.Header.Get("Destination")
 	if dest == "" {
@@ -752,10 +694,8 @@ func (h *WebDAVHandler) destinationPath(r *http.Request, project *model.Project)
 	}
 
 	p := u.Path
-	// p is now a decoded absolute path like /dav/{slug}/some/path.
 	davPrefix := "/dav/" + project.Slug
 	if p != davPrefix && !strings.HasPrefix(p, davPrefix+"/") {
-		// Cross-project MOVE/COPY is forbidden.
 		return "", fmt.Errorf("cross-project operations are not permitted")
 	}
 
@@ -766,7 +706,6 @@ func (h *WebDAVHandler) destinationPath(r *http.Request, project *model.Project)
 	return rest, nil
 }
 
-// internalError logs and writes a 500 response.
 func (h *WebDAVHandler) internalError(w http.ResponseWriter, msg string, err error) {
 	if writer, ok := w.(*davResponseWriter); ok {
 		writer.err = err
@@ -774,14 +713,9 @@ func (h *WebDAVHandler) internalError(w http.ResponseWriter, msg string, err err
 	http.Error(w, msg, http.StatusInternalServerError)
 }
 
-// davResponseWriter captures the final status and the bytes written by ServeContent.
-//
-// Wrapping a ResponseWriter hides whatever else it implements, and net/http's
-// own writer implements io.ReaderFrom so io.Copy can hand a file straight to
-// sendfile. Losing that would push every local-disk read back through userspace
-// buffers for the sake of a counter, so ReadFrom and Flush are forwarded
-// explicitly. Anything else a caller might type-assert for is not reached on
-// this path.
+// Forward io.ReaderFrom and Flush because wrapping net/http's response writer hides
+// its optional interfaces. Local file downloads depend on io.ReaderFrom for
+// sendfile.
 type davResponseWriter struct {
 	http.ResponseWriter
 	written int64

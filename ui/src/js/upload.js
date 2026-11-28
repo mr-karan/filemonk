@@ -1,6 +1,4 @@
 // Minimal TUS 1.0.0 client for FileMonk's resumable upload endpoint.
-//
-// Creation, offset recovery, and termination with durable browser metadata.
 
 import { config } from './main.js';
 import { fingerprintFile, forgetUpload, recoveryKey, savedUploads, saveUpload, uploadLocation } from './upload-recovery.js';
@@ -14,7 +12,6 @@ const REQUEST_TIMEOUT_MS = 20000;
 const PUBLISH_POLL_MS = 2000;
 const PUBLISH_DEADLINE_MS = 60 * 60 * 1000;
 
-// Server-side outcomes HEAD reports through the Upload-Conflict header.
 const CONFLICT_MESSAGES = {
   revision_conflict: 'The file version changed. Cancel this upload, refresh the files, and select the replacement again.',
   upload_skipped: 'Skipped because the name exists',
@@ -171,7 +168,6 @@ async function getOffset(url, fileSize, signal, onName) {
   return { offset, published: resp.headers.get('X-File-Id') !== null };
 }
 
-// Every byte is on the server; wait for it to publish the file.
 async function awaitPublication(url, fileSize, signal, onName) {
   const deadline = Date.now() + PUBLISH_DEADLINE_MS;
   while (Date.now() < deadline) {
@@ -214,8 +210,6 @@ export async function uploadFile(options) {
       }
       return transferFile({ ...options, resume: record, key });
     }
-    // A fresh upload starts sending at once. The fingerprint is computed
-    // alongside and the recovery record is saved as soon as it is known.
     return transferFile({ ...options, key, fingerprint: fingerprintFile(file, signal) });
   });
 }

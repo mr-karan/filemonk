@@ -9,12 +9,11 @@ import (
 	"github.com/mr-karan/filemonk/internal/database/sqlc"
 )
 
-// SettingsRepository stores administrator-editable runtime settings as one JSONB row per key.
 type SettingsRepository struct{ db *DB }
 
 func NewSettingsRepository(db *DB) *SettingsRepository { return &SettingsRepository{db: db} }
 
-// All returns every stored setting, keyed by name. Missing keys use caller defaults.
+// All leaves missing settings to caller defaults.
 func (r *SettingsRepository) All(ctx context.Context) (map[string]json.RawMessage, error) {
 	rows, err := r.db.Queries.ListSettings(ctx)
 	if err != nil {

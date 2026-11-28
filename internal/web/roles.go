@@ -9,7 +9,6 @@ import (
 	"github.com/mr-karan/filemonk/internal/repository"
 )
 
-// roleOptions returns the role definitions the current UI can assign.
 // If the catalogue cannot be read, the selectors offer built-in roles.
 func (s *Server) roleOptions(ctx context.Context, scope string) []repository.RoleDefinition {
 	roles, err := s.deps.AuthorizationRepo.ListRoles(ctx, scope)

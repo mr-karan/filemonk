@@ -10,21 +10,15 @@ import (
 	"github.com/mr-karan/filemonk/internal/repository"
 )
 
-// ResourceKind classifies what a resolved WebDAV path points to.
 type ResourceKind int
 
 const (
-	// ResourceRoot is the project root collection ("/").
 	ResourceRoot ResourceKind = iota
-	// ResourceFolder is a non-root folder.
 	ResourceFolder
-	// ResourceFile is a file.
 	ResourceFile
-	// ResourceNotFound means nothing matched the path.
 	ResourceNotFound
 )
 
-// ResolveResult is returned by PathResolver.Resolve.
 type ResolveResult struct {
 	Kind   ResourceKind
 	Folder *model.Folder // set for ResourceRoot and ResourceFolder
@@ -32,18 +26,14 @@ type ResolveResult struct {
 	Parent *model.Folder // parent folder of File (set for ResourceFile)
 }
 
-// PathResolver resolves WebDAV URL paths to model objects within a project.
 type PathResolver struct {
 	tree *repository.TreeStore
 }
 
-// NewPathResolver creates a new PathResolver.
 func NewPathResolver(tree *repository.TreeStore) *PathResolver {
 	return &PathResolver{tree: tree}
 }
 
-// normalizePath cleans a WebDAV request path and ensures it starts with "/".
-// An empty or "." result is treated as "/".
 func normalizePath(p string) string {
 	clean := path.Clean("/" + p)
 	if clean == "" || clean == "." {
@@ -53,17 +43,9 @@ func normalizePath(p string) string {
 }
 
 // Resolve maps a WebDAV path (relative to the project root) to a resource.
-//
-// Algorithm:
-//  1. Normalize the path.
-//  2. If the result is "/" → return the root folder (creating it if absent).
-//  3. Try to find a folder with that exact path.
-//  4. Otherwise split into dir + basename; resolve the parent folder and
-//     look for a file named basename inside it.
 func (r *PathResolver) Resolve(ctx context.Context, project *model.Project, rawPath string, createdBy uuid.UUID) (*ResolveResult, error) {
 	p := normalizePath(rawPath)
 
-	// Root
 	if p == "/" {
 		root, err := r.tree.GetRootFolder(ctx, project.ID, createdBy)
 		if err != nil {
@@ -72,7 +54,6 @@ func (r *PathResolver) Resolve(ctx context.Context, project *model.Project, rawP
 		return &ResolveResult{Kind: ResourceRoot, Folder: root}, nil
 	}
 
-	// Try as a folder first.
 	folder, err := r.tree.GetFolderByPath(ctx, project.ID, p)
 	if err != nil {
 		return nil, err
@@ -81,7 +62,6 @@ func (r *PathResolver) Resolve(ctx context.Context, project *model.Project, rawP
 		return &ResolveResult{Kind: ResourceFolder, Folder: folder}, nil
 	}
 
-	// Try as a file: parent = dir(p), name = base(p).
 	parentPath := path.Dir(p)
 	name := path.Base(p)
 

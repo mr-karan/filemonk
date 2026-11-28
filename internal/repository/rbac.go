@@ -32,8 +32,6 @@ type RoleDefinition struct {
 	Permissions []string  `json:"permissions"`
 }
 
-// AuthorizationRepository persists role definitions and resolves effective
-// permissions from project membership, team access, ownership, and shares.
 type AuthorizationRepository struct {
 	db *DB
 }
@@ -75,8 +73,7 @@ func resolveEffectiveAccess(
 	}, nil
 }
 
-// ResolveEffectiveProjectAccessFor resolves a project listing without an N+1
-// query per card. The result contains an entry for every requested project.
+// ResolveEffectiveProjectAccessFor returns an entry for every requested project.
 func (r *AuthorizationRepository) ResolveEffectiveProjectAccessFor(
 	ctx context.Context,
 	userID uuid.UUID,

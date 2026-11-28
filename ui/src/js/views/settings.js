@@ -2,13 +2,9 @@ import { api } from '../main.js';
 import { mixin } from '../lib.js';
 import * as u from '../utils.js';
 
-// Settings is six pages sharing one script. Each page instantiates the one
-// component it needs, so opening Mail does not fetch storage locations.
-//
 // The form pages save only their own fields. PUT /admin/settings merges a
 // partial body over the current values, so sending the whole struct from every
-// page would mean whichever tab you saved last silently overwrote the others —
-// the failure the single scrolling page had, arriving through the URL bar.
+// page would mean whichever tab you saved last silently overwrote the others.
 function formBase({ settings, fields, sizes = false, filePolicy = false }) {
   const toForm = (s) => {
     const f = { ...s };
@@ -80,7 +76,6 @@ function formBase({ settings, fields, sizes = false, filePolicy = false }) {
   };
 }
 
-// Accounts adds the domain list editor and the read-only registration state.
 function accounts(opts) {
   const base = formBase(opts);
   // Captured, not bound: calling it with `this` keeps the reactive proxy, and
@@ -207,8 +202,6 @@ function mail(smtp, testTo) {
           at: stamp(),
         };
       } catch (err) {
-        // api() has already toasted this; the panel is what stays. Caught so a
-        // failed test reads as an answer rather than as the page breaking.
         this.testResult = {
           ok: false,
           message: err.message || 'The relay could not be reached.',

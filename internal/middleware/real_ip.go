@@ -20,13 +20,8 @@ import (
 // server was told to trust. A peer that is not is talking to us directly, so
 // its socket address is the truth and its headers are not.
 //
-// With no server.trusted_proxies configured, nothing is trusted and the socket
-// address is used as-is. That is deliberately inconvenient: the previous
-// default trusted any peer on a private network, which meant a client on the
-// same LAN — an office network, a Kubernetes pod, anything behind the same
-// NAT — could forge a different address on every request. Defaulting to trust
-// gets the addresses right for a proxied deployment and wrong for a hostile
-// one, and only one of those is a security property.
+// Trusting private networks by default would let a client on a shared LAN or
+// Kubernetes network forge its address.
 //
 // An operator running behind a proxy must name it. The cost of forgetting is
 // that client addresses collapse to the proxy's, which is visible in the audit
@@ -100,13 +95,9 @@ func forwardedAddr(r *http.Request, trusted []*net.IPNet) string {
 		}
 	}
 
-	// Every hop was a trusted proxy, so the leftmost is as far back as this
-	// chain goes and there is nobody untrusted in it to blame.
 	return forwarded[0].String()
 }
 
-// parseForwardedFor splits the header into addresses, dropping anything
-// unparseable rather than letting it stand in for a hop.
 func parseForwardedFor(header string) []net.IP {
 	if header == "" {
 		return nil

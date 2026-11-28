@@ -18,24 +18,21 @@ import (
 
 // Settings holds every administrator-editable runtime value.
 //
-// These are read on nearly every request, so the service keeps them in memory
-// and reloads on write. Anything needed before the database is reachable
-// belongs in the HUML config file, not here.
+// Values needed before PostgreSQL is reachable belong in the HUML config
+// file.
 type Settings struct {
-	// ── Uploads ────────────────────────────────────────────────────────
 	// MaxFileSizeBytes caps a single upload. 0 means unlimited.
 	MaxFileSizeBytes int64 `json:"max_file_size_bytes"`
 	// ChunkSizeBytes is the PATCH size the browser client prefers. The server
 	// stages blocks independently of it and accepts any body size.
 	ChunkSizeBytes int64 `json:"chunk_size_bytes"`
 	// AllowedFileExtensions restricts new files to these suffixes. An empty
-	// list is deliberately unrestricted, preserving the historical default.
+	// list is deliberately unrestricted.
 	AllowedFileExtensions []string `json:"allowed_file_extensions"`
 	// AllowExtensionlessFiles admits names with no dot while an extension
 	// allowlist is active. It has no effect when uploads are unrestricted.
 	AllowExtensionlessFiles bool `json:"allow_extensionless_files"`
 
-	// ── Share links ────────────────────────────────────────────────────
 	// ShareLinksEnabled turns public link sharing off entirely.
 	ShareLinksEnabled bool `json:"share_links_enabled"`
 	// ShareRequirePassword forces every new link to carry a password.
@@ -50,7 +47,6 @@ type Settings struct {
 	// from anonymous visitors.
 	ShareAllowUploadLinks bool `json:"share_allow_upload_links"`
 
-	// ── Accounts ───────────────────────────────────────────────────────
 	// AllowedEmailDomains restricts which addresses may hold an account, as
 	// bare domains without the @ ("example.com"). Empty allows any, which is
 	// what an instance that has not thought about it should get rather than
@@ -65,7 +61,6 @@ type Settings struct {
 	// becoming an account, nothing more.
 	AllowedEmailDomains []string `json:"allowed_email_domains"`
 
-	// ── Retention ──────────────────────────────────────────────────────
 	// DefaultTTLDays applies to new files with no folder or upload TTL.
 	// 0 means files are kept indefinitely.
 	DefaultTTLDays int `json:"default_ttl_days"`
@@ -103,7 +98,6 @@ func DefaultSettings() Settings {
 	}
 }
 
-// Validate clamps values into ranges the rest of the system can honour.
 func (s *Settings) Validate() error {
 	if s.FileVersionLimit < 1 || s.FileVersionLimit > 100 {
 		return fmt.Errorf("file version limit must be between 1 and 100, including the current version")
@@ -234,7 +228,6 @@ type SettingsService struct {
 	current Settings
 }
 
-// NewSettingsService loads the stored settings once at startup.
 func NewSettingsService(ctx context.Context, repo *repository.SettingsRepository) (*SettingsService, error) {
 	s := &SettingsService{repo: repo, current: DefaultSettings()}
 
@@ -266,8 +259,6 @@ func (s *SettingsService) Reload(ctx context.Context) error {
 
 	settings := DefaultSettings()
 	if len(stored) > 0 {
-		// Round-trip through JSON so each stored key overwrites just its own
-		// field, leaving the rest at their defaults.
 		merged := map[string]json.RawMessage{}
 		base, err := json.Marshal(settings)
 		if err != nil {
@@ -302,8 +293,6 @@ func (s *SettingsService) Reload(ctx context.Context) error {
 	return nil
 }
 
-// Save validates and persists the whole settings object, then refreshes the
-// cache so the change takes effect immediately.
 func (s *SettingsService) Save(ctx context.Context, in Settings, updatedBy uuid.UUID) error {
 	if err := in.Validate(); err != nil {
 		return err

@@ -30,7 +30,6 @@ var oauthHTTPClient = &http.Client{
 	Timeout: 10 * time.Second,
 }
 
-// AuthHandler handles authentication endpoints
 type AuthHandler struct {
 	oidcManager  *auth.OIDCManager
 	jwtManager   *auth.JWTManager
@@ -39,16 +38,10 @@ type AuthHandler struct {
 	auditService *service.AuditService
 	baseURL      string
 
-	// allowOIDCRegistration mirrors features.enable_registration: whether an
-	// identity the provider vouches for but this instance has never seen may
-	// create its own account. Defaults to off, so a caller that does not set it
-	// gets the closed door rather than the open one.
 	allowOIDCRegistration bool
 
-	// The password login limiter throttles the unauthenticated endpoints below, keyed on client
-	// address. Password guessing and token guessing are both cheap to attempt
-	// and expensive to serve — a bcrypt compare is ~100ms of CPU by design —
-	// so without a ceiling one caller can occupy the machine.
+	// Without a limit, one unauthenticated caller can tie up CPU with bcrypt
+	// comparisons by repeatedly guessing passwords.
 	//
 	// In memory, so it resets on restart and is per-instance. At this size
 	// that is the right trade: a durable counter is a database write on the
@@ -75,7 +68,6 @@ type AuthHandler struct {
 	logger *slog.Logger
 }
 
-// NewAuthHandler creates a new AuthHandler
 func NewAuthHandler(
 	oidcManager *auth.OIDCManager,
 	allowOIDCRegistration bool,
@@ -87,9 +79,6 @@ func NewAuthHandler(
 	// The HTML form and JSON endpoint share the same password login service.
 	passwordLogin service.PasswordLogin,
 	resetAttempts *ratelimit.Limiter,
-	// resetCooldown is keyed on the account rather than the caller, because the
-	// cost of a reset falls on the account's owner. Built by the caller so
-	// every limit in the process comes from one place.
 	resetCooldown *ratelimit.Limiter,
 	mailService *service.MailService,
 	logger *slog.Logger,
@@ -122,9 +111,6 @@ func (h *AuthHandler) Close() {
 	<-h.resetsDone
 }
 
-// throttled reports whether this caller has spent their allowance, and answers
-// them if so.
-//
 // Deliberately the same 429 for every anonymous auth endpoint: which one they
 // tripped is not information worth giving away.
 func (h *AuthHandler) throttled(w http.ResponseWriter, r *http.Request, method string) bool {
@@ -141,9 +127,7 @@ func (h *AuthHandler) throttled(w http.ResponseWriter, r *http.Request, method s
 	return true
 }
 
-// spendAttempt charges a failure against the caller's allowance.
-//
-// Only failures. Charging for success would make the ceiling scale with how
+// Charging successful sign-ins would make the ceiling scale with how
 // busy the instance is rather than with how much guessing is going on: behind a
 // company's egress address or a NAT, every colleague is the same key, so twenty
 // people signing in one morning would exhaust an allowance sized for one
@@ -162,22 +146,17 @@ func (h *AuthHandler) RegisterRoutes(r chi.Router) {
 	r.Post("/refresh", h.Refresh)
 	r.Post("/logout", h.Logout)
 
-	// Only routed when there is a manager behind them. These dereference it,
-	// so registering them unconditionally turned "OIDC is not configured" into
-	// a panic on a request anyone can make.
 	if h.oidcManager != nil {
 		r.Get(auth.OIDCLoginPath+"/{provider}", h.Login)
 		r.Get(auth.OIDCCallbackPath+"/{provider}", h.Callback)
 	}
 }
 
-// ProviderInfo represents info about an OIDC provider
 type ProviderInfo struct {
 	Name     string `json:"name"`
 	LoginURL string `json:"login_url"`
 }
 
-// ListProviders returns the list of available authentication providers
 func (h *AuthHandler) ListProviders(w http.ResponseWriter, r *http.Request) {
 	if h.oidcManager == nil {
 		Success(w, []ProviderInfo{})
@@ -197,13 +176,11 @@ func (h *AuthHandler) ListProviders(w http.ResponseWriter, r *http.Request) {
 	Success(w, result)
 }
 
-// LoginRequest represents a login request with email/password
 type LoginRequest struct {
 	Email    string `json:"email"`
 	Password string `json:"password"`
 }
 
-// LoginWithPassword handles email/password authentication
 func (h *AuthHandler) LoginWithPassword(w http.ResponseWriter, r *http.Request) {
 	ip := middleware.ClientIPFromContext(r.Context())
 	if !h.passwordLogin.Permitted(ip) {
@@ -243,16 +220,13 @@ func (h *AuthHandler) LoginWithPassword(w http.ResponseWriter, r *http.Request) 
 	})
 }
 
-// RedeemInviteRequest is an invitation token and the password to set with it.
 type RedeemInviteRequest struct {
 	Token    string `json:"token"`
 	Password string `json:"password"`
 }
 
-// RedeemInvite turns an invitation into a working account.
-//
-// Unauthenticated by necessity: the whole point is that the holder has no way
-// in yet. The token is the credential, it is single-use, and it expires.
+// RedeemInvite accepts a single-use, expiring token as the credential for
+// unauthenticated callers.
 func (h *AuthHandler) RedeemInvite(w http.ResponseWriter, r *http.Request) {
 	if h.throttled(w, r, "invite") {
 		return
@@ -277,13 +251,8 @@ func (h *AuthHandler) RedeemInvite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The token is checked before the password is hashed, not after.
-	//
-	// bcrypt at the default cost is ~100ms of CPU by design. Doing it first
-	// meant anyone could burn a core per request on this unauthenticated
-	// endpoint by posting junk tokens — the work was spent before anything
-	// established the caller had a valid one. Validating first makes a junk
-	// request cost a single indexed lookup.
+	// A bogus invitation token must not trigger bcrypt on an unauthenticated
+	// request.
 	redeemable, err := h.userRepo.TokenRedeemable(r.Context(), req.Token)
 	if err != nil {
 		slog.ErrorContext(r.Context(), "failed to check invitation", "error", err)
@@ -322,14 +291,9 @@ func (h *AuthHandler) RedeemInvite(w http.ResponseWriter, r *http.Request) {
 
 	metrics.AuthAttempts.WithLabelValues("invite", "success").Inc()
 
-	// The actor is the invited person: nobody is authenticated on this request,
-	// so there is no context user for the audit service to fill in.
-	//
-	// Recorded under the purpose the token carried, because the two mean
-	// different things to whoever reads this later: onboarding is expected,
-	// and an account recovering its password is the event you go looking for
-	// after a report of a lost or stolen link. One action name for both makes
-	// that history unreadable.
+	// The invitee is the audit actor on this unauthenticated route. Keep
+	// onboarding and password recovery distinct so administrators can
+	// investigate a reported lost or stolen link.
 	action := model.AuditUserInviteRedeem
 	if purpose == repository.PurposePasswordReset {
 		action = model.AuditUserPasswordResetCompleted
@@ -344,7 +308,6 @@ func (h *AuthHandler) RedeemInvite(w http.ResponseWriter, r *http.Request) {
 
 	accessToken, refreshToken, expiresAt, err := h.issueTokens(r, user)
 	if err != nil {
-		// The password is set either way; they can sign in normally.
 		InternalError(w, "invitation redeemed but sign-in failed, please log in")
 		return
 	}
@@ -363,7 +326,6 @@ func (h *AuthHandler) RedeemInvite(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// issueTokens mints an access/refresh pair and records the refresh token.
 func (h *AuthHandler) issueTokens(r *http.Request, user *model.User) (string, string, time.Time, error) {
 	accessToken, err := h.jwtManager.GenerateAccessToken(user)
 	if err != nil {
@@ -384,7 +346,6 @@ func (h *AuthHandler) issueTokens(r *http.Request, user *model.User) (string, st
 	return accessToken, refreshToken, expiresAt, nil
 }
 
-// Login initiates the OIDC login flow
 func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 	providerName := chi.URLParam(r, "provider")
 
@@ -400,7 +361,6 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Store state in cookie
 	http.SetCookie(w, &http.Cookie{
 		Name:     "oauth_state",
 		Value:    state,
@@ -415,7 +375,6 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, authURL, http.StatusTemporaryRedirect)
 }
 
-// Callback handles the OIDC callback
 func (h *AuthHandler) Callback(w http.ResponseWriter, r *http.Request) {
 	providerName := chi.URLParam(r, "provider")
 
@@ -425,7 +384,6 @@ func (h *AuthHandler) Callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Verify state
 	stateCookie, err := r.Cookie("oauth_state")
 	if err != nil {
 		BadRequest(w, "missing state cookie")
@@ -437,7 +395,6 @@ func (h *AuthHandler) Callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Clear state cookie
 	http.SetCookie(w, &http.Cookie{
 		Name:     "oauth_state",
 		Value:    "",
@@ -446,14 +403,12 @@ func (h *AuthHandler) Callback(w http.ResponseWriter, r *http.Request) {
 		HttpOnly: true,
 	})
 
-	// Check for error from provider
 	if errParam := r.URL.Query().Get("error"); errParam != "" {
 		errDesc := r.URL.Query().Get("error_description")
 		BadRequest(w, fmt.Sprintf("OAuth error: %s - %s", errParam, errDesc))
 		return
 	}
 
-	// Exchange code for token
 	code := r.URL.Query().Get("code")
 	if code == "" {
 		BadRequest(w, "missing authorization code")
@@ -466,10 +421,8 @@ func (h *AuthHandler) Callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Get user info
 	userInfo, err := provider.GetUserInfo(r.Context(), token)
 	if err != nil {
-		// For GitHub, we need to fetch user info differently
 		if providerName == "github" {
 			userInfo, err = h.getGitHubUserInfo(r.Context(), provider, token)
 			if err != nil {
@@ -499,9 +452,6 @@ func (h *AuthHandler) Callback(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, errOIDCUnverifiedEmail):
 			Forbidden(w, "the provider does not vouch for this address, so it cannot be matched to an existing account")
 		case errors.Is(err, repository.ErrEmailNotAllowed):
-			// Self-registration is on, the provider authenticated them, and
-			// this instance still does not accept their domain. That is a
-			// decision, not a fault, and it should read like one.
 			Forbidden(w, "this instance does not accept accounts on that email domain")
 		default:
 			InternalError(w, "failed to create/update user")
@@ -520,7 +470,6 @@ func (h *AuthHandler) Callback(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
-// startSession mints the token pair for user and writes the session cookies.
 func (h *AuthHandler) startSession(w http.ResponseWriter, r *http.Request, user *model.User) error {
 	accessToken, refreshToken, expiresAt, err := h.issueTokens(r, user)
 	if err != nil {
@@ -538,16 +487,8 @@ var (
 	errOIDCUnverifiedEmail = errors.New("provider did not verify the email address")
 )
 
-// resolveOIDCUser maps an identity the provider has vouched for onto a local
-// account, in three cases and that order.
-//
-// The identity is already linked, and this is an ordinary sign-in. Or an
-// account exists for the same address with no identity on it yet — that is the
-// administrator having provisioned somebody who then chose to sign in through
-// the provider, and the two halves have to be joined or the account creation
-// below fails on the unique address and the person is simply stuck. Or nobody
-// by that name exists, which is a registration, and whether this instance
-// accepts those is the operator's call.
+// An administrator-provisioned account can be linked on its first OIDC sign-in.
+// Creating an account for a new address requires operator-enabled registration.
 //
 // Joining by address is only safe when the provider says the address is
 // verified: without that claim a directory where anyone may type their own
@@ -649,7 +590,6 @@ func (h *AuthHandler) getGitHubUserInfo(ctx context.Context, provider *auth.OIDC
 		return nil, err
 	}
 
-	// If email is empty, fetch from emails endpoint
 	if ghUser.Email == "" {
 		ghUser.Email, _ = h.getGitHubPrimaryEmail(ctx, token.AccessToken)
 	}
@@ -700,14 +640,12 @@ func (h *AuthHandler) getGitHubPrimaryEmail(ctx context.Context, accessToken str
 		return "", err
 	}
 
-	// First try to find a primary AND verified email
 	for _, email := range emails {
 		if email.Primary && email.Verified {
 			return email.Email, nil
 		}
 	}
 
-	// Fall back to any verified email
 	for _, email := range emails {
 		if email.Verified {
 			return email.Email, nil
@@ -717,12 +655,10 @@ func (h *AuthHandler) getGitHubPrimaryEmail(ctx context.Context, accessToken str
 	return "", fmt.Errorf("no verified email found")
 }
 
-// RefreshRequest represents a refresh token request
 type RefreshRequest struct {
 	RefreshToken string `json:"refresh_token"`
 }
 
-// TokenResponse represents a token response
 type TokenResponse struct {
 	AccessToken  string      `json:"access_token"`
 	RefreshToken string      `json:"refresh_token,omitempty"`
@@ -730,7 +666,6 @@ type TokenResponse struct {
 	User         *model.User `json:"user"`
 }
 
-// Refresh refreshes the access token
 func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 	if h.throttled(w, r, "refresh") {
 		return
@@ -764,7 +699,6 @@ func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Get user
 	user, err := h.userRepo.GetByID(r.Context(), rotation.Stored.UserID)
 	if err != nil || user == nil {
 		if err == nil {
@@ -775,7 +709,6 @@ func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Generate new access token
 	accessToken, err := h.jwtManager.GenerateAccessToken(user)
 	if err != nil {
 		InternalError(w, "failed to generate access token")
@@ -790,7 +723,6 @@ func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// Logout revokes the refresh token
 func (h *AuthHandler) Logout(w http.ResponseWriter, r *http.Request) {
 	var req RefreshRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {

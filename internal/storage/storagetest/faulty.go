@@ -10,7 +10,6 @@ import (
 	"github.com/mr-karan/filemonk/internal/storage"
 )
 
-// ErrInjected is returned by FaultyBackend for a deliberately failed call.
 var ErrInjected = errors.New("injected storage failure")
 
 // FaultyBackend wraps a Backend and fails chosen operations on demand.
@@ -25,17 +24,12 @@ var ErrInjected = errors.New("injected storage failure")
 type FaultyBackend struct {
 	storage.Backend
 
-	mu sync.Mutex
-	// failures maps an operation name to the number of remaining failures.
+	mu       sync.Mutex
 	failures map[string]int
-	// calls counts every operation, so a test can assert on what was reached.
-	calls map[string]int
-	// delays holds a pause applied before each call to an operation.
-	delays map[string]time.Duration
+	calls    map[string]int
+	delays   map[string]time.Duration
 }
 
-// NewFaultyBackend wraps inner, passing everything through until a fault is
-// armed.
 func NewFaultyBackend(inner storage.Backend) *FaultyBackend {
 	return &FaultyBackend{
 		Backend:  inner,
@@ -61,14 +55,12 @@ func (f *FaultyBackend) FailNext(op string, n int) {
 	f.failures[op] = n
 }
 
-// Calls reports how many times op was invoked.
 func (f *FaultyBackend) Calls(op string) int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.calls[op]
 }
 
-// shouldFail records the call and reports whether it is armed to fail.
 func (f *FaultyBackend) shouldFail(op string) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()

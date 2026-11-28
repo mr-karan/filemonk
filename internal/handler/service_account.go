@@ -11,19 +11,17 @@ import (
 	"github.com/mr-karan/filemonk/internal/repository"
 )
 
-// ServiceAccountHandler handles service account endpoints
-// Service accounts are admin-managed users.
+// ServiceAccountHandler manages accounts for automation on behalf of
+// administrators.
 type ServiceAccountHandler struct {
 	userRepo *repository.UserRepository
 	patRepo  *repository.PersonalAccessTokenRepository
 }
 
-// NewServiceAccountHandler creates a new ServiceAccountHandler
 func NewServiceAccountHandler(userRepo *repository.UserRepository, patRepo *repository.PersonalAccessTokenRepository) *ServiceAccountHandler {
 	return &ServiceAccountHandler{userRepo: userRepo, patRepo: patRepo}
 }
 
-// RegisterRoutes registers service account routes
 func (h *ServiceAccountHandler) RegisterRoutes(r chi.Router) {
 	r.Get("/", h.List)
 	r.Post("/", h.Create)
@@ -33,7 +31,6 @@ func (h *ServiceAccountHandler) RegisterRoutes(r chi.Router) {
 	r.Post("/{id}/tokens", h.CreateToken)
 }
 
-// List lists service accounts
 func (h *ServiceAccountHandler) List(w http.ResponseWriter, r *http.Request) {
 	limit, offset := pageParams(r, 50, 100)
 
@@ -46,7 +43,6 @@ func (h *ServiceAccountHandler) List(w http.ResponseWriter, r *http.Request) {
 	Paginated(w, accounts, total, limit, offset)
 }
 
-// Get returns a service account
 func (h *ServiceAccountHandler) Get(w http.ResponseWriter, r *http.Request) {
 	idStr := chi.URLParam(r, "id")
 	id, err := uuid.Parse(idStr)
@@ -68,14 +64,10 @@ func (h *ServiceAccountHandler) Get(w http.ResponseWriter, r *http.Request) {
 	Success(w, user)
 }
 
-// CreateServiceAccountRequest represents a request to create a service account
 type CreateServiceAccountRequest struct {
 	Name string `json:"name"`
-	// No email field. The address is synthesised — see Create for why letting
-	// a caller choose it is a shadow-account primitive.
 }
 
-// Create creates a service account
 func (h *ServiceAccountHandler) Create(w http.ResponseWriter, r *http.Request) {
 	var req CreateServiceAccountRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -88,18 +80,9 @@ func (h *ServiceAccountHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The address is always synthesised, never taken from the request.
-	//
-	// A service account is a credential for a script, not a mailbox, so the
-	// address is only ever an internal identifier. Letting a caller choose it
-	// was a real hole: an administrator could name one after a colleague's
-	// real address, and once OIDC is enabled that account is what the
-	// colleague's first sign-in links to — a shadow account with whatever
-	// access the service account was given.
-	//
-	// Synthesising also keeps service accounts outside the human email
-	// allowlist by construction rather than by an exemption somebody has to
-	// remember.
+	// A service-account address is an internal identifier. Accepting a real
+	// address could link the account to a colleague's first OIDC sign-in and
+	// bypass the human email allowlist.
 	email := uuid.NewString() + "@" + repository.ServiceAccountDomain
 
 	account, err := h.userRepo.CreateServiceAccount(r.Context(), req.Name, email)
@@ -115,20 +98,12 @@ func (h *ServiceAccountHandler) Create(w http.ResponseWriter, r *http.Request) {
 	Created(w, account)
 }
 
-// UpdateServiceAccountRequest represents a request to update a service account
 type UpdateServiceAccountRequest struct {
 	Name *string `json:"name,omitempty"`
-	// No email field, and deliberately not a working one.
-	//
-	// It used to be accepted and echoed back in the response as though saved,
-	// while the underlying query never wrote the column — a lie rather than a
-	// bug. Making it work would have been worse: it would be a way around the
-	// email allowlist and, with OIDC on, a way to point a service account at a
-	// colleague's address. Email is immutable here, and several other controls
-	// lean on that.
+	// Service-account email is immutable to protect the email allowlist and
+	// prevent linking to a colleague's OIDC identity.
 }
 
-// Update updates a service account
 func (h *ServiceAccountHandler) Update(w http.ResponseWriter, r *http.Request) {
 	idStr := chi.URLParam(r, "id")
 	id, err := uuid.Parse(idStr)
@@ -172,7 +147,6 @@ func (h *ServiceAccountHandler) Update(w http.ResponseWriter, r *http.Request) {
 	Success(w, user)
 }
 
-// Delete deletes a service account
 func (h *ServiceAccountHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	idStr := chi.URLParam(r, "id")
 	id, err := uuid.Parse(idStr)
@@ -203,7 +177,6 @@ func (h *ServiceAccountHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	NoContent(w)
 }
 
-// CreateToken creates a PAT for a service account
 func (h *ServiceAccountHandler) CreateToken(w http.ResponseWriter, r *http.Request) {
 	idStr := chi.URLParam(r, "id")
 	id, err := uuid.Parse(idStr)

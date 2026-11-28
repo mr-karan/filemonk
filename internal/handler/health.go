@@ -12,7 +12,6 @@ import (
 	"github.com/mr-karan/filemonk/internal/storage"
 )
 
-// HealthHandler handles health endpoints
 type HealthHandler struct {
 	db             *repository.DB
 	storageManager *storage.Manager
@@ -20,9 +19,8 @@ type HealthHandler struct {
 	version        string
 }
 
-// NewHealthHandler creates a new HealthHandler. The version is the build's
-// ldflags-injected git describe string; carrying it here means a deploy can
-// be verified with one request instead of by reading allocation logs.
+// NewHealthHandler exposes the build version injected by ldflags so deployments can
+// be verified with one request.
 func NewHealthHandler(db *repository.DB, storageManager *storage.Manager, version string) *HealthHandler {
 	return &HealthHandler{
 		db:             db,
@@ -32,7 +30,6 @@ func NewHealthHandler(db *repository.DB, storageManager *storage.Manager, versio
 	}
 }
 
-// HealthResponse represents the health check response
 type HealthResponse struct {
 	Status    string            `json:"status"`
 	Version   string            `json:"version"`
@@ -41,12 +38,10 @@ type HealthResponse struct {
 	Timestamp time.Time         `json:"timestamp"`
 }
 
-// Health returns a lightweight liveness response.
 func (h *HealthHandler) Health(w http.ResponseWriter, r *http.Request) {
 	h.writeResponse(w, http.StatusOK, "ok", nil)
 }
 
-// Readiness validates critical dependencies.
 func (h *HealthHandler) Readiness(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()

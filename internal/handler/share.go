@@ -29,10 +29,8 @@ import (
 	"github.com/mr-karan/filemonk/internal/storage"
 )
 
-// PublicContentsRenderer renders the HTML response for an authorized public listing.
 type PublicContentsRenderer func(http.ResponseWriter, *model.ShareLink, string, listing.Contents, *model.File) error
 
-// ShareHandler handles share link endpoints.
 type ShareHandler struct {
 	shareRepo       *repository.ShareRepository
 	tree            *repository.TreeStore
@@ -47,7 +45,6 @@ type ShareHandler struct {
 	renderContents  PublicContentsRenderer
 }
 
-// NewShareHandler creates a new ShareHandler
 func NewShareHandler(
 	operations *files.Operations,
 	shareRepo *repository.ShareRepository,
@@ -56,8 +53,6 @@ func NewShareHandler(
 	storageManager *storage.Manager,
 	auditService *service.AuditService,
 	settings *service.SettingsService,
-	// dropLimiter bounds anonymous uploads through a public file-drop link.
-	// Built by the caller so every limit in the process comes from one place.
 	dropLimiter, passwordLimiter *ratelimit.Limiter,
 	renderContents PublicContentsRenderer,
 	logger *slog.Logger,
@@ -77,21 +72,17 @@ func NewShareHandler(
 	}
 }
 
-// linksEnabled reports whether public share links are switched on. When an
-// administrator turns them off, existing links stop resolving too — a
-// half-off switch that leaves old links working is not a switch.
+// Disabling public links also disables links that already exist.
 func (h *ShareHandler) linksEnabled() bool {
 	return h.settings.Get().ShareLinksEnabled
 }
 
-// RegisterProjectRoutes registers project-level share routes
 func (h *ShareHandler) RegisterProjectRoutes(r chi.Router) {
 	r.Post("/", h.Create)
 	r.Get("/", h.List)
 	r.Delete("/{token}", h.Revoke)
 }
 
-// RegisterPublicRoutes registers the anonymous share-link routes.
 func (h *ShareHandler) RegisterPublicRoutes(r, uploads chi.Router) {
 	r.Get("/{token}", h.withPublicLink(service.ShareLinkInfo, h.accessLink))
 	r.With(h.limitPasswordVerification).Post("/{token}/verify", h.withPublicLink(service.ShareLinkInfo, h.verifyPassword))
@@ -119,7 +110,6 @@ func (h *ShareHandler) withPublicLink(mode service.PublicShareMode, next func(ht
 
 func (h *ShareHandler) limitPasswordVerification(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Rate-limit failed verification attempts before resolving the token.
 		if h.linksEnabled() && !h.passwordLimiter.Permitted(chi.URLParam(r, "token")) {
 			metrics.ShareAccess.WithLabelValues("rate_limited").Inc()
 			TooManyRequests(w, "too many password attempts, try again later")
@@ -129,7 +119,6 @@ func (h *ShareHandler) limitPasswordVerification(next http.Handler) http.Handler
 	})
 }
 
-// CreateShareRequest represents a request to create a share link
 type CreateShareRequest struct {
 	ResourceType model.ResourceType `json:"resource_type"`
 	ResourceID   uuid.UUID          `json:"resource_id"`
@@ -140,7 +129,6 @@ type CreateShareRequest struct {
 	AllowUpload bool `json:"allow_upload,omitempty"`
 }
 
-// Create creates a new share link
 func (h *ShareHandler) Create(w http.ResponseWriter, r *http.Request) {
 	project := middleware.GetProjectFromContext(r.Context())
 	if project == nil {
@@ -148,8 +136,6 @@ func (h *ShareHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Policy is enforced here, not in the dialog: the UI only decides what to
-	// offer, and a direct API call must not be able to bypass it.
 	if !h.linksEnabled() {
 		Forbidden(w, "public share links are disabled")
 		return
@@ -189,7 +175,6 @@ func (h *ShareHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Verify resource exists and belongs to project
 	switch req.ResourceType {
 	case model.ResourceTypeFile:
 		file, err := h.tree.GetFile(r.Context(), req.ResourceID)
@@ -235,7 +220,6 @@ func (h *ShareHandler) Create(w http.ResponseWriter, r *http.Request) {
 		IsActive:     true,
 	}
 
-	// Hash password if provided
 	if req.Password != "" {
 		hash, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
 		if err != nil {
@@ -251,7 +235,6 @@ func (h *ShareHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Log audit event
 	h.auditService.Log(middleware.RequestFacts(r.Context()), service.AuditEntry{
 		UserID:       &user.ID,
 		Action:       model.AuditShareCreate,
@@ -265,7 +248,6 @@ func (h *ShareHandler) Create(w http.ResponseWriter, r *http.Request) {
 	Created(w, share)
 }
 
-// List lists share links for a project
 func (h *ShareHandler) List(w http.ResponseWriter, r *http.Request) {
 	project := middleware.GetProjectFromContext(r.Context())
 	if project == nil {
@@ -282,7 +264,6 @@ func (h *ShareHandler) List(w http.ResponseWriter, r *http.Request) {
 	Success(w, shares)
 }
 
-// Revoke revokes a share link
 func (h *ShareHandler) Revoke(w http.ResponseWriter, r *http.Request) {
 	project := middleware.GetProjectFromContext(r.Context())
 	if project == nil {
@@ -308,7 +289,6 @@ func (h *ShareHandler) Revoke(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Log audit event
 	h.auditService.Log(middleware.RequestFacts(r.Context()), service.AuditEntry{
 		UserID:       &user.ID,
 		Action:       model.AuditShareRevoke,
@@ -321,7 +301,6 @@ func (h *ShareHandler) Revoke(w http.ResponseWriter, r *http.Request) {
 	NoContent(w)
 }
 
-// ShareAccessResponse represents the response for accessing a share
 type ShareAccessResponse struct {
 	ResourceType  model.ResourceType `json:"resource_type"`
 	Name          string             `json:"name"`
@@ -330,8 +309,7 @@ type ShareAccessResponse struct {
 	RequireAuth   bool               `json:"require_auth"`
 	ExpiresAt     *time.Time         `json:"expires_at,omitempty"`
 	DownloadsLeft *int               `json:"downloads_left,omitempty"`
-	// AllowUpload tells the public page it may offer a drop zone.
-	AllowUpload bool `json:"allow_upload"`
+	AllowUpload   bool               `json:"allow_upload"`
 }
 
 func (h *ShareHandler) accessLink(w http.ResponseWriter, r *http.Request, share *model.ShareLink) {
@@ -347,9 +325,8 @@ func (h *ShareHandler) accessLink(w http.ResponseWriter, r *http.Request, share 
 		response.DownloadsLeft = &remaining
 	}
 
-	// A protected link reveals nothing about what it points at until the
-	// password is supplied. Without this, the name, size and type of every
-	// password-protected file were readable by anyone holding the URL.
+	// A protected link discloses no resource metadata until the visitor
+	// supplies the password.
 	if share.HasPassword && !h.validateSharePassword(w, r, share) {
 		return
 	}
@@ -377,14 +354,12 @@ func (h *ShareHandler) accessLink(w http.ResponseWriter, r *http.Request, share 
 	Success(w, response)
 }
 
-// VerifyPasswordRequest represents a password verification request
 type VerifyPasswordRequest struct {
 	Password string `json:"password"`
 }
 
 func (h *ShareHandler) verifyPassword(w http.ResponseWriter, r *http.Request, share *model.ShareLink) {
 	if share.PasswordHash == nil {
-		// No password required
 		Success(w, map[string]bool{"valid": true})
 		return
 	}
@@ -529,22 +504,9 @@ func (h *ShareHandler) downloadFile(w http.ResponseWriter, r *http.Request, shar
 	h.serveSharedFile(w, r, share, file, project)
 }
 
-// serveSharedFile sends one file to an anonymous share visitor, counting the
-// download and recording the access.
-//
-// The choice between streaming and redirecting is a security decision, not a
-// performance one:
-//
-//   - A link with a download limit is always streamed. The counter is only
-//     enforceable on the path the bytes actually take; hand out a presigned URL
-//     and it can be fetched repeatedly without passing the server again, so a
-//     max_downloads=1 link served unlimited downloads for the life of the URL.
-//   - A password-protected link is always streamed. The browser sends the
-//     password in a header and cannot follow a cross-origin redirect without
-//     CORS on the bucket, and the URL would outlive the password check.
-//
-// Everything else may redirect, which keeps large public downloads off the
-// server, bounded by a two-minute expiry.
+// A presigned URL can be fetched repeatedly without passing the download
+// counter or the password check. The browser also needs CORS on the bucket to
+// follow a cross-origin redirect with the password header.
 func (h *ShareHandler) serveSharedFile(
 	w http.ResponseWriter,
 	r *http.Request,
@@ -654,7 +616,6 @@ func (h *ShareHandler) downloadFolder(w http.ResponseWriter, r *http.Request, sh
 	}
 
 	if len(files) == 0 {
-		// Empty folder - no download to count
 		w.Header().Set("Content-Type", "application/zip")
 		w.Header().Set("Content-Disposition", storage.AttachmentDisposition(targetFolder.Name+".zip"))
 		zipWriter := zip.NewWriter(w)
@@ -719,9 +680,6 @@ func (h *ShareHandler) downloadFolder(w http.ResponseWriter, r *http.Request, sh
 	}
 }
 
-// resolveSharedFolder returns the share root or a requested descendant. The
-// repository omits deleted folders. The path check rejects folders from another
-// project or from outside the shared subtree.
 func (h *ShareHandler) resolveSharedFolder(w http.ResponseWriter, r *http.Request, share *model.ShareLink) (*model.Folder, bool) {
 	rootFolder, err := h.tree.GetFolder(r.Context(), share.ResourceID)
 	if err != nil || rootFolder == nil {
@@ -791,9 +749,7 @@ func isPathWithin(rootPath, targetPath string) bool {
 	return strings.HasPrefix(targetPath, rootPath+"/")
 }
 
-// generateShareToken returns an unguessable, URL-safe token for a public
-// share link. 32 bytes of entropy makes the /s/{token} namespace
-// impractical to enumerate.
+// Public share tokens carry 32 bytes of entropy to prevent enumeration.
 func generateShareToken() (string, error) {
 	b := make([]byte, 32)
 	if _, err := io.ReadFull(cryptoRand.Reader, b); err != nil {

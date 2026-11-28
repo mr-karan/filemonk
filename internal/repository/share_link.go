@@ -12,14 +12,11 @@ import (
 	"github.com/mr-karan/filemonk/internal/model"
 )
 
-// ShareRepository provides database operations for share links (public token-gated URLs).
 type ShareRepository struct{ db *DB }
 
-// NewShareRepository creates a new ShareRepository.
 func NewShareRepository(db *DB) *ShareRepository { return &ShareRepository{db: db} }
 
-// Create inserts a new share link. project_id is derived from the resource,
-// preventing a link from being listed under a project that does not own it.
+// Create derives the project from the shared resource to keep links in their owning project.
 func (r *ShareRepository) Create(ctx context.Context, share *model.ShareLink) error {
 	if share.ID == uuid.Nil {
 		share.ID = NewUUID()
@@ -63,7 +60,6 @@ func shareLinkByToken(ctx context.Context, queries *sqlc.Queries, token string) 
 	return link, nil
 }
 
-// ListByProject returns all active share links for a project.
 func (r *ShareRepository) ListByProject(ctx context.Context, projectID uuid.UUID) ([]*model.ShareLink, error) {
 	rows, err := r.db.Queries.ListActiveShareLinksByProject(ctx, projectID)
 	if err != nil {
@@ -77,7 +73,6 @@ func (r *ShareRepository) ListByProject(ctx context.Context, projectID uuid.UUID
 	return links, nil
 }
 
-// Revoke marks a share link as inactive by its token.
 func (r *ShareRepository) Revoke(ctx context.Context, token string) error {
 	if _, err := r.db.Queries.RevokeShareLink(ctx, token); errors.Is(err, pgx.ErrNoRows) {
 		return ErrShareLinkNotFound

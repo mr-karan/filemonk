@@ -44,11 +44,9 @@ func CSRF(baseURL string) func(http.Handler) http.Handler {
 				return
 			}
 
-			// An unusable expected origin means this middleware cannot do its
-			// job. Refusing is the only safe answer: the previous behaviour
-			// skipped the comparison entirely, so a deployment with no base URL
-			// configured had no CSRF protection at all and no sign of it.
-			// Config validation rejects that at startup; this is the backstop.
+			// Config validation requires a usable origin because the CSRF
+			// check depends on it. Refuse the request if that origin is
+			// unavailable.
 			if expected == "" {
 				httpx.Error(w, http.StatusForbidden, "server origin is not configured")
 				return

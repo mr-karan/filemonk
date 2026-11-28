@@ -99,9 +99,8 @@ SELECT TRUE FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE;
 SELECT password_hash FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE;
 
 -- name: ClearDeletedUserAttribution :exec
--- Everything that is not a tree entry. Files and folders are cleared per
--- project instead, under that project's advisory lock, because they are the
--- rows a restore or a relocation also locks.
+-- Tree attribution is cleared under each project's advisory lock to avoid
+-- interleaving with restores and relocations.
 WITH
 cleared_audit_actor AS (UPDATE audit_logs SET user_id = NULL WHERE user_id = $1 RETURNING 1),
 cleared_settings_actor AS (UPDATE settings SET updated_by = NULL WHERE updated_by = $1 RETURNING 1),
@@ -112,8 +111,6 @@ UPDATE smtp_config SET updated_by = NULL WHERE smtp_config.updated_by = $1;
 
 -- name: ProjectsWithUserEntryAttribution :many
 -- trash-exempt: User deletion finds attribution in live files, live folders, and trash.
--- Which projects hold a tree entry this user deleted, so each one's attribution
--- can be cleared inside that project's lock.
 SELECT DISTINCT project_id FROM (
     SELECT fo.project_id
     FROM files f JOIN folders fo ON fo.id = f.folder_id
@@ -125,8 +122,7 @@ ORDER BY project_id;
 
 -- name: ClearUserEntryAttributionForProject :exec
 -- trash-exempt: User deletion clears attribution from live entries and trash.
--- One project's worth, run while that project's advisory lock is held, so this
--- cannot interleave with a restore that locks a parent and then its subtree.
+-- The caller holds the project advisory lock here, the same lock restore uses.
 WITH cleared_files AS (
     UPDATE files f SET deleted_by = NULL
     WHERE f.deleted_by = $1

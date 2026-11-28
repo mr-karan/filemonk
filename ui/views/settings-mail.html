@@ -135,7 +135,6 @@
 				nobody a test could be sent to.
 			</p>
 
-			{{/* Persistent, not a toast. The failure text is the diagnosis. */}}
 			<div role="alert" :data-variant="testResult.ok ? 'success' : 'error'"
 				x-show="testResult.at" x-cloak data-cy="smtp-test-result">
 				<strong x-text="testResult.ok ? 'Delivered to the relay' : 'Not sent'"></strong>

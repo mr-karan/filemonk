@@ -43,8 +43,6 @@ function component(options) {
     expiryTarget: { id: null, name: '', isFolder: false },
     expiryForm: { days: '' },
 
-    // Uploader suggestions for the search filter panel, fetched when the panel
-    // first opens so plain folder views never run the query.
     searchUploaders: [],
     searchUploadersLoaded: false,
     async loadSearchUploaders(open) {
@@ -56,7 +54,6 @@ function component(options) {
         this.searchUploadersLoaded = false;
       }
     },
-
 
     init() {
       if (!project) return;
@@ -90,8 +87,6 @@ function component(options) {
       for (const upload of this.uploads) upload.controller?.abort();
     },
 
-    // ===============
-    // Drag and drop.
     // Counting enter/leave pairs avoids the flicker from dragleave firing as
     // the pointer crosses child elements. This must hang off dragenter:
     // dragover repeats many times a second and would never balance out.
@@ -139,8 +134,6 @@ function component(options) {
       this.enqueue([...(e.dataTransfer.files || [])]);
     },
 
-    // ===============
-    // Uploads.
     enqueue(files) {
       if (files.length === 0) {
         return;
@@ -240,8 +233,6 @@ function component(options) {
       } else if (uploaded > 0) {
         u.toast(`Uploaded ${uploaded}, ${failed} failed`, 'warning');
       } else if (failed > 0) {
-        // Nothing made it: say so out loud, with the server's reason. The
-        // queue keeps the per-file detail.
         u.toastError(firstError);
       }
     },
@@ -323,8 +314,6 @@ function component(options) {
       this.drain();
     },
 
-    // ===============
-    // Folders.
     openNewFolder() {
       this.folderName = '';
       this.$refs.folderDialog.showModal();
@@ -338,8 +327,6 @@ function component(options) {
       u.reload(`Folder “${this.folderName}” created`);
     },
 
-    // ===============
-    // Rename.
     openRename(id, name, isFolder) {
       this.renameTarget = { id, name, isFolder };
       this.$refs.renameDialog.showModal();
@@ -354,7 +341,6 @@ function component(options) {
       u.reload('Renamed');
     },
 
-    // ===============
     // Expiry. A folder carries a default lifetime in days for future
     // uploads; a file carries an absolute moment it will be deleted.
     openExpiry(id, name, isFolder, ttlDays, expiresAt) {
@@ -400,8 +386,6 @@ function component(options) {
       u.reload(selected === 'current' || days ? 'Lifetime updated' : 'Lifetime removed');
     },
 
-    // ===============
-    // Delete.
     async remove(id, name, isFolder) {
       const nameToDelete = isFolder ? `the folder “${name}” and everything inside it` : `“${name}”`;
       const recovery = project

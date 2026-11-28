@@ -30,7 +30,6 @@ func decodeMetadata(b []byte) (model.JSONB, error) {
 	return metadata, nil
 }
 
-// projectToModel converts sqlc.Project to model.Project
 func projectToModel(p sqlc.Project) *model.Project {
 	return &model.Project{
 		ID:                p.ID,
@@ -47,7 +46,6 @@ func projectToModel(p sqlc.Project) *model.Project {
 	}
 }
 
-// folderToModel converts sqlc.Folder to model.Folder
 func folderToModel(f sqlc.Folder) *model.Folder {
 	return &model.Folder{
 		ID:             f.ID,
@@ -62,7 +60,6 @@ func folderToModel(f sqlc.Folder) *model.Folder {
 	}
 }
 
-// foldersToModels converts []sqlc.Folder to []*model.Folder
 func foldersToModels(folders []sqlc.Folder) []*model.Folder {
 	result := make([]*model.Folder, len(folders))
 	for i, f := range folders {
@@ -71,7 +68,6 @@ func foldersToModels(folders []sqlc.Folder) []*model.Folder {
 	return result
 }
 
-// fileToModel converts sqlc.File to model.File
 func fileToModel(f sqlc.File) (*model.File, error) {
 	metadata, err := decodeMetadata(f.Metadata)
 	if err != nil {
@@ -108,7 +104,6 @@ func filesToModels(files []sqlc.File) ([]*model.File, error) {
 	return result, nil
 }
 
-// groupToModel converts sqlc.Group to model.Group
 func groupToModel(g sqlc.Group) *model.Group {
 	var desc string
 	if g.Description != nil {
@@ -127,7 +122,6 @@ func groupToModel(g sqlc.Group) *model.Group {
 	}
 }
 
-// shareLinkToModel converts sqlc.ShareLink to model.ShareLink
 func shareLinkToModel(s sqlc.ShareLink) *model.ShareLink {
 	var maxDownloads *int
 	if s.MaxDownloads != nil {
@@ -152,7 +146,6 @@ func shareLinkToModel(s sqlc.ShareLink) *model.ShareLink {
 	}
 }
 
-// patToModel converts sqlc.PersonalAccessToken to model.PersonalAccessToken
 func patToModel(p sqlc.PersonalAccessToken) *model.PersonalAccessToken {
 	return &model.PersonalAccessToken{
 		ID:         p.ID,
@@ -166,7 +159,6 @@ func patToModel(p sqlc.PersonalAccessToken) *model.PersonalAccessToken {
 	}
 }
 
-// patsToModels converts []sqlc.PersonalAccessToken to []*model.PersonalAccessToken
 func patsToModels(pats []sqlc.PersonalAccessToken) []*model.PersonalAccessToken {
 	result := make([]*model.PersonalAccessToken, len(pats))
 	for i, p := range pats {

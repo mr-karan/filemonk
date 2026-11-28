@@ -11,27 +11,20 @@ import (
 	"github.com/mr-karan/filemonk/internal/service"
 )
 
-// loginView is the data for the sign-in page.
 type loginView struct {
 	View
-	// Next is where to send the user after a successful sign-in.
-	Next string
-	// Error is shown above the form after a failed attempt.
+	Next  string
 	Error string
 	// Email is echoed back so a failed attempt doesn't clear the field.
 	Email string
-	// PasswordResetAvailable is whether to offer "forgot password?".
-	//
-	// It depends on there being a relay: without one, nothing can be
+	// Password reset depends on there being a relay: without one, nothing can be
 	// delivered, and offering a reset that silently goes nowhere is worse than
 	// not offering one. Where mail is not configured, an administrator
 	// re-inviting is the way back in.
 	PasswordResetAvailable bool
 }
 
-// LoginPage renders the sign-in form.
 func (s *Server) LoginPage(w http.ResponseWriter, r *http.Request) {
-	// Already signed in: skip the form.
 	if user := middleware.GetUserFromContext(r.Context()); user != nil {
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 		return
@@ -46,10 +39,7 @@ func (s *Server) LoginPage(w http.ResponseWriter, r *http.Request) {
 	s.render(w, r, "page-login", data)
 }
 
-// LoginSubmit verifies credentials and starts a session.
-//
-// This posts a plain HTML form rather than calling the JSON API, so sign-in
-// works before any JavaScript has run.
+// LoginSubmit accepts a plain HTML form so sign-in works before JavaScript loads.
 func (s *Server) LoginSubmit(w http.ResponseWriter, r *http.Request) {
 	if user := middleware.GetUserFromContext(r.Context()); user != nil {
 		http.Redirect(w, r, "/", http.StatusSeeOther)
@@ -108,7 +98,6 @@ func (s *Server) LoginSubmit(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, next, http.StatusSeeOther)
 }
 
-// Logout revokes the refresh token and clears the session cookies.
 func (s *Server) Logout(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie(middleware.RefreshCookie); err == nil && c.Value != "" {
 		if err := s.deps.TokenRepo.Revoke(r.Context(), c.Value); err != nil {
@@ -129,9 +118,6 @@ func safeNext(next string) string {
 		return "/"
 	}
 
-	// Reject anything that isn't a plain rooted path: absolute URLs,
-	// protocol-relative "//evil.com", and anything with a host.
-	//
 	// Backslashes are rejected outright. Browsers normalise "\" to "/" in a
 	// Location header, so "/\evil.com" would leave here looking like a local
 	// path and arrive as protocol-relative "//evil.com".

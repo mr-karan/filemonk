@@ -1,7 +1,3 @@
-// Project membership management, mixed into the browser view for project
-// admins. Kept apart from browser.js so file operations and people
-// operations don't share one screenful of code.
-
 import { api } from './main.js';
 import { rolePayload } from './lib.js';
 import * as u from './utils.js';
@@ -13,7 +9,6 @@ export function membersMixin({ slug, ownerID, defaultRole }) {
     members: [],
     membersLoading: false,
     memberForm: { email: '', roleValue: defaultRole },
-
 
     memberRoleValue(member) {
       return member.role_id || `role:${member.role}`;

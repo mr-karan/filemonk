@@ -29,21 +29,15 @@ import (
 	"github.com/mr-karan/filemonk/internal/storage"
 )
 
-// ErrInvalidFilename is returned when a filename contains path traversal attempts
 var ErrInvalidFilename = errors.New("invalid filename: contains path traversal characters")
 
-// sanitizeFilename removes path separators and traversal attempts from a filename.
-// Returns an error if the filename is empty or contains only invalid characters.
 func sanitizeFilename(filename string) (string, error) {
-	// Get only the base name (remove any directory components)
 	filename = filepath.Base(filename)
 
-	// Reject if it's a traversal attempt or empty
 	if !files.ValidName(filename) {
 		return "", ErrInvalidFilename
 	}
 
-	// Reject filenames starting with a dot followed by dot (hidden traversal)
 	if strings.HasPrefix(filename, "..") {
 		return "", ErrInvalidFilename
 	}
@@ -51,7 +45,6 @@ func sanitizeFilename(filename string) (string, error) {
 	return filename, nil
 }
 
-// UploadHandler handles TUS upload endpoints
 type UploadHandler struct {
 	tree           *repository.TreeStore
 	operations     *files.Operations
@@ -69,11 +62,9 @@ type UploadHandler struct {
 	cleanupRunning  atomic.Bool
 	lastCleanupTime atomic.Int64
 	metrics         uploadMetrics
-	// publications holds the assemblies this process is running, by upload
-	// ID, so a request arriving mid-publication joins it instead of racing it.
-	publications sync.Map
-	background   sync.WaitGroup
-	publishWait  time.Duration
+	publications    sync.Map
+	background      sync.WaitGroup
+	publishWait     time.Duration
 }
 
 // uploadMetrics tracks sessions created by this process and terminal results it
@@ -116,7 +107,6 @@ func (m *uploadMetrics) forget(id uuid.UUID) {
 	m.terminal.Delete(id)
 }
 
-// NewUploadHandler creates a new UploadHandler
 func NewUploadHandler(
 	operations *files.Operations,
 	tree *repository.TreeStore,
@@ -140,7 +130,6 @@ func NewUploadHandler(
 	}
 }
 
-// RegisterRoutes registers upload routes
 func (h *UploadHandler) RegisterRoutes(r chi.Router) {
 	r.Use(h.tusProtocol)
 	r.Options("/", h.Options)
@@ -158,7 +147,6 @@ func (h *UploadHandler) Wait() {
 	h.background.Wait()
 }
 
-// TUS Protocol version
 const tusVersion = "1.0.0"
 
 // uploadLeaseTTL bounds how long one chunk may hold a session before another
@@ -207,9 +195,8 @@ func (h *UploadHandler) cleanupExpiredUploads(ctx context.Context) {
 	}
 }
 
-// discardUpload throws away an upload session. Its staged blocks cascade in
-// the database and their objects are queued for deletion by trigger, so
-// there is nothing else to clean.
+// Database triggers remove staged rows and queue their objects for deletion when a
+// session is discarded.
 func (h *UploadHandler) discardUpload(ctx context.Context, upload *model.IncompleteUpload) {
 	if err := h.uploadRepo.Delete(ctx, upload.ID); err != nil {
 		h.metrics.discarded(upload.ID)
@@ -219,15 +206,11 @@ func (h *UploadHandler) discardUpload(ctx context.Context, upload *model.Incompl
 	h.metrics.forget(upload.ID)
 }
 
-// maxFileSizeFor is the largest single upload allowed in one project, which a
-// team may have set lower than the instance default. 0 means no limit, which
-// callers must treat as "skip the check".
+// maxFileSizeFor returns zero when callers should skip the size check.
 func (h *UploadHandler) maxFileSizeFor(ctx context.Context, projectID uuid.UUID) int64 {
 	return h.limits.ForProject(ctx, projectID).MaxFileSizeBytes
 }
 
-// maxFileSize is the instance-wide ceiling, for the paths that have no project
-// in hand.
 func (h *UploadHandler) maxFileSize() int64 {
 	return h.settings.Get().MaxFileSizeBytes
 }
@@ -255,7 +238,6 @@ func (h *UploadHandler) marshalChecksumState(hasher hash.Hash) ([]byte, error) {
 	return marshaler.MarshalBinary()
 }
 
-// Create creates a new upload
 func (h *UploadHandler) Create(w http.ResponseWriter, r *http.Request) {
 	project := middleware.GetProjectFromContext(r.Context())
 	if project == nil {
@@ -270,7 +252,6 @@ func (h *UploadHandler) Create(w http.ResponseWriter, r *http.Request) {
 	}
 	h.maybeCleanupExpiredUploads(r.Context())
 
-	// Parse upload length
 	uploadLength, err := strconv.ParseInt(r.Header.Get("Upload-Length"), 10, 64)
 	if err != nil || uploadLength < 0 {
 		http.Error(w, "invalid Upload-Length", http.StatusBadRequest)
@@ -282,7 +263,6 @@ func (h *UploadHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Parse upload metadata
 	metadata, err := parseUploadMetadata(r.Header.Get("Upload-Metadata"))
 	if err != nil {
 		http.Error(w, "invalid Upload-Metadata", http.StatusBadRequest)
@@ -323,7 +303,6 @@ func (h *UploadHandler) Create(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else {
-		// Use root folder
 		root, err := h.tree.GetRootFolder(r.Context(), project.ID, user.ID)
 		if err != nil {
 			http.Error(w, "failed to get root folder", http.StatusInternalServerError)
@@ -332,14 +311,12 @@ func (h *UploadHandler) Create(w http.ResponseWriter, r *http.Request) {
 		folderID = root.ID
 	}
 
-	// Verify folder belongs to project
 	folder, err := h.tree.GetFolder(r.Context(), folderID)
 	if err != nil || folder == nil || folder.ProjectID != project.ID {
 		http.Error(w, "invalid folder", http.StatusBadRequest)
 		return
 	}
 
-	// Generate storage key
 	uploadID := repository.NewUUID()
 	storageKey := storage.NewObjectKey(project.ID)
 	// `filetype` is the conventional TUS key used by most clients; accept it
@@ -522,8 +499,7 @@ type uploadClaim struct {
 	lease   uuid.UUID
 }
 
-// claimSession scopes the row before claiming it, then re-reads under the lease.
-// HEAD on an active session can report progress without blocking its writer.
+// HEAD can report an active session's progress without blocking its writer.
 func (h *UploadHandler) claimSession(w http.ResponseWriter, r *http.Request) *uploadClaim {
 	ctx := r.Context()
 	project := middleware.GetProjectFromContext(ctx)
@@ -601,7 +577,6 @@ func (h *UploadHandler) releaseClaim(claim *uploadClaim) {
 	}
 }
 
-// setTusHeaders sets TUS protocol headers
 func (h *UploadHandler) setTusHeaders(w http.ResponseWriter) {
 	w.Header().Set("Tus-Resumable", tusVersion)
 	w.Header().Set("Tus-Version", tusVersion)
@@ -631,7 +606,6 @@ func setPublishedHeaders(w http.ResponseWriter, file *model.File) {
 	w.Header().Set("Upload-Filename", base64.StdEncoding.EncodeToString([]byte(file.Name)))
 }
 
-// parseUploadMetadata parses the Upload-Metadata header
 func parseUploadMetadata(header string) (map[string]string, error) {
 	metadata := make(map[string]string)
 	if header == "" {
@@ -667,8 +641,6 @@ func parseUploadMetadata(header string) (map[string]string, error) {
 	return metadata, nil
 }
 
-// recordUploadFailure counts an upload the server could not accept.
-//
 // Only 5xx. A 4xx is the client being told something true — a duplicate name, a
 // bad offset, a file over the limit — and counting those as failures would make
 // the rate track how often people make mistakes rather than whether this

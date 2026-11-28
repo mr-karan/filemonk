@@ -31,7 +31,6 @@ type Capabilities struct {
 	CanPurgeTrash          bool
 }
 
-// FromPermissionCodes projects persisted permissions into UI capabilities.
 func FromPermissionCodes(codes []string) Capabilities {
 	var capabilities Capabilities
 	for _, definition := range permissionCatalogue {
@@ -42,7 +41,6 @@ func FromPermissionCodes(codes []string) Capabilities {
 	return capabilities
 }
 
-// ProjectAdminCapabilities projects the instance admin bypass for projects.
 func ProjectAdminCapabilities() Capabilities {
 	var capabilities Capabilities
 	for _, definition := range permissionCatalogue {

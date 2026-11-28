@@ -1,4 +1,3 @@
-// Build pipeline for the FileMonk SSR frontend (Bun).
 // Output (dist/) is embedded into the Go binary and served at /static/*.
 // Run: `bun run build` (one-shot) or `bun run watch` (rebuild on change).
 
@@ -22,11 +21,9 @@ const vendor = [
 ];
 
 async function build() {
-  // Fresh dist/ dir.
   await rm(dist, { recursive: true, force: true });
   await mkdir(dist, { recursive: true });
 
-  // Verbatim static assets (icons, images), authored stylesheet, vendored libs.
   await cp(path.join(root, 'src/static'), dist, { recursive: true });
   await cp(path.join(root, 'src/css/style.css'), path.join(dist, 'style.css'));
   for (const [from, to] of vendor) {

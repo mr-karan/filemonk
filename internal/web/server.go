@@ -25,7 +25,6 @@ type Server struct {
 	auditLabels *service.AuditLabelCache
 }
 
-// Deps carries the collaborators the frontend needs.
 type Deps struct {
 	Logger       *slog.Logger
 	BaseURL      string
@@ -59,7 +58,6 @@ type Deps struct {
 	Mail *service.MailService
 }
 
-// NewServer builds the frontend server and parses its templates.
 func NewServer(d Deps) (*Server, error) {
 	renderer, err := NewRenderer(d.BaseURL, d.AssetVersion, d.Settings)
 	if err != nil {
@@ -74,7 +72,6 @@ func NewServer(d Deps) (*Server, error) {
 func (s *Server) Routes() http.Handler {
 	r := chi.NewRouter()
 
-	// Static assets, served straight from ui/dist.
 	r.Handle("/static/*", http.StripPrefix("/static/", s.staticHandler()))
 
 	// Sign-in is public, but it still needs to know when the visitor already has
@@ -87,9 +84,7 @@ func (s *Server) Routes() http.Handler {
 		r.Post("/login", s.LoginSubmit)
 	})
 	r.Post("/logout", s.Logout)
-	// Where an invited person redeems their token; they have no session yet.
 	r.Get("/invite", s.InvitePage)
-	// The same form, reached from a reset mail. Same handler, different words.
 	r.Get("/reset", s.ResetPage)
 
 	// Public share links render for signed-in and anonymous visitors alike.
@@ -98,7 +93,6 @@ func (s *Server) Routes() http.Handler {
 		r.Get("/s/{token}", s.SharePage)
 	})
 
-	// Everything else requires a session.
 	r.Group(func(r chi.Router) {
 		r.Use(s.deps.Authenticator.SessionAuth(s.deps.TokenRepo, s.deps.BaseURL, false))
 
@@ -162,7 +156,6 @@ func (s *Server) requireAdmin(next http.Handler) http.Handler {
 	})
 }
 
-// render executes a page, logging and reporting failures as a 500 page.
 func (s *Server) render(w http.ResponseWriter, r *http.Request, name string, data any) {
 	if err := s.renderer.HTML(w, http.StatusOK, name, data); err != nil {
 		s.deps.Logger.Error("failed to render page", "template", name, "path", r.URL.Path, "error", err)
@@ -207,7 +200,6 @@ func derefAll[T any](in []*T) []T {
 	return out
 }
 
-// projectContext resolves the {slug} route param and the viewer's capabilities.
 func (s *Server) projectContext(r *http.Request) (*model.Project, authorization.Capabilities, error) {
 	user := middleware.GetUserFromContext(r.Context())
 	if user == nil {

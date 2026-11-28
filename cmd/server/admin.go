@@ -20,10 +20,8 @@ import (
 // createAdmin creates or updates a password account, optionally an
 // administrator.
 //
-// A fresh install has no users and no way to sign in: there is no registration
-// endpoint, by design, and every user-creation API needs an authenticated
-// admin to call it. Without this, standing up FileMonk — in production or on a
-// developer's machine — meant hand-writing a bcrypt hash into a SQL INSERT.
+// A fresh install needs this command because there is no registration
+// endpoint and every user-creation API requires an administrator.
 //
 // The password is read from the environment rather than a flag so it does not
 // land in shell history or in the output of ps.
@@ -73,10 +71,8 @@ func createAdmin(logger *slog.Logger, email, name string, isAdmin bool) error {
 	}
 
 	if existing != nil {
-		// Two calls, because Update does not write password_hash: it is the
-		// profile path, and a zero value slipping through there would lock a
-		// user out. Setting the password through Update alone reported success
-		// and changed nothing, which is worse than failing.
+		// UserRepository.Update is the profile path. It leaves password_hash
+		// alone so profile edits cannot lock a user out.
 		if err := users.SetPassword(ctx, existing.ID, string(hash)); err != nil {
 			return fmt.Errorf("failed to set password: %w", err)
 		}
@@ -86,7 +82,6 @@ func createAdmin(logger *slog.Logger, email, name string, isAdmin bool) error {
 			return fmt.Errorf("failed to update user: %w", err)
 		}
 
-		// Never log the password itself, and say plainly that it changed.
 		logger.Info("updated existing user", "email", email, "admin", isAdmin)
 		return nil
 	}
@@ -123,5 +118,4 @@ func createAdmin(logger *slog.Logger, email, name string, isAdmin bool) error {
 	return nil
 }
 
-// adminPasswordEnv is where -create-admin reads the password from.
 const adminPasswordEnv = "FILEMONK_ADMIN_PASSWORD"

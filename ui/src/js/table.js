@@ -1,6 +1,3 @@
-// Reusable behaviour for server-rendered tables: row selection, plus
-// client-side sorting and filtering.
-//
 // The table markup stays plain HTML, and everything here is an enhancement on
 // top of it. With JavaScript off the table still renders, in the order the
 // server chose, which is why none of this lives in the template.
@@ -31,10 +28,7 @@
 // ISO timestamps, not "3 days ago"; byte counts, not "4.0 KB". Rows missing
 // the key sort last in both directions.
 //
-// Filtering combines the free-text query, matched against `data-search` and
-// falling back to the row's text, with one facet per data attribute. Rows
-// hidden by a filter are unchecked, so a bulk action only ever touches what
-// is on screen.
+// A bulk action only touches rows still visible after filtering.
 
 function Table({
   idSelector = 'input[name="id"]',
@@ -55,7 +49,6 @@ function Table({
     // which is the convention the server already renders and which sorting
     // by size would otherwise scatter.
     groupKey: group,
-    // The server's order, so clearing the sort can restore it.
     naturalOrder: [],
     matches: 0,
     total: 0,
@@ -66,9 +59,7 @@ function Table({
       const body = this.tbody();
       if (body) {
         // Only data rows. A row marked data-table-skip is furniture, such as
-        // the "nothing matched" row, and must not be sorted, hidden, or
-        // counted: it was getting filtered out by the very filter it exists to
-        // report on.
+        // the "nothing matched" row, whose visibility belongs to the template.
         this.naturalOrder = Array.from(body.querySelectorAll(':scope > tr:not([data-table-skip])'));
         this.total = this.naturalOrder.length;
         this.matches = this.total;
@@ -92,9 +83,6 @@ function Table({
       return this.root ? this.root.querySelector('tbody') : null;
     },
 
-    // ── Selection ──────────────────────────────────────────────────────
-
-    // Single delegated @change handler on the table wrapper.
     onChange(event) {
       const el = event.target;
       if (!el.matches('input[type="checkbox"]')) {
@@ -126,7 +114,6 @@ function Table({
       return this.selected.length;
     },
 
-    // Boxes on rows the filter is currently showing.
     visibleBoxes() {
       return Array.from(this.root.querySelectorAll(idSelector)).filter((box) => {
         const row = box.closest('tr');
@@ -141,7 +128,6 @@ function Table({
       this.syncToggle();
     },
 
-    // Reflect partial selection on the header checkbox.
     syncToggle() {
       const boxes = this.visibleBoxes();
       const checked = boxes.filter((b) => b.checked).length;
@@ -151,8 +137,6 @@ function Table({
         el.indeterminate = checked > 0 && checked < boxes.length;
       });
     },
-
-    // ── Sorting ────────────────────────────────────────────────────────
 
     // Clicking the active column flips direction; a new column starts
     // ascending, which is what somebody reaching for a name column wants.
@@ -182,8 +166,6 @@ function Table({
         }
       });
     },
-
-    // ── Filtering, sorting, and putting the rows back ──────────────────
 
     apply() {
       const body = this.tbody();
@@ -235,8 +217,6 @@ function Table({
       order.forEach((row) => frag.appendChild(row));
       body.appendChild(frag);
 
-      // Appending the data rows puts them after any furniture, so send the
-      // furniture back to the end where it belongs.
       body.querySelectorAll(':scope > tr[data-table-skip]').forEach((row) => {
         body.appendChild(row);
       });
@@ -271,12 +251,7 @@ export function register(Alpine) {
 
 const isBlank = (v) => v === undefined || v === null || v === '';
 
-// Compare for a sort in `dir`, keeping blanks at the bottom either way.
-//
-// Negating compareValues would be enough for the direction, but it would also
-// flip the blanks to the top: descending "Last signed in" would lead with
-// every account that has never signed in. A blank is absent, not small, so it
-// is held out of the reversal.
+// Accounts that have never signed in belong last in either sort direction.
 export function directionalCompare(a, b, dir = 'asc') {
   const aBlank = isBlank(a);
   const bBlank = isBlank(b);
@@ -292,9 +267,6 @@ export function directionalCompare(a, b, dir = 'asc') {
   return (dir === 'desc' ? -1 : 1) * compareValues(a, b);
 }
 
-// Sort comparator for a column, ascending. Empty values sort last. Values
-// numeric on both sides compare numerically so 9 precedes 10. For a sort with
-// a direction use directionalCompare, which keeps blanks last either way.
 export function compareValues(a, b) {
   const left = a === undefined || a === null ? "" : String(a);
   const right = b === undefined || b === null ? "" : String(b);
@@ -315,9 +287,6 @@ export function compareValues(a, b) {
   return left.localeCompare(right, undefined, { numeric: true, sensitivity: "base" });
 }
 
-// Does a row survive the current filters? The free-text query matches against
-// data-search, falling back to the row's text; each facet key must equal the
-// row's matching data attribute.
 export function rowMatches(row, tokens, facets) {
   const data = row.dataset || {};
   if (tokens.length > 0) {

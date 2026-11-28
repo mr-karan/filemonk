@@ -240,8 +240,7 @@ func (r *TreeStore) GetFolderTree(ctx context.Context, projectID uuid.UUID, root
 	return roots, nil
 }
 
-// GetAncestorIDs returns folder IDs for all ancestor paths of the given folder.
-// The returned slice is ordered from root to the folder's parent (not including the folder itself).
+// GetAncestorIDs orders the IDs from the root through the folder's parent.
 func (r *TreeStore) GetAncestorIDs(ctx context.Context, projectID uuid.UUID, folderPath string) ([]uuid.UUID, error) {
 	paths := ancestorPaths(folderPath)
 	if len(paths) == 0 {
@@ -252,13 +251,11 @@ func (r *TreeStore) GetAncestorIDs(ctx context.Context, projectID uuid.UUID, fol
 		return nil, fmt.Errorf("failed to get ancestor IDs: %w", err)
 	}
 
-	// Build a map of path -> id
 	pathToID := make(map[string]uuid.UUID)
 	for _, row := range results {
 		pathToID[row.Path] = row.ID
 	}
 
-	// Return IDs in path order
 	result := make([]uuid.UUID, 0, len(paths))
 	for _, p := range paths {
 		if id, ok := pathToID[p]; ok {
@@ -269,9 +266,7 @@ func (r *TreeStore) GetAncestorIDs(ctx context.Context, projectID uuid.UUID, fol
 	return result, nil
 }
 
-// GetAncestorDetails returns the live ancestor folders in root-to-parent
-// order, including their names, so page breadcrumbs need one query rather
-// than fetching every ancestor separately.
+// GetAncestorDetails orders live folders from the root through the folder's parent.
 func (r *TreeStore) GetAncestorDetails(ctx context.Context, projectID uuid.UUID, folderPath string) ([]*model.Folder, error) {
 	paths := ancestorPaths(folderPath)
 	if len(paths) == 0 {

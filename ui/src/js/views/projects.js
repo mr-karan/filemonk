@@ -2,7 +2,6 @@ import { api } from '../main.js';
 import { deleteProject } from '../lib.js';
 import * as u from '../utils.js';
 
-// Derive a URL-safe slug from a project name.
 function slugify(name) {
   return name
     .toLowerCase()
@@ -14,8 +13,6 @@ function slugify(name) {
 function component() {
   return {
     form: { name: '', slug: '', description: '' },
-    // Tracks whether the user has hand-edited the slug; once they have, the
-    // name no longer overwrites it.
     slugTouched: false,
 
     openNew() {
@@ -38,7 +35,6 @@ function component() {
     deleteProject,
 
     init() {
-      // Mark the slug as user-owned the moment they type in it directly.
       this.$watch('form.slug', (value) => {
         if (value !== slugify(this.form.name)) {
           this.slugTouched = true;

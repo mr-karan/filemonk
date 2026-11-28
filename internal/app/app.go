@@ -101,7 +101,6 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 	}()
 	logger := opts.Logger
 
-	// ── Repositories ──────────────────────────────────────────────────────
 	tokenRepo := repository.NewTokenRepository(db)
 	patRepo := repository.NewPersonalAccessTokenRepository(db)
 	projectRepo := repository.NewProjectRepository(db)
@@ -118,13 +117,8 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 	authorizationRepo := repository.NewAuthorizationRepository(db)
 	authorizer := authorization.NewEvaluator(authorizationRepo)
 
-	// ── Auth ──────────────────────────────────────────────────────────────
 	jwtMgr := auth.NewJWTManager(cfg.Auth.JWTSecret, cfg.Auth.AccessTokenExpiry, cfg.Auth.RefreshTokenExpiry)
 
-	// Single sign-on. This was never constructed: the auth handler was handed a
-	// nil manager unconditionally, so a configured provider did nothing at all
-	// and /auth/providers answered "none" to a deployment that had set one up.
-	//
 	// Failing to reach a provider stops the server rather than starting without
 	// it, because starting without it means every person who signs in that way
 	// is locked out and nothing says why.
@@ -139,13 +133,9 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 		}
 		logger.Info("OIDC enabled", "providers", strings.Join(oidcMgr.ListProviders(), ", "))
 	case len(cfg.Auth.OIDC) > 0:
-		// Configuring a provider and getting silence out of it is how the
-		// original bug looked from the outside; say so instead.
 		logger.Warn("ignoring configured auth.oidc providers because features.enable_oidc is false")
 	}
 
-	// ── Storage backends ──────────────────────────────────────────────────
-	//
 	// Where files live is described by storage_locations, seeded from this
 	// config file the first time so an upgrade changes nothing. From then on
 	// the database is what the server follows: it is the copy an administrator
@@ -165,24 +155,16 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 	}
 	storageMgr := storageConfig.Backends()
 
-	// Refuse to run with projects pointing at a backend that is not set up.
-	//
-	// The lookup falls back to the default backend when a project names one
-	// that was never registered, which does not fail — it quietly stores that
-	// project's files somewhere other than where the project says they are.
-	// Creating such a project is refused now, but a config change can strand
-	// an existing one, and that must be loud and immediate rather than found
-	// later by a download that cannot resolve.
+	// Startup rejects projects without a configured backend. The storage
+	// manager would otherwise fall back to the default and write their files
+	// to a different store.
 	if err := checkProjectBackends(ctx, projectRepo, storageMgr); err != nil {
 		return nil, err
 	}
 
-	// ── Services ──────────────────────────────────────────────────────────
 	auditService := service.NewAuditService(auditRepo, logger)
 	cleanup.AuditService = auditService
 
-	// Runtime settings an administrator can change from the UI. Loaded once
-	// here and kept in memory; the service reloads on every write.
 	settingsService, err := service.NewSettingsService(ctx, settingsRepo)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load settings: %w", err)
@@ -210,10 +192,6 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 		ShareLinks: shareLinkRepo,
 	})
 
-	// ── Handlers ──────────────────────────────────────────────────────────
-	// Unused constants do not fail the compiler, which is how maxFileSize and
-	// chunkSize sat here duplicating service.DefaultSettings long after the
-	// handlers started reading those from the database.
 	const uploadTTL = 24 * time.Hour
 
 	projectHandler := handler.NewProjectHandler(projectRepo, userRepo, groupRepo, auditService, storageMgr)
@@ -224,8 +202,6 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 	searchHandler := handler.NewSearchHandler(tree)
 	uploadHandler := handler.NewUploadHandler(operations, tree, uploadRepo, storageMgr, settingsService, limitsService, uploadTTL, logger)
 	cleanup.UploadHandler = uploadHandler
-	// Every limiter is built here rather than inside the handler that uses it,
-	// so the limits live in one place and the handlers stay free of config.
 	rl := cfg.RateLimit
 	loginAttempts := ratelimit.New(rl.LoginAttempts, rl.LoginWindow)
 	resetAttempts := ratelimit.New(rl.PasswordResetRequests, rl.PasswordResetRequestWindow)
@@ -269,13 +245,11 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 	settingsHandler := handler.NewSettingsHandler(settingsService, auditService, systemInfo, storageConfig)
 	webdavHandler := handler.NewWebDAVHandler(operations, tree, authorizer)
 
-	// ── Background jobs runner (needed by the admin jobs handler too) ─────
 	jobRepo := repository.NewJobRepository(db.Pool)
 	jobRunner := jobs.NewRunner(jobRepo, logger, jobs.RunnerOptions{})
 	cleanup.JobRunner = jobRunner
 	jobHandler := handler.NewJobHandler(jobRunner)
 
-	// ── Middleware ────────────────────────────────────────────────────────
 	projectMW := middleware.NewProjectMiddleware(projectRepo, authorizer)
 	authMW := middleware.NewAuthenticator(jwtMgr, userRepo, patRepo)
 	bearerAuth := authMW.Authenticate
@@ -314,7 +288,6 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 	}
 	shareHandler := handler.NewShareHandler(operations, shareLinkRepo, tree, projectRepo, storageMgr, auditService, settingsService, dropLimiter, sharePasswordLimiter, webServer.RenderPublicContents, logger)
 
-	// ── Router ────────────────────────────────────────────────────────────
 	r := chi.NewRouter()
 	// Deliberately not chi's RealIP: that one rewrites RemoteAddr from
 	// X-Forwarded-For for every request without asking who sent it, so anyone
@@ -353,9 +326,7 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 		}))
 	}
 
-	// REST API v1
 	r.Route(apiV1Path, func(r chi.Router) {
-		// Public share link endpoints (no auth required)
 		r.Route("/s", func(r chi.Router) {
 			shareHandler.RegisterPublicRoutes(r.With(bodyLimit), r.With(uploadTimeout))
 		})
@@ -364,7 +335,6 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 			authHandler.RegisterRoutes(r)
 		})
 
-		// Authenticated routes
 		r.Group(func(r chi.Router) {
 			r.Use(bearerAuth)
 
@@ -514,7 +484,6 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 						})
 					})
 
-					// Grants: direct access for a specific user or group.
 					r.Route("/shares", func(r chi.Router) {
 						r.Use(projectMW.RequireAction(authorization.ActionShareManage))
 						r.Get("/", shareGrantHandler.List)
@@ -522,15 +491,11 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 						r.Delete("/{id}", shareGrantHandler.Delete)
 					})
 
-					// Links: public /s/{token} URLs, optionally password-protected.
 					r.Route("/share-links", func(r chi.Router) {
 						r.Use(projectMW.RequireAction(authorization.ActionShareManage))
 						shareHandler.RegisterProjectRoutes(r)
 					})
 
-					// Trash: what deleting now does instead of destroying.
-					// Restoring is a delete-level act; purging is not, and is
-					// held to project admin.
 					r.Route("/trash", func(r chi.Router) {
 						r.Group(func(r chi.Router) {
 							r.Use(projectMW.RequireAction(authorization.ActionTrashRead))
@@ -564,7 +529,6 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 		})
 	})
 
-	// WebDAV — /dav/{slug}/
 	r.With(uploadTimeout).Route("/dav/{slug}", func(r chi.Router) {
 		r.Use(authMW.WebDAVAuth)
 		r.Use(projectMW.LoadProject)
@@ -572,10 +536,8 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 		r.HandleFunc("/", webdavHandler.ServeHTTP)
 	})
 
-	// Mount the frontend after REST and WebDAV claim their routes.
 	r.With(bodyLimit).Mount("/", webServer.Routes())
 
-	// ── Background jobs ───────────────────────────────────────────────────
 	for _, job := range []jobs.Job{
 		jobs.NewTTLReaperJob(tree, settingsService.TrashRetentionDays, logger),
 		jobs.NewObjectReaperJob(objectDeletionRepo, storageMgr, logger),
@@ -636,8 +598,6 @@ func (a *Application) Close() {
 	})
 }
 
-// checkProjectBackends refuses to start if any project names a storage backend
-// this server has not configured.
 func checkProjectBackends(ctx context.Context, projects *repository.ProjectRepository, storageMgr *storage.Manager) error {
 	rows, err := projects.StorageBackendSummary(ctx)
 	if err != nil {
@@ -663,17 +623,8 @@ func checkProjectBackends(ctx context.Context, projects *repository.ProjectRepos
 	return nil
 }
 
-// assetVersion is the cache-busting token appended to every static asset URL.
-//
-// It used to be the build's version string, which is "dev" unless a release
-// sets it — so the token never changed, and a browser that had cached main.js
-// kept serving it after every deploy. The symptom is the worst kind: the
-// server is correct, the new code is present, and the user sees the old
-// behaviour with no error anywhere.
-//
-// Hashing the built assets means the token changes exactly when they do:
-// every deploy that changes the frontend busts the cache, and one that does
-// not leaves it alone.
+// assetVersion changes with the built assets so browsers refresh cached files
+// on a frontend deploy.
 func assetVersion(logger *slog.Logger, version string) string {
 	dist, err := fs.Sub(ui.FS, "dist")
 	if err != nil {

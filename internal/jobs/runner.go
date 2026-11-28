@@ -155,8 +155,6 @@ func (r *Runner) runJob(job registeredJob) {
 		return
 	}
 	if tookOver {
-		// Worth saying out loud: the only way to find an expired lease on a
-		// running job is for the instance that held it to have died mid-run.
 		logger.Warn("took over a job whose holder stopped reporting",
 			"detail", "the previous run did not finish; its work may be partially done")
 		metrics.JobLeaseTakeovers.WithLabelValues(job.ID).Inc()
@@ -243,16 +241,8 @@ func (r *Runner) recordOutcome(ctx context.Context, jobID string, owner uuid.UUI
 	}
 }
 
-// acquireLease claims the job, reporting whether the claim was a takeover of a
-// lapsed one.
-//
-// The lock used to be taken on status alone: 'running' was set on entry and
-// cleared on the success and failure paths, both of which need the process to
-// still be alive. A server killed mid-job left the row reading 'running' with
-// nobody running it, and since the lock was only ever taken from 'idle', that
-// job never ran again — on any instance, with no error recorded and no metric
-// moved. The two jobs this silently switched off were the TTL reaper and the
-// storage reconciler, which are precisely the ones that keep storage bounded.
+// acquireLease can reclaim a job whose previous process died without clearing
+// its running status.
 func (r *Runner) acquireLease(ctx context.Context, jobID string, owner uuid.UUID) (acquired, tookOver bool, err error) {
 	// RETURNING sees the row as it is *after* the update, where the status is
 	// always 'running' and the lease always fresh — so the interesting value
@@ -277,9 +267,6 @@ func (r *Runner) releaseLease(ctx context.Context, jobID string, owner uuid.UUID
 	}
 }
 
-// renewLeaseUntilDone extends the lease periodically and returns a function
-// that stops doing so. lost is called if the lease is found to be held by
-// somebody else, which is the run's cue to stop.
 func (r *Runner) renewLeaseUntilDone(ctx context.Context, jobID string, owner uuid.UUID, logger *slog.Logger, lost func()) func() {
 	// Keep renewing during shutdown until the job and its reporting have finished.
 	ctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
@@ -306,14 +293,8 @@ func (r *Runner) renewLeaseUntilDone(ctx context.Context, jobID string, owner uu
 					continue
 				}
 				if !renewed {
-					// Conclusive: the row exists and this owner is not on it,
-					// so another instance acquired the lapsed lease and is
-					// running this job now. Carrying on regardless was two live
-					// runs of the same job — for the TTL reaper, two passes
-					// deleting the same files — with only a log line to say so.
-					// Not counted as a takeover here: whoever acquired the lease
-					// already counted it, and counting both ends of one event
-					// doubles the metric.
+					// The new lease owner already counted the takeover.
+					// Counting it here would record the same event twice.
 					logger.Warn("stopping: this job's lease was taken over while it was still running")
 					lost()
 					return

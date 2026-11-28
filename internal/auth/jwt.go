@@ -14,7 +14,6 @@ import (
 
 var ErrInvalidToken = errors.New("invalid token")
 
-// Claims represents the JWT claims
 type Claims struct {
 	UserID  uuid.UUID `json:"sub"`
 	Email   string    `json:"email"`
@@ -23,14 +22,12 @@ type Claims struct {
 	jwt.RegisteredClaims
 }
 
-// JWTManager handles JWT token operations
 type JWTManager struct {
 	secret        []byte
 	accessExpiry  time.Duration
 	refreshExpiry time.Duration
 }
 
-// NewJWTManager creates a new JWTManager
 func NewJWTManager(secret string, accessExpiry, refreshExpiry time.Duration) *JWTManager {
 	return &JWTManager{
 		secret:        []byte(secret),
@@ -39,7 +36,6 @@ func NewJWTManager(secret string, accessExpiry, refreshExpiry time.Duration) *JW
 	}
 }
 
-// GenerateAccessToken generates a new access token for a user
 func (m *JWTManager) GenerateAccessToken(user *model.User) (string, error) {
 	claims := Claims{
 		UserID:  user.ID,
@@ -58,7 +54,6 @@ func (m *JWTManager) GenerateAccessToken(user *model.User) (string, error) {
 	return token.SignedString(m.secret)
 }
 
-// GenerateRefreshToken generates a new refresh token
 func (m *JWTManager) GenerateRefreshToken() (string, time.Time, error) {
 	bytes := make([]byte, 32)
 	if _, err := rand.Read(bytes); err != nil {
@@ -71,7 +66,6 @@ func (m *JWTManager) GenerateRefreshToken() (string, time.Time, error) {
 	return token, expiresAt, nil
 }
 
-// ValidateAccessToken validates an access token and returns the claims
 func (m *JWTManager) ValidateAccessToken(tokenString string) (*Claims, error) {
 	token, err := jwt.ParseWithClaims(tokenString, &Claims{}, func(token *jwt.Token) (interface{}, error) {
 		if token.Method != jwt.SigningMethodHS256 {
@@ -91,7 +85,6 @@ func (m *JWTManager) ValidateAccessToken(tokenString string) (*Claims, error) {
 	return nil, ErrInvalidToken
 }
 
-// GetAccessExpiry returns the access token expiry duration
 func (m *JWTManager) GetAccessExpiry() time.Duration {
 	return m.accessExpiry
 }

@@ -22,10 +22,6 @@ import (
 	"github.com/mr-karan/filemonk/internal/service"
 )
 
-// ---------------------------------------------------------------------------
-// Users
-// ---------------------------------------------------------------------------
-
 type adminUsersView struct {
 	View
 	Users          []model.User
@@ -36,7 +32,6 @@ type adminUsersView struct {
 	InviteURL      string
 }
 
-// AdminUsersPage lists every account on the instance.
 func (s *Server) AdminUsersPage(w http.ResponseWriter, r *http.Request) {
 	query := strings.TrimSpace(r.URL.Query().Get("q"))
 
@@ -60,15 +55,11 @@ func (s *Server) AdminUsersPage(w http.ResponseWriter, r *http.Request) {
 	s.render(w, r, "page-admin-users", data)
 }
 
-// inviteView tells the one template which of the two it is rendering. The form
-// is identical — spend a token, choose a password — and only the wording
-// differs, so a second template would be a copy that drifts.
 type inviteView struct {
 	View
 	IsReset bool
 }
 
-// ResetPage is the invitation form, reached from a password-reset link.
 func (s *Server) ResetPage(w http.ResponseWriter, r *http.Request) {
 	s.render(w, r, "page-invite", inviteView{
 		View:    s.page(r, "Reset your password", "invite"),
@@ -76,10 +67,7 @@ func (s *Server) ResetPage(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// InvitePage renders the form where an invited person redeems their token and
-// sets a password. Unauthenticated by necessity — the visitor has no way in
-// yet. The token is never carried in the URL, where it would end up in access
-// logs and browser history; the person pastes it into the form instead.
+// InvitePage renders a form whose invitation links carry credentials in the fragment to keep them out of access logs.
 func (s *Server) InvitePage(w http.ResponseWriter, r *http.Request) {
 	s.render(w, r, "page-invite", inviteView{
 		View:    s.page(r, "Join FileMonk", "invite"),
@@ -87,11 +75,6 @@ func (s *Server) InvitePage(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// ---------------------------------------------------------------------------
-// Projects (storage oversight)
-// ---------------------------------------------------------------------------
-
-// adminProjectRow is one project with its owner, team and usage rolled in.
 type adminProjectRow struct {
 	model.Project
 	OwnerName   string
@@ -106,8 +89,6 @@ type adminProjectRow struct {
 	EffectiveQuota *int64
 }
 
-// InheritedQuota reports whether the quota in force comes from a team rather
-// than from the project's own override.
 func (row adminProjectRow) InheritedQuota() bool {
 	return row.StorageQuotaBytes == nil && row.EffectiveQuota != nil
 }
@@ -131,7 +112,6 @@ func (row adminProjectRow) QuotaHuman() string {
 	return FormatBytes(*row.EffectiveQuota)
 }
 
-// fraction orders rows by fullness; -1 marks "no quota" so those sort last.
 func (row adminProjectRow) fraction() float64 {
 	if row.EffectiveQuota == nil || *row.EffectiveQuota <= 0 {
 		return -1
@@ -144,7 +124,6 @@ type adminProjectsView struct {
 	Rows  []adminProjectRow
 	Total int
 	Query string
-	// Teams populates the owning-team picker.
 	Teams []model.Group
 	Page  pageNav
 }
@@ -194,9 +173,6 @@ func (s *Server) AdminProjectsPage(w http.ResponseWriter, r *http.Request) {
 		teamNames[t.ID] = t.Name
 	}
 
-	// Resolved for the whole page in one query, reusing the ids already
-	// gathered for the stats. Per project this was a query per row, on top of
-	// the fan-out that collected the projects.
 	limits, limitsErr := s.deps.ProjectRepo.ResolveLimitsFor(r.Context(), ids)
 	if limitsErr != nil {
 		s.deps.Logger.Warn("failed to resolve project limits", "error", limitsErr)
@@ -217,8 +193,6 @@ func (s *Server) AdminProjectsPage(w http.ResponseWriter, r *http.Request) {
 			row.TeamName = teamNames[*p.OwnerGroupID]
 		}
 
-		// The quota in force, which may come from a team rather than the row:
-		// this page exists to show who is close to full.
 		if l, ok := limits[p.ID]; ok {
 			row.EffectiveQuota = l.StorageQuotaBytes
 		} else {
@@ -261,7 +235,6 @@ func (s *Server) AdminProjectsPage(w http.ResponseWriter, r *http.Request) {
 	s.render(w, r, "page-admin-projects", data)
 }
 
-// matchesProjectQuery filters the project listing by name, slug, owner or team.
 func matchesProjectQuery(row adminProjectRow, query string) bool {
 	q := strings.ToLower(query)
 	for _, field := range []string{row.Name, row.Slug, row.OwnerName, row.OwnerEmail, row.TeamName} {
@@ -272,7 +245,6 @@ func matchesProjectQuery(row adminProjectRow, query string) bool {
 	return false
 }
 
-// allProjects returns every project on the instance.
 func (s *Server) allProjects(ctx context.Context) ([]model.Project, error) {
 	const batchSize = 500
 
@@ -296,12 +268,6 @@ func (s *Server) allProjects(ctx context.Context) ([]model.Project, error) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// Groups
-// ---------------------------------------------------------------------------
-
-// groupRow is a group plus its member count, which the list needs and the
-// repository doesn't return.
 type groupRow struct {
 	model.Group
 	Members []model.User
@@ -315,7 +281,6 @@ type adminGroupsView struct {
 	Query  string
 }
 
-// AdminGroupsPage lists groups and their members.
 func (s *Server) AdminGroupsPage(w http.ResponseWriter, r *http.Request) {
 	query := strings.TrimSpace(r.URL.Query().Get("q"))
 
@@ -353,37 +318,25 @@ func (s *Server) AdminGroupsPage(w http.ResponseWriter, r *http.Request) {
 	s.render(w, r, "page-admin-groups", data)
 }
 
-// adminGroupView is one team in full: who is in it, what it can reach, and
-// what its projects inherit from it.
 type adminGroupView struct {
 	View
-	Group   model.Group
-	Members []model.User
-	// TeamProjects, not Projects: an embedded View already has a Projects
-	// field holding the sidebar's list, and a same-named field here shadows
-	// it — the sidebar then tries to render these as project links and the
-	// whole page 500s. The audit view carries the same scar.
+	Group        model.Group
+	Members      []model.User
 	TeamProjects []repository.TeamProject
 	// Limits is what this team hands down — its own values where it has them,
 	// the instance settings where it does not.
-	Limits service.Limits
-	// AllProjects populates the project picker. Members are searched on demand.
-	AllProjects []model.Project
-	// ProjectRoles is read from the normalized role catalogue for team grants.
+	Limits       service.Limits
+	AllProjects  []model.Project
 	ProjectRoles []repository.RoleDefinition
 }
 
-// limitRow is one limit as the team page shows it: what applies, and which
-// tier said so. The source matters more than the number — an administrator
-// looking at a team's page needs to know whether they are reading this team's
-// decision or the instance's.
+// The source tells administrators whether a limit comes from the team or the instance.
 type limitRow struct {
 	Label  string
 	Value  string
 	Source string
 }
 
-// EffectiveLimits describes what this team hands down.
 func (v adminGroupView) EffectiveLimits() []limitRow {
 	const fromTeam, fromInstance = "Set on this team", "Instance setting"
 
@@ -425,7 +378,6 @@ func (v adminGroupView) OwnedCount() int {
 	return n
 }
 
-// AdminGroupPage shows one team: members, projects and effective limits.
 func (s *Server) AdminGroupPage(w http.ResponseWriter, r *http.Request) {
 	id, err := uuid.Parse(chi.URLParam(r, "id"))
 	if err != nil {
@@ -474,10 +426,6 @@ func (s *Server) AdminGroupPage(w http.ResponseWriter, r *http.Request) {
 
 	s.render(w, r, "page-admin-group", data)
 }
-
-// ---------------------------------------------------------------------------
-// Roles
-// ---------------------------------------------------------------------------
 
 type permissionOption struct {
 	Slug        authorization.Action `json:"slug"`
@@ -534,10 +482,6 @@ func (s *Server) AdminRolesPage(w http.ResponseWriter, r *http.Request) {
 	s.render(w, r, "page-admin-roles", data)
 }
 
-// ---------------------------------------------------------------------------
-// Service accounts
-// ---------------------------------------------------------------------------
-
 type adminServiceAccountsView struct {
 	View
 	Accounts []model.User
@@ -564,10 +508,6 @@ func (s *Server) AdminServiceAccountsPage(w http.ResponseWriter, r *http.Request
 	s.render(w, r, "page-admin-service-accounts", data)
 }
 
-// ---------------------------------------------------------------------------
-// Background jobs
-// ---------------------------------------------------------------------------
-
 type adminJobsView struct {
 	View
 	Jobs []model.JobStatus
@@ -593,23 +533,11 @@ func (s *Server) AdminJobsPage(w http.ResponseWriter, r *http.Request) {
 	s.render(w, r, "page-admin-jobs", data)
 }
 
-// ---------------------------------------------------------------------------
-// Settings
-// ---------------------------------------------------------------------------
-
 type adminSettingsView struct {
 	View
 	Settings            service.Settings
 	RegistrationEnabled bool
 }
-
-// The settings pages. One subject each, so the save action on a page covers
-// everything on it — which the single scrolling page could not claim, since its
-// save bar governed three sections out of six.
-//
-// They differ only in title and template, but they are written out rather than
-// generated from a table: a route list you can read is worth more than four
-// saved lines, and the compiler checks these.
 
 func (s *Server) AdminSettingsFilesPage(w http.ResponseWriter, r *http.Request) {
 	s.renderSettings(w, r, "Files", "admin.settings.files", "page-settings-files")
@@ -637,10 +565,6 @@ func (s *Server) renderSettings(w http.ResponseWriter, r *http.Request, title, p
 	s.render(w, r, tpl, data)
 }
 
-// ---------------------------------------------------------------------------
-// Audit log
-// ---------------------------------------------------------------------------
-
 type adminAuditView struct {
 	View
 	Entries []model.AuditLog
@@ -649,19 +573,14 @@ type adminAuditView struct {
 	// paging, and into the export link so a download matches what is on
 	// screen.
 	Filters auditFilters
-	// Actions offers the action prefixes worth filtering by.
 	Actions []string
 	// FilterActors and FilterProjects populate the pickers, drawn from the
 	// entries themselves rather than from the user and project tables: an
 	// audit search is usually about someone or something that has since been
 	// deleted.
-	//
 	FilterActors   []string
 	FilterProjects []string
 	Page           pageNav
-	// Query is the current filter set as a URL query string, for building
-	// paging and export links without rebuilding it in the template.
-	//
 	// template.URL, not string: in a href="?..." context html/template
 	// re-escapes a plain string's '=' and '&', so the server received one
 	// mangled key instead of the filters and the export quietly ignored them.
@@ -669,8 +588,6 @@ type adminAuditView struct {
 	Query template.URL
 }
 
-// auditFilters is the filter set as it arrives from the form.
-//
 // Dates are held as the strings the date inputs produce rather than as times,
 // so an invalid one round-trips back to the user instead of vanishing.
 type auditFilters struct {
@@ -687,7 +604,6 @@ type auditFilters struct {
 // "<subject>.<verb>", so filtering by prefix groups them naturally.
 var auditActions = model.AuditFamilies()
 
-// AdminAuditPage shows the instance-wide audit trail.
 func (s *Server) AdminAuditPage(w http.ResponseWriter, r *http.Request) {
 	const perPage = 100
 
@@ -728,7 +644,6 @@ func (s *Server) AdminAuditPage(w http.ResponseWriter, r *http.Request) {
 	s.render(w, r, "page-admin-audit", data)
 }
 
-// auditFiltersFrom reads the filter set out of the query string.
 func auditFiltersFrom(r *http.Request) auditFilters {
 	q := r.URL.Query()
 	return auditFilters{
@@ -742,8 +657,6 @@ func auditFiltersFrom(r *http.Request) auditFilters {
 	}
 }
 
-// encode renders the filters back into a query string, so paging and export
-// links carry the current search without the template assembling one.
 func (f auditFilters) encode() string {
 	v := url.Values{}
 	for key, value := range map[string]string{
@@ -757,8 +670,6 @@ func (f auditFilters) encode() string {
 	return v.Encode()
 }
 
-// auditQuery turns the form's filters into a repository query.
-//
 // The actor and project filters match the labels stored on the row rather than
 // joining to the users and projects tables, because an audit search is most
 // often about an account or a project that no longer exists — which is the
@@ -791,14 +702,7 @@ func (s *Server) auditQuery(f auditFilters) repository.AuditQuery {
 	return q
 }
 
-// AdminAuditExport streams the current search as CSV.
-//
-// An audit question usually ends somewhere other than this page — a ticket, a
-// spreadsheet, a reply to whoever asked. Without an export the answer gets
-// retyped or screenshotted, and neither survives review.
-//
-// The export honours the same filters as the page and deliberately ignores
-// paging: a hundred rows at a time is a browsing concern, not an evidence one.
+// AdminAuditExport honours the listing filters and ignores pagination.
 func (s *Server) AdminAuditExport(w http.ResponseWriter, r *http.Request) {
 	filters := auditFiltersFrom(r)
 

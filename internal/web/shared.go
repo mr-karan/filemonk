@@ -86,7 +86,6 @@ func (s *Server) sharedCrumbs(r *http.Request, viewer listing.Viewer, folder *mo
 			continue
 		}
 
-		// Only include ancestors the viewer can actually open.
 		if sharedRoot != "/" && f.Path != sharedRoot && !strings.HasPrefix(f.Path, sharedRoot+"/") {
 			continue
 		}

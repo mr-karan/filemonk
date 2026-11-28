@@ -15,15 +15,8 @@
 				<p class="section-hint">Which addresses may hold an account here.</p>
 			</header>
 
-			{{/* Oat's tag input, not a hand-rolled one. It was hand-rolled first,
-			     which produced a chip whose label overlapped its own remove
-			     button and swallowed the clicks — a component that already
-			     exists, done worse.
-
-			     Values are normalised server-side (see
-			     Settings.normaliseDomains), so this can stay a dumb list: type
-			     an address or a domain, and what comes back from the save is
-			     the bare domain. */}}
+			{{/* Settings.normaliseDomains accepts an address or domain and returns
+			     the bare domain on save. */}}
 			<label data-field>
 				Domains
 				<ot-taginput x-ref="domains" x-init="$el.value = form.allowed_email_domains || []"
@@ -63,11 +56,7 @@
 		{{ template "settings-savebar" . }}
 	</form>
 
-	{{/* Not editable here: the first is a config value that needs a restart,
-	     and the other two are compiled in. They are on this page because this
-	     is where somebody asks "how does a person get an account", and sending
-	     them to System to find half the answer is the confusion this whole
-	     reorganisation is meant to fix. */}}
+	{{/* Changing the first value requires a restart. The other two are compiled in. */}}
 	<article class="card settings-section" data-cy="account-flow-section">
 		<header>
 			<h2 class="card-title">{{ Icon "user-plus" }} How accounts are created</h2>

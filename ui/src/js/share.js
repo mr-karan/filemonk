@@ -1,8 +1,3 @@
-// Share manager: named grants and public links for one resource.
-//
-// Mixed into the browser view rather than standing alone, so the dialog can
-// be opened straight from a row's menu.
-
 import { api, config } from './main.js';
 import { rolePayload, searchUsers } from './lib.js';
 import * as u from './utils.js';
@@ -29,7 +24,6 @@ export function shareMixin({ slug, groups, defaultRole, expiry, linksEnabled }) 
       allowUpload: false,
     },
 
-    // Search results minus anyone who already has access.
     get grantableUsers() {
       const taken = new Set(this.grants.filter((g) => g.subject.type === 'user').map((g) => g.subject.user?.id));
       return this.userResults.filter((usr) => !taken.has(usr.id));
@@ -51,7 +45,6 @@ export function shareMixin({ slug, groups, defaultRole, expiry, linksEnabled }) 
       try {
         const users = await searchUsers(q, 10, { silent: true });
 
-        // Ignore a reply that a newer keystroke has already superseded.
         if (searchID !== this.userSearchID || this.userQuery !== q) {
           return;
         }

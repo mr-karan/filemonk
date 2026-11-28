@@ -286,8 +286,6 @@ WHERE f.id = $1
 `
 
 // trash-exempt: the answer is the same for a trashed row, and the trash needs it.
-// Which project a row belongs to does not change when it is trashed, and the
-// trash endpoints need the answer for rows that are.
 func (q *Queries) GetProjectIDForFile(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {
 	row := q.db.QueryRow(ctx, getProjectIDForFile, id)
 	var project_id uuid.UUID

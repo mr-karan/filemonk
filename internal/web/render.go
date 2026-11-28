@@ -21,11 +21,9 @@ import (
 	"github.com/mr-karan/filemonk/ui"
 )
 
-// Renderer parses and executes the page templates.
 type Renderer struct {
 	// baseURL is the externally reachable URL, used for absolute share links.
-	baseURL string
-	// assetVersion busts browser caches for /static assets across deploys.
+	baseURL      string
 	assetVersion string
 	// settings supplies the live upload constraints handed to page scripts,
 	// so the uploader chunks to a size the server currently accepts.
@@ -103,8 +101,7 @@ func (p SharePolicy) ExpiryOptions() []expiryOption {
 	return options
 }
 
-// NewRenderer parses the template set. In development builds templates are
-// re-parsed per request, so an error here is only fatal for embedded builds.
+// NewRenderer treats template errors as fatal only in embedded builds.
 func NewRenderer(baseURL, assetVersion string, settings *service.SettingsService) (*Renderer, error) {
 	r := &Renderer{baseURL: baseURL, assetVersion: assetVersion, settings: settings}
 
@@ -117,7 +114,6 @@ func NewRenderer(baseURL, assetVersion string, settings *service.SettingsService
 	return r, nil
 }
 
-// parse builds the template set from ui/views and ui/partials.
 func (r *Renderer) parse() (*template.Template, error) {
 	paths, err := fs.Glob(ui.FS, "views/*.html")
 	if err != nil {
@@ -178,10 +174,7 @@ func (r *Renderer) Render(w io.Writer, name string, data any) error {
 	return nil
 }
 
-// HTML renders a page to an HTTP response.
-//
-// Templates are buffered before writing so a mid-render error can still
-// produce a clean 500 instead of a half-written page.
+// HTML buffers output so a template error can still produce a clean 500.
 func (r *Renderer) HTML(w http.ResponseWriter, status int, name string, data any) error {
 	var buf bytes.Buffer
 	if err := r.Render(&buf, name, data); err != nil {

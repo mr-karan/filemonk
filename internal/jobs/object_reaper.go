@@ -20,13 +20,9 @@ const (
 // transient failure clears within an hour.
 const objectRetryBackoff = 15 * time.Minute
 
-// objectReaper deletes objects whose grace period has passed.
-//
-// This is the only thing in the system that removes bytes from storage. Purging
-// a file writes a queue row instead of calling the store, so the deletion is
-// committed with the transaction that unreferenced it — a process that stops
-// mid-flight loses neither the work nor the record of what it was doing, which
-// is what the fire-and-forget goroutines it replaced used to do.
+// objectReaper is the only job that removes bytes from storage. Purging
+// records the deletion in the transaction that removes the last reference, so
+// queued work survives a process crash.
 type objectReaper struct {
 	deletions      *repository.ObjectDeletionRepository
 	storageManager *storage.Manager
@@ -54,8 +50,6 @@ func NewObjectReaperJob(
 
 func (j *objectReaper) run(ctx context.Context) (int, error) {
 	cutoff := time.Now()
-	// Stop taking new work at the budget. An in-flight deletion still has to
-	// record its result before the pass exits.
 	deadline := cutoff.Add(reaperRunBudget)
 	deleted := 0
 	var after *repository.PendingObjectDeletion
@@ -78,7 +72,6 @@ drain:
 		if len(due) < ObjectReaperBatchSize {
 			break
 		}
-		// A failed queue update can leave an attempted key at its original due time.
 		after = &due[len(due)-1]
 	}
 

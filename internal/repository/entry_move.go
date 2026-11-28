@@ -77,7 +77,6 @@ func (m EntryMove) replace(ctx context.Context, tx *projectMutation) error {
 
 var ErrFileNameNotAllowed = errors.New("file name not allowed")
 
-// FileChanges contains only the fields a caller intends to change.
 type FileChanges struct {
 	Name        *string
 	FolderID    *uuid.UUID
@@ -87,7 +86,6 @@ type FileChanges struct {
 	NameAllowed func(string) bool
 }
 
-// RenameWithin changes a file's name while preserving its placement and metadata.
 func (r *TreeStore) RenameFile(ctx context.Context, projectID, fileID uuid.UUID, newName string, check authorization.FileMutationCheck) (time.Time, error) {
 	file, err := r.UpdateFile(ctx, projectID, fileID, FileChanges{Name: &newName}, check)
 	if err != nil {
@@ -166,7 +164,6 @@ var (
 	ErrModifyRoot         = errors.New("cannot modify root folder")
 )
 
-// FolderChanges contains only the fields a caller intends to change.
 type FolderChanges struct {
 	Name           *string
 	ParentID       *uuid.UUID
@@ -265,8 +262,6 @@ func (r *TreeStore) updateFolder(ctx context.Context, projectID, folderID uuid.U
 	})
 }
 
-// derivePath computes where a folder will live, from its destination parent
-// and its name. The parent is locked so it cannot move underneath us.
 func (m *projectMutation) derivePath(ctx context.Context, folder *model.Folder) (string, error) {
 	if folder.ParentID == nil {
 		return entryPath(rootPath, folder.Name), nil

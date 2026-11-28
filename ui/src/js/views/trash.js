@@ -4,8 +4,6 @@ import * as u from '../utils.js';
 function component({ slug }) {
   return {
     slug,
-    // Keyed by entry id: two rows can be acted on at once, and only the one
-    // being worked should show a spinner.
     rowBusy: {},
     bulkBusy: false,
 
@@ -21,7 +19,6 @@ function component({ slug }) {
           ? `“${name}” restored`
           : `“${name}” restored as “${restored}”`);
       } catch {
-        // api() has already toasted; the row just stops spinning.
         this.rowBusy[id] = false;
       }
     },
@@ -58,7 +55,6 @@ function component({ slug }) {
           await api('trash', `/projects/${this.slug}/trash/${id}/restore`, 'POST');
           restored += 1;
         } catch {
-          // api() has already explained the individual failure.
         }
       }
       this.bulkBusy = false;
@@ -88,7 +84,6 @@ function component({ slug }) {
           await api('trash', `/projects/${this.slug}/trash/${id}`, 'DELETE');
           purged += 1;
         } catch {
-          // api() has already explained the individual failure.
         }
       }
       this.bulkBusy = false;

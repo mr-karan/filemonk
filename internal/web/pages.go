@@ -18,11 +18,6 @@ import (
 	"github.com/mr-karan/filemonk/internal/search"
 )
 
-// ---------------------------------------------------------------------------
-// Projects
-// ---------------------------------------------------------------------------
-
-// projectCard is one project as shown on the index, with its usage rolled in.
 type projectCard struct {
 	model.Project
 	FileCount   int
@@ -38,7 +33,6 @@ type projectsView struct {
 	Page     pageNav
 }
 
-// ProjectsPage lists the projects the viewer can open.
 func (s *Server) ProjectsPage(w http.ResponseWriter, r *http.Request) {
 	user := middleware.GetUserFromContext(r.Context())
 
@@ -69,7 +63,6 @@ func (s *Server) ProjectsPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// One batched stats query rather than two per project.
 	ids := make([]uuid.UUID, 0, len(projects))
 	for _, project := range projects {
 		ids = append(ids, project.Project.ID)
@@ -113,11 +106,6 @@ func (s *Server) ProjectsPage(w http.ResponseWriter, r *http.Request) {
 	s.render(w, r, "page-projects", data)
 }
 
-// ---------------------------------------------------------------------------
-// File browser
-// ---------------------------------------------------------------------------
-
-// crumb is one hop in the breadcrumb trail.
 type crumb struct {
 	Name string
 	URL  string
@@ -142,13 +130,12 @@ type folderView struct {
 	NumFiles       int
 	NumDirs        int
 	ReplaceTargets []replaceTarget
-	// Query echoes the search box.
-	Query         string
-	SearchActive  bool
-	SearchValues  url.Values
-	SearchTotal   int
-	SearchPage    pageNav
-	SearchFilters []searchFilterLink
+	Query          string
+	SearchActive   bool
+	SearchValues   url.Values
+	SearchTotal    int
+	SearchPage     pageNav
+	SearchFilters  []searchFilterLink
 	// ShareGroups populates the share dialog's group picker. Groups are
 	// few and already visible to members, so they ship with the page.
 	// People are searched on demand instead — embedding the directory would
@@ -178,7 +165,6 @@ func (v folderView) CurrentURL() string {
 	return v.Viewer.FolderURL(v.Folder.ID)
 }
 
-// BrowserPage renders a folder's contents.
 func (s *Server) BrowserPage(w http.ResponseWriter, r *http.Request) {
 	project, capabilities, err := s.projectContext(r)
 	if err != nil {
@@ -192,7 +178,6 @@ func (s *Server) BrowserPage(w http.ResponseWriter, r *http.Request) {
 
 	user := middleware.GetUserFromContext(r.Context())
 
-	// No folder in the URL means the project root.
 	folder, err := s.resolveFolder(r, project.ID, user.ID)
 	if err != nil {
 		s.handleError(w, r, err)
@@ -271,7 +256,6 @@ func (s *Server) BrowserPage(w http.ResponseWriter, r *http.Request) {
 		data.SearchPage = searchPageNav(r, filters.Offset, filters.Limit, total)
 	}
 
-	// Only sharers need the group picker; skip the query for everyone else.
 	if data.Perms.CanCreateShares {
 		data.ShareGroups = s.shareGroups(r)
 		data.ShareRoles = s.roleOptions(r.Context(), "share")
@@ -283,7 +267,6 @@ func (s *Server) BrowserPage(w http.ResponseWriter, r *http.Request) {
 	s.render(w, r, "page-folder", data)
 }
 
-// resolveFolder returns the folder named in the URL, or the project root.
 func (s *Server) resolveFolder(r *http.Request, projectID, userID uuid.UUID) (*model.Folder, error) {
 	raw := chi.URLParam(r, "folderID")
 	if raw == "" {
@@ -308,7 +291,6 @@ func (s *Server) resolveFolder(r *http.Request, projectID, userID uuid.UUID) (*m
 	return folder, nil
 }
 
-// breadcrumbs builds the trail from the project root down to folder.
 func (s *Server) breadcrumbs(r *http.Request, viewer listing.Viewer, project *model.Project, folder *model.Folder) ([]crumb, error) {
 	base := "/p/" + project.Slug
 	crumbs := []crumb{{Name: project.Name, URL: base}}
@@ -343,12 +325,6 @@ func (s *Server) breadcrumbs(r *http.Request, viewer listing.Viewer, project *mo
 	return crumbs, nil
 }
 
-// ---------------------------------------------------------------------------
-// Trash
-// ---------------------------------------------------------------------------
-
-// trashEntry is one deleted thing, normalised for the table the same way
-// browser entries are.
 type trashEntry struct {
 	ID            uuid.UUID
 	Name          string
@@ -368,8 +344,6 @@ type trashView struct {
 	RetentionDays int
 }
 
-// TrashPage lists what has been deleted from a project and is still
-// restorable.
 func (s *Server) TrashPage(w http.ResponseWriter, r *http.Request) {
 	project, capabilities, err := s.projectContext(r)
 	if err != nil {
@@ -421,12 +395,6 @@ func (s *Server) TrashPage(w http.ResponseWriter, r *http.Request) {
 	s.render(w, r, "page-trash", data)
 }
 
-// ---------------------------------------------------------------------------
-// Shared with me
-// ---------------------------------------------------------------------------
-
-// sharedEntry is a file or folder someone granted the viewer access to,
-// carrying the project it lives in so the row is self-explanatory.
 type sharedEntry struct {
 	listing.Entry
 	RoleName    string
@@ -487,17 +455,12 @@ func (s *Server) SharedPage(w http.ResponseWriter, r *http.Request) {
 	s.render(w, r, "page-shared", data)
 }
 
-// ---------------------------------------------------------------------------
-// Tokens
-// ---------------------------------------------------------------------------
-
 type tokensView struct {
 	View
 	Tokens []model.PersonalAccessToken
 	Page   pageNav
 }
 
-// TokensPage lists the viewer's personal access tokens.
 func (s *Server) TokensPage(w http.ResponseWriter, r *http.Request) {
 	user := middleware.GetUserFromContext(r.Context())
 

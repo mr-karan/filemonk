@@ -554,8 +554,7 @@ const statementNow = `-- name: StatementNow :one
 SELECT statement_timestamp()::timestamptz
 `
 
-// The database clock, read as its own statement so a caller can take it after
-// a lock wait rather than inheriting its transaction's start time.
+// The caller reads this after the lock wait. The transaction time can predate it.
 func (q *Queries) StatementNow(ctx context.Context) (time.Time, error) {
 	row := q.db.QueryRow(ctx, statementNow)
 	var column_1 time.Time
@@ -584,18 +583,10 @@ type TrashExpiredFilesForProjectParams struct {
 }
 
 // trash-exempt: The update is limited to live file IDs locked by the candidate query.
-// statement_timestamp() throughout, not NOW().
-//
-// NOW() is the transaction's start time, and this transaction starts before it
-// waits for the project's advisory lock. Using it to test expiry would ask a
-// question about the past, and using it for deleted_at would backdate the trash
-// entry by the whole wait, cutting that much off the retention window the file
-// is owed. A long enough wait could see the same job purge what it just
-// trashed. statement_timestamp() is the time this statement began, which is
-// after the lock was granted, and it is stable across the rows it stamps, so
-// the batch still lands on one instant.
-// updated_at is deliberately absent: a BEFORE UPDATE trigger sets it, and an
-// assignment here would be silently overwritten.
+// NOW() is the transaction start time, before any advisory lock wait.
+// Backdating deleted_at by that wait would shorten the trash retention
+// window. statement_timestamp() is stable across the rows in the batch.
+// A BEFORE UPDATE trigger overwrites updated_at.
 func (q *Queries) TrashExpiredFilesForProject(ctx context.Context, arg TrashExpiredFilesForProjectParams) (int64, error) {
 	result, err := q.db.Exec(ctx, trashExpiredFilesForProject, arg.ProjectID, arg.Limit)
 	if err != nil {

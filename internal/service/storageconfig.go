@@ -21,8 +21,6 @@ import (
 	"github.com/mr-karan/filemonk/internal/storage"
 )
 
-// ─── Credentials ─────────────────────────────────────────────────────────────
-
 // StorageCredentials is a plaintext credential pair. It exists only between the
 // request that supplies it and the encryption that stores it, and between
 // decryption and the S3 client that uses it.
@@ -52,9 +50,7 @@ func (c StorageCredentials) String() string {
 	return "StorageCredentials{redacted}"
 }
 
-// GoString covers %#v, which deliberately ignores String and prints the struct
-// field by field — so without this the one verb a developer reaches for while
-// debugging was the one that wrote the secret out in full.
+// GoString redacts credentials under %#v, which bypasses String.
 func (c StorageCredentials) GoString() string {
 	return "service.StorageCredentials{redacted}"
 }
@@ -66,12 +62,8 @@ func (c StorageCredentials) LogValue() slog.Value {
 // identity is what makes a storage location the thing it is: change any of
 // these and it is a different store, not the same one reconfigured.
 //
-// One table, three uses. The credential is sealed against these values, the API
-// tells the UI these are the fields it may not offer to edit, and Update
-// refuses a change to any of them once the location holds data. Each of those
-// used to name the fields itself, so adding a sixth meant three edits and
-// getting two of three right meant either silently unbinding stored
-// credentials or silently permitting a repoint of a location that holds data.
+// The credential binding, the UI's editable fields and the update check must
+// agree on what identifies a storage location.
 //
 // Order is load-bearing: credentialAAD serialises in this order, and the bytes
 // are the additional data that already-sealed credentials were bound with.
@@ -93,8 +85,6 @@ var identity = []struct {
 	{"addressing", func(l repository.StorageLocation) string { return l.Addressing }},
 }
 
-// identityFields names the columns that cannot change once the location holds
-// data, for the UI.
 func identityFields() []string {
 	names := make([]string, len(identity))
 	for i, f := range identity {
@@ -103,7 +93,6 @@ func identityFields() []string {
 	return names
 }
 
-// identityChanged reports whether an edit would make this a different store.
 func identityChanged(before, after repository.StorageLocation) bool {
 	for _, f := range identity {
 		if f.Of(before) != f.Of(after) {
@@ -143,15 +132,10 @@ func credentialAAD(loc repository.StorageLocation) []byte {
 	return b.Bytes()
 }
 
-// writeJSONString appends one JSON string literal, escaped. encoding/json is
-// used rather than hand-rolled quoting so a bucket name with a quote or a
-// non-ASCII character is encoded exactly as the struct version encoded it.
 func writeJSONString(b *bytes.Buffer, s string) {
 	encoded, _ := json.Marshal(s)
 	b.Write(encoded)
 }
-
-// ─── Probing ─────────────────────────────────────────────────────────────────
 
 // OpenStorageBackend builds the client used by both startup and settings edits.
 type OpenStorageBackend func(context.Context, repository.StorageLocation, StorageCredentials) (storage.Backend, error)
@@ -196,7 +180,6 @@ func (s *StorageConfigService) openBackend(ctx context.Context, loc repository.S
 	return backend, nil
 }
 
-// probeRoundTrip writes, reads back and removes one small object.
 func probeRoundTrip(ctx context.Context, backend storage.Backend) error {
 	key := ".filemonk-probe/" + uuid.NewString()
 	payload := []byte("filemonk storage probe")
@@ -204,8 +187,6 @@ func probeRoundTrip(ctx context.Context, backend storage.Backend) error {
 	if err := backend.Put(ctx, key, bytes.NewReader(payload), int64(len(payload)), "text/plain"); err != nil {
 		return fmt.Errorf("writing a probe object failed: %w", err)
 	}
-	// Best effort, and always attempted: a probe object left behind is litter
-	// in someone's bucket.
 	defer func() {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), storageProbeTimeout)
 		defer cancel()
@@ -229,8 +210,6 @@ func probeRoundTrip(ctx context.Context, backend storage.Backend) error {
 	return nil
 }
 
-// ─── Service ─────────────────────────────────────────────────────────────────
-
 // StorageLocationView is a location as the API returns it. There is no field
 // for a credential and there never will be: the plaintext does not leave this
 // package.
@@ -244,7 +223,6 @@ type StorageLocationView struct {
 	ImmutableFields []string `json:"immutable_fields,omitempty"`
 }
 
-// StorageLocationInput is an administrator's proposed configuration.
 type StorageLocationInput struct {
 	Name           string               `json:"name"`
 	Type           model.StorageBackend `json:"type"`
@@ -334,8 +312,6 @@ func NewStorageConfigService(
 
 func (s *StorageConfigService) Backends() *storage.Manager { return s.backends }
 
-// apply probes the candidate, commits the change, then swaps the active client
-// while the caller still holds the edit lock.
 func (s *StorageConfigService) apply(ctx context.Context, previous model.StorageBackend, loc *repository.StorageLocation, creds StorageCredentials, save func() error) (*StorageLocationView, error) {
 	backend, err := s.openBackend(ctx, *loc, creds, true)
 	if err != nil {
@@ -356,8 +332,6 @@ func (s *StorageConfigService) apply(ctx context.Context, previous model.Storage
 	return &view, nil
 }
 
-// List returns every location with the two facts the UI needs about it: whether
-// it is frozen, and whether a credential is stored.
 func (s *StorageConfigService) List(ctx context.Context) ([]StorageLocationView, error) {
 	locations, err := s.repo.List(ctx)
 	if err != nil {
@@ -387,7 +361,6 @@ func (s *StorageConfigService) viewOf(ctx context.Context, loc repository.Storag
 	return view, nil
 }
 
-// Create validates a new location against the live store and saves it.
 func (s *StorageConfigService) Create(ctx context.Context, in StorageLocationInput, facts model.RequestFacts) (*StorageLocationView, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -430,15 +403,9 @@ func (s *StorageConfigService) Create(ctx context.Context, in StorageLocationInp
 	})
 }
 
-// Update changes a location, refusing the identity fields once it holds data.
-//
-// The refusal is here rather than only in the form because a settings write
-// reaches every request immediately and only the process that served it: an
-// in-flight multipart upload holds an upload id that only the old bucket knows,
-// the TTL reaper resolves storage per object mid-run, and presigned URLs
-// handed out an hour ago point where they point. None of that is fixable by
-// asking "are you sure". Moving data between locations is real machinery and it
-// does not exist yet; until it does the honest answer is no.
+// Update freezes storage identity once it holds data. In-flight multipart
+// uploads and issued presigned URLs still point at the old bucket, and
+// changing the configuration does not move objects.
 func (s *StorageConfigService) Update(ctx context.Context, id uuid.UUID, in StorageLocationInput) (*StorageLocationView, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -483,11 +450,7 @@ func (s *StorageConfigService) Update(ctx context.Context, id uuid.UUID, in Stor
 			}
 		}
 
-		// A stored credential is sealed against the identity it was issued for,
-		// so changing the identity would leave a credential for a different
-		// store. Re-establishing it deliberately is the only honest option, and
-		// it is a rare path: a location with credentials that holds no data was
-		// created minutes ago.
+		// Changing the storage identity invalidates its sealed credential.
 		hasCredential, err := s.repo.HasCredential(ctx, existing.ID)
 		if err != nil {
 			return nil, err

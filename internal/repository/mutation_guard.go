@@ -10,7 +10,6 @@ import (
 	"github.com/mr-karan/filemonk/internal/model"
 )
 
-// txAccess binds the resolution queries to one transaction.
 type txAccess struct {
 	queries *sqlc.Queries
 }

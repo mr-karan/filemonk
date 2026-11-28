@@ -11,26 +11,16 @@ import (
 	"github.com/mr-karan/filemonk/internal/model"
 )
 
-// MemberRepository provides database operations for project membership.
 type MemberRepository struct {
 	db *DB
 }
 
-// NewMemberRepository creates a new MemberRepository.
 func NewMemberRepository(db *DB) *MemberRepository {
 	return &MemberRepository{db: db}
 }
 
-// GetUserRole returns the role a user holds over a whole project: the stronger
-// of their own membership row and the access their teams have.
-// The second return value is false when neither reaches the project.
-//
-// Share grants are deliberately absent, and must stay absent. A grant is scoped
-// to one file or folder, so counting it here would turn a grant on a single
-// folder into that role across the entire project — every other folder, the
-// member list, the audit log. The resource-level role, which is what a grant
-// actually confers, is resolved separately in internal/handler/shared.go as
-// max(project role, grants matching that exact path).
+// GetUserRole reports project-wide access. A file or folder grant must never
+// confer access to other folders, the member list, or the audit log.
 func (r *MemberRepository) GetUserRole(ctx context.Context, projectID, userID uuid.UUID) (model.Role, bool, error) {
 	role, err := r.db.Queries.GetEffectiveProjectRole(ctx, sqlc.GetEffectiveProjectRoleParams{ProjectID: projectID, UserID: userID})
 	if err != nil {
@@ -66,7 +56,6 @@ func (r *MemberRepository) Get(ctx context.Context, projectID, userID uuid.UUID)
 	return &model.ProjectMember{ProjectID: row.ProjectID, UserID: row.UserID, RoleID: row.RoleID, Role: model.Role(row.RoleSlug), RoleName: row.RoleName, CreatedAt: row.CreatedAt.Time}, nil
 }
 
-// AddWithRoleID creates a membership using a normalized role definition.
 func (r *MemberRepository) AddWithRoleID(ctx context.Context, member *model.ProjectMember, roleID uuid.UUID) error {
 	row, err := r.db.Queries.AddProjectMemberWithRoleID(ctx, sqlc.AddProjectMemberWithRoleIDParams{
 		ProjectID: member.ProjectID,
@@ -81,7 +70,6 @@ func (r *MemberRepository) AddWithRoleID(ctx context.Context, member *model.Proj
 	return nil
 }
 
-// UpdateRoleID assigns a normalized role to an existing membership.
 func (r *MemberRepository) UpdateRoleID(ctx context.Context, projectID, userID, roleID uuid.UUID) error {
 	_, err := r.db.Queries.UpdateProjectMemberRoleID(ctx, sqlc.UpdateProjectMemberRoleIDParams{
 		ProjectID: projectID,

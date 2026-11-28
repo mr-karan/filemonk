@@ -18,19 +18,14 @@ import (
 	"github.com/mr-karan/filemonk/internal/storage"
 )
 
-// ProjectHandler handles project endpoints
 type ProjectHandler struct {
 	projectRepo  *repository.ProjectRepository
 	userRepo     *repository.UserRepository
 	groupRepo    *repository.GroupRepository
 	auditService *service.AuditService
-	// storage is consulted only to refuse a backend that is not set up. A
-	// project naming an unconfigured backend is not a harmless typo: its files
-	// end up on whatever the default is, while the record says otherwise.
-	storage *storage.Manager
+	storage      *storage.Manager
 }
 
-// NewProjectHandler creates a new ProjectHandler
 func NewProjectHandler(
 	projectRepo *repository.ProjectRepository,
 	userRepo *repository.UserRepository,
@@ -47,7 +42,6 @@ func NewProjectHandler(
 	}
 }
 
-// ProjectWithStats represents a project with additional statistics
 type ProjectWithStats struct {
 	*model.Project
 	FileCount   int    `json:"file_count"`
@@ -56,7 +50,6 @@ type ProjectWithStats struct {
 	OwnerEmail  string `json:"owner_email,omitempty"`
 }
 
-// List lists projects for the current user
 func (h *ProjectHandler) List(w http.ResponseWriter, r *http.Request) {
 	user := middleware.GetUserFromContext(r.Context())
 	if user == nil {
@@ -116,7 +109,6 @@ func (h *ProjectHandler) List(w http.ResponseWriter, r *http.Request) {
 	Paginated(w, result, total, limit, offset)
 }
 
-// CreateProjectRequest represents a request to create a project
 type CreateProjectRequest struct {
 	Name              string               `json:"name"`
 	Slug              string               `json:"slug,omitempty"`
@@ -125,7 +117,6 @@ type CreateProjectRequest struct {
 	StorageQuotaBytes *int64               `json:"storage_quota_bytes,omitempty"`
 }
 
-// Create creates a new project
 func (h *ProjectHandler) Create(w http.ResponseWriter, r *http.Request) {
 	user := middleware.GetUserFromContext(r.Context())
 	if user == nil {
@@ -144,18 +135,15 @@ func (h *ProjectHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Generate slug if not provided
 	if req.Slug == "" {
 		req.Slug = generateSlug(req.Name)
 	}
 
-	// Validate slug
 	if !isValidSlug(req.Slug) {
 		BadRequest(w, "invalid slug format")
 		return
 	}
 
-	// Check if slug is taken
 	existing, err := h.projectRepo.GetBySlug(r.Context(), req.Slug)
 	if err != nil {
 		InternalError(w, "failed to check existing project")
@@ -166,10 +154,8 @@ func (h *ProjectHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Storage is an instance-level choice. A caller may repeat the configured
-	// backend for compatibility with older clients, but may not override it for
-	// one project: a per-project selector is how an S3 deployment quietly put
-	// CPG data on one node's local disk.
+	// Older clients may repeat the instance's storage backend in the request. A
+	// per-project override can strand S3 deployment data on one node's disk.
 	configuredBackend := h.storage.DefaultBackendName()
 	if req.StorageBackend != "" && req.StorageBackend != configuredBackend {
 		BadRequest(w, fmt.Sprintf(
@@ -184,11 +170,8 @@ func (h *ProjectHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// A backend name being valid is not the same as it being usable. "s3" is
-	// always a valid name and is only a destination if a bucket was
-	// configured; accepting it otherwise wrote the project's files to local
-	// disk while the project claimed S3, and the first sign of it was a
-	// download failing much later.
+	// An unconfigured backend can silently fall back to local storage while the
+	// project still advertises the requested backend.
 	if !h.storage.IsConfigured(req.StorageBackend) {
 		BadRequest(w, fmt.Sprintf(
 			"storage backend %q is not configured on this server; available: %s",
@@ -222,7 +205,6 @@ func (h *ProjectHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Log audit event
 	h.auditService.Log(middleware.RequestFacts(r.Context()), service.AuditEntry{
 		UserID:       &user.ID,
 		Action:       model.AuditProjectCreate,
@@ -236,7 +218,6 @@ func (h *ProjectHandler) Create(w http.ResponseWriter, r *http.Request) {
 	Created(w, project)
 }
 
-// Get returns a project by slug
 func (h *ProjectHandler) Get(w http.ResponseWriter, r *http.Request) {
 	project := middleware.GetProjectFromContext(r.Context())
 	if project == nil {
@@ -259,7 +240,6 @@ func (h *ProjectHandler) Get(w http.ResponseWriter, r *http.Request) {
 	Success(w, result)
 }
 
-// UpdateProjectRequest represents a request to update a project
 type UpdateProjectRequest struct {
 	Name              *string               `json:"name,omitempty"`
 	Description       *string               `json:"description,omitempty"`
@@ -270,7 +250,6 @@ type UpdateProjectRequest struct {
 	OwnerGroupID *uuid.UUID `json:"owner_group_id,omitempty"`
 }
 
-// Update updates a project
 func (h *ProjectHandler) Update(w http.ResponseWriter, r *http.Request) {
 	project := middleware.GetProjectFromContext(r.Context())
 	if project == nil {
@@ -291,14 +270,9 @@ func (h *ProjectHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The quota and the owning team are instance-admin only, not project-admin.
-	//
-	// A team's quota is meant to bind the projects under it, and both of these
-	// are ways out of it: raise the project's own override, or move the project
-	// to a team that has no quota. Letting a project admin do either makes the
-	// limit escapable by exactly the people it exists to constrain, which is
-	// the same reasoning that made limits resolve most-restrictive rather than
-	// most-permissive.
+	// The quota and owning team are instance-admin only. Otherwise a project
+	// administrator could escape the team quota by raising an override or
+	// moving the project.
 	if req.StorageQuotaBytes != nil || req.OwnerGroupID != nil {
 		if user == nil || !user.IsAdmin {
 			Forbidden(w, "instance administrator access is required to change a project's quota or owning team")
@@ -345,7 +319,6 @@ func (h *ProjectHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Log audit event
 	h.auditService.Log(middleware.RequestFacts(r.Context()), service.AuditEntry{
 		UserID:       &user.ID,
 		Action:       model.AuditProjectUpdate,
@@ -357,7 +330,6 @@ func (h *ProjectHandler) Update(w http.ResponseWriter, r *http.Request) {
 	Success(w, project)
 }
 
-// Delete deletes a project
 func (h *ProjectHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	project := middleware.GetProjectFromContext(r.Context())
 	if project == nil {
@@ -399,28 +371,21 @@ var (
 	validSlugPattern       = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*[a-z0-9]$|^[a-z0-9]$`)
 )
 
-// generateSlug generates a URL-safe slug from a name
 func generateSlug(name string) string {
-	// Convert to lowercase
 	slug := strings.ToLower(name)
 
-	// Replace spaces and underscores with hyphens
 	slug = strings.ReplaceAll(slug, " ", "-")
 	slug = strings.ReplaceAll(slug, "_", "-")
 
-	// Remove non-alphanumeric characters except hyphens
 	slug = slugInvalidChars.ReplaceAllString(slug, "")
 
-	// Remove consecutive hyphens
 	slug = slugConsecutiveHyphens.ReplaceAllString(slug, "-")
 
-	// Trim hyphens from start and end
 	slug = strings.Trim(slug, "-")
 
 	return slug
 }
 
-// isValidSlug checks if a slug is valid
 func isValidSlug(slug string) bool {
 	if len(slug) < 1 || len(slug) > 100 {
 		return false
@@ -428,16 +393,11 @@ func isValidSlug(slug string) bool {
 	return validSlugPattern.MatchString(slug)
 }
 
-// validPositiveLimit reports whether a limit a caller supplied is usable.
-//
 // A nil pointer is fine: it means "no limit set here", which is the tier
 // declining to decide. A zero or negative value is not a stricter limit, it is
 // an outage — nothing could be uploaded and the reason would be invisible on
 // every page that shows the quota as a number. Anyone meaning "unlimited" omits
 // the field.
-//
-// The same rule was already enforced on a team's limits and not on a project's,
-// which is the same field with the same meaning one tier down.
 func validPositiveLimit(v *int64) bool {
 	return v == nil || *v > 0
 }

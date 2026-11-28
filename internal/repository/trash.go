@@ -18,15 +18,10 @@ import (
 // ErrTrashEntryNotFound means the id names nothing in this project's trash.
 var ErrTrashEntryNotFound = notFoundError("trash entry not found")
 
-// ErrCannotTrashRoot means the caller tried to delete a project's root folder,
-// which is a refusal rather than a fault — the handler answers 403 rather than
-// reporting a server error for something the caller did.
 var ErrCannotTrashRoot = errors.New("cannot trash the root folder")
 
-// TrashEntry is one thing a user deleted, as the trash page shows it.
 type TrashEntry struct {
-	ID uuid.UUID `json:"id"`
-	// Kind is "file" or "folder".
+	ID   uuid.UUID          `json:"id"`
 	Kind model.ResourceType `json:"kind"`
 	Name string             `json:"name"`
 	// OriginalPath is where it lived, including its own name. The parent may
@@ -40,15 +35,10 @@ type TrashEntry struct {
 	DeletedAt     time.Time `json:"deleted_at"`
 }
 
-// TrashListLimit caps how much of a project's trash one page shows. Past this
-// the answer is retention, not scrolling.
-//
-// It lives here, with the query it bounds, because the API and the rendered
-// page each had their own copy of the number and a comment saying it matched
-// the other one — which is the comment you write when nothing enforces it.
+// TrashListLimit is the shared cap for the trash API and page.
 const TrashListLimit = 500
 
-// List returns what a project's trash holds, newest first.
+// List returns a project's trash newest first.
 func (r *TreeStore) ListTrash(ctx context.Context, projectID uuid.UUID, limit int) ([]*TrashEntry, error) {
 	rows, err := r.db.Queries.ListTrashRoots(ctx, sqlc.ListTrashRootsParams{ProjectID: projectID, Limit: int32(limit)})
 	if err != nil {
@@ -100,19 +90,8 @@ func (r *TreeStore) TrashFile(ctx context.Context, projectID, fileID, userID uui
 	})
 }
 
-// checkRestoreFitsQuota refuses a restore that would put the project over its
-// storage quota.
-//
-// Trashed rows do not count toward the quota — that is what makes deleting free
-// up space. The consequence is that restoring re-admits bytes the quota is not
-// currently accounting for, and without this a member at their limit could
-// delete, refill, restore, and hold twice their allowance, repeatably.
-//
-// Refusing is the honest reading: the trash is an undo, not a second allowance.
-// It does mean someone who deleted files to get under quota cannot simply
-// change their mind, and the error says so rather than reporting a generic
-// failure. Same lock and same resolution as an upload, because a quota decided
-// from a figure read before the lock guarantees nothing.
+// Trash frees quota immediately. Restoring must enforce the same quota as
+// an upload so a member cannot delete, refill, and restore past their limit.
 func (m *projectMutation) checkRestoreFitsQuota(ctx context.Context, incoming int64) error {
 	if incoming <= 0 {
 		return nil
@@ -120,36 +99,9 @@ func (m *projectMutation) checkRestoreFitsQuota(ctx context.Context, incoming in
 	return m.checkQuota(ctx, incoming)
 }
 
-// TrashExpired moves files whose TTL has passed into the trash, and reports how
-// many it moved.
-//
-// Expiry used to destroy the row and the object outright, which made it the one
-// deletion in the system that was not recoverable — a file someone deleted got
-// the retention window, a file that reached its TTL got nothing, and neither
-// the trash page nor anything else admitted the difference. Now the two agree:
-// expiry is a deletion like any other, and purgeExpiredTrash is the only thing
-// that destroys bytes.
-//
-// The windows stack deliberately. A 7-day TTL followed by a 30-day trash
-// retention keeps the bytes for 37 days, because the second window is the
-// undo, not part of the lifetime.
-//
-// deleted_by is left NULL: nobody deleted this. The trash page already renders
-// a NULL as no name, because it has to handle an account that has since been
-// removed.
-//
-// Rows already in the trash are skipped by the deleted_at IS NULL predicate, so
-// a file cannot be re-stamped on the next pass and have its retention window
-// restarted forever.
-// One project at a time, each under that project's advisory lock and in its own
-// transaction.
-//
-// It used to be a single UPDATE across every project, which took row locks in
-// whatever order the plan produced and took the advisory lock never. That is
-// one half of a cycle: a MOVE-overwrite holds its source row and reaches for
-// its destination while the reaper, having locked the destination, reaches for
-// the source. Working inside the same lock every other entry mutation takes
-// removes it, and a project whose lock is busy simply waits its turn.
+// TrashExpired gives TTL-expired files the full trash retention window. It
+// takes the same project lock as MOVE to keep the two operations from
+// locking the source and destination in opposite orders.
 func (r *TreeStore) TrashExpired(ctx context.Context, limit int) (int, error) {
 	projects, err := r.db.Queries.ProjectsWithExpiredFiles(ctx, int32(limit))
 	if err != nil {
@@ -277,15 +229,8 @@ func (m *projectMutation) restoreFile(ctx context.Context, fileID uuid.UUID) (st
 		return "", err
 	}
 
-	// A TTL that has already passed is cleared on the way out.
-	//
-	// Expiry now moves a file to the trash rather than destroying it, so the
-	// most likely thing in there is a file that expired — and restoring it
-	// without this would hand back something invisible: every read filters on
-	// expires_at > NOW(), and the next reaper pass would put it straight back
-	// in the trash. Restoring means the user wants the file, which means the
-	// lifetime that ran out no longer applies. A TTL still in the future is
-	// left alone; that one has not made its decision yet.
+	// Restoring an expired file clears its elapsed TTL so the next reaper pass
+	// does not immediately trash it again. A future TTL still applies.
 	if err := m.q.RestoreFile(ctx, sqlc.RestoreFileParams{ID: fileID, FolderID: folderID, Name: name}); err != nil {
 		return "", fmt.Errorf("failed to restore file: %w", err)
 	}
@@ -319,7 +264,6 @@ func (m *projectMutation) restoreFolder(ctx context.Context, folderID uuid.UUID)
 		return "", err
 	}
 
-	// A missing or trashed parent means the root, exactly as for a file.
 	if parentID == nil || parentDeleted {
 		root, err := getRootFolder(ctx, m.q, projectID)
 		if err != nil {
@@ -353,7 +297,6 @@ func (m *projectMutation) restoreFolder(ctx context.Context, folderID uuid.UUID)
 		}
 	}
 
-	// Only what went into the trash in the same act comes back out of it.
 	if _, err := m.q.RestoreFolderSubtree(ctx, sqlc.RestoreFolderSubtreeParams{ID: folderID, DeletedAt: TimeToTimestamptz(deletedAt)}); err != nil {
 		return "", fmt.Errorf("failed to restore subtree: %w", err)
 	}
@@ -430,7 +373,6 @@ func purgeTx(ctx context.Context, q *sqlc.Queries, projectID, id uuid.UUID, kind
 	return []string{key}, nil
 }
 
-// ExpiredTrashEntry identifies a trash root past its retention window.
 type ExpiredTrashEntry struct {
 	ID           uuid.UUID
 	Kind         model.ResourceType

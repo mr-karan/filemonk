@@ -1,9 +1,6 @@
 {{ define "page-settings-files" }}
 {{ template "header" . }}
 
-{{/* Uploads and lifetime on one page: they are the same question asked at
-     either end — what may arrive, and how long it stays. Splitting them put
-     the TTL hint on a different page from the retention window it depends on. */}}
 <section x-data="settingsFilesForm({
 		settings: {{ ToJSON .Settings }},
 		fields: ['max_file_size_bytes', 'chunk_size_bytes', 'allowed_file_extensions', 'allow_extensionless_files', 'default_ttl_days', 'trash_retention_days', 'file_version_limit'],

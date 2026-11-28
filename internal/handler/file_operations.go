@@ -39,7 +39,6 @@ type jsonOperationErrors struct {
 	uploadConflict bool
 }
 
-// isDuplicateError reports whether the name collided with an existing entry.
 func isDuplicateError(err error) bool {
 	return errors.Is(err, repository.ErrUploadNameConflict) || repository.IsUniqueViolation(err)
 }

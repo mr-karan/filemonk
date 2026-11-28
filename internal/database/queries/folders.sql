@@ -78,9 +78,8 @@ WHERE id = $1 AND project_id = $6 AND deleted_at IS NULL
 RETURNING *;
 
 -- name: GetFolderProject :one
--- Which project a folder belongs to. Used to re-establish scope after a row
--- lock that deliberately does not join, so the lock cannot be confused by
--- EvalPlanQual but the caller still refuses a resource from another project.
+-- The caller checks project scope after locking the folder without a join
+-- to avoid EvalPlanQual dropping the match when the folder moves.
 SELECT project_id FROM folders WHERE id = $1 AND deleted_at IS NULL;
 
 -- name: GetFolderForMutationForUpdate :one

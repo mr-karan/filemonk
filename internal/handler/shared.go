@@ -15,7 +15,6 @@ import (
 	"github.com/mr-karan/filemonk/internal/repository"
 )
 
-// SharedHandler handles endpoints for resources shared with the current user.
 type SharedHandler struct {
 	operations  *files.Operations
 	shareRepo   *repository.ShareGrantRepository
@@ -24,7 +23,6 @@ type SharedHandler struct {
 	authorizer  *authorization.Evaluator
 }
 
-// NewSharedHandler creates a new SharedHandler
 func NewSharedHandler(
 	operations *files.Operations,
 	shareRepo *repository.ShareGrantRepository,
@@ -41,11 +39,7 @@ func NewSharedHandler(
 	}
 }
 
-// RegisterRoutes registers shared routes
-//
-// Share routes resolve the target grant themselves because a grantee does not
-// pass through /projects/{slug}; the typed evaluator then makes the actual
-// permission decision for the resolved folder or file.
+// RegisterRoutes resolves grants directly because grantees bypass /projects/{slug}.
 func (h *SharedHandler) RegisterRoutes(r, uploads chi.Router) {
 	r.Get("/", h.List)
 	r.Get("/files/{id}", h.GetFile)
@@ -60,14 +54,12 @@ func (h *SharedHandler) RegisterRoutes(r, uploads chi.Router) {
 	r.Delete("/folders/{id}", h.DeleteFolder)
 }
 
-// SharedProjectInfo represents project metadata in shared responses
 type SharedProjectInfo struct {
 	ID   uuid.UUID `json:"id"`
 	Name string    `json:"name"`
 	Slug string    `json:"slug"`
 }
 
-// SharedFileItem represents a shared file entry
 type SharedFileItem struct {
 	File       *model.File       `json:"file"`
 	Role       model.Role        `json:"role"`
@@ -75,14 +67,12 @@ type SharedFileItem struct {
 	Project    SharedProjectInfo `json:"project"`
 }
 
-// SharedFolderItem represents a shared folder entry
 type SharedFolderItem struct {
 	Folder  *model.Folder     `json:"folder"`
 	Role    model.Role        `json:"role"`
 	Project SharedProjectInfo `json:"project"`
 }
 
-// SharedListResponse represents the shared list response
 type SharedListResponse struct {
 	Files       []*SharedFileItem   `json:"files"`
 	Folders     []*SharedFolderItem `json:"folders"`
@@ -92,7 +82,6 @@ type SharedListResponse struct {
 	Offset      int                 `json:"offset"`
 }
 
-// List lists shared files and folders
 func (h *SharedHandler) List(w http.ResponseWriter, r *http.Request) {
 	user := middleware.GetUserFromContext(r.Context())
 	if user == nil {
@@ -151,7 +140,6 @@ func (h *SharedHandler) List(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// GetFolder returns a folder and its contents if shared with the user
 func (h *SharedHandler) GetFolder(w http.ResponseWriter, r *http.Request) {
 	user := middleware.GetUserFromContext(r.Context())
 	if user == nil {
@@ -184,7 +172,6 @@ func (h *SharedHandler) GetFolder(w http.ResponseWriter, r *http.Request) {
 	Success(w, result)
 }
 
-// GetFile returns file metadata if shared with the user
 func (h *SharedHandler) GetFile(w http.ResponseWriter, r *http.Request) {
 	user := middleware.GetUserFromContext(r.Context())
 	if user == nil {
@@ -205,7 +192,6 @@ func (h *SharedHandler) GetFile(w http.ResponseWriter, r *http.Request) {
 	Success(w, file)
 }
 
-// DownloadFile downloads a shared file
 func (h *SharedHandler) DownloadFile(w http.ResponseWriter, r *http.Request) {
 	user := middleware.GetUserFromContext(r.Context())
 	if user == nil {
@@ -278,12 +264,10 @@ func (h *SharedHandler) UploadFile(w http.ResponseWriter, r *http.Request) {
 	Created(w, record)
 }
 
-// CreateSharedFolderRequest is the body of a subfolder creation through a share.
 type CreateSharedFolderRequest struct {
 	Name string `json:"name"`
 }
 
-// CreateFolder creates a subfolder inside a folder shared with the caller.
 func (h *SharedHandler) CreateFolder(w http.ResponseWriter, r *http.Request) {
 	user := middleware.GetUserFromContext(r.Context())
 	if user == nil {
@@ -311,16 +295,12 @@ func (h *SharedHandler) CreateFolder(w http.ResponseWriter, r *http.Request) {
 	Created(w, folder)
 }
 
-// UpdateSharedFileRequest is the body of a rename through a share.
-//
-// Renaming is all a grant offers: moving a file would take it to a path the
-// grant may not cover, and this endpoint has no business deciding what the
-// destination is shared with.
+// UpdateSharedFileRequest allows renaming only. Moving could take a file outside
+// the grant.
 type UpdateSharedFileRequest struct {
 	Name string `json:"name"`
 }
 
-// UpdateFile renames a file shared with the caller.
 func (h *SharedHandler) UpdateFile(w http.ResponseWriter, r *http.Request) {
 	user := middleware.GetUserFromContext(r.Context())
 	if user == nil {
@@ -348,7 +328,6 @@ func (h *SharedHandler) UpdateFile(w http.ResponseWriter, r *http.Request) {
 	Success(w, file)
 }
 
-// DeleteFile deletes a file shared with the caller.
 func (h *SharedHandler) DeleteFile(w http.ResponseWriter, r *http.Request) {
 	user := middleware.GetUserFromContext(r.Context())
 	if user == nil {
@@ -370,22 +349,13 @@ func (h *SharedHandler) DeleteFile(w http.ResponseWriter, r *http.Request) {
 	NoContent(w)
 }
 
-// UpdateSharedFolderRequest is the body of a folder rename through a share.
-//
-// Name only, deliberately. A move would need a destination parent, and any
-// parent the caller could name is either already inside the share — where the
-// rename they actually want is simpler — or outside it, which is the one thing
-// a grant must never let them reach.
+// UpdateSharedFolderRequest allows renaming only. Moving could take a folder
+// outside the grant.
 type UpdateSharedFolderRequest struct {
 	Name string `json:"name"`
 }
 
-// UpdateFolder renames a folder inside a share.
-//
-// The grant root may be renamed: grants bind to a folder id, not a path, so a
-// rename cannot detach the grant, and a grantee who can reorganise the inside
-// of a share but not correct the name on the box is being told a distinction
-// that means nothing to them.
+// UpdateFolder can rename the grant root because grants bind to folder IDs.
 func (h *SharedHandler) UpdateFolder(w http.ResponseWriter, r *http.Request) {
 	user := middleware.GetUserFromContext(r.Context())
 	if user == nil {
@@ -413,14 +383,8 @@ func (h *SharedHandler) UpdateFolder(w http.ResponseWriter, r *http.Request) {
 	Success(w, folder)
 }
 
-// DeleteFolder moves a folder inside a share, and everything under it, to the
-// project's trash.
-//
-// The grant root is refused. Deleting it would destroy the shared resource,
-// take the caller's own access with it, and leave them unable to undo either:
-// a share role carries no trash permission, so only a project admin can put it
-// back. The rule that falls out is the one worth stating plainly — a grantee
-// has full authority inside the share and none over the share itself.
+// DeleteFolder refuses the grant root because deleting it would revoke the caller's
+// access and only a project administrator could restore it.
 func (h *SharedHandler) DeleteFolder(w http.ResponseWriter, r *http.Request) {
 	user := middleware.GetUserFromContext(r.Context())
 	if user == nil {

@@ -14,7 +14,6 @@ function component() {
     memberLoadID: 0,
     membersLoading: false,
 
-    // Only offer people who aren't already in the group.
     get addableUsers() {
       const inGroup = new Set(this.memberTarget.members.map((m) => m.id));
       return this.users.filter((usr) => !inGroup.has(usr.id));

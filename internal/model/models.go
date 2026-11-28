@@ -1,4 +1,3 @@
-// Package model defines all domain model types for FileMonk.
 package model
 
 import (
@@ -10,7 +9,6 @@ import (
 // JSONB represents arbitrary JSON data stored in PostgreSQL.
 type JSONB map[string]interface{}
 
-// StorageBackend is the type of object storage backing a project.
 type StorageBackend string
 
 const (
@@ -74,8 +72,7 @@ type Project struct {
 	UpdatedAt       time.Time  `json:"updated_at"`
 }
 
-// Folder is a node in a project's directory tree.
-// Root folders have no ParentID and a Path of "/".
+// Folder has a Path of "/" and no ParentID when it is a project root.
 type Folder struct {
 	ID             uuid.UUID  `json:"id"`
 	ProjectID      uuid.UUID  `json:"project_id"`
@@ -88,7 +85,6 @@ type Folder struct {
 	UpdatedAt      time.Time  `json:"updated_at"`
 }
 
-// File is a stored object with metadata.
 type File struct {
 	RevisionID       uuid.UUID  `json:"revision_id"`
 	RevisionNumber   int64      `json:"revision_number"`
@@ -158,7 +154,6 @@ type PersonalAccessToken struct {
 	RevokedAt  *time.Time `json:"revoked_at,omitempty"`
 }
 
-// ProjectMember links a User to a Project with a Role.
 type ProjectMember struct {
 	ProjectID uuid.UUID `json:"project_id"`
 	UserID    uuid.UUID `json:"user_id"`
@@ -200,7 +195,6 @@ type TeamProjectAccess struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
-// ResourceType distinguishes shareable resource kinds.
 type ResourceType string
 
 const (
@@ -212,7 +206,6 @@ func (r ResourceType) IsValid() bool {
 	return r == ResourceTypeFile || r == ResourceTypeFolder
 }
 
-// ShareSubjectType is who receives a ShareGrant.
 type ShareSubjectType string
 
 const (
@@ -244,7 +237,6 @@ type ShareLink struct {
 	IsActive    bool      `json:"is_active"`
 }
 
-// ShareGrant gives a specific User or Group access to a resource.
 type ShareGrant struct {
 	ID           uuid.UUID        `json:"id"`
 	ProjectID    uuid.UUID        `json:"project_id"`
@@ -289,11 +281,7 @@ const (
 	UploadConflictKeepBoth UploadConflictPolicy = "keep_both"
 )
 
-// AuditLog records a mutating action performed by a user.
-// AuditLog is one recorded action. It is written to be durable: a record
-// must stay readable after the project, user or resource it refers to is
-// gone, so the identifying labels are captured at write time rather than
-// resolved by join at read time.
+// AuditLog keeps an event readable after its project, user, or resource is deleted.
 type AuditLog struct {
 	ID uuid.UUID `json:"id"`
 	// ProjectID is nil for instance-scoped events (settings, user admin),

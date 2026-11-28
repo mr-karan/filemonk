@@ -61,7 +61,6 @@ export function forgetUpload(record) {
   try {
     if (record) localStorage.removeItem(record.key);
   } catch {
-    // Completion must not become an upload error if storage was disabled.
   }
 }
 
@@ -71,7 +70,6 @@ export function clearUploadRecovery() {
       if (key.startsWith(PREFIX)) localStorage.removeItem(key);
     }
   } catch {
-    // Logout must still work when browser storage is unavailable.
   }
 }
 

@@ -268,12 +268,8 @@ UPDATE refresh_tokens SET revoked_at = NOW()
 WHERE user_id = $1 AND revoked_at IS NULL
 `
 
-// Every live session for one account, ended at once.
-//
-// Setting a password from a token means the person either just arrived or just
-// lost control of the account. In the second case the point of the reset is to
-// evict whoever is already in, and leaving their refresh token alive defeats
-// it — they simply mint a new access token and carry on.
+// Password recovery must revoke refresh tokens or an existing session
+// can mint another access token after the reset.
 func (q *Queries) RevokeAllRefreshTokensForUser(ctx context.Context, userID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, revokeAllRefreshTokensForUser, userID)
 	return err

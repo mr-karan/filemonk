@@ -44,8 +44,6 @@
 
 	<header class="page-header">
 		<div>
-			{{/* The final crumb is the page's heading, so it is marked up as the
-			     h1 rather than as another link in the trail. */}}
 			<nav class="breadcrumb" aria-label="Breadcrumb" tabindex="0">
 				{{ range $i, $c := .Crumbs }}
 					{{ if $i }}<span class="sep">{{ Icon "chevron-right" }}</span>{{ end }}
@@ -91,15 +89,8 @@
 				</button>
 			{{ end }}
 
-			{{/* Trash sits with the project's own actions, because that is what it
-			     is — a page inside this project, reached from the toolbar that
-			     already holds Members and New folder. It was briefly a row in the
-			     sidebar, where it drew level with the project names and read as a
-			     project of its own.
-
-			     Gated on CanDelete, like Members is on CanManageMembers: the page
-			     itself is readable by any member, but the people with a reason to
-			     go looking are the ones who can put things there. */}}
+			{{/* Any member can read Trash. The toolbar offers the link to people
+			     who can put entries there. */}}
 			{{ if $perms.CanViewTrash }}
 				<a href="/p/{{ $p.Slug }}/trash" class="button outline" data-cy="btn-trash">
 					{{ Icon "trash-2" }} Trash
@@ -183,7 +174,6 @@
 	     controls that look the same and do different things. */}}
 		{{ if $project }}
 		<div x-data="table({ sort: {{ if .SearchActive }}''{{ else }}'name'{{ end }}, group: 'group' })" @change="onChange($event)" x-ref="tableRoot">
-			{{/* Bulk action bar, shown only while rows are selected. */}}
 			<div class="toolbar" x-cloak x-show="numSelected > 0">
 				<strong x-text="`${numSelected} selected`"></strong>
 				<button type="button" class="ghost small" @click="clear()">Clear</button>
@@ -229,7 +219,6 @@
 		{{ if $project }}</div>{{ end }}
 	</div>
 
-	{{/* Upload queue, shown while transfers are in flight or have failed. */}}
 	{{ if .SearchActive }}{{ template "pager" .SearchPage }}{{ end }}
 	{{ if $perms.CanUpload }}{{ template "upload-queue" dict "Project" $project "CanReplace" $perms.CanDeleteFiles }}{{ end }}
 

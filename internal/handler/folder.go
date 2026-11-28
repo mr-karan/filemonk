@@ -14,13 +14,11 @@ import (
 	"github.com/mr-karan/filemonk/internal/repository"
 )
 
-// FolderHandler handles folder endpoints
 type FolderHandler struct {
 	tree       *repository.TreeStore
 	operations *files.Operations
 }
 
-// NewFolderHandler creates a new FolderHandler
 func NewFolderHandler(
 	operations *files.Operations,
 	tree *repository.TreeStore,
@@ -31,7 +29,6 @@ func NewFolderHandler(
 	}
 }
 
-// FolderContents represents a folder with its contents
 type FolderContents struct {
 	*model.Folder
 	Folders     []*model.Folder `json:"folders"`
@@ -64,7 +61,6 @@ func (h *FolderHandler) GetTree(w http.ResponseWriter, r *http.Request) {
 	Success(w, tree)
 }
 
-// ListRoot lists root folders for a project
 func (h *FolderHandler) ListRoot(w http.ResponseWriter, r *http.Request) {
 	project := middleware.GetProjectFromContext(r.Context())
 	if project == nil {
@@ -74,7 +70,6 @@ func (h *FolderHandler) ListRoot(w http.ResponseWriter, r *http.Request) {
 
 	user := middleware.GetUserFromContext(r.Context())
 
-	// Get or create root folder
 	root, err := h.tree.GetRootFolder(r.Context(), project.ID, user.ID)
 	if err != nil {
 		InternalError(w, "failed to get root folder")
@@ -96,14 +91,12 @@ func (h *FolderHandler) ListRoot(w http.ResponseWriter, r *http.Request) {
 	Success(w, result)
 }
 
-// CreateFolderRequest represents a request to create a folder
 type CreateFolderRequest struct {
 	Name           string     `json:"name"`
 	ParentID       *uuid.UUID `json:"parent_id,omitempty"`
 	DefaultTTLDays *int       `json:"default_ttl_days,omitempty"`
 }
 
-// Create creates a new folder
 func (h *FolderHandler) Create(w http.ResponseWriter, r *http.Request) {
 	project := middleware.GetProjectFromContext(r.Context())
 	if project == nil {
@@ -125,7 +118,6 @@ func (h *FolderHandler) Create(w http.ResponseWriter, r *http.Request) {
 	Created(w, folder)
 }
 
-// Get returns a folder with its contents
 func (h *FolderHandler) Get(w http.ResponseWriter, r *http.Request) {
 	project := middleware.GetProjectFromContext(r.Context())
 	if project == nil {
@@ -156,10 +148,9 @@ func (h *FolderHandler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Get ancestor IDs for breadcrumb navigation
+	// The folder page uses ancestor IDs for breadcrumbs.
 	ancestorIDs, err := h.tree.GetAncestorIDs(r.Context(), project.ID, folder.Path)
 	if err != nil {
-		// Non-fatal, continue without ancestors
 		ancestorIDs = nil
 	}
 
@@ -173,7 +164,6 @@ func (h *FolderHandler) Get(w http.ResponseWriter, r *http.Request) {
 	Success(w, result)
 }
 
-// UpdateFolderRequest represents a request to update a folder
 type UpdateFolderRequest struct {
 	Name           *string    `json:"name,omitempty"`
 	ParentID       *uuid.UUID `json:"parent_id,omitempty"`
@@ -232,7 +222,6 @@ func (h *FolderHandler) update(w http.ResponseWriter, r *http.Request, mode fold
 		return
 	}
 
-	// Cannot rename/move root folder
 	if folder.Path == "/" {
 		BadRequest(w, "cannot modify root folder")
 		return
@@ -273,11 +262,8 @@ func validFolderUpdateForMode(req UpdateFolderRequest, mode folderUpdateMode) bo
 	}
 }
 
-// Delete moves a folder and everything under it to the project's trash.
-//
-// The whole subtree goes in one stamp, so it comes back out as one act too —
-// a restore that returned a folder without its contents would be a different
-// kind of data loss. No object is touched; see FileHandler.Delete.
+// Delete moves a subtree to the trash as one unit so restoring a folder also
+// restores its contents.
 func (h *FolderHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	project := middleware.GetProjectFromContext(r.Context())
 	if project == nil {
@@ -302,7 +288,6 @@ func (h *FolderHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Cannot delete root folder
 	if folder.Path == "/" {
 		BadRequest(w, "cannot delete root folder")
 		return

@@ -31,8 +31,7 @@ func serveDownload(w http.ResponseWriter, r *http.Request, file *model.File, dow
 	serveFileDownload(w, r, download.Content, reader)
 }
 
-// serveFileDownload streams a file while preserving ServeContent's range and
-// conditional-request handling. Storage readers used here must be seekable.
+// ServeContent needs a seekable reader to handle range requests.
 func serveFileDownload(w http.ResponseWriter, r *http.Request, file model.FileContent, reader io.ReadCloser) {
 	defer func() { _ = reader.Close() }()
 

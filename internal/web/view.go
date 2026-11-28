@@ -48,18 +48,15 @@ func makePageNav(r *http.Request, page, total, size int) pageNav {
 // View is embedded by every page's data struct. It carries what the shell
 // (topnav, sidebar, <head>) needs, independent of the page itself.
 type View struct {
-	// Title is the <title> and usually the page heading.
 	Title string
 	// PageID selects the active sidebar item, e.g. "projects" or
 	// "admin.users". Dotted values also expand their parent nav group.
 	PageID string
 	// User is the authenticated user, nil on public pages.
-	User *model.User
-	// SidebarProjects populates the sidebar's project list.
+	User            *model.User
 	SidebarProjects []model.Project
 }
 
-// IsAdmin reports whether the viewer may see admin-only navigation.
 func (v View) IsAdmin() bool {
 	return v.User != nil && v.User.IsAdmin
 }

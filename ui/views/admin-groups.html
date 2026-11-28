@@ -126,7 +126,6 @@
 		</div>
 	{{ end }}
 
-	{{/* Create / edit dialog. */}}
 	<dialog x-ref="dialog" closedby="any">
 		<form @submit.prevent="submit">
 			<header><h3 x-text="editing ? 'Edit group' : 'New group'"></h3></header>
@@ -151,7 +150,6 @@
 		</form>
 	</dialog>
 
-	{{/* Membership dialog. */}}
 	<dialog x-ref="membersDialog" closedby="any">
 		<header><h3>Members of “<span x-text="memberTarget.name"></span>”</h3></header>
 

@@ -20,11 +20,8 @@ import (
 type SettingsHandler struct {
 	settings *service.SettingsService
 	audit    *service.AuditService
-	// system is built once at startup and is already redacted. It is a value,
-	// not the Config it came from, so no route here can reach a secret even by
-	// accident.
-	system  config.SystemInfo
-	storage *service.StorageConfigService
+	system   config.SystemInfo
+	storage  *service.StorageConfigService
 }
 
 func NewSettingsHandler(
@@ -36,8 +33,7 @@ func NewSettingsHandler(
 	return &SettingsHandler{settings: settings, audit: audit, system: system, storage: storage}
 }
 
-// RegisterRoutes registers the admin settings routes. Mount behind an admin
-// guard; nothing here is safe for non-administrators to see or change.
+// RegisterRoutes must be mounted behind an administrator guard.
 func (h *SettingsHandler) RegisterRoutes(r chi.Router) {
 	r.Get("/", h.Get)
 	r.Put("/", h.Update)
@@ -55,12 +51,10 @@ func (h *SettingsHandler) RegisterRoutes(r chi.Router) {
 	})
 }
 
-// Get returns the current settings.
 func (h *SettingsHandler) Get(w http.ResponseWriter, r *http.Request) {
 	Success(w, h.settings.Get())
 }
 
-// Update replaces the settings wholesale.
 func (h *SettingsHandler) Update(w http.ResponseWriter, r *http.Request) {
 	user := middleware.GetUserFromContext(r.Context())
 	if user == nil {
@@ -68,9 +62,7 @@ func (h *SettingsHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Start from the current values so a partial body only changes what it
-	// names, rather than silently resetting omitted fields to their zero
-	// value (which for a bool would mean turning a feature off).
+	// A partial body leaves omitted settings alone.
 	in := h.settings.Get()
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		BadRequest(w, "invalid request body")
@@ -78,12 +70,10 @@ func (h *SettingsHandler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := h.settings.Save(r.Context(), in, user.ID); err != nil {
-		// Validation failures are the caller's fault and safe to surface.
 		BadRequest(w, err.Error())
 		return
 	}
 
-	// Instance-scoped: no project, no resource.
 	h.audit.Log(middleware.RequestFacts(r.Context()), service.AuditEntry{
 		UserID:     &user.ID,
 		ActorLabel: user.Email,
@@ -93,18 +83,12 @@ func (h *SettingsHandler) Update(w http.ResponseWriter, r *http.Request) {
 	Success(w, h.settings.Get())
 }
 
-// System returns the bootstrap configuration, redacted.
-//
-// Everything here comes out of config.SystemInfo, which is where redaction
-// lives; this route only serialises it. No handler assembles a system value
-// itself, because that is how a field ends up shown in full six months from
-// now.
+// System exposes only the bootstrap configuration redacted by config.SystemInfo.
 func (h *SettingsHandler) System(w http.ResponseWriter, r *http.Request) {
 	Success(w, h.system)
 }
 
-// ListStorage returns the configured storage locations. Never a credential:
-// the view type has no field for one.
+// ListStorage returns storage locations with credentials omitted.
 func (h *SettingsHandler) ListStorage(w http.ResponseWriter, r *http.Request) {
 	locations, err := h.storage.List(r.Context())
 	if err != nil {
@@ -114,7 +98,6 @@ func (h *SettingsHandler) ListStorage(w http.ResponseWriter, r *http.Request) {
 	Success(w, locations)
 }
 
-// CreateStorage adds a location, after the service has proved it works.
 func (h *SettingsHandler) CreateStorage(w http.ResponseWriter, r *http.Request) {
 	user := middleware.GetUserFromContext(r.Context())
 	if user == nil {
@@ -131,8 +114,6 @@ func (h *SettingsHandler) CreateStorage(w http.ResponseWriter, r *http.Request) 
 	facts := middleware.RequestFacts(r.Context())
 	view, err := h.storage.Create(r.Context(), in, facts)
 	if err != nil {
-		// Every failure here is either the administrator's input or a store
-		// that would not answer, and both are worth reading.
 		BadRequest(w, err.Error())
 		return
 	}
@@ -188,9 +169,8 @@ func (h *SettingsHandler) UpdateStorage(w http.ResponseWriter, r *http.Request) 
 	Success(w, view)
 }
 
-// UpdateStorageCredentials stores a credential or switches the location back to
-// external ones. The request body is the only place a secret appears, and it
-// does not come back out: the reply says "configured" and nothing more.
+// UpdateStorageCredentials accepts secrets only in the request and returns whether
+// credentials are configured.
 func (h *SettingsHandler) UpdateStorageCredentials(w http.ResponseWriter, r *http.Request) {
 	user := middleware.GetUserFromContext(r.Context())
 	if user == nil {

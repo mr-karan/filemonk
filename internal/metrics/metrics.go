@@ -14,23 +14,17 @@ import (
 type Counter = vm.Counter
 
 var (
-	// ─── HTTP ────────────────────────────────────────────────────────────────
-
 	HTTPRequestsTotal = newCounterVec("filemonk_http_requests_total", "method", "path", "status")
 
 	HTTPRequestDuration = newHistogramVec("filemonk_http_request_duration_seconds", latencySeconds, "method", "path")
 
 	HTTPResponseSize = newHistogramVec("filemonk_http_response_size_bytes", responseBytes, "method", "path")
 
-	// ─── Storage ─────────────────────────────────────────────────────────────
-
 	StorageOperationDuration = newHistogramVec("filemonk_storage_operation_duration_seconds", latencySeconds, "backend", "operation")
 
 	StorageOperationErrors = newCounterVec("filemonk_storage_operation_errors_total", "backend", "operation")
 
 	StorageBytesTransferred = newCounterVec("filemonk_storage_bytes_transferred_total", "backend", "direction")
-
-	// ─── Uploads ─────────────────────────────────────────────────────────────
 
 	UploadOperations = newCounterVec("filemonk_upload_operations_total", "protocol", "action")
 
@@ -43,8 +37,6 @@ var (
 	SharePasswordAttempts = newCounterVec("filemonk_share_password_attempts_total", "result")
 
 	AuthAttempts = newCounterVec("filemonk_auth_attempts_total", "method", "result")
-
-	// ─── Audit ───────────────────────────────────────────────────────────────
 
 	AuditLogsTotal = newCounter("filemonk_audit_logs_total")
 
@@ -68,10 +60,8 @@ var (
 	// the store, and every one of those is storage being paid for.
 	PendingObjectDeletions = newGauge("filemonk_pending_object_deletions", nil)
 
-	// result, not status, and "failure", not "failed": one vocabulary across
-	// every metric here, so a query written for one reads the same for the
-	// rest. This was the only holdout, and an alert that guessed wrong at the
-	// value simply matched nothing.
+	// Use result="failure" consistently so existing queries and alerts match
+	// failures across jobs.
 	JobExecutions = newCounterVec("filemonk_job_executions_total", "job", "result")
 
 	// JobLeaseTakeovers counts jobs reclaimed from a holder whose lease
@@ -82,8 +72,6 @@ var (
 
 	JobDuration = newHistogramVec("filemonk_job_duration_seconds", jobSeconds, "job")
 
-	// ─── Mail ────────────────────────────────────────────────────────────────
-	//
 	// Delivery happens on a worker after the request that triggered it has
 	// answered, so a relay that accepts the connection and then rejects the
 	// recipient fails where nobody is looking. These are the only signal that
@@ -99,8 +87,6 @@ var (
 
 	MailDeliveryDuration = newHistogramVec("filemonk_mail_delivery_duration_seconds", latencySeconds, "kind")
 
-	// ─── WebDAV ──────────────────────────────────────────────────────────────
-
 	WebDAVRequestsTotal = newCounterVec("filemonk_webdav_requests_total", "method", "status")
 
 	WebDAVRequestDuration = newHistogramVec("filemonk_webdav_request_duration_seconds", latencySeconds, "method")
@@ -112,8 +98,6 @@ var (
 	WebDAVPropfindChildren = newCounter("filemonk_webdav_propfind_children_total")
 )
 
-// newGauge and newCounter mirror the library constructors and record the name,
-// so Declared covers the metrics that carry no labels as well as the vecs.
 func newGauge(name string, f func() float64) *vm.Gauge {
 	// The full name, labels and all, goes to the library — that is how this
 	// library spells labels, and stripping them here would collide every
@@ -128,8 +112,6 @@ func newCounter(name string) *vm.Counter {
 	return vm.NewCounter(name)
 }
 
-// nameOnly drops a label set baked into a metric name, which is how this
-// library spells labels.
 func nameOnly(name string) string {
 	if i := strings.IndexByte(name, '{'); i >= 0 {
 		return name[:i]

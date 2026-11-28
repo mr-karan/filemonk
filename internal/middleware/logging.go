@@ -124,7 +124,6 @@ func isUUID(s string) bool {
 	return true
 }
 
-// isHexDigit reports whether c is one of the characters a UUID is built from.
 func isHexDigit(c rune) bool {
 	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
 }
@@ -156,11 +155,8 @@ func redactPath(path string) string {
 				parts[i+1] = "[REDACTED]"
 			}
 		}
-		// Any long opaque-looking segment, not just 32 characters. A share
-		// link's token is 32 random bytes base64url-encoded, which is 43
-		// characters — so the exact-length test walked straight past the one
-		// credential in this system that travels in a URL path. Anyone with
-		// read access to the logs could replay it.
+		// Share tokens appear in URL paths as 43-character base64url strings.
+		// A reader of the logs could replay an unredacted token.
 		if len(part) >= 20 && isBase64Like(part) && !isUUID(part) {
 			parts[i] = "[TOKEN]"
 		}

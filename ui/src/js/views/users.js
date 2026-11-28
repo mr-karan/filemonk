@@ -101,8 +101,6 @@ function component(inviteBase) {
       this.tokenExpiry = '';
       this.createdNew = false;
 
-      // Closing by Done, Escape, or the backdrop all take the same cleanup
-      // path. Reload once so the list behind the one-time credential is fresh.
       u.reload(message);
     },
   };

@@ -18,7 +18,6 @@ type Action string
 
 //go:generate go run ./genactions
 
-// Scope is where a permission-bearing role may be assigned.
 type Scope string
 
 const (
@@ -77,7 +76,6 @@ type actionDefinition struct {
 	capability func(*Capabilities) *bool
 }
 
-// ResourceKind identifies the object whose access is being considered.
 type ResourceKind string
 
 const (
@@ -95,17 +93,14 @@ type Resource struct {
 	ID        uuid.UUID
 }
 
-// ProjectResource returns a project-wide scope.
 func ProjectResource(projectID uuid.UUID) Resource {
 	return Resource{Kind: ResourceProject, ProjectID: projectID, ID: projectID}
 }
 
-// FolderResource returns a folder scope within projectID.
 func FolderResource(projectID, folderID uuid.UUID) Resource {
 	return Resource{Kind: ResourceFolder, ProjectID: projectID, ID: folderID}
 }
 
-// FileResource returns a file scope within projectID.
 func FileResource(projectID, fileID uuid.UUID) Resource {
 	return Resource{Kind: ResourceFile, ProjectID: projectID, ID: fileID}
 }
@@ -133,7 +128,6 @@ type Principal struct {
 	IsServiceAccount bool
 }
 
-// PrincipalFromUser derives authorization flags from a trusted account record.
 func PrincipalFromUser(user *model.User) Principal {
 	if user == nil {
 		return Principal{}
@@ -141,7 +135,6 @@ func PrincipalFromUser(user *model.User) Principal {
 	return Principal{ID: user.ID, IsInstanceAdmin: user.IsAdmin, IsServiceAccount: user.IsServiceAccount}
 }
 
-// Authenticated reports whether the principal has a durable account identity.
 func (p Principal) Authenticated() bool { return p.ID != uuid.Nil }
 
 // DenialReason is safe for clients, audit events, and metrics. It intentionally
@@ -156,7 +149,6 @@ const (
 	DenialActionNotGranted DenialReason = "action_not_granted"
 )
 
-// DeniedError retains a denial's safe context for mutation callers.
 type DeniedError struct {
 	Action   Action
 	Resource Resource

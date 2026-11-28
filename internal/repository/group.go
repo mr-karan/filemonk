@@ -11,12 +11,10 @@ import (
 	"github.com/mr-karan/filemonk/internal/model"
 )
 
-// GroupRepository provides database operations for groups.
 type GroupRepository struct {
 	db *DB
 }
 
-// NewGroupRepository creates a new GroupRepository.
 func NewGroupRepository(db *DB) *GroupRepository {
 	return &GroupRepository{db: db}
 }
@@ -61,7 +59,6 @@ func (r *GroupRepository) GetByID(ctx context.Context, id uuid.UUID) (*model.Gro
 	return groupToModel(results), nil
 }
 
-// Create inserts a new group.
 func (r *GroupRepository) Create(ctx context.Context, group *model.Group) error {
 	if group.ID == uuid.Nil {
 		group.ID = NewUUID()
@@ -80,7 +77,6 @@ func (r *GroupRepository) Create(ctx context.Context, group *model.Group) error 
 	return nil
 }
 
-// Update saves name/description changes for a group.
 func (r *GroupRepository) Update(ctx context.Context, group *model.Group) error {
 	result, err := r.db.Queries.UpdateGroup(ctx, sqlc.UpdateGroupParams{
 		ID:                group.ID,
@@ -100,22 +96,10 @@ func (r *GroupRepository) Update(ctx context.Context, group *model.Group) error 
 	return nil
 }
 
-// ErrGroupOwnsProjects means a group cannot be deleted because projects still
-// name it as their owner.
-//
-// The database refuses this (owner_group_id is ON DELETE RESTRICT); the point
-// of a named error is that the refusal reaches the caller as "transfer these
-// first" rather than as a constraint name. Ownership is where a project's
-// policy and accounting come from, so a deletion that quietly cleared it would
-// leave projects nobody is accountable for.
+// ErrGroupOwnsProjects requires the caller to transfer ownership before deletion.
 var ErrGroupOwnsProjects = errors.New("group still owns projects")
 
-// Delete removes a group by ID.
-//
-// A group that still owns projects is refused rather than deleted, because
-// ownership is where those projects' limits and accountability come from.
-// Transferring them is a decision someone has to make; clearing it silently
-// would leave projects with no team behind them and nobody aware of it.
+// Delete refuses to remove a group that still supplies policy and accounting for projects.
 func (r *GroupRepository) Delete(ctx context.Context, id uuid.UUID) error {
 	if err := r.db.Queries.DeleteGroup(ctx, id); err != nil {
 		if matchesPostgresError(err, pgForeignKeyViolation, "") {
@@ -126,7 +110,6 @@ func (r *GroupRepository) Delete(ctx context.Context, id uuid.UUID) error {
 	return nil
 }
 
-// ListMembers returns all users that belong to a group.
 func (r *GroupRepository) ListMembers(ctx context.Context, groupID uuid.UUID) ([]*model.User, error) {
 	rows, err := r.db.Queries.ListGroupMembers(ctx, groupID)
 	if err != nil {
@@ -139,8 +122,6 @@ func (r *GroupRepository) ListMembers(ctx context.Context, groupID uuid.UUID) ([
 	return users, nil
 }
 
-// ListMembersForGroups returns each group's members in one query. The page
-// renderer uses this to avoid one database round trip per group.
 func (r *GroupRepository) ListMembersForGroups(ctx context.Context, groupIDs []uuid.UUID) (map[uuid.UUID][]*model.User, error) {
 	if len(groupIDs) == 0 {
 		return map[uuid.UUID][]*model.User{}, nil
@@ -156,7 +137,6 @@ func (r *GroupRepository) ListMembersForGroups(ctx context.Context, groupIDs []u
 	return members, nil
 }
 
-// AddMember adds a user to a group.
 func (r *GroupRepository) AddMember(ctx context.Context, groupID, userID uuid.UUID) error {
 	if err := r.db.Queries.AddGroupMember(ctx, sqlc.AddGroupMemberParams{
 		GroupID: groupID,
@@ -167,7 +147,6 @@ func (r *GroupRepository) AddMember(ctx context.Context, groupID, userID uuid.UU
 	return nil
 }
 
-// RemoveMember removes a user from a group.
 func (r *GroupRepository) RemoveMember(ctx context.Context, groupID, userID uuid.UUID) error {
 	if err := r.db.Queries.RemoveGroupMember(ctx, sqlc.RemoveGroupMemberParams{
 		GroupID: groupID,

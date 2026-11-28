@@ -39,8 +39,8 @@ func (o *Operations) Download(ctx context.Context, actor Actor, project *model.P
 	return &Download{Content: content, Backend: o.deps.Storage.GetBackendForProject(project), ops: o, actor: actor, role: role, resource: resource, revision: revision}, nil
 }
 
-// SharedDownload prepares a file whose scope and link password have been
-// checked. Record reserves the download before returning any bytes or URL.
+// SharedDownload requires prior scope and password checks. Call Record before
+// returning bytes or a URL.
 func (o *Operations) SharedDownload(actor Actor, project *model.Project, file *model.File, link *model.ShareLink) *Download {
 	return &Download{Content: file.Content(), Backend: o.deps.Storage.GetBackendForProject(project), ops: o, actor: actor,
 		resource: authorization.FileResource(project.ID, file.ID), link: link}
@@ -87,7 +87,6 @@ func (d *Download) Redirect(ctx context.Context) string {
 	}
 	url, err := d.Backend.GetPresignedURL(ctx, d.Content.StorageKey, d.Content.Name, ttl)
 	if err != nil {
-		// An unavailable presigner can still stream directly.
 		return ""
 	}
 	return url

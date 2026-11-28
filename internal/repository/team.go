@@ -9,7 +9,6 @@ import (
 	"github.com/mr-karan/filemonk/internal/model"
 )
 
-// TeamProject is a project a team can reach, and how.
 type TeamProject struct {
 	Project model.Project
 	// Owned distinguishes the team that is accountable for the project from
@@ -22,20 +21,15 @@ type TeamProject struct {
 	RoleName string
 }
 
-// TeamRepository handles the relationships between groups and projects.
 type TeamRepository struct {
 	db *DB
 }
 
-// NewTeamRepository creates a new TeamRepository.
 func NewTeamRepository(db *DB) *TeamRepository {
 	return &TeamRepository{db: db}
 }
 
-// ListProjectsForGroup returns every project the group owns or can reach.
-//
-// Ownership and access are separate rows and a team can hold both, so the two
-// are folded into one entry per project rather than listed twice.
+// ListProjectsForGroup lists each project once even when the team both owns it and has an access grant.
 func (r *TeamRepository) ListProjectsForGroup(ctx context.Context, groupID uuid.UUID) ([]TeamProject, error) {
 	rows, err := r.db.Queries.ListTeamProjects(ctx, groupID)
 	if err != nil {
@@ -58,7 +52,6 @@ func (r *TeamRepository) ListProjectsForGroup(ctx context.Context, groupID uuid.
 	return out, nil
 }
 
-// GrantAccessWithRoleID gives a team a normalized project role.
 func (r *TeamRepository) GrantAccessWithRoleID(ctx context.Context, groupID, projectID, roleID uuid.UUID) error {
 	err := r.db.Queries.GrantTeamProjectAccessWithRoleID(ctx, sqlc.GrantTeamProjectAccessWithRoleIDParams{
 		GroupID:   groupID,

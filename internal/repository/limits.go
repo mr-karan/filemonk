@@ -16,9 +16,7 @@ type Limits struct {
 	DefaultTTLDays    *int
 }
 
-// ResolveLimitsFor answers for many projects in one query. Team limits are
-// deliberately resolved with MIN: access through a less restrictive team must
-// not let a project escape the restrictive one.
+// ResolveLimitsFor applies the strictest team limit to each project.
 func (r *ProjectRepository) ResolveLimitsFor(ctx context.Context, projectIDs []uuid.UUID) (map[uuid.UUID]Limits, error) {
 	out := make(map[uuid.UUID]Limits, len(projectIDs))
 	if len(projectIDs) == 0 {
@@ -47,7 +45,6 @@ func (r *ProjectRepository) ResolveLimitsFor(ctx context.Context, projectIDs []u
 	return out, nil
 }
 
-// ResolveLimits returns a single project's tier values.
 func (r *ProjectRepository) ResolveLimits(ctx context.Context, projectID uuid.UUID) (Limits, error) {
 	byID, err := r.ResolveLimitsFor(ctx, []uuid.UUID{projectID})
 	if err != nil {

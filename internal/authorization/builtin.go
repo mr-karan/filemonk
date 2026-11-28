@@ -1,7 +1,6 @@
 package authorization
 
 // BuiltInRolePermissions records the roles from the normalized RBAC migration.
-// less authority than an editor over a whole project.
 func BuiltInRolePermissions(scope Scope, role string) []Action {
 	permissions, ok := builtInRolePermissions[scope][role]
 	if !ok {

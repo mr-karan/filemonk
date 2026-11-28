@@ -12,18 +12,14 @@ import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 const ICONS = [
-  // Navigation / shell
   'menu', 'x', 'search', 'plus', 'more-vertical',
   'chevron-right', 'chevron-left', 'arrow-left', 'refresh-cw',
   'sun', 'moon', 'monitor', 'log-out', 'settings',
-  // Files & folders
   'folder', 'folder-open', 'folder-plus',
   'file', 'file-text', 'file-code', 'file-archive',
   'image', 'video', 'music', 'hard-drive', 'database',
   'upload', 'download', 'copy', 'trash-2', 'pencil', 'eye', 'link-2',
-  // Sharing & auth
   'share-2', 'key-round', 'shield-check', 'lock', 'users', 'user', 'user-plus', 'mail',
-  // Status & feedback
   'check', 'alert-triangle', 'alert-circle', 'info',
   'clock', 'activity', 'loader-circle', 'inbox',
 ];
@@ -33,7 +29,6 @@ const out = [];
 
 for (const name of ICONS) {
   const raw = await readFile(path.join(src, `${name}.svg`), 'utf8');
-  // Strip the outer <svg> wrapper; keep only the drawing primitives.
   const body = raw
     .replace(/^[\s\S]*?<svg[^>]*>/, '')
     .replace(/<\/svg>\s*$/, '')

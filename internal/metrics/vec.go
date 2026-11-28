@@ -27,14 +27,9 @@ type vec[T any] struct {
 	resolved map[labelValues]T
 }
 
-// declared records every metric name this package defines.
-//
-// A contract test needs to know what is *declarable*, not what happens to have
-// been observed: a vec registers its children the first time a label tuple is
-// used, so an untouched counter is absent from the registry while being
-// perfectly real. Checking a scrape instead is how you conclude that
-// filemonk_http_requests_total does not exist on an instance that has served no
-// requests.
+// declared supports contract tests because label vectors register a series
+// only after its first observation. A scrape can miss a metric that the build
+// declares.
 var declared []string
 
 func declare(name string) string {
@@ -42,7 +37,6 @@ func declare(name string) string {
 	return name
 }
 
-// Declared lists every metric name this build defines, in declaration order.
 func Declared() []string {
 	out := make([]string, len(declared))
 	copy(out, declared)

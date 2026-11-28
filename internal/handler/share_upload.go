@@ -9,8 +9,6 @@ import (
 	"github.com/mr-karan/filemonk/internal/model"
 )
 
-// uploadToLink accepts an anonymous upload through a file-drop link.
-//
 // This is a single bounded request rather than a resumable TUS session, on
 // purpose. The resumable path keeps server-side session state keyed by an
 // upload id; exposing that to unauthenticated callers would let anyone hold
@@ -36,14 +34,8 @@ func (h *ShareHandler) uploadToLink(w http.ResponseWriter, r *http.Request, shar
 		return
 	}
 
-	// Throttle by token and by client address. A drop link is a standing
-	// invitation to an unauthenticated internet; without a ceiling on the rate,
-	// one link is enough to fill the project's storage as fast as the network
-	// allows, and the per-file size limit does nothing about aggregate volume.
-	//
-	// Both keys are needed: per-token alone lets a caller spread load across
-	// every link they can find, per-address alone is defeated by a botnet but
-	// still raises the cost of the single-host case.
+	// The per-address limit covers callers using several links. The per-token
+	// limit covers callers spreading requests across addresses.
 	if !h.dropLimiter.Allow("token:"+share.Token) || !h.dropLimiter.Allow("addr:"+middleware.ClientIPFromContext(r.Context())) {
 		TooManyRequests(w, "too many uploads, try again later")
 		return

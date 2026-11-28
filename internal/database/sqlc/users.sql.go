@@ -23,9 +23,8 @@ cleared_credentials_actor AS (UPDATE storage_credentials SET updated_by = NULL W
 UPDATE smtp_config SET updated_by = NULL WHERE smtp_config.updated_by = $1
 `
 
-// Everything that is not a tree entry. Files and folders are cleared per
-// project instead, under that project's advisory lock, because they are the
-// rows a restore or a relocation also locks.
+// Tree attribution is cleared under each project's advisory lock to avoid
+// interleaving with restores and relocations.
 func (q *Queries) ClearDeletedUserAttribution(ctx context.Context, updatedBy pgtype.UUID) error {
 	_, err := q.db.Exec(ctx, clearDeletedUserAttribution, updatedBy)
 	return err
@@ -47,8 +46,7 @@ type ClearUserEntryAttributionForProjectParams struct {
 }
 
 // trash-exempt: User deletion clears attribution from live entries and trash.
-// One project's worth, run while that project's advisory lock is held, so this
-// cannot interleave with a restore that locks a parent and then its subtree.
+// The caller holds the project advisory lock here, the same lock restore uses.
 func (q *Queries) ClearUserEntryAttributionForProject(ctx context.Context, arg ClearUserEntryAttributionForProjectParams) error {
 	_, err := q.db.Exec(ctx, clearUserEntryAttributionForProject, arg.DeletedBy, arg.ProjectID)
 	return err
@@ -650,8 +648,6 @@ ORDER BY project_id
 `
 
 // trash-exempt: User deletion finds attribution in live files, live folders, and trash.
-// Which projects hold a tree entry this user deleted, so each one's attribution
-// can be cleared inside that project's lock.
 func (q *Queries) ProjectsWithUserEntryAttribution(ctx context.Context, deletedBy pgtype.UUID) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, projectsWithUserEntryAttribution, deletedBy)
 	if err != nil {

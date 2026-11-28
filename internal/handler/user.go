@@ -21,7 +21,6 @@ import (
 // enough that the message it was pasted into stops being a way in.
 const inviteTTL = 7 * 24 * time.Hour
 
-// UserHandler handles user endpoints
 type UserHandler struct {
 	userRepo     *repository.UserRepository
 	auditService *service.AuditService
@@ -29,7 +28,6 @@ type UserHandler struct {
 	mail *service.MailService
 }
 
-// NewUserHandler creates a new UserHandler
 func NewUserHandler(userRepo *repository.UserRepository, mailService *service.MailService, auditService *service.AuditService) *UserHandler {
 	return &UserHandler{
 		userRepo:     userRepo,
@@ -38,7 +36,6 @@ func NewUserHandler(userRepo *repository.UserRepository, mailService *service.Ma
 	}
 }
 
-// RegisterRoutes registers admin-only user routes
 func (h *UserHandler) RegisterRoutes(r chi.Router) {
 	r.Get("/", h.List)
 	r.Post("/", h.Create)
@@ -48,7 +45,6 @@ func (h *UserHandler) RegisterRoutes(r chi.Router) {
 	r.Post("/{id}/invite", h.Invite)
 }
 
-// List lists all users (admin only)
 func (h *UserHandler) List(w http.ResponseWriter, r *http.Request) {
 	limit, offset := pageParams(r, 50, 100)
 
@@ -61,7 +57,6 @@ func (h *UserHandler) List(w http.ResponseWriter, r *http.Request) {
 	Paginated(w, users, total, limit, offset)
 }
 
-// Search searches users by name or email (auth required)
 func (h *UserHandler) Search(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query().Get("q")
 	if query == "" {
@@ -80,18 +75,14 @@ func (h *UserHandler) Search(w http.ResponseWriter, r *http.Request) {
 	Paginated(w, users, total, limit, offset)
 }
 
-// CreateUserRequest represents a request to create a user
 type CreateUserRequest struct {
 	Email   string `json:"email"`
 	Name    string `json:"name"`
 	IsAdmin bool   `json:"is_admin"`
 }
 
-// InviteResponse carries a freshly issued invitation.
-//
-// InviteToken is the one and only time the token is readable: what is stored
-// is its hash. An administrator who loses it issues a new one rather than
-// recovering this one.
+// InviteResponse exposes the plaintext token only at issue time. An administrator
+// who loses it must issue a new one.
 type InviteResponse struct {
 	User *model.User `json:"user"`
 	// Emailed reports that the invitation was handed to the mail queue, not
@@ -100,9 +91,6 @@ type InviteResponse struct {
 	// of this response.
 	Emailed     bool   `json:"emailed"`
 	InviteToken string `json:"invite_token"`
-	// InviteURL is the token in a link, which is what an administrator
-	// actually wants to send.
-	//
 	// The token is in the fragment, after the #, and that is deliberate: a
 	// fragment is never sent to the server, so it cannot reach an access log,
 	// a proxy, or a Referer header on the way to the next page. Everything
@@ -113,14 +101,8 @@ type InviteResponse struct {
 	InviteExpiresAt time.Time `json:"invite_expires_at"`
 }
 
-// Create creates a new user and issues the invitation that lets them in
-// (admin only).
-//
-// It used to create the account with an empty password hash and a fabricated
-// "manual" OIDC identity, which is a login by neither route: the coworker got
-// a 201 and then could not sign in by any means. The account still starts
-// without a password — the invited person sets their own, and no administrator
-// ever handles it — but now something exists to hand over.
+// Create issues an invitation so the new user sets the password without giving it
+// to an administrator.
 func (h *UserHandler) Create(w http.ResponseWriter, r *http.Request) {
 	var req CreateUserRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -139,7 +121,6 @@ func (h *UserHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Check if user already exists
 	existing, err := h.userRepo.GetByEmail(r.Context(), req.Email)
 	if err != nil {
 		InternalError(w, "failed to check existing user")
@@ -186,9 +167,6 @@ func (h *UserHandler) Create(w http.ResponseWriter, r *http.Request) {
 		},
 	})
 
-	// Delivered as well, when there is a relay and the caller asked. Never
-	// instead: the link is in the response either way, and an invitation must
-	// not depend on mail working.
 	queued := h.deliverInvite(r, user, token)
 
 	Created(w, InviteResponse{User: user, InviteToken: token, InviteURL: h.mail.AccountLink(token), InviteExpiresAt: invite.ExpiresAt, Emailed: queued})
@@ -241,9 +219,6 @@ func (h *UserHandler) Invite(w http.ResponseWriter, r *http.Request) {
 		},
 	})
 
-	// Delivered as well, when there is a relay and the caller asked. Never
-	// instead: the link is in the response either way, and an invitation must
-	// not depend on mail working.
 	queued := h.deliverInvite(r, user, token)
 
 	Created(w, InviteResponse{User: user, InviteToken: token, InviteURL: h.mail.AccountLink(token), InviteExpiresAt: invite.ExpiresAt, Emailed: queued})
@@ -259,7 +234,6 @@ func (h *UserHandler) issueInvite(r *http.Request, user *model.User) (*repositor
 	return h.userRepo.CreateInvite(r.Context(), user.ID, createdBy, inviteTTL, repository.PurposeInvite)
 }
 
-// GetMe returns the current authenticated user
 func (h *UserHandler) GetMe(w http.ResponseWriter, r *http.Request) {
 	user := middleware.GetUserFromContext(r.Context())
 	if user == nil {
@@ -270,7 +244,6 @@ func (h *UserHandler) GetMe(w http.ResponseWriter, r *http.Request) {
 	Success(w, user)
 }
 
-// Get returns a user by ID (admin only)
 func (h *UserHandler) Get(w http.ResponseWriter, r *http.Request) {
 	idStr := chi.URLParam(r, "id")
 	id, err := uuid.Parse(idStr)
@@ -292,13 +265,11 @@ func (h *UserHandler) Get(w http.ResponseWriter, r *http.Request) {
 	Success(w, user)
 }
 
-// UpdateUserRequest represents a request to update a user
 type UpdateUserRequest struct {
 	Name    *string `json:"name,omitempty"`
 	IsAdmin *bool   `json:"is_admin,omitempty"`
 }
 
-// Update updates a user (admin only)
 func (h *UserHandler) Update(w http.ResponseWriter, r *http.Request) {
 	idStr := chi.URLParam(r, "id")
 	id, err := uuid.Parse(idStr)
@@ -342,7 +313,6 @@ func (h *UserHandler) Update(w http.ResponseWriter, r *http.Request) {
 	Success(w, user)
 }
 
-// Delete deletes a user (admin only)
 func (h *UserHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	idStr := chi.URLParam(r, "id")
 	id, err := uuid.Parse(idStr)
@@ -351,7 +321,6 @@ func (h *UserHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Prevent deleting self
 	currentUser := middleware.GetUserFromContext(r.Context())
 	if currentUser != nil && currentUser.ID == id {
 		BadRequest(w, "cannot delete yourself")
@@ -370,23 +339,8 @@ func (h *UserHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	NoContent(w)
 }
 
-// deliverInvite mails the link if a relay is configured, and shrugs if not.
-//
-// Failure is deliberately invisible to the caller: the administrator has the
-// link on screen, so a relay being down is an inconvenience rather than
-// something that should turn a created account into an error. The mail service
-// logs what it could not send.
-// deliverInvite queues the invitation by mail, and reports whether it did.
-//
-// The answer is returned rather than assumed because it is the first thing an
-// administrator wants to know, and the two outcomes call for different actions:
-// with a relay, the link on screen is a fallback; without one, it is the only
-// copy that will ever exist and it has to be handed over.
-//
-// Queued, not delivered. The worker sends afterwards, so a relay that accepts
-// the connection and then rejects the recipient fails out of sight. Anything
-// that tells an administrator their mail "was sent" is claiming more than this
-// knows.
+// A relay outage leaves the invitation link available to the administrator. The
+// delivery flag reports queueing because relay delivery happens on a worker.
 func (h *UserHandler) deliverInvite(r *http.Request, user *model.User, token string) bool {
 	return h.mail.SendInvite(r.Context(), user.Email, token, inviteTTL)
 }

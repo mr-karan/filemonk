@@ -1,11 +1,3 @@
-// File preview and download-in-place.
-//
-// Clicking a file used to navigate to the download endpoint, which redirects
-// to the storage backend's presigned URL — the user lands on a bare storage
-// origin with no way back. Instead, files open in a modal <dialog> over the
-// listing (the folder stays visible and scroll position survives), and
-// downloads are fetched and re-anchored so the page never leaves.
-//
 // Mixed into any view that renders file rows; the rows opt in by carrying
 // `data-preview` on their name link (see partials/preview-dialog.html).
 
@@ -72,7 +64,6 @@ function emptyPreview() {
   };
 }
 
-// Alpine fragment. Combine with a view component via mixin().
 export function previewMixin() {
   // Held outside the component so Alpine never proxies the controller —
   // aborting a stale text fetch must work even mid-flight.
@@ -89,8 +80,6 @@ export function previewMixin() {
 
   return {
     preview: emptyPreview(),
-    // The raw text lives outside `preview` so navigating between files
-    // never drags a megabyte string through object spreads.
     previewText: '',
     previewHTML: '',
     previewNotice: '',
@@ -246,8 +235,6 @@ export function previewMixin() {
       }
     },
 
-    // One list of the per-file preview fields, so opening and closing cannot
-    // drift apart on which ones get cleared.
     resetStructuredPreview() {
       this.previewText = '';
       this.previewHTML = '';
@@ -401,7 +388,6 @@ export function previewMixin() {
       }
     },
 
-    // Download straight from a row, keyed so each row spins independently.
     async downloadRow(id, url, name) {
       if (this.rowBusy[id]) {
         return;

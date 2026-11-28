@@ -13,17 +13,14 @@ import (
 	"github.com/mr-karan/filemonk/internal/model"
 )
 
-// IncompleteUploadRepository handles incomplete upload database operations
 type IncompleteUploadRepository struct {
 	db *DB
 }
 
-// NewIncompleteUploadRepository creates a new IncompleteUploadRepository
 func NewIncompleteUploadRepository(db *DB) *IncompleteUploadRepository {
 	return &IncompleteUploadRepository{db: db}
 }
 
-// Create creates a new incomplete upload record
 func (r *IncompleteUploadRepository) Create(ctx context.Context, upload *model.IncompleteUpload) error {
 	if upload.ConflictPolicy == "" {
 		upload.ConflictPolicy = model.UploadConflictError
@@ -57,7 +54,6 @@ func (r *IncompleteUploadRepository) Create(ctx context.Context, upload *model.I
 	return nil
 }
 
-// GetByID retrieves an incomplete upload by ID
 func (r *IncompleteUploadRepository) GetByID(ctx context.Context, id uuid.UUID) (*model.IncompleteUpload, error) {
 	result, err := r.db.Queries.GetIncompleteUploadByID(ctx, id)
 	if err != nil {
@@ -139,8 +135,7 @@ func (r *IncompleteUploadRepository) AcquireLease(ctx context.Context, id uuid.U
 	return token, nil
 }
 
-// ReleaseLease drops a lease this caller holds. A lease held by someone else,
-// which happens when ours expired and was taken over, is left alone.
+// ReleaseLease leaves a successor's lease intact if the caller's lease expired.
 func (r *IncompleteUploadRepository) ReleaseLease(ctx context.Context, id, token uuid.UUID) error {
 	if err := r.db.Queries.ReleaseIncompleteUploadLease(ctx, sqlc.ReleaseIncompleteUploadLeaseParams{
 		ID:         id,

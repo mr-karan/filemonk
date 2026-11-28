@@ -1,7 +1,5 @@
 %HUML v0.2.0
 
-# FileMonk configuration.
-#
 # Copy to config.huml and adjust. Environment variables override these
 # values: FILEMONK_DATABASE__URL, FILEMONK_SERVER__PORT, and so on (double
 # underscore separates nesting).
@@ -63,8 +61,6 @@ auth::
   #     client_secret: "your-client-secret"
   #     issuer_url: "https://accounts.google.com"
 
-# How often one caller may attempt something.
-#
 # Every limit here keys on the client address, which is only truthful when
 # server.trusted_proxies names the proxies in front. Behind a load balancer that
 # is not listed, every request looks like it came from the balancer: the whole

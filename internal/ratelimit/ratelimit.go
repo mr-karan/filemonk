@@ -113,11 +113,7 @@ func (r *Limiter) Permitted(key string) bool {
 	return c.count < r.limit
 }
 
-// Record charges one event against key.
 func (r *Limiter) Record(key string) {
-	// Nothing is counted when the limiter is off, so the map cannot grow while
-	// disabled and re-enabling starts from a clean slate rather than from a
-	// backlog of attempts nobody was being judged on.
 	if r.limit <= 0 {
 		return
 	}

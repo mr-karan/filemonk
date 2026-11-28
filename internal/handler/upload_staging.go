@@ -231,14 +231,11 @@ func (h *UploadHandler) respondUploadPublicationError(w http.ResponseWriter, err
 	http.Error(w, "upload could not be published; resume to retry", http.StatusServiceUnavailable)
 }
 
-// defaultPublishWait bounds how long a request waits for publication before
-// answering with the offset alone and leaving the assembly to finish in the
-// background. It sits under the browser's HEAD budget so polling never times
-// out.
+// The publication wait stays within the browser's HEAD timeout so clients can poll.
 const defaultPublishWait = 10 * time.Second
 
-// WithPublishWait shortens how long requests wait on a publication. Tests use
-// it to reach the hand-off path without holding a real upload open for it.
+// WithPublishWait lets tests exercise the publication handoff without waiting for
+// the default timeout.
 func (h *UploadHandler) WithPublishWait(d time.Duration) *UploadHandler {
 	h.publishWait = d
 	return h
@@ -248,17 +245,14 @@ func (h *UploadHandler) WithPublishWait(d time.Duration) *UploadHandler {
 // block, so a process that dies part-way leaves the upload to the next HEAD.
 const publishTimeout = time.Hour
 
-// publication is one background assembly of a completed upload.
 type publication struct {
 	done chan struct{}
 	file *model.File
 	err  error
 }
 
-// publish assembles and publishes a fully staged upload in the background.
-// It owns the lease from here: the goroutine releases it when done. Only one
-// publication per upload runs in this process; the lease keeps other
-// processes out.
+// publish takes ownership of the lease. The lease prevents publication by another
+// process.
 func (h *UploadHandler) publish(ctx context.Context, actor files.Actor, project *model.Project, upload *model.IncompleteUpload, lease uuid.UUID) *publication {
 	pub := &publication{done: make(chan struct{})}
 	h.publications.Store(upload.ID, pub)
@@ -278,10 +272,8 @@ func (h *UploadHandler) publish(ctx context.Context, actor files.Actor, project 
 	return pub
 }
 
-// awaitPublication starts publishing a fully staged upload and waits up to
-// publishWait for it. A nil file with a nil error means it is still running.
+// A nil file with a nil error means publication is still running.
 func (h *UploadHandler) awaitPublication(r *http.Request, project *model.Project, upload *model.IncompleteUpload, lease uuid.UUID) (*model.File, error) {
-	// Authorize the replacement before handing the lease to the background worker.
 	actor := requestActor(r, files.ProjectAccess)
 	if err := h.operations.AuthorizeReplacement(r.Context(), actor, project.ID, upload); err != nil {
 		_ = h.uploadRepo.ReleaseLease(context.Background(), upload.ID, lease)
@@ -290,9 +282,8 @@ func (h *UploadHandler) awaitPublication(r *http.Request, project *model.Project
 	return h.waitPublication(r.Context(), h.publish(r.Context(), actor, project, upload, lease))
 }
 
-// joinPublication publishes a complete upload from HEAD, or waits on the
-// publication another request already started in this process. When another
-// process holds the lease it reports still running and the client polls.
+// If another process holds the publication lease, HEAD reports publication in
+// progress so the client can poll.
 func (h *UploadHandler) joinPublication(r *http.Request, project *model.Project, upload *model.IncompleteUpload) (*model.File, error) {
 	lease, err := h.uploadRepo.AcquireLease(r.Context(), upload.ID, uploadLeaseTTL)
 	switch {
@@ -378,9 +369,6 @@ func (r *stagedUploadReader) Read(p []byte) (int, error) {
 	return r.pending.Read(p)
 }
 
-// publishStagedUpload assembles the staged blocks into the final object and
-// publishes it as a file. Refusals the database would raise anyway are checked
-// first, so a doomed upload is not assembled again on every retry.
 func (h *UploadHandler) publishStagedUpload(ctx context.Context, actor files.Actor, project *model.Project, upload *model.IncompleteUpload, lease uuid.UUID) (*model.File, error) {
 	hasher, err := h.checksumHasher(upload.ChecksumState)
 	if err != nil {

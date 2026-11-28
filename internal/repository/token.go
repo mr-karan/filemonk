@@ -54,22 +54,9 @@ func generateToken(prefix string) (raw, hash string, err error) {
 // is no longer the account's password, so no session was created.
 var ErrPasswordChanged = errors.New("the password changed during sign-in")
 
-// Create issues a refresh token. Password login passes the hash it verified
-// so the repository can compare it under the account row lock.
-//
-// Verifying a password and recording the session are two statements, and bcrypt
-// puts about a hundred milliseconds between them. A password reset landing in
-// that gap revokes the sessions that exist when it runs and then commits — so a
-// login that read the old hash before the reset, and inserted its row after the
-// revocation, walks away with a live session on an account that was just
-// recovered. Repeating the login makes hitting the gap a matter of patience.
-//
-// Selecting the user FOR UPDATE closes it, because RedeemInvite takes the same
-// lock when it writes the new password. Whichever gets there first, the other
-// sees a consistent outcome: if this insert wins, the reset waits and then
-// revokes the row it can now see; if the reset wins, this statement re-reads
-// the row it was blocked on, finds a password_hash that no longer matches, and
-// inserts nothing.
+// Create rechecks the password hash under the same account lock as RedeemInvite.
+// A login that verified an old password before a reset must not create a session
+// after the reset revokes the existing ones.
 func (r *TokenRepository) Create(ctx context.Context, userID uuid.UUID, token string, expiresAt time.Time, verifiedHash *string) (*RefreshToken, error) {
 	tx, queries, err := r.db.BeginTx(ctx)
 	if err != nil {
@@ -77,10 +64,6 @@ func (r *TokenRepository) Create(ctx context.Context, userID uuid.UUID, token st
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	// Hold the same account lock RedeemInvite takes until the session and its
-	// timestamp commit. A reset that won the race changes the hash before this
-	// comparison and gets ErrPasswordChanged; one that waits revokes the token
-	// this transaction just inserted.
 	currentHash, err := queries.LockActiveUserPassword(ctx, userID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {

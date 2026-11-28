@@ -14,8 +14,6 @@ import (
 	"github.com/mr-karan/filemonk/internal/service"
 )
 
-// TrashHandler serves a project's trash: what was deleted, putting it back,
-// and destroying it early.
 type TrashHandler struct {
 	operations   *files.Operations
 	tree         *repository.TreeStore
@@ -34,7 +32,6 @@ func NewTrashHandler(
 	}
 }
 
-// List returns what is in the project's trash.
 func (h *TrashHandler) List(w http.ResponseWriter, r *http.Request) {
 	project := middleware.GetProjectFromContext(r.Context())
 	if project == nil {
@@ -111,14 +108,6 @@ func (h *TrashHandler) Purge(w http.ResponseWriter, r *http.Request) {
 	NoContent(w)
 }
 
-// resolve pulls apart the opening of Restore and Purge: the project and user
-// from the request context, the id from the URL, and the trash entry itself.
-// It writes the failure response and returns false, so a caller's first act is
-// to return.
-//
-// Both handlers began with the same twenty-two lines and differed only in the
-// error string at the end. That is the sort of preamble that stays in step
-// until the day someone changes the authorization on one of them.
 func (h *TrashHandler) resolve(w http.ResponseWriter, r *http.Request) (*model.Project, *model.User, *repository.TrashEntry, bool) {
 	project := middleware.GetProjectFromContext(r.Context())
 	if project == nil {

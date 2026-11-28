@@ -14,8 +14,6 @@ import (
 	"github.com/mr-karan/filemonk/internal/service"
 )
 
-// resetTTL is how long a reset link lives.
-//
 // Long enough for a slow mailbox, short enough that a token sitting in a relay
 // log or a forwarded message is a narrow window. Invitations get seven days
 // because a handover happens over chat and may wait for the next working day;
@@ -29,18 +27,12 @@ type passwordResetJob struct {
 	facts model.RequestFacts
 }
 
-// PasswordResetRequest is the address to send a reset to.
 type PasswordResetRequest struct {
 	Email string `json:"email"`
 }
 
-// RequestPasswordReset starts a reset, and says nothing about whether it did.
-//
-// The response is the same — 202, same body, same timing — whether the address
-// has an account, is a service account, has never redeemed its invitation, or
-// is nobody at all. Anything else turns this into a way to ask which of a
-// company's addresses have accounts, which is the first half of a targeted
-// phish.
+// RequestPasswordReset returns the same response regardless of account eligibility
+// to prevent account enumeration.
 //
 // Database work is queued after writing the response so lookup time cannot
 // reveal whether the account exists.
@@ -146,11 +138,8 @@ func (h *AuthHandler) issuePasswordReset(ctx context.Context, job passwordResetJ
 	})
 }
 
-// AuthCapabilities tells the sign-in page what it may offer.
-//
-// Only whether a reset is possible at all, which depends on there being a
-// relay. Showing "forgot password?" with no way to send one is a dead end that
-// looks like a bug; hiding it when mail works is a support ticket.
+// AuthCapabilities lets the sign-in page offer password reset only when a relay can
+// deliver the link.
 func (h *AuthHandler) AuthCapabilities(w http.ResponseWriter, r *http.Request) {
 	configured := h.mail != nil && h.mail.Configured(r.Context())
 	Success(w, map[string]bool{"password_reset": configured})

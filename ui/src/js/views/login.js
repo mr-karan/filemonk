@@ -1,8 +1,5 @@
 import { api } from '../main.js';
 
-// The sign-in panel, which is a form POST and needs no JavaScript, plus the
-// password-reset request, which does.
-//
 // The request goes to the same endpoint the JSON API exposes rather than to a
 // web route of its own. That endpoint carries the enumeration defence, the
 // per-address rate limit and the per-account cooldown; a second path to the
@@ -21,7 +18,6 @@ function component() {
     openReset() {
       this.resetOpen = true;
       this.resetSent = false;
-      // Carry across whatever they had typed, so they do not type it twice.
       if (this.email && !this.resetEmail) this.resetEmail = this.email;
     },
 

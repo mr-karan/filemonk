@@ -103,8 +103,6 @@ type mailJob struct {
 // queue nobody will drain — the token is always recoverable from the admin UI.
 const mailQueueDepth = 64
 
-// smtpTimeout bounds the whole conversation with the relay. A slow server must
-// not tie up the worker indefinitely.
 const smtpTimeout = 15 * time.Second
 
 func NewMailService(repo *repository.SMTPRepository, keys *EncryptionKeyring, baseURL string, logger *slog.Logger) *MailService {
@@ -132,7 +130,6 @@ func NewMailService(repo *repository.SMTPRepository, keys *EncryptionKeyring, ba
 // admin UI.
 const closeGrace = 10 * time.Second
 
-// Close drains what is queued and stops the worker.
 func (s *MailService) Close() {
 	s.sendMu.Lock()
 	if s.closed {
@@ -237,8 +234,6 @@ func (s *MailService) invalidateRelay() {
 	s.mu.Unlock()
 }
 
-// ─── Messages ───────────────────────────────────────────────────────────────
-
 // SendInvite queues the message an invited person receives. It never returns
 // an error the caller should act on: the invitation exists regardless, and the
 // link is on the administrator's screen.
@@ -258,7 +253,6 @@ func (s *MailService) SendInvite(ctx context.Context, to, token string, ttl time
 	return true
 }
 
-// SendPasswordReset queues a reset message.
 func (s *MailService) SendPasswordReset(to, token string, ttl time.Duration) {
 	s.enqueue("password_reset", to, "Reset your FileMonk password", strings.Join([]string{
 		"Someone asked to reset the password for this account.",
@@ -330,8 +324,6 @@ func (s *MailService) enqueue(kind, to, subject, body string) {
 	}
 }
 
-// ─── Sending ────────────────────────────────────────────────────────────────
-
 // buildMessage is the only place headers are assembled.
 //
 // Every value that reaches a header passes the CR/LF check below. A newline in
@@ -381,15 +373,9 @@ func (s *MailService) send(ctx context.Context, job mailJob) error {
 		return err
 	}
 
-	// An unrecognised mode is not "no TLS".
-	//
-	// Below, TLS is turned on for the two names that match and left off
-	// otherwise, so a value this code does not know would have meant the relay
-	// password and every reset token crossing the network in the clear —
-	// failing open, in the one place where the whole point is confidentiality.
-	// The column is constrained and the handler validates, so a fourth value
-	// means the row was written by something else; that is a reason to stop,
-	// not to guess.
+	// An unknown TLS mode can only come from outside the validated write
+	// path. Falling through to plain SMTP would expose the relay password and
+	// reset tokens.
 	switch cfg.TLSMode {
 	case repository.TLSImplicit, repository.TLSStartTLS, repository.TLSNone:
 	default:
@@ -472,7 +458,6 @@ func (s *MailService) password(cfg *repository.SMTPConfig) (string, error) {
 	return string(plaintext), nil
 }
 
-// Seal encrypts a relay password for storage, bound to the relay it is for.
 func (s *MailService) Seal(cfg *repository.SMTPConfig, password string) (*repository.SealedSecret, error) {
 	return s.keys.seal([]byte(password), mailAAD(cfg))
 }

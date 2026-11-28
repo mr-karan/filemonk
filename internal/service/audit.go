@@ -31,8 +31,6 @@ type AuditEntry struct {
 	Metadata     model.JSONB
 }
 
-// fillFromRequest preserves the labels of accounts and projects at the time of
-// the action, even if they are later removed.
 func (e *AuditEntry) fillFromRequest(facts model.RequestFacts) {
 	if e.ProjectLabel == "" {
 		e.ProjectLabel = facts.ProjectLabel
@@ -48,7 +46,6 @@ func (e *AuditEntry) fillFromRequest(facts model.RequestFacts) {
 	}
 }
 
-// toLog converts an entry for persistence, mapping zero UUIDs to nulls.
 func (e *AuditEntry) toLog(ip, userAgent string) *model.AuditLog {
 	log := &model.AuditLog{
 		UserID:       e.UserID,

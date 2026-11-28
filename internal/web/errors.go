@@ -12,15 +12,12 @@ import (
 	"github.com/mr-karan/filemonk/ui"
 )
 
-// Sentinel errors returned by the page helpers, mapped to status codes by
-// handleError.
 var (
 	errUnauthorized = errors.New("unauthorized")
 	errForbidden    = errors.New("forbidden")
 	errNotFound     = errors.New("not found")
 )
 
-// errorView is the data for the shared error page.
 type errorView struct {
 	View
 	Status  int
@@ -28,7 +25,6 @@ type errorView struct {
 	Detail  string
 }
 
-// errorPage renders a full-page error.
 func (s *Server) errorPage(w http.ResponseWriter, r *http.Request, status int, heading, detail string) {
 	data := errorView{
 		View:    s.page(r, heading, ""),
@@ -43,8 +39,6 @@ func (s *Server) errorPage(w http.ResponseWriter, r *http.Request, status int, h
 	}
 }
 
-// handleError turns an error from a page helper into the right response:
-// a redirect for an expired session, an error page otherwise.
 func (s *Server) handleError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, errUnauthorized):
@@ -62,7 +56,6 @@ func (s *Server) handleError(w http.ResponseWriter, r *http.Request, err error) 
 	}
 }
 
-// NotFoundPage handles unmatched routes.
 func (s *Server) NotFoundPage(w http.ResponseWriter, r *http.Request) {
 	s.errorPage(w, r, http.StatusNotFound, "Not found",
 		"That page doesn't exist. Check the address, or head back to your projects.")

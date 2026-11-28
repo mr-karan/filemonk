@@ -12,7 +12,6 @@ import (
 	"github.com/mr-karan/filemonk/internal/service"
 )
 
-// funcs returns the function map available to every template.
 func (r *Renderer) funcs() template.FuncMap {
 	return template.FuncMap{
 		"BaseURL":      func() string { return r.baseURL },
@@ -39,7 +38,6 @@ func (r *Renderer) funcs() template.FuncMap {
 		"RoleValue":    roleValue,
 		"DefaultRole":  defaultRole,
 
-		// Icon renders a reference into the sprite at /static/icons.svg.
 		"Icon": func(name string) template.HTML {
 			return template.HTML(fmt.Sprintf(
 				`<svg class="icon" aria-hidden="true"><use href="/static/icons.svg#icon-%s"></use></svg>`,
@@ -47,7 +45,6 @@ func (r *Renderer) funcs() template.FuncMap {
 			))
 		},
 
-		// IsNav marks the sidebar/topnav item matching the current page.
 		"IsNav": func(current, id string) template.HTMLAttr {
 			if current == id {
 				return template.HTMLAttr(` aria-current="page"`)
@@ -55,13 +52,6 @@ func (r *Renderer) funcs() template.FuncMap {
 			return ""
 		},
 
-		// IsNavSection marks a nav item whose page has pages inside it.
-		//
-		// IsNav matches exactly, which is right for a leaf: /admin/users is
-		// either where you are or it is not. But Settings is now a section —
-		// "admin.settings.mail" is inside "admin.settings" — and an exact match
-		// would leave the Settings tab unlit on every page it leads to, so the
-		// row above would say you were nowhere.
 		"IsNavSection": func(current, section string) template.HTMLAttr {
 			if current == section || strings.HasPrefix(current, section+".") {
 				return template.HTMLAttr(` aria-current="page"`)
@@ -69,7 +59,6 @@ func (r *Renderer) funcs() template.FuncMap {
 			return ""
 		},
 
-		// ToJSON emits a value for consumption by Alpine attributes.
 		"ToJSON": func(v any) template.JS {
 			b, err := json.Marshal(v)
 			if err != nil {
@@ -117,7 +106,6 @@ func Dict(values ...any) (map[string]any, error) {
 	return out, nil
 }
 
-// Default returns fallback when value is empty.
 func Default(fallback, value string) string {
 	if value == "" {
 		return fallback
@@ -125,9 +113,7 @@ func Default(fallback, value string) string {
 	return value
 }
 
-// FormatBytes renders a byte count in binary units. Kept in sync with
-// formatBytes() in ui/src/js/utils.js so server- and client-rendered sizes
-// match.
+// FormatBytes mirrors formatBytes in ui/src/js/utils.js so both displays agree.
 func FormatBytes(n int64) string {
 	if n < 1024 {
 		return fmt.Sprintf("%d B", n)
@@ -157,9 +143,7 @@ func NiceDate(v any) string {
 	return t.Format("02 Jan 2006")
 }
 
-// SortDate renders a timestamp for a sort key rather than for reading: RFC3339
-// in UTC, which orders correctly as a plain string, so the table component can
-// compare two of them without parsing dates.
+// SortDate produces UTC keys that the client table can sort lexicographically.
 //
 // A missing or zero time gives "", which the comparator treats as absent and
 // keeps at the bottom in both directions. That is what puts "never signed in"
@@ -172,7 +156,6 @@ func SortDate(v any) string {
 	return t.UTC().Format(time.RFC3339)
 }
 
-// NiceDateTime formats a timestamp for detail views.
 func NiceDateTime(v any) string {
 	t, ok := asTime(v)
 	if !ok {
@@ -228,7 +211,6 @@ func TimeUntil(v any) string {
 	}
 }
 
-// Pluralize returns "1 file" / "3 files".
 func Pluralize(n int, singular, plural string) string {
 	if n == 1 {
 		return fmt.Sprintf("%d %s", n, singular)
@@ -261,7 +243,6 @@ func TitleCase(s string) string {
 	return strings.Join(fields, " ")
 }
 
-// Initials returns up to two uppercase initials for an avatar fallback.
 func Initials(name string) string {
 	fields := strings.Fields(name)
 	if len(fields) == 0 {

@@ -13,20 +13,15 @@ import (
 	"github.com/mr-karan/filemonk/internal/model"
 )
 
-// Backend represents a storage backend
 type Backend interface {
 	RangeReader
 
-	// PresignedURLsExpire reports whether the backend supports expiring URLs.
 	PresignedURLsExpire() bool
 
-	// Put stores a file
 	Put(ctx context.Context, key string, reader io.Reader, size int64, contentType string) error
 
-	// Get retrieves a file
 	Get(ctx context.Context, key string) (io.ReadCloser, error)
 
-	// Delete removes a file
 	Delete(ctx context.Context, key string) error
 
 	// GetPresignedURL returns a presigned URL for downloading.
@@ -40,10 +35,8 @@ type Backend interface {
 	// displays the file or saves it under the opaque storage key.
 	GetPresignedURL(ctx context.Context, key, downloadName string, expiry time.Duration) (string, error)
 
-	// Exists checks if a file exists
 	Exists(ctx context.Context, key string) (bool, error)
 
-	// Copy copies a file to a new key
 	Copy(ctx context.Context, srcKey, dstKey string) error
 }
 
@@ -72,17 +65,14 @@ func NewRangeSeeker(ctx context.Context, b RangeReader, key string, size int64) 
 	return &RangeSeeker{ctx: ctx, backend: b, key: key, size: size}
 }
 
-// RangeSeeker is the ReadSeeker returned by NewRangeSeeker.
 type RangeSeeker struct {
 	ctx     context.Context
 	backend RangeReader
 	key     string
 	size    int64
 
-	offset int64
-	body   io.ReadCloser
-	// remaining counts down the bytes left in the open window, so a window
-	// that runs out can be told apart from the end of the object.
+	offset    int64
+	body      io.ReadCloser
 	remaining int64
 }
 
@@ -101,9 +91,6 @@ func (s *RangeSeeker) Read(p []byte) (int, error) {
 	s.offset += int64(n)
 	s.remaining -= int64(n)
 
-	// A finished window is not the end of the object. Close it and let the
-	// next Read open the following one, so a caller reading straight through
-	// sees a continuous stream.
 	if errors.Is(err, io.EOF) && s.remaining <= 0 && s.offset < s.size {
 		s.closeBody()
 		if n > 0 {
@@ -153,7 +140,6 @@ func (s *RangeSeeker) closeBody() {
 	s.remaining = 0
 }
 
-// rangeWindow bounds how much one ranged request fetches. See openWindow.
 const rangeWindow = 8 << 20
 
 func (s *RangeSeeker) Seek(offset int64, whence int) (int64, error) {
@@ -202,14 +188,12 @@ func CanExpirePresignedURLs(b Backend) bool {
 	return b != nil && b.PresignedURLsExpire()
 }
 
-// Manager manages storage backends
 type Manager struct {
 	mu             sync.RWMutex
 	backends       map[model.StorageBackend]Backend
 	defaultBackend model.StorageBackend
 }
 
-// NewManager creates a new storage manager
 func NewManager(defaultBackend model.StorageBackend) *Manager {
 	return &Manager{
 		backends:       make(map[model.StorageBackend]Backend),
@@ -217,7 +201,6 @@ func NewManager(defaultBackend model.StorageBackend) *Manager {
 	}
 }
 
-// RegisterBackend registers a storage backend
 func (m *Manager) RegisterBackend(backendType model.StorageBackend, backend Backend) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -233,29 +216,21 @@ func (m *Manager) ReplaceActiveBackend(previous, current model.StorageBackend, b
 	m.backends[current] = backend
 }
 
-// GetBackend returns a storage backend by type
 func (m *Manager) GetBackend(backendType model.StorageBackend) Backend {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.backends[backendType]
 }
 
-// GetDefaultBackend returns the default storage backend
 func (m *Manager) GetDefaultBackend() Backend {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.backends[m.defaultBackend]
 }
 
-// GetBackendForProject returns the backend a project's files live on.
-//
-// The fallback to the default is a safety net, not a feature, and it is only
-// safe because nothing is allowed to reach here with an unconfigured backend:
-// project creation refuses one (see IsConfigured) and startup refuses to run
-// if any existing project names one. Without those two checks this line
-// silently wrote a project's files to local disk while the project record said
-// S3 — which does not fail, it just puts the data somewhere nobody will look
-// for it.
+// GetBackendForProject relies on project creation and startup rejecting
+// unconfigured backends. Otherwise the fallback could store files in a
+// different backend from the one named on the project.
 func (m *Manager) GetBackendForProject(project *model.Project) Backend {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -265,10 +240,8 @@ func (m *Manager) GetBackendForProject(project *model.Project) Backend {
 	return m.backends[m.defaultBackend]
 }
 
-// DefaultBackendName is the backend a project gets when it does not ask for
-// one. Exposed because the choice belongs to configuration, and the alternative
-// — every caller hardcoding a name — is how storage.default_backend came to be
-// a setting that changed nothing.
+// DefaultBackendName is the configured backend used when a project does not
+// ask for one.
 func (m *Manager) DefaultBackendName() model.StorageBackend {
 	return m.defaultBackend
 }
@@ -297,13 +270,9 @@ func (m *Manager) Configured() []string {
 	return out
 }
 
-// AttachmentDisposition spells a Content-Disposition header for a download.
-//
-// Built with mime.FormatMediaType rather than by concatenation, which is what
-// the handlers used to do: a filename containing a quote closed the parameter
-// early and the rest of the name became syntax. FormatMediaType quotes and,
-// for anything outside ASCII, RFC 2231-encodes it — so a file named in Hindi
-// or with an apostrophe arrives with the name it was uploaded under.
+// AttachmentDisposition quotes filenames and uses RFC 2231 encoding for names
+// outside ASCII. Unescaped quotes would turn part of the filename into header
+// syntax.
 func AttachmentDisposition(filename string) string {
 	if filename == "" {
 		return "attachment"

@@ -14,8 +14,7 @@ import (
 	"github.com/mr-karan/filemonk/internal/repository"
 )
 
-// GroupHandler handles group endpoints
-// Groups are org-wide and managed by system admins.
+// GroupHandler manages instance-wide teams on behalf of system administrators.
 type GroupHandler struct {
 	groupRepo   *repository.GroupRepository
 	userRepo    *repository.UserRepository
@@ -24,7 +23,6 @@ type GroupHandler struct {
 	roles       *repository.AuthorizationRepository
 }
 
-// NewGroupHandler creates a new GroupHandler
 func NewGroupHandler(
 	groupRepo *repository.GroupRepository,
 	userRepo *repository.UserRepository,
@@ -41,7 +39,6 @@ func NewGroupHandler(
 	}
 }
 
-// List lists groups
 func (h *GroupHandler) List(w http.ResponseWriter, r *http.Request) {
 	limit, offset := pageParams(r, 50, 100)
 	search := r.URL.Query().Get("query")
@@ -55,7 +52,6 @@ func (h *GroupHandler) List(w http.ResponseWriter, r *http.Request) {
 	Paginated(w, groups, total, limit, offset)
 }
 
-// Get returns a group by ID
 func (h *GroupHandler) Get(w http.ResponseWriter, r *http.Request) {
 	idStr := chi.URLParam(r, "id")
 	id, err := uuid.Parse(idStr)
@@ -77,13 +73,11 @@ func (h *GroupHandler) Get(w http.ResponseWriter, r *http.Request) {
 	Success(w, group)
 }
 
-// CreateGroupRequest represents a request to create a group
 type CreateGroupRequest struct {
 	Name        string  `json:"name"`
 	Description *string `json:"description,omitempty"`
 }
 
-// Create creates a new group
 func (h *GroupHandler) Create(w http.ResponseWriter, r *http.Request) {
 	user := middleware.GetUserFromContext(r.Context())
 
@@ -121,13 +115,11 @@ func (h *GroupHandler) Create(w http.ResponseWriter, r *http.Request) {
 	Created(w, group)
 }
 
-// UpdateGroupRequest represents a request to update a group
 type UpdateGroupRequest struct {
 	Name        *string `json:"name,omitempty"`
 	Description *string `json:"description,omitempty"`
 }
 
-// Update updates a group
 func (h *GroupHandler) Update(w http.ResponseWriter, r *http.Request) {
 	idStr := chi.URLParam(r, "id")
 	id, err := uuid.Parse(idStr)
@@ -171,7 +163,6 @@ func (h *GroupHandler) Update(w http.ResponseWriter, r *http.Request) {
 	Success(w, group)
 }
 
-// Delete deletes a group
 func (h *GroupHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	idStr := chi.URLParam(r, "id")
 	id, err := uuid.Parse(idStr)
@@ -207,7 +198,6 @@ type SetLimitsRequest struct {
 	DefaultTTLDays    *int   `json:"default_ttl_days"`
 }
 
-// SetLimits replaces the limits a team hands down to its projects.
 func (h *GroupHandler) SetLimits(w http.ResponseWriter, r *http.Request) {
 	id, err := uuid.Parse(chi.URLParam(r, "id"))
 	if err != nil {
@@ -252,7 +242,6 @@ func (h *GroupHandler) SetLimits(w http.ResponseWriter, r *http.Request) {
 	Success(w, group)
 }
 
-// GrantProjectRequest is the body of a team access grant.
 type GrantProjectRequest struct {
 	ProjectID uuid.UUID  `json:"project_id"`
 	Role      model.Role `json:"role"`
@@ -310,7 +299,6 @@ func (h *GroupHandler) GrantProject(w http.ResponseWriter, r *http.Request) {
 	NoContent(w)
 }
 
-// RevokeProject removes a team's access to a project.
 func (h *GroupHandler) RevokeProject(w http.ResponseWriter, r *http.Request) {
 	groupID, err := uuid.Parse(chi.URLParam(r, "id"))
 	if err != nil {
@@ -332,7 +320,6 @@ func (h *GroupHandler) RevokeProject(w http.ResponseWriter, r *http.Request) {
 	NoContent(w)
 }
 
-// ListMembers lists group members
 func (h *GroupHandler) ListMembers(w http.ResponseWriter, r *http.Request) {
 	idStr := chi.URLParam(r, "id")
 	id, err := uuid.Parse(idStr)
@@ -360,12 +347,10 @@ func (h *GroupHandler) ListMembers(w http.ResponseWriter, r *http.Request) {
 	Success(w, members)
 }
 
-// AddGroupMemberRequest represents a request to add a group member
 type AddGroupMemberRequest struct {
 	UserID uuid.UUID `json:"user_id"`
 }
 
-// AddMember adds a member to a group
 func (h *GroupHandler) AddMember(w http.ResponseWriter, r *http.Request) {
 	idStr := chi.URLParam(r, "id")
 	groupID, err := uuid.Parse(idStr)
@@ -417,7 +402,6 @@ func (h *GroupHandler) AddMember(w http.ResponseWriter, r *http.Request) {
 	NoContent(w)
 }
 
-// RemoveMember removes a member from a group
 func (h *GroupHandler) RemoveMember(w http.ResponseWriter, r *http.Request) {
 	groupIDStr := chi.URLParam(r, "id")
 	groupID, err := uuid.Parse(groupIDStr)

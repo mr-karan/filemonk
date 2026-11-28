@@ -1,6 +1,3 @@
-{{/* Share manager for one file or folder.
-     Two ways to share, so two tabs: named people/groups inside the
-     instance, and an anonymous public link. */}}
 {{ define "share-dialog" }}
 <dialog x-ref="shareDialog" closedby="any" class="share-dialog">
 	<header>
@@ -13,7 +10,6 @@
 			<button role="tab" id="share-tab-links" data-cy="tab-links">{{ Icon "link-2" }} Links</button>
 		</div>
 
-		{{/* ── People and groups ─────────────────────────────────────── */}}
 		<div role="tabpanel">
 			<form @submit.prevent="addGrant" class="mb-4">
 				<div class="form-row">
@@ -83,7 +79,6 @@
 			</ul>
 		</div>
 
-		{{/* ── Public links ──────────────────────────────────────────── */}}
 		<div role="tabpanel">
 			{{ if not .Policy.LinksEnabled }}
 				<div role="alert" data-variant="warning">

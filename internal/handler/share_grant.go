@@ -14,8 +14,7 @@ import (
 	"github.com/mr-karan/filemonk/internal/service"
 )
 
-// ShareGrantHandler handles share grant endpoints
-// Share grants are user/group-based and authenticated.
+// ShareGrantHandler manages authenticated grants to users and groups.
 type ShareGrantHandler struct {
 	shareRepo    *repository.ShareGrantRepository
 	tree         *repository.TreeStore
@@ -26,7 +25,6 @@ type ShareGrantHandler struct {
 	authorizer   *authorization.Evaluator
 }
 
-// NewShareGrantHandler creates a new ShareGrantHandler
 func NewShareGrantHandler(
 	shareRepo *repository.ShareGrantRepository,
 	tree *repository.TreeStore,
@@ -47,13 +45,11 @@ func NewShareGrantHandler(
 	}
 }
 
-// ShareGrantSubject represents a share subject in requests
 type ShareGrantSubject struct {
 	Type model.ShareSubjectType `json:"type"`
 	ID   uuid.UUID              `json:"id"`
 }
 
-// CreateShareGrantRequest represents a request to create share grants
 type CreateShareGrantRequest struct {
 	ResourceType model.ResourceType  `json:"resource_type"`
 	ResourceID   uuid.UUID           `json:"resource_id"`
@@ -62,7 +58,6 @@ type CreateShareGrantRequest struct {
 	Subjects     []ShareGrantSubject `json:"subjects"`
 }
 
-// Create creates share grants for a resource
 func (h *ShareGrantHandler) Create(w http.ResponseWriter, r *http.Request) {
 	project := middleware.GetProjectFromContext(r.Context())
 	if project == nil {
@@ -108,7 +103,6 @@ func (h *ShareGrantHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Pre-validate all subjects before creating any grants
 	userIDs := make([]uuid.UUID, 0)
 	groupIDs := make([]uuid.UUID, 0)
 	for _, subject := range req.Subjects {
@@ -152,7 +146,6 @@ func (h *ShareGrantHandler) Create(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Build grants for atomic batch insert
 	grants := make([]*model.ShareGrant, 0, len(req.Subjects))
 	subjectMeta := make([]map[string]string, 0, len(req.Subjects))
 	for _, subject := range req.Subjects {
@@ -194,14 +187,12 @@ func (h *ShareGrantHandler) Create(w http.ResponseWriter, r *http.Request) {
 	Created(w, grants)
 }
 
-// ShareGrantSubjectResponse represents subject info in responses
 type ShareGrantSubjectResponse struct {
 	Type  model.ShareSubjectType `json:"type"`
 	User  *model.User            `json:"user,omitempty"`
 	Group *model.Group           `json:"group,omitempty"`
 }
 
-// ShareGrantResponse represents a share grant response
 type ShareGrantResponse struct {
 	ID           uuid.UUID                 `json:"id"`
 	ResourceType model.ResourceType        `json:"resource_type"`
@@ -213,7 +204,6 @@ type ShareGrantResponse struct {
 	CreatedAt    time.Time                 `json:"created_at"`
 }
 
-// List lists share grants for a resource
 func (h *ShareGrantHandler) List(w http.ResponseWriter, r *http.Request) {
 	project := middleware.GetProjectFromContext(r.Context())
 	if project == nil {
@@ -306,7 +296,6 @@ func (h *ShareGrantHandler) List(w http.ResponseWriter, r *http.Request) {
 	Success(w, responses)
 }
 
-// Delete deletes a share grant
 func (h *ShareGrantHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	project := middleware.GetProjectFromContext(r.Context())
 	if project == nil {

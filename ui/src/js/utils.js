@@ -41,8 +41,6 @@ export async function request(url, init, { parseError = requestError, fallback, 
   return response;
 }
 
-// Small DOM/format helpers shared by every view module.
-
 // Show a toast. Falls back to alert() if Oat hasn't booted yet.
 export function toast(message, variant = 'success', duration = 3500, title = '') {
   if (window.ot && window.ot.toast) {
@@ -52,9 +50,6 @@ export function toast(message, variant = 'success', duration = 3500, title = '')
   window.alert(title ? `${title}: ${message}` : message);
 }
 
-// Titles keyed by status, so a quota problem or a permission wall reads as
-// what it is instead of a generic failure. Anything unlisted falls back to
-// its class: 4xx is something the user can fix, 5xx is not.
 const ERROR_TITLES = {
   401: 'Signed out',
   403: 'Not allowed',
@@ -151,7 +146,6 @@ export function confirm(message = 'Are you sure?', okLabel = 'Confirm', variant 
   });
 }
 
-// Reload the page, optionally showing a toast once it comes back.
 export function reload(message, variant = 'success') {
   if (message) {
     sessionStorage.setItem('fm-toast', JSON.stringify({ message, variant }));
@@ -159,7 +153,6 @@ export function reload(message, variant = 'success') {
   window.location.reload();
 }
 
-// Navigate, optionally showing a toast on the destination page.
 export function redirect(url, message, variant = 'success') {
   if (message) {
     sessionStorage.setItem('fm-toast', JSON.stringify({ message, variant }));
@@ -216,7 +209,6 @@ export function nativeDownload(url, filename = '') {
   a.remove();
 }
 
-// Aborts after ms, or as soon as the caller's own signal fires.
 export function boundedSignal(ms, signal) {
   const timeout = AbortSignal.timeout(ms);
   return signal ? AbortSignal.any([signal, timeout]) : timeout;
@@ -271,8 +263,6 @@ export function bytesToUnit(bytes, unit = 'GiB') {
   return String(Math.round((bytes / BYTE_UNITS[unit]) * 100) / 100);
 }
 
-// bytesToBestUnit picks the largest unit that keeps the number above 1, for a
-// form with a unit selector beside the field.
 export function bytesToBestUnit(bytes) {
   for (const unit of ['TiB', 'GiB', 'MiB']) {
     if (bytes >= BYTE_UNITS[unit]) {

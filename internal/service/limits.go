@@ -37,18 +37,12 @@ type LimitsService struct {
 	logger   *slog.Logger
 }
 
-// NewLimitsService creates a LimitsService.
 func NewLimitsService(projects *repository.ProjectRepository, folders *repository.TreeStore, settings *SettingsService, logger *slog.Logger) *LimitsService {
 	return &LimitsService{projects: projects, folders: folders, settings: settings, logger: logger}
 }
 
-// ForProject resolves the limits in force for one project.
-//
-// A lookup failure falls back to the instance settings rather than to nothing:
-// those are what applied before teams existed, so a database hiccup degrades to
-// the old behaviour instead of refusing every upload on the instance. It cannot
-// be used to slip past a quota — the quota that decides an insert is read again
-// under the row lock, never from here.
+// ForProject falls back to instance settings on lookup failure. Quota
+// enforcement resolves the quota again under the project row lock.
 func (s *LimitsService) ForProject(ctx context.Context, projectID uuid.UUID) Limits {
 	resolved, err := s.projects.ResolveLimits(ctx, projectID)
 	if err != nil {
@@ -78,17 +72,9 @@ func (s *LimitsService) effectiveLimits(overrides repository.Limits) Limits {
 	return limits
 }
 
-// ExpiresAt resolves when a newly created file should expire, most specific
-// first: the per-upload value, then the nearest folder default, then the
-// project's effective default. A nil result means "keep indefinitely", and an
-// explicit 0 anywhere in the chain means the same and stops the search.
-//
-// Every door that creates a file calls this. It was four copies before, one per
-// entrance — TUS, WebDAV, share upload, anonymous drop — and they drifted
-// exactly as you would expect: three of them learned about team retention and
-// the fourth kept reading the instance setting, so a file dropped through a
-// public link ignored the policy its team had set. One method is the only shape
-// that cannot do that again.
+// ExpiresAt resolves TTL from the upload, the nearest folder default, then
+// the project's effective default. An explicit zero means keep indefinitely
+// and stops the search.
 func (s *LimitsService) ExpiresAt(ctx context.Context, projectID, folderID uuid.UUID, uploadTTLDays *int) *time.Time {
 	days := uploadTTLDays
 	if days != nil && *days == 0 {

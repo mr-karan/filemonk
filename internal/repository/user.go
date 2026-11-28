@@ -12,16 +12,12 @@ import (
 	"github.com/mr-karan/filemonk/internal/model"
 )
 
-// UserRepository provides database operations for users.
 type UserRepository struct {
 	db *DB
-	// emailPolicy gates which addresses may hold an account. Nil admits
-	// everything, which is what an instance that has not configured a domain
-	// list wants.
+	// A nil email policy admits every address when no domain list is configured.
 	emailPolicy EmailPolicy
 }
 
-// NewUserRepository creates a new UserRepository.
 func NewUserRepository(db *DB, emailPolicy EmailPolicy) *UserRepository {
 	return &UserRepository{db: db, emailPolicy: emailPolicy}
 }
@@ -37,18 +33,12 @@ var ErrEmailNotAllowed = errors.New("email domain is not allowed on this instanc
 // ErrUserNotFound means an active account with the requested ID does not exist.
 var ErrUserNotFound = notFoundError("user not found")
 
-// CreateBootstrap creates an account without consulting the policy.
-//
-// Exactly one caller: -create-admin. An instance whose allowlist is wrong must
-// still be recoverable from the command line, and a bootstrap that can be
-// locked out by a setting is not a bootstrap. Every other path goes through
-// Create.
+// CreateBootstrap bypasses the allowlist so -create-admin can recover an instance with a bad configuration.
 func (r *UserRepository) CreateBootstrap(ctx context.Context, user *model.User) error {
 	return r.create(ctx, user)
 }
 
-// GetByID retrieves a user by primary key.
-// Returns (nil, nil) if no row is found.
+// GetByID returns nil without error if there is no active account.
 func (r *UserRepository) GetByID(ctx context.Context, id uuid.UUID) (*model.User, error) {
 	row, err := r.db.Queries.GetActiveUserByID(ctx, id)
 	if err != nil {
@@ -60,8 +50,7 @@ func (r *UserRepository) GetByID(ctx context.Context, id uuid.UUID) (*model.User
 	return modelUser(row), nil
 }
 
-// GetByEmail retrieves a user by email address (case-insensitive).
-// Returns (nil, nil) if no row is found.
+// GetByEmail matches case-insensitively and returns nil without error if there is no active account.
 func (r *UserRepository) GetByEmail(ctx context.Context, email string) (*model.User, error) {
 	row, err := r.db.Queries.GetActiveUserByEmail(ctx, email)
 	if err != nil {
@@ -119,14 +108,9 @@ func (r *UserRepository) ListServiceAccounts(ctx context.Context, limit, offset 
 	return users, int(total), nil
 }
 
-// MailableAdmins lists the administrators a message may be sent to.
-//
-// This is the one definition of "who may receive a test message", and both the
-// dropdown that offers them and the check that enforces the choice read it —
-// so the list on screen cannot drift from the list that is allowed. A
-// service account is excluded whatever its flags say: there is no mailbox
-// behind a synthesised address, and an account with no password has never been
-// claimed by anybody who could read one.
+// MailableAdmins supplies both the test-mail recipient picker and its
+// validation. Service accounts use synthetic addresses, and the test message
+// requires an administrator with a local password.
 func (r *UserRepository) MailableAdmins(ctx context.Context) ([]*model.User, error) {
 	rows, err := r.db.Queries.ListMailableAdmins(ctx)
 	if err != nil {
@@ -139,12 +123,7 @@ func (r *UserRepository) MailableAdmins(ctx context.Context) ([]*model.User, err
 	return admins, nil
 }
 
-// SetPassword replaces a user's password hash.
-//
-// Update deliberately does not touch password_hash — it is the profile update
-// path and a stray zero value there would lock someone out. That left no way
-// to set a password at all outside of creation, so an administrator resetting
-// a locked-out account was told it had worked while nothing changed.
+// SetPassword changes the password independently of profile updates.
 func (r *UserRepository) SetPassword(ctx context.Context, userID uuid.UUID, hash string) error {
 	updated, err := r.db.Queries.UpdateUserPassword(ctx, sqlc.UpdateUserPasswordParams{
 		ID:           userID,
@@ -159,15 +138,9 @@ func (r *UserRepository) SetPassword(ctx context.Context, userID uuid.UUID, hash
 	return nil
 }
 
-// LinkOIDC attaches a provider identity to an account that has none.
-//
-// This is the path an administrator's invitation leads to when the person then
-// signs in through the identity provider instead of with a password: without
-// it the login tries to create a second account for an address that is already
-// taken and fails on the unique constraint.
-//
-// The WHERE clause is the safety: an account that already carries an identity
-// cannot have it replaced by whoever asserts the same address next.
+// LinkOIDC supports an invited user signing in before setting a password.
+// An existing provider identity must remain bound even if someone else
+// asserts the same email address.
 func (r *UserRepository) LinkOIDC(ctx context.Context, userID uuid.UUID, provider, subject string) error {
 	updated, err := r.db.Queries.LinkUserOIDC(ctx, sqlc.LinkUserOIDCParams{ID: userID, OidcProvider: &provider, OidcSubject: &subject})
 	if err != nil {
@@ -228,28 +201,15 @@ func (r *UserRepository) Update(ctx context.Context, user *model.User) error {
 	return nil
 }
 
-// Delete tombstones a user.
+// Delete clears entry attribution before locking the user. PostgreSQL takes
+// a KEY SHARE lock on the user for the created_by foreign key during folder
+// creation, which already holds the project advisory lock. Taking the user
+// lock first here would invert that order.
 //
-// Entry attribution is cleared first, one project per transaction, and only
-// then does the deletion transaction take the user row. Doing both in one
-// transaction inverts two lock orders at once.
-//
-// The first is against the user row. A folder create holds its project's
-// advisory lock and then touches the user row for the created_by foreign key,
-// which Postgres takes as a KEY SHARE lock. Holding the user row FOR UPDATE and
-// then asking for that project's lock is the same pair in the opposite order.
-//
-// The second is between two deletions. The advisory lock is keyed by
-// hashtext(project_id), and hashing does not preserve id order, so ordering the
-// list by project id does not order the locks it takes. Two colliding ids are
-// enough for two deletions to ask for the same two keys in opposite orders.
-//
-// One lock at a time answers both, and bounds what a user attributed across
-// very many projects holds at once. The cost is that cleanup is no longer
-// atomic with the tombstone: if the deletion then fails, some entries have had
-// deleted_by cleared for a user who still exists. That is the same value a
-// successful deletion writes, it is invisible except as a missing actor name on
-// an old trash entry, and repeating the deletion finishes the job.
+// Project advisory locks use hashtext(project_id). Sorting project IDs
+// cannot prevent deadlocks when different IDs hash to the same keys, so
+// cleanup holds one project lock at a time. A failed deletion may leave
+// trash entries without an actor name. Retrying finishes the cleanup.
 func (r *UserRepository) Delete(ctx context.Context, id uuid.UUID) error {
 	if err := r.clearEntryAttribution(ctx, id); err != nil {
 		return err
@@ -269,13 +229,8 @@ func (r *UserRepository) Delete(ctx context.Context, id uuid.UUID) error {
 		return fmt.Errorf("failed to lock user for deletion: %w", err)
 	}
 
-	// Reproduce the nullable ON DELETE actions that a physical deletion used to
-	// provide. Attribution columns backed by RESTRICT keep the stable tombstone
-	// ID; nullable actor fields are cleared so their existing API semantics do
-	// not change.
-	//
-	// Tree entries are not here: they were cleared above, under the lock that
-	// every other entry write takes.
+	// Keep creator IDs on the tombstone. Clear nullable actor fields so the API
+	// continues to report no actor for a deleted account.
 	if err := queries.ClearDeletedUserAttribution(ctx, UUIDToNullable(&id)); err != nil {
 		return fmt.Errorf("failed to clear user attribution: %w", err)
 	}
@@ -296,12 +251,6 @@ func (r *UserRepository) Delete(ctx context.Context, id uuid.UUID) error {
 	return nil
 }
 
-// clearEntryAttribution drops this user from the deleted_by of every folder and
-// file that carries it, one project at a time.
-//
-// Each project gets its own transaction holding only that project's advisory
-// lock, so nothing here ever holds two of them, and nothing here holds a lock
-// any other path would want while waiting for one it holds.
 func (r *UserRepository) clearEntryAttribution(ctx context.Context, id uuid.UUID) error {
 	projects, err := r.db.Queries.ProjectsWithUserEntryAttribution(ctx, UUIDToNullable(&id))
 	if err != nil {
@@ -333,12 +282,8 @@ const InvitePrefix = "fm_inv_"
 // ResetPrefix marks a password-reset token, for the same reason.
 const ResetPrefix = "fm_rst_"
 
-// ServiceAccountDomain is the synthetic domain every service account sits on.
-//
-// They are credentials for scripts rather than people, so they are held
-// outside the human email allowlist — and constrained to this domain rather
-// than exempted from checking, so that a service account can never be given a
-// real person's address.
+// ServiceAccountDomain keeps script credentials outside the human email
+// allowlist without letting a service account claim a person's address.
 const ServiceAccountDomain = "service.filemonk.local"
 
 // ErrInviteNotRedeemable covers unknown, expired and already-spent tokens
@@ -375,14 +320,8 @@ func (r *UserRepository) CreateInvite(ctx context.Context, userID uuid.UUID, cre
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	// One live token per purpose is a claim about the whole table, and the
-	// retire-then-insert below cannot make it true on its own: two issuances
-	// whose retirement statements both run before either insert each update
-	// nothing and each add a row, leaving two working links where the second
-	// was meant to cancel the first. Locking the account first serializes them.
-	//
-	// This is also the lock password sign-in waits on, so issuing a token
-	// cannot interleave with a login either.
+	// Lock the account to serialize token issuance with other issuances and
+	// password sign-in.
 	queries := r.db.Queries.WithTx(tx)
 	if _, err := queries.LockActiveUser(ctx, userID); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -391,15 +330,9 @@ func (r *UserRepository) CreateInvite(ctx context.Context, userID uuid.UUID, cre
 		return nil, "", fmt.Errorf("failed to lock the account: %w", err)
 	}
 
-	// A person gets one live token per purpose. Re-inviting somebody — because
-	// the first token expired, or because the handover went to the wrong place
-	// — has to retire the previous one, or the note that went astray keeps
-	// working.
-	//
-	// Scoped to the same purpose, and that scoping is a security property, not
-	// tidiness: if requesting a reset retired a pending invitation, anyone who
-	// knows a colleague's address could break their onboarding on demand
-	// without ever authenticating.
+	// Reissuing a token must invalidate a link sent to the wrong recipient.
+	// Limit invalidation to the same purpose so someone who knows a colleague's
+	// email address cannot cancel their invitation by requesting a reset.
 	if err := queries.ExpireOutstandingInvitesForPurpose(ctx, sqlc.ExpireOutstandingInvitesForPurposeParams{UserID: userID, Purpose: sqlc.UserTokenPurpose(purpose)}); err != nil {
 		return nil, "", fmt.Errorf("failed to retire outstanding tokens: %w", err)
 	}
@@ -417,10 +350,6 @@ func (r *UserRepository) CreateInvite(ctx context.Context, userID uuid.UUID, cre
 	return inv, raw, nil
 }
 
-// TokenPurpose is why a credential token exists. Redemption is the same act
-// either way — spend it, set the password, end every live session — so both
-// live in one table and one function rather than two that must be kept in
-// step.
 type TokenPurpose string
 
 const (
@@ -430,13 +359,8 @@ const (
 	PurposePasswordReset TokenPurpose = "password_reset"
 )
 
-// TokenRedeemable reports whether a token could be spent right now, without
-// spending it.
-//
-// Only for skipping expensive work before the real attempt: redemption itself
-// re-checks the same conditions inside its transaction, so a token that goes
-// stale between the two calls is still refused. Treating this as the
-// authorisation decision would be a time-of-check bug; it is a cost filter.
+// TokenRedeemable is a cost filter. Authorization must use RedeemInvite,
+// because the token can expire or be redeemed after this check.
 func (r *UserRepository) TokenRedeemable(ctx context.Context, rawToken string) (bool, error) {
 	ok, err := r.db.Queries.IsUserInviteRedeemable(ctx, HashToken(rawToken))
 	if err != nil {
@@ -445,12 +369,8 @@ func (r *UserRepository) TokenRedeemable(ctx context.Context, rawToken string) (
 	return ok, nil
 }
 
-// RedeemInvite spends a token, sets the account's password and ends every live
-// session, in one transaction. It reports which purpose the token was for.
-//
-// Returns ErrInviteNotRedeemable when the token is unknown, expired or spent —
-// one error for all three, because telling them apart only helps somebody who
-// found a token and wants to know what they have.
+// RedeemInvite returns ErrInviteNotRedeemable for unknown, expired, or spent
+// tokens. Callers must not reveal which condition matched.
 func (r *UserRepository) RedeemInvite(ctx context.Context, rawToken, passwordHash string) (*model.User, TokenPurpose, error) {
 	tx, err := r.db.Pool.Begin(ctx)
 	if err != nil {
@@ -470,9 +390,6 @@ func (r *UserRepository) RedeemInvite(ctx context.Context, rawToken, passwordHas
 		return nil, "", fmt.Errorf("failed to lock account for redemption: %w", err)
 	}
 
-	// The conditional UPDATE is what makes a token single-use. Every
-	// redemption for this account now serializes on the user row, and this
-	// predicate still rejects a token spent before this transaction got there.
 	spent, err := queries.RedeemUserInvite(ctx, sqlc.RedeemUserInviteParams{TokenHash: HashToken(rawToken), UserID: userID})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -483,20 +400,8 @@ func (r *UserRepository) RedeemInvite(ctx context.Context, rawToken, passwordHas
 	spentID := spent.ID
 	purpose := TokenPurpose(spent.Purpose)
 
-	// Every other live token for this person dies with it, whatever its
-	// purpose.
-	//
-	// Issuance retires only within a purpose, so that requesting a reset
-	// cannot cancel somebody's pending invitation — see CreateInvite. But
-	// redemption is the other half of that rule and has to be wider: an
-	// outstanding invitation for an established account is a password-setting
-	// credential like any other, so a leaked one would survive the very reset
-	// performed to recover from the leak, and could be redeemed later to take
-	// the account back.
-	//
-	// Nothing outstanding is worth keeping once a password has been set from a
-	// token: an invitation that arrives after the person is already in is a
-	// second key to a door they have walked through.
+	// A password reset must invalidate outstanding invitations too. Otherwise
+	// a leaked invitation could let someone take back the account after recovery.
 	if err := queries.ExpireOtherOutstandingInvites(ctx, sqlc.ExpireOtherOutstandingInvitesParams{UserID: userID, ID: spentID}); err != nil {
 		return nil, "", fmt.Errorf("failed to retire the remaining tokens: %w", err)
 	}
@@ -509,15 +414,8 @@ func (r *UserRepository) RedeemInvite(ctx context.Context, rawToken, passwordHas
 		return nil, "", ErrInviteNotRedeemable
 	}
 
-	// Every live session ends here, in the same transaction as the new
-	// password.
-	//
-	// Setting a password from a token means the person either just arrived or
-	// just lost control of the account. In the second case the entire point is
-	// to evict whoever is already inside, and a surviving refresh token defeats
-	// that — they mint a fresh access token and carry on as though nothing
-	// happened. Access tokens already issued still work until they expire;
-	// that window is 15 minutes and is accepted rather than engineered away.
+	// Password recovery evicts active sessions. Refresh tokens must stop working
+	// immediately. Previously issued access tokens work until they expire.
 	if err := queries.RevokeAllRefreshTokensForUser(ctx, userID); err != nil {
 		return nil, "", fmt.Errorf("failed to end existing sessions: %w", err)
 	}

@@ -15,14 +15,12 @@ import (
 	"github.com/mr-karan/filemonk/internal/search"
 )
 
-// FileHandler handles file endpoints
 type FileHandler struct {
 	tree       *repository.TreeStore
 	auditRepo  *repository.AuditRepository
 	operations *files.Operations
 }
 
-// NewFileHandler creates a new FileHandler
 func NewFileHandler(
 	operations *files.Operations,
 	tree *repository.TreeStore,
@@ -35,7 +33,6 @@ func NewFileHandler(
 	}
 }
 
-// Get returns file metadata
 func (h *FileHandler) Get(w http.ResponseWriter, r *http.Request) {
 	project := middleware.GetProjectFromContext(r.Context())
 	if project == nil {
@@ -63,7 +60,6 @@ func (h *FileHandler) Get(w http.ResponseWriter, r *http.Request) {
 	Success(w, file)
 }
 
-// Activity returns audit activity for a file
 func (h *FileHandler) Activity(w http.ResponseWriter, r *http.Request) {
 	project := middleware.GetProjectFromContext(r.Context())
 	if project == nil {
@@ -106,7 +102,6 @@ func (h *FileHandler) Activity(w http.ResponseWriter, r *http.Request) {
 	Paginated(w, logs, total, limit, offset)
 }
 
-// UpdateFileRequest represents a request to update a file
 type UpdateFileRequest struct {
 	Name      *string     `json:"name,omitempty"`
 	FolderID  *uuid.UUID  `json:"folder_id,omitempty"`
@@ -202,13 +197,8 @@ func validFileUpdateForMode(req UpdateFileRequest, mode fileUpdateMode) bool {
 	}
 }
 
-// Delete moves a file to the project's trash.
-//
-// The route, the permission and the 204 are the same as when this destroyed
-// the row; what changed is that it is now undoable. The object is deliberately
-// left in storage — restoring a row whose bytes had been deleted would hand
-// the user back a file that fails on download, which is worse than not
-// offering restore at all. The retention sweep is what eventually deletes it.
+// Delete moves a file to the trash. Its object stays available for restore until
+// the retention sweep removes it.
 func (h *FileHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	project := middleware.GetProjectFromContext(r.Context())
 	if project == nil {
@@ -240,7 +230,6 @@ func (h *FileHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	NoContent(w)
 }
 
-// Download returns a download URL or streams the file
 func (h *FileHandler) Download(w http.ResponseWriter, r *http.Request) {
 	project := middleware.GetProjectFromContext(r.Context())
 	if project == nil {
@@ -273,19 +262,16 @@ func (h *FileHandler) Download(w http.ResponseWriter, r *http.Request) {
 	serveDownload(w, r, file, download)
 }
 
-// SearchHandler handles search endpoints
 type SearchHandler struct {
 	tree *repository.TreeStore
 }
 
-// NewSearchHandler creates a new SearchHandler
 func NewSearchHandler(tree *repository.TreeStore) *SearchHandler {
 	return &SearchHandler{
 		tree: tree,
 	}
 }
 
-// Search searches for files and folders
 // Uploaders lists the people with live files in the project. The search
 // filter panel loads it when opened, so folder views never pay for the scan.
 func (h *SearchHandler) Uploaders(w http.ResponseWriter, r *http.Request) {

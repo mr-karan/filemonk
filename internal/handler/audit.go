@@ -11,22 +11,18 @@ import (
 	"github.com/mr-karan/filemonk/internal/repository"
 )
 
-// AuditHandler handles audit log endpoints
 type AuditHandler struct {
 	auditRepo *repository.AuditRepository
 }
 
-// NewAuditHandler creates a new AuditHandler
 func NewAuditHandler(auditRepo *repository.AuditRepository) *AuditHandler {
 	return &AuditHandler{auditRepo: auditRepo}
 }
 
-// RegisterRoutes registers audit routes
 func (h *AuditHandler) RegisterRoutes(r chi.Router) {
 	r.Get("/", h.List)
 }
 
-// List lists audit logs for a project
 func (h *AuditHandler) List(w http.ResponseWriter, r *http.Request) {
 	project := middleware.GetProjectFromContext(r.Context())
 	if project == nil {
@@ -36,7 +32,6 @@ func (h *AuditHandler) List(w http.ResponseWriter, r *http.Request) {
 
 	filter := repository.AuditQuery{ProjectID: &project.ID}
 
-	// Parse query parameters
 	if action := r.URL.Query().Get("action"); action != "" {
 		filter.Action = action
 	}

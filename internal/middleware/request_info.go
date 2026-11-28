@@ -61,7 +61,6 @@ func clientIP(r *http.Request) string {
 	return host
 }
 
-// RequestBodyLimit caps ordinary JSON and form bodies with an absolute deadline.
 func RequestBodyLimit(maxBytes int64, readTimeout time.Duration) func(http.Handler) http.Handler {
 	return bodyReadPolicy(maxBytes, readTimeout, false)
 }

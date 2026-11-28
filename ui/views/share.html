@@ -47,7 +47,6 @@
 		{{ end }}
 
 		{{ if .Public.AllowUpload }}
-		{{/* File drop: the link accepts uploads rather than serving a file. */}}
 		<article class="card" x-show="!locked" {{ if .Public.NeedsPassword }}x-cloak{{ end }}>
 			<header><h2 class="card-title">{{ Icon "upload" }} Send files</h2></header>
 			<p class="text-light">

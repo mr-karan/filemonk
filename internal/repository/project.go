@@ -16,9 +16,6 @@ type ProjectRepository struct {
 	db *DB
 }
 
-// AccessibleProject carries the effective role used to reach a project. It is
-// intentionally loaded with the project list so callers rendering a page do
-// not perform one role query per card.
 type AccessibleProject struct {
 	Project  *model.Project
 	Role     model.Role
@@ -177,12 +174,7 @@ func (r *ProjectRepository) DeleteWithCleanup(ctx context.Context, id uuid.UUID)
 	})
 }
 
-// ListByUser returns the projects a user can open: the ones they own, the ones
-// they are a member of, and the ones their teams can reach.
-//
-// The team half is why this is a union rather than a join on project_members
-// alone — somebody added to a team expects that team's projects to appear,
-// without also being added to each one by hand.
+// ListByUser includes team projects without requiring individual project membership.
 func (r *ProjectRepository) ListByUser(ctx context.Context, userID uuid.UUID, limit, offset int) ([]*model.Project, int, error) {
 	total, err := r.db.Queries.CountAccessibleProjects(ctx, userID)
 	if err != nil {
@@ -221,15 +213,7 @@ func (r *ProjectRepository) ListAccessibleWithRoles(ctx context.Context, userID 
 	return projects, int(total), nil
 }
 
-// ListAll returns every project on the instance, for the administrator pages
-// that are about the instance rather than about one person's access.
-//
-// The admin pages used to assemble this from ListByUser for every account,
-// relying on ownership being total so the union came out complete. That was one
-// three-branch OR-EXISTS query *and* its COUNT per account — roughly forty
-// round trips per render at twenty accounts, with the count discarded — and it
-// was only correct by a coincidence of the data model, not by anything the
-// schema enforces.
+// ListAll includes projects regardless of any account's access.
 func (r *ProjectRepository) ListAll(ctx context.Context, limit, offset int) ([]*model.Project, int, error) {
 	total, err := r.db.Queries.CountProjects(ctx)
 	if err != nil {

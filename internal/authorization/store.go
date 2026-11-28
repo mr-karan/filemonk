@@ -27,11 +27,6 @@ type EffectiveAccess struct {
 // one about to be deleted. Authority that depends on where a folder sits has to
 // be re-established where the write happens, under the same lock, or the gap is
 // exploitable by anyone who can hold a request open.
-//
-// The types here are that seam. The repository owns the transaction and the
-// lock and hands the caller a view of the folder and a resolver bound to the
-// same transaction. The rule itself stays with the caller, so there is no second
-// copy of the policy down here to drift from the evaluator.
 
 // FolderSnapshot is a folder as it stands inside a mutation transaction, read
 // after that transaction's lock is held.
@@ -44,18 +39,13 @@ type FolderSnapshot struct {
 
 // TxAccess resolves authorization facts inside a mutation transaction, so the
 // answers describe the same tree the write is about to change.
-//
-// It is an interface so a check can be written and tested without a database,
-// and so pgx stays inside this package.
 type TxAccess interface {
-	// EffectiveAccess is ResolveEffectiveAccess bound to the transaction.
 	EffectiveAccess(ctx context.Context, userID, projectID uuid.UUID, resourceType ResourceKind, resourceID *uuid.UUID) (EffectiveAccess, error)
 
 	// SubtreeHasGrantRoot reports whether folderPath, or anything beneath it,
 	// was shared with userID directly.
 	SubtreeHasGrantRoot(ctx context.Context, userID, projectID uuid.UUID, folderPath string) (bool, error)
 
-	// ShareLinkByToken reads the public link as it exists in this transaction.
 	ShareLinkByToken(ctx context.Context, token string) (*model.ShareLink, error)
 }
 

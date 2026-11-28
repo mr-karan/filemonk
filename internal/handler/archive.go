@@ -27,8 +27,8 @@ const (
 	maxArchiveMember    = 32 << 20
 	archiveReadBlock    = 64 << 10
 	maxArchiveRequests  = 64
-	// archiveDescriptorSize is the optional data descriptor that can follow a
-	// member's compressed bytes; the member stream is sized to include it.
+	// archiveDescriptorSize accounts for the optional ZIP data descriptor after
+	// a member's compressed bytes.
 	archiveDescriptorSize = 16
 )
 
@@ -40,14 +40,8 @@ type archiveEntry struct {
 	Reason         string `json:"reason"`
 }
 
-// archiveReaderAt owns one request's range reads and I/O budget. It is used
-// sequentially by zip.Reader and never reads the complete storage object.
-//
-// Two shapes of read are served. Small structural reads (the directory, a
-// local header) come from one cached range. The selected member's bytes come
-// from a single open range stream, so a 32 MiB member costs one request and a
-// few kilobytes of memory rather than hundreds of block reads or a full
-// in-memory copy.
+// Reading one ZIP member must not load the full object or make a storage request
+// for every small read.
 type archiveReaderAt struct {
 	ctx       context.Context
 	backend   storage.RangeReader
@@ -73,7 +67,6 @@ func (r *archiveReaderAt) budget(length int64) error {
 	return nil
 }
 
-// fetch replaces the cache with one range read of length bytes at offset.
 func (r *archiveReaderAt) fetch(offset, length int64) error {
 	length = min(length, r.size-offset)
 	if err := r.budget(length); err != nil {
@@ -93,7 +86,6 @@ func (r *archiveReaderAt) fetch(offset, length int64) error {
 	return nil
 }
 
-// openStream starts the single sequential read that serves a member's bytes.
 func (r *archiveReaderAt) openStream(offset, length int64) error {
 	length = min(length, r.size-offset)
 	if err := r.budget(length); err != nil {
@@ -150,9 +142,8 @@ func (r *archiveReaderAt) ReadAt(p []byte, offset int64) (int, error) {
 	return n, nil
 }
 
-// readStream serves the part of p that falls inside the open member stream.
-// zip reads a member front to back, so a gap is skipped and a rewind is a
-// format error rather than a second request.
+// The ZIP decoder reads a member forward, so a rewind within its stream is a format
+// error.
 func (r *archiveReaderAt) readStream(p []byte, offset int64) (int, error) {
 	if offset > r.streamPos {
 		if _, err := io.CopyN(io.Discard, r.stream, offset-r.streamPos); err != nil {
@@ -169,9 +160,8 @@ func (r *archiveReaderAt) readStream(p []byte, offset int64) (int, error) {
 	return n, nil
 }
 
-// checkArchiveDirectory validates the end-of-central-directory record before
-// zip.NewReader can allocate from archive headers, and returns where the
-// directory starts. ZIP64 and split archives are intentionally unsupported.
+// Validate the directory record before zip.NewReader can allocate from untrusted
+// ZIP headers. ZIP64 and split archives are unsupported.
 func checkArchiveDirectory(reader io.ReaderAt, size int64) (int64, error) {
 	if size < 22 || size >= 1<<32 {
 		return 0, zip.ErrFormat
@@ -226,8 +216,7 @@ func archiveEntryReason(file *zip.File) string {
 	return ""
 }
 
-// serveArchive runs only after the caller authorizes access to the parent
-// file. admit records the selected entry download before bytes are returned.
+// The caller must authorize access to the parent file before calling serveArchive.
 func serveArchive(w http.ResponseWriter, r *http.Request, file *model.File, backend storage.Backend, admit func(string) bool) bool {
 	mode := r.URL.Query().Get("archive")
 	if mode == "" {
@@ -253,8 +242,6 @@ func serveArchive(w http.ResponseWriter, r *http.Request, file *model.File, back
 		BadRequest(w, "ZIP directory is invalid or exceeds preview limits; ZIP64 and split archives are not supported")
 		return true
 	}
-	// One read covers the whole central directory, so parsing it is not one
-	// request per 64 KiB.
 	if err := reader.fetch(directoryOffset, file.SizeBytes-directoryOffset); err != nil {
 		BadRequest(w, "ZIP directory could not be read")
 		return true
@@ -296,10 +283,8 @@ func serveArchive(w http.ResponseWriter, r *http.Request, file *model.File, back
 		BadRequest(w, "ZIP entry cannot be opened")
 		return true
 	}
-	// Two passes over one bounded stream each: the first verifies the member's
-	// size and CRC so corrupt bytes are refused before the download is
-	// admitted or a declared length goes on the wire; the second sends it.
-	// Memory stays at the decompressor's working set either way.
+	// Verify the member before counting a download or committing its
+	// Content-Length.
 	memberLength := int64(entry.CompressedSize64) + archiveDescriptorSize
 	reader.remaining = 2*memberLength + archiveReadBlock
 	if err := reader.openStream(dataOffset, memberLength); err != nil {
@@ -330,16 +315,13 @@ func serveArchive(w http.ResponseWriter, r *http.Request, file *model.File, back
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
 	w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
 	if written, err := io.CopyN(w, contents, size); err != nil || written != size {
-		// The storage object changed under us between the two passes. The
-		// declared length is already on the wire, so dropping the connection is
-		// the one outcome that cannot look like a complete download.
+		// Once Content-Length is on the wire, an aborted connection tells
+		// the client the download is incomplete.
 		panic(http.ErrAbortHandler)
 	}
 	return true
 }
 
-// verifyArchiveMember decompresses a member to nowhere so zip checks its
-// length and CRC. Nothing is retained.
 func verifyArchiveMember(entry *zip.File) error {
 	contents, err := entry.Open()
 	if err != nil {

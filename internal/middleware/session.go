@@ -18,15 +18,9 @@ const (
 	RefreshCookie = "fm_refresh"
 )
 
-// SetSession writes the access and refresh cookies for a signed-in user.
-//
-// Cookies are HttpOnly so page scripts can't read the JWT, and SameSite=Lax
-// so ordinary top-level navigations still carry them. Secure is set whenever
-// the deployment is served over HTTPS.
-//
-// SameSite=Lax is also what makes cookie auth safe for the JSON API: the
-// browser withholds these cookies from cross-site POST/PUT/DELETE, so a
-// third-party page cannot drive state-changing calls as the signed-in user.
+// SetSession uses HttpOnly so scripts cannot read the JWT. SameSite=Lax still
+// allows ordinary top-level navigation. CSRF middleware separately checks the
+// origin of unsafe requests.
 func SetSession(w http.ResponseWriter, baseURL, accessToken, refreshToken string, accessTTL, refreshTTL time.Duration) {
 	secure := isHTTPS(baseURL)
 
@@ -53,7 +47,6 @@ func SetSession(w http.ResponseWriter, baseURL, accessToken, refreshToken string
 	}
 }
 
-// ClearSession expires both session cookies.
 func ClearSession(w http.ResponseWriter, baseURL string) {
 	secure := isHTTPS(baseURL)
 
@@ -123,8 +116,6 @@ func (a *Authenticator) renewSession(w http.ResponseWriter, r *http.Request, tok
 		if !errors.Is(err, repository.ErrInvalidRefreshToken) && !errors.Is(err, repository.ErrRefreshTokenReplay) {
 			return nil, err
 		}
-		// The refresh token is spent, revoked or bogus; drop the cookies so
-		// the browser stops sending them.
 		ClearSession(w, baseURL)
 		return nil, nil
 	}

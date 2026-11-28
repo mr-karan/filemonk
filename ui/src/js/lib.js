@@ -9,8 +9,6 @@ export async function searchUsers(query, limit, options) {
   return result?.data ?? [];
 }
 
-// Combine component objects while preserving getters.
-//
 // Object spread *invokes* a getter and copies the resulting value, which
 // silently turns every computed property into a constant captured at
 // construction time. Copying property descriptors keeps them reactive.

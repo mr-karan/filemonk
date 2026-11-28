@@ -25,7 +25,6 @@ const credentialFormatVersion = 1
 // identical to a correct one.
 const encryptionKeyBytes = 32
 
-// encryptionKey is one usable key plus the id that identifies it in a row.
 type encryptionKey struct {
 	id   string
 	aead cipher.AEAD
@@ -61,7 +60,6 @@ func NewEncryptionKeyring(current, previous string) (*EncryptionKeyring, error) 
 	return kr, nil
 }
 
-// CanEncrypt reports whether a credential can be stored at all.
 func (kr *EncryptionKeyring) CanEncrypt() bool { return kr != nil && kr.current != nil }
 
 func parseEncryptionKey(encoded string) (*encryptionKey, error) {
@@ -104,7 +102,6 @@ func encryptionKeyID(raw []byte) string {
 	return hex.EncodeToString(sum[:4])
 }
 
-// seal encrypts plaintext under the current key, binding aad.
 func (kr *EncryptionKeyring) seal(plaintext, aad []byte) (*repository.SealedSecret, error) {
 	if !kr.CanEncrypt() {
 		return nil, errors.New("settings.encryption_key is not configured, so credentials cannot be stored; set one or use external credentials")

@@ -22,7 +22,6 @@ var (
 	ErrSameEntry               = errors.New("source and destination are the same entry")
 )
 
-// Upload contains the file fields supplied by the uploader.
 type Upload struct {
 	FolderID uuid.UUID
 	Name     string
@@ -237,8 +236,7 @@ func (o *Operations) replace(ctx context.Context, actor Actor, project *model.Pr
 	return current, nil
 }
 
-// CheckUploadQuota rejects a plainly oversized new upload before storage I/O.
-// Publication makes the binding decision under the project lock.
+// CheckUploadQuota is advisory. Publication checks quota under the project lock.
 func (o *Operations) CheckUploadQuota(ctx context.Context, project *model.Project, size int64) error {
 	if project.StorageQuotaBytes == nil {
 		return nil

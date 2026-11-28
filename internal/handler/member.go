@@ -13,7 +13,6 @@ import (
 	"github.com/mr-karan/filemonk/internal/service"
 )
 
-// MemberHandler handles project member endpoints
 type MemberHandler struct {
 	memberRepo   *repository.MemberRepository
 	userRepo     *repository.UserRepository
@@ -22,7 +21,6 @@ type MemberHandler struct {
 	authorizer   *authorization.Evaluator
 }
 
-// NewMemberHandler creates a new MemberHandler
 func NewMemberHandler(
 	memberRepo *repository.MemberRepository,
 	userRepo *repository.UserRepository,
@@ -39,7 +37,6 @@ func NewMemberHandler(
 	}
 }
 
-// List lists all members of a project
 func (h *MemberHandler) List(w http.ResponseWriter, r *http.Request) {
 	project := middleware.GetProjectFromContext(r.Context())
 	if project == nil {
@@ -56,14 +53,12 @@ func (h *MemberHandler) List(w http.ResponseWriter, r *http.Request) {
 	Success(w, members)
 }
 
-// AddMemberRequest represents a request to add a member
 type AddMemberRequest struct {
 	Email  string     `json:"email"`
 	Role   model.Role `json:"role"`
 	RoleID *uuid.UUID `json:"role_id,omitempty"`
 }
 
-// Add adds a member to a project
 func (h *MemberHandler) Add(w http.ResponseWriter, r *http.Request) {
 	project := middleware.GetProjectFromContext(r.Context())
 	if project == nil {
@@ -99,7 +94,6 @@ func (h *MemberHandler) Add(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Find user by email
 	user, err := h.userRepo.GetByEmail(r.Context(), req.Email)
 	if err != nil {
 		InternalError(w, "failed to find user")
@@ -110,7 +104,6 @@ func (h *MemberHandler) Add(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Check if already a member
 	existing, err := h.memberRepo.Get(r.Context(), project.ID, user.ID)
 	if err != nil {
 		InternalError(w, "failed to check existing membership")
@@ -121,7 +114,6 @@ func (h *MemberHandler) Add(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Check if trying to add owner
 	if user.ID == project.OwnerID {
 		Conflict(w, "owner is always an admin")
 		return
@@ -140,7 +132,6 @@ func (h *MemberHandler) Add(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Log audit event
 	h.auditService.Log(middleware.RequestFacts(r.Context()), service.AuditEntry{
 		UserID:       &currentUser.ID,
 		Action:       model.AuditMemberAdd,
@@ -154,8 +145,8 @@ func (h *MemberHandler) Add(w http.ResponseWriter, r *http.Request) {
 		ProjectMember: *member,
 		User:          user,
 	}
-	// The creation response has always exposed custom assignments as viewer
-	// in role. role_id and role_name still describe the assigned role.
+	// For compatibility, role is viewer for custom assignments in the creation
+	// response. role_id and role_name identify the assigned role.
 	switch memberWithUser.Role {
 	case model.RoleAdmin, model.RoleEditor, model.RoleUploader, model.RoleViewer:
 	default:
@@ -165,13 +156,11 @@ func (h *MemberHandler) Add(w http.ResponseWriter, r *http.Request) {
 	Created(w, memberWithUser)
 }
 
-// UpdateRoleRequest represents a request to update a member's role
 type UpdateRoleRequest struct {
 	Role   model.Role `json:"role"`
 	RoleID *uuid.UUID `json:"role_id,omitempty"`
 }
 
-// UpdateRole updates a member's role
 func (h *MemberHandler) UpdateRole(w http.ResponseWriter, r *http.Request) {
 	project := middleware.GetProjectFromContext(r.Context())
 	if project == nil {
@@ -188,7 +177,6 @@ func (h *MemberHandler) UpdateRole(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Cannot change owner's role
 	if userID == project.OwnerID {
 		BadRequest(w, "cannot change owner's role")
 		return
@@ -215,7 +203,6 @@ func (h *MemberHandler) UpdateRole(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Check if member exists
 	member, err := h.memberRepo.Get(r.Context(), project.ID, userID)
 	if err != nil {
 		InternalError(w, "failed to get member")
@@ -231,7 +218,6 @@ func (h *MemberHandler) UpdateRole(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Log audit event
 	h.auditService.Log(middleware.RequestFacts(r.Context()), service.AuditEntry{
 		UserID:       &currentUser.ID,
 		Action:       model.AuditMemberUpdate,
@@ -247,7 +233,6 @@ func (h *MemberHandler) UpdateRole(w http.ResponseWriter, r *http.Request) {
 	Success(w, member)
 }
 
-// Remove removes a member from a project
 func (h *MemberHandler) Remove(w http.ResponseWriter, r *http.Request) {
 	project := middleware.GetProjectFromContext(r.Context())
 	if project == nil {
@@ -264,13 +249,11 @@ func (h *MemberHandler) Remove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Cannot remove owner
 	if userID == project.OwnerID {
 		BadRequest(w, "cannot remove owner from project")
 		return
 	}
 
-	// Cannot remove yourself through the member-management endpoint.
 	if userID == currentUser.ID {
 		BadRequest(w, "cannot remove yourself")
 		return
@@ -281,7 +264,6 @@ func (h *MemberHandler) Remove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Log audit event
 	h.auditService.Log(middleware.RequestFacts(r.Context()), service.AuditEntry{
 		UserID:       &currentUser.ID,
 		Action:       model.AuditMemberRemove,

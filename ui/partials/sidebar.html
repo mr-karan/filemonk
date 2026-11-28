@@ -18,7 +18,6 @@
 		</li>
 	</ul>
 
-	{{/* One-click project switching without going back to the index. */}}
 	{{ with .SidebarProjects }}
 		<p class="nav-section" id="nav-projects-label">
 			Projects
@@ -26,8 +25,6 @@
 		<ul aria-labelledby="nav-projects-label">
 			{{ range . }}
 				<li>
-					{{/* IsNavSection, so the project stays lit while you are in its
-					     trash — which is a page inside it, not somewhere else. */}}
 					<a href="/p/{{ .Slug }}" {{ IsNavSection $p (printf "project.%s" .Slug) }} title="{{ .Name }}">
 						{{ Icon "folder-open" }} <span class="nav-label">{{ .Name }}</span>
 					</a>

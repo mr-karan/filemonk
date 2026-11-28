@@ -13,7 +13,6 @@ import (
 	"golang.org/x/oauth2/github"
 )
 
-// OIDCProvider represents an OIDC provider
 type OIDCProvider struct {
 	Name         string
 	OAuth2Config *oauth2.Config
@@ -27,13 +26,11 @@ const (
 	OIDCCallbackPath = "/callback"
 )
 
-// OIDCManager manages OIDC providers
 type OIDCManager struct {
 	providers map[string]*OIDCProvider
 	authURL   string
 }
 
-// NewOIDCManager creates a new OIDCManager
 func NewOIDCManager(ctx context.Context, providers map[string]config.OIDCProviderConfig, authURL string) (*OIDCManager, error) {
 	m := &OIDCManager{
 		providers: make(map[string]*OIDCProvider),
@@ -55,7 +52,6 @@ func (m *OIDCManager) LoginURL(name string) string {
 	return m.authURL + OIDCLoginPath + "/" + name
 }
 
-// setupProvider sets up an OIDC provider
 func (m *OIDCManager) setupProvider(ctx context.Context, name string, cfg config.OIDCProviderConfig) (*OIDCProvider, error) {
 	redirectURL := m.authURL + OIDCCallbackPath + "/" + name
 
@@ -69,7 +65,6 @@ func (m *OIDCManager) setupProvider(ctx context.Context, name string, cfg config
 	}
 }
 
-// setupGoogleProvider sets up Google OIDC
 func (m *OIDCManager) setupGoogleProvider(ctx context.Context, cfg config.OIDCProviderConfig, redirectURL string) (*OIDCProvider, error) {
 	provider, err := oidc.NewProvider(ctx, "https://accounts.google.com")
 	if err != nil {
@@ -94,7 +89,6 @@ func (m *OIDCManager) setupGoogleProvider(ctx context.Context, cfg config.OIDCPr
 	}, nil
 }
 
-// setupGitHubProvider sets up GitHub OAuth (not OIDC)
 func (m *OIDCManager) setupGitHubProvider(cfg config.OIDCProviderConfig, redirectURL string) (*OIDCProvider, error) {
 	oauth2Config := &oauth2.Config{
 		ClientID:     cfg.ClientID,
@@ -112,7 +106,6 @@ func (m *OIDCManager) setupGitHubProvider(cfg config.OIDCProviderConfig, redirec
 	}, nil
 }
 
-// setupGenericOIDCProvider sets up a generic OIDC provider
 func (m *OIDCManager) setupGenericOIDCProvider(ctx context.Context, name string, cfg config.OIDCProviderConfig, redirectURL string) (*OIDCProvider, error) {
 	if cfg.IssuerURL == "" {
 		return nil, fmt.Errorf("issuer URL required for provider %s", name)
@@ -141,13 +134,11 @@ func (m *OIDCManager) setupGenericOIDCProvider(ctx context.Context, name string,
 	}, nil
 }
 
-// GetProvider returns a provider by name
 func (m *OIDCManager) GetProvider(name string) (*OIDCProvider, bool) {
 	provider, ok := m.providers[name]
 	return provider, ok
 }
 
-// ListProviders returns the list of available providers
 func (m *OIDCManager) ListProviders() []string {
 	var names []string
 	for name := range m.providers {
@@ -156,7 +147,6 @@ func (m *OIDCManager) ListProviders() []string {
 	return names
 }
 
-// UserInfo represents user info from an OIDC provider
 type UserInfo struct {
 	Subject string
 	Email   string
@@ -184,7 +174,6 @@ func (b *claimBool) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// GetUserInfo retrieves user info from an OIDC provider
 func (p *OIDCProvider) GetUserInfo(ctx context.Context, token *oauth2.Token) (*UserInfo, error) {
 	if p.IsOIDC {
 		return p.getOIDCUserInfo(ctx, token)
@@ -192,7 +181,6 @@ func (p *OIDCProvider) GetUserInfo(ctx context.Context, token *oauth2.Token) (*U
 	return p.getOAuth2UserInfo(ctx, token)
 }
 
-// getOIDCUserInfo retrieves user info from an OIDC provider
 func (p *OIDCProvider) getOIDCUserInfo(ctx context.Context, token *oauth2.Token) (*UserInfo, error) {
 	rawIDToken, ok := token.Extra("id_token").(string)
 	if !ok {
@@ -225,7 +213,6 @@ func (p *OIDCProvider) getOIDCUserInfo(ctx context.Context, token *oauth2.Token)
 	}, nil
 }
 
-// getOAuth2UserInfo retrieves user info from an OAuth2 provider (like GitHub)
 func (p *OIDCProvider) getOAuth2UserInfo(ctx context.Context, token *oauth2.Token) (*UserInfo, error) {
 	client := p.OAuth2Config.Client(ctx, token)
 	resp, err := client.Get(p.UserInfoURL)
@@ -241,7 +228,6 @@ func (p *OIDCProvider) getOAuth2UserInfo(ctx context.Context, token *oauth2.Toke
 	return nil, fmt.Errorf("unknown OAuth2 provider: %s", p.Name)
 }
 
-// parseGitHubUserInfo parses GitHub user info response
 func parseGitHubUserInfo(body io.ReadCloser) (*UserInfo, error) {
 	var ghUser struct {
 		ID        int64  `json:"id"`

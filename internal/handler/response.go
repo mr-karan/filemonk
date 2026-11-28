@@ -8,14 +8,12 @@ import (
 	"github.com/mr-karan/filemonk/internal/service"
 )
 
-// Response represents a standard API response
 type Response struct {
 	Data    interface{} `json:"data,omitempty"`
 	Error   string      `json:"error,omitempty"`
 	Message string      `json:"message,omitempty"`
 }
 
-// PaginatedResponse represents a paginated API response
 type PaginatedResponse struct {
 	Data   interface{} `json:"data"`
 	Total  int         `json:"total"`
@@ -27,47 +25,38 @@ func JSON(w http.ResponseWriter, status int, data any) {
 	httpx.JSON(w, status, data)
 }
 
-// Success writes a success response
 func Success(w http.ResponseWriter, data interface{}) {
 	JSON(w, http.StatusOK, Response{Data: data})
 }
 
-// Created writes a created response
 func Created(w http.ResponseWriter, data interface{}) {
 	JSON(w, http.StatusCreated, Response{Data: data})
 }
 
-// NoContent writes a no content response
 func NoContent(w http.ResponseWriter) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// Error writes an error response
 func Error(w http.ResponseWriter, status int, message string) {
 	httpx.Error(w, status, message)
 }
 
-// BadRequest writes a bad request error
 func BadRequest(w http.ResponseWriter, message string) {
 	Error(w, http.StatusBadRequest, message)
 }
 
-// Unauthorized writes an unauthorized error
 func Unauthorized(w http.ResponseWriter, message string) {
 	Error(w, http.StatusUnauthorized, message)
 }
 
-// Forbidden writes a forbidden error
 func Forbidden(w http.ResponseWriter, message string) {
 	Error(w, http.StatusForbidden, message)
 }
 
-// NotFound writes a not found error
 func NotFound(w http.ResponseWriter, message string) {
 	Error(w, http.StatusNotFound, message)
 }
 
-// Conflict writes a conflict error
 func Conflict(w http.ResponseWriter, message string) {
 	Error(w, http.StatusConflict, message)
 }
@@ -81,19 +70,16 @@ func UploadNameConflict(w http.ResponseWriter, policy model.UploadConflictPolicy
 	JSON(w, http.StatusConflict, httpx.Failure{Code: code, Error: "A file or folder with that name already exists"})
 }
 
-// TooManyRequests writes a rate limit error
 func TooManyRequests(w http.ResponseWriter, message string) {
 	Error(w, http.StatusTooManyRequests, message)
 }
 
-// InternalError writes an internal server error
 func InternalError(w http.ResponseWriter, message string) {
 	Error(w, http.StatusInternalServerError, message)
 }
 
-// FileTypeNotAllowed writes the stable machine-readable response for a file
-// rejected by the administrator's extension policy. It is deliberately a
-// separate response shape: ordinary API errors retain their existing envelope.
+// FileTypeNotAllowed provides a stable, machine-readable response for
+// extension-policy rejections.
 func FileTypeNotAllowed(w http.ResponseWriter, filename string, policy service.UploadPolicy) {
 	JSON(w, http.StatusUnsupportedMediaType, struct {
 		Error                   string   `json:"error"`
@@ -110,7 +96,6 @@ func FileTypeNotAllowed(w http.ResponseWriter, filename string, policy service.U
 	})
 }
 
-// Paginated writes a paginated response
 func Paginated(w http.ResponseWriter, data interface{}, total, limit, offset int) {
 	JSON(w, http.StatusOK, Response{
 		Data: PaginatedResponse{

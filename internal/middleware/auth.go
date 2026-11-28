@@ -17,7 +17,6 @@ import (
 	"github.com/mr-karan/filemonk/internal/repository"
 )
 
-// Authenticator validates credentials and loads the current active account.
 type Authenticator struct {
 	jwtManager *auth.JWTManager
 	userRepo   *repository.UserRepository

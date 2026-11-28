@@ -25,8 +25,6 @@ function getStore() {
   return window.Alpine.store(STORE);
 }
 
-// Returns true while a named api() call is in flight. Used for :aria-busy
-// and :disabled bindings.
 export function isLoading(name) {
   return (getStore().loading[name] || 0) > 0;
 }
@@ -61,8 +59,6 @@ export async function api(name, uri, method = 'GET', data = null, options = {}) 
   }
 }
 
-// ============================================================
-// Theme.
 // The <head> boot script applies the stored theme before first paint; this
 // only handles switching it afterwards.
 const THEME_KEY = 'fm-theme';
@@ -81,7 +77,6 @@ export function currentTheme() {
   return localStorage.getItem(THEME_KEY) || 'system';
 }
 
-// ============================================================
 function setupAlpine() {
   const Alpine = window.Alpine;
   registerTable(Alpine);
@@ -90,7 +85,6 @@ function setupAlpine() {
     Alpine.store(STORE, { loading: {} });
   }
 
-  // Bound to <body>; gives every template access to these helpers.
   Alpine.data('app', () => ({
     isLoading,
     copyToClipboard: u.copyToClipboard,
@@ -104,14 +98,13 @@ function setupAlpine() {
 }
 
 (() => {
-  // Drain a toast queued by a previous page before it navigated.
   const queued = sessionStorage.getItem('fm-toast');
   if (queued) {
     sessionStorage.removeItem('fm-toast');
     try {
       const { message, variant } = JSON.parse(queued);
       u.toast(message, variant);
-    } catch { /* malformed entry; ignore */ }
+    } catch {}
   }
 
   document.addEventListener('alpine:init', setupAlpine, { once: true });

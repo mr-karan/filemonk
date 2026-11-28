@@ -10,13 +10,11 @@ import (
 	"github.com/mr-karan/filemonk/internal/repository"
 )
 
-// ProjectMiddleware provides project-related middleware
 type ProjectMiddleware struct {
 	projectRepo *repository.ProjectRepository
 	authorizer  *authorization.Evaluator
 }
 
-// NewProjectMiddleware creates a new ProjectMiddleware
 func NewProjectMiddleware(projectRepo *repository.ProjectRepository, authorizer *authorization.Evaluator) *ProjectMiddleware {
 	return &ProjectMiddleware{
 		projectRepo: projectRepo,
@@ -24,7 +22,6 @@ func NewProjectMiddleware(projectRepo *repository.ProjectRepository, authorizer 
 	}
 }
 
-// LoadProject loads the project from the URL slug and verifies user access
 func (m *ProjectMiddleware) LoadProject(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		slug := chi.URLParam(r, "slug")

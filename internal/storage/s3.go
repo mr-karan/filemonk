@@ -55,20 +55,16 @@ const (
 	// startup error.
 	maxPresignExpiry = 7 * 24 * time.Hour
 
-	// bucketCheckTimeout bounds the startup reachability probe.
 	bucketCheckTimeout = 15 * time.Second
 
-	// abortTimeout bounds the cleanup of a multipart upload that failed.
 	abortTimeout = 30 * time.Second
 )
 
-// completedPart is one uploaded part of a multipart object write.
 type completedPart struct {
 	PartNumber int32
 	ETag       string
 }
 
-// S3Backend implements Backend using an S3-compatible object store.
 type S3Backend struct {
 	client        *s3.Client
 	presignClient *s3.PresignClient
@@ -81,7 +77,6 @@ type S3Backend struct {
 	uploadedBytes   *metrics.Counter
 }
 
-// S3Config holds the options needed to connect to an S3-compatible bucket.
 type S3Config struct {
 	Endpoint string
 	// PublicEndpoint is where a *browser* reaches the store, when that differs
@@ -177,8 +172,6 @@ func NewS3Backend(ctx context.Context, cfg S3Config) (*S3Backend, error) {
 
 	client := s3.NewFromConfig(awsCfg, s3Opts...)
 
-	// Presigning uses the public endpoint when one is configured, so the
-	// signature covers the host the browser will send.
 	presignSource := client
 	if public := NormalizeEndpoint(cfg.PublicEndpoint, cfg.DisableSSL); public != "" {
 		publicOpts := append([]func(*s3.Options){}, s3Opts...)
@@ -205,16 +198,9 @@ func NewS3Backend(ctx context.Context, cfg S3Config) (*S3Backend, error) {
 	return b, nil
 }
 
-// checkBucket confirms the bucket is reachable before the server starts
-// serving. The constructor has always claimed to do this and never did, which
-// meant a wrong bucket name or a credential without access first surfaced as a
-// failed upload from a user, long after the deploy that caused it.
-//
-// A reachable endpoint is not enough. In particular, accepting any 403 here
-// let a reverse proxy error page, an invalid credential, and a bucket policy
-// that denies this application all look like a healthy backend. HeadBucket is
-// the least destructive capability check S3 provides, so startup requires it
-// to succeed and reports the store's actual error otherwise.
+// checkBucket uses HeadBucket as S3's least destructive capability check. A
+// 403 can come from a reverse proxy, invalid credentials or a bucket policy
+// that denies the application.
 func (b *S3Backend) checkBucket(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, bucketCheckTimeout)
 	defer cancel()
@@ -255,8 +241,6 @@ func newS3HTTPClient() *http.Client {
 			TLSHandshakeTimeout:   10 * time.Second,
 			ExpectContinueTimeout: 1 * time.Second,
 
-			// Bounds how long a request may wait for the server to say
-			// anything, without capping how long the body may take.
 			ResponseHeaderTimeout: 30 * time.Second,
 
 			// 64 KiB buffers cut the syscall count roughly eightfold against
@@ -268,11 +252,8 @@ func newS3HTTPClient() *http.Client {
 	}
 }
 
-// NormalizeEndpoint turns a configured endpoint into the absolute URL the SDK
-// needs. A bare host such as "s3.amazonaws.com" parses as a path with no
-// scheme and no host, and endpoint resolution fails on it. This is also the
-// only place disable_ssl has ever had an effect: the field was read from the
-// config and then dropped on the floor.
+// NormalizeEndpoint accepts a bare host. The SDK requires an absolute URL
+// because Go parses a bare host as a path.
 func NormalizeEndpoint(endpoint string, disableSSL bool) string {
 	endpoint = strings.TrimSpace(endpoint)
 	if endpoint == "" {
@@ -336,8 +317,6 @@ func (b *S3Backend) putSingle(ctx context.Context, key string, reader io.Reader,
 	return nil
 }
 
-// putMultipart uploads a body too large for one request, cleaning up after
-// itself on any failure.
 func (b *S3Backend) putMultipart(ctx context.Context, key string, reader io.Reader, size int64, contentType string) (int64, error) {
 	uploadID, err := b.createMultipart(ctx, key, contentType)
 	if err != nil {
@@ -363,8 +342,6 @@ func (b *S3Backend) putMultipart(ctx context.Context, key string, reader io.Read
 		return 0, b.putSingle(ctx, key, bytes.NewReader(nil), 0, contentType)
 	}
 
-	// A short read against a declared size would otherwise be completed as a
-	// truncated object that every later check believes is whole.
 	if size >= 0 && written != size {
 		return 0, fmt.Errorf("size mismatch uploading %q: declared %d, read %d", key, size, written)
 	}
@@ -467,8 +444,6 @@ func randomAccess(reader io.Reader, size int64) (io.ReaderAt, int64, bool) {
 	return readerAt, base, true
 }
 
-// runParts executes count part operations with a bounded number in flight and
-// returns the completed parts in order.
 func runParts(ctx context.Context, count int, do func(ctx context.Context, index int) (string, error)) ([]completedPart, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -486,8 +461,6 @@ func runParts(ctx context.Context, count int, do func(ctx context.Context, index
 		defer mu.Unlock()
 		if firstErr == nil {
 			firstErr = err
-			// The upload is going to be aborted, so there is nothing to be
-			// gained from paying for the parts still on the wire.
 			cancel()
 		}
 	}
@@ -538,7 +511,6 @@ func partSizeFor(size int64) int64 {
 	return partSize
 }
 
-// Get downloads an object from S3 and returns a streaming ReadCloser.
 func (b *S3Backend) Get(ctx context.Context, key string) (io.ReadCloser, error) {
 	start := time.Now()
 	resp, err := b.client.GetObject(ctx, &s3.GetObjectInput{
@@ -601,7 +573,6 @@ func (b *S3Backend) Delete(ctx context.Context, key string) error {
 // refuses it afterwards.
 func (b *S3Backend) PresignedURLsExpire() bool { return true }
 
-// GetPresignedURL generates a presigned GET URL for the given key.
 func (b *S3Backend) GetPresignedURL(ctx context.Context, key, downloadName string, expiry time.Duration) (string, error) {
 	start := time.Now()
 	in := &s3.GetObjectInput{
@@ -626,7 +597,6 @@ func clampExpiry(expiry time.Duration) time.Duration {
 	return min(expiry, maxPresignExpiry)
 }
 
-// Exists checks whether an object exists in the bucket.
 func (b *S3Backend) Exists(ctx context.Context, key string) (bool, error) {
 	start := time.Now()
 	_, err := b.client.HeadObject(ctx, &s3.HeadObjectInput{
@@ -644,7 +614,6 @@ func (b *S3Backend) Exists(ctx context.Context, key string) (bool, error) {
 	return true, nil
 }
 
-// Copy server-side copies an object within the same bucket.
 func (b *S3Backend) Copy(ctx context.Context, srcKey, dstKey string) error {
 	start := time.Now()
 	err := b.copy(ctx, srcKey, dstKey)
@@ -728,14 +697,8 @@ func (b *S3Backend) copyMultipart(ctx context.Context, source, dstKey string, si
 	return nil
 }
 
-// copySourceFor builds the x-amz-copy-source value for a key.
-//
-// The value is a URL path that S3 decodes on arrival, so the key has to be
-// escaped going in. Storage keys end in the user's filename, which routinely
-// contains spaces and occasionally "#" or "?"; unescaped, those truncate the
-// source and the copy either fails or quietly reads a different object. "+" is
-// escaped by hand because url.PathEscape leaves it alone and S3 reads a literal
-// "+" in this header as a space.
+// copySourceFor escapes the path that S3 decodes from x-amz-copy-source.
+// url.PathEscape leaves "+" alone, but S3 reads it as a space.
 func copySourceFor(bucket, key string) string {
 	segments := strings.Split(key, "/")
 	for i, segment := range segments {
@@ -743,10 +706,6 @@ func copySourceFor(bucket, key string) string {
 	}
 	return "/" + bucket + "/" + strings.Join(segments, "/")
 }
-
-// ─── multipart primitives ────────────────────────────────────────────────────
-//
-// Put and Copy build large objects out of these.
 
 func (b *S3Backend) createMultipart(ctx context.Context, key, contentType string) (string, error) {
 	resp, err := b.client.CreateMultipartUpload(ctx, &s3.CreateMultipartUploadInput{
@@ -840,8 +799,6 @@ func (b *S3Backend) abortQuietly(ctx context.Context, key, uploadID string) {
 	_ = b.abortMultipart(ctx, key, uploadID)
 }
 
-// seekableBody returns a rewindable reader over the next size bytes, passing
-// through anything already seekable so a file is not copied for nothing.
 func seekableBody(reader io.Reader, size int64) (io.ReadSeeker, error) {
 	if rs, ok := reader.(io.ReadSeeker); ok {
 		return rs, nil
@@ -853,8 +810,6 @@ func seekableBody(reader io.Reader, size int64) (io.ReadSeeker, error) {
 	}
 	return bytes.NewReader(buf), nil
 }
-
-// ─── helpers ─────────────────────────────────────────────────────────────────
 
 // observeS3Op records the outcome of one S3 call.
 //
@@ -883,13 +838,9 @@ func (c *countingReadCloser) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// isS3NotFound reports whether S3 says an object or multipart upload is not
-// there.
-//
-// This used to substring-match the error text for "404", which matches any
-// error mentioning a key, request ID or byte count containing those digits —
-// and a false positive here reads as "the object does not exist", which is how
-// a transient failure turns into a file the reconciler reports as lost.
+// isS3NotFound distinguishes a missing object from an unavailable store.
+// Error text can contain "404" in a key or request ID even when the object
+// exists.
 func isS3NotFound(err error) bool {
 	if err == nil {
 		return false
@@ -907,8 +858,6 @@ func isS3NotFound(err error) bool {
 	return s3StatusCode(err) == http.StatusNotFound
 }
 
-// s3StatusCode returns the HTTP status behind err, or 0 if it did not come from
-// a response.
 func s3StatusCode(err error) int {
 	var respErr *awshttp.ResponseError
 	if errors.As(err, &respErr) {

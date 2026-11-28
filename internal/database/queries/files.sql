@@ -32,8 +32,6 @@ SELECT * FROM files
 WHERE folder_id = $1 AND name = $2 AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > NOW());
 -- name: GetProjectIDForFile :one
 -- trash-exempt: the answer is the same for a trashed row, and the trash needs it.
--- Which project a row belongs to does not change when it is trashed, and the
--- trash endpoints need the answer for rows that are.
 SELECT fo.project_id
 FROM files f
 JOIN folders fo ON f.folder_id = fo.id

@@ -10,8 +10,7 @@ type Failure struct {
 	Code  string `json:"code,omitempty"`
 }
 
-// JSON writes a response. An encoding error after headers have been sent
-// cannot be reported to the client by a second response.
+// JSON cannot report an encoding failure after committing the HTTP status.
 func JSON(w http.ResponseWriter, status int, data any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)

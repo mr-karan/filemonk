@@ -17,27 +17,19 @@ import (
 	koanf "github.com/knadh/koanf/v2"
 )
 
-// Config holds all server configuration.
 type Config struct {
-	// Server settings
 	Server ServerConfig `koanf:"server"`
 
-	// Database
 	Database DatabaseConfig `koanf:"database"`
 
-	// Auth / JWT
 	Auth AuthConfig `koanf:"auth"`
 
-	// RateLimit bounds how often one caller may attempt something.
 	RateLimit RateLimitConfig `koanf:"rate_limit"`
 
-	// Storage backends
 	Storage StorageConfig `koanf:"storage"`
 
-	// Logging
 	Log LogConfig `koanf:"log"`
 
-	// Feature flags
 	Features FeaturesConfig `koanf:"features"`
 
 	// Settings holds the bootstrap half of the database-backed settings —
@@ -69,7 +61,6 @@ type SettingsConfig struct {
 	PreviousEncryptionKey string `koanf:"previous_encryption_key"`
 }
 
-// ServerConfig holds HTTP server settings.
 type ServerConfig struct {
 	// Host to bind on (default "0.0.0.0")
 	Host string `koanf:"host"`
@@ -102,7 +93,6 @@ func (c ServerConfig) ReadHeaderTimeout() time.Duration {
 	return c.ReadTimeout
 }
 
-// DatabaseConfig holds PostgreSQL connection settings.
 type DatabaseConfig struct {
 	// URL is the full connection string, e.g. postgres://user:pass@host:5432/db
 	URL string `koanf:"url"`
@@ -112,7 +102,6 @@ type DatabaseConfig struct {
 	AutoMigrate bool `koanf:"auto_migrate"`
 }
 
-// AuthConfig holds JWT and session settings.
 type AuthConfig struct {
 	// JWTSecret is the HMAC secret for signing access tokens. Required.
 	JWTSecret string `koanf:"jwt_secret"`
@@ -124,24 +113,19 @@ type AuthConfig struct {
 	OIDC map[string]OIDCProviderConfig `koanf:"oidc"`
 }
 
-// OIDCProviderConfig configures an OAuth or OIDC provider.
 type OIDCProviderConfig struct {
 	ClientID     string `koanf:"client_id"`
 	ClientSecret string `koanf:"client_secret"`
 	IssuerURL    string `koanf:"issuer_url"`
 }
 
-// StorageConfig configures storage backends.
 type StorageConfig struct {
 	// DefaultBackend selects which backend is used when a project has no explicit setting ("local" or "s3")
-	DefaultBackend string `koanf:"default_backend"`
-	// Local backend settings
-	Local LocalStorageConfig `koanf:"local"`
-	// S3 backend settings
-	S3 S3StorageConfig `koanf:"s3"`
+	DefaultBackend string             `koanf:"default_backend"`
+	Local          LocalStorageConfig `koanf:"local"`
+	S3             S3StorageConfig    `koanf:"s3"`
 }
 
-// LocalStorageConfig configures the local filesystem backend.
 type LocalStorageConfig struct {
 	// RootDir is where the local backend keeps its files. Relative paths are
 	// resolved against the working directory at startup and stored absolute,
@@ -151,7 +135,6 @@ type LocalStorageConfig struct {
 	RootDir string `koanf:"root_dir"`
 }
 
-// S3StorageConfig configures an S3-compatible backend.
 type S3StorageConfig struct {
 	// Endpoint overrides the default AWS endpoint (used for MinIO / R2).
 	// Leave empty for AWS so the region's own endpoint is used. A bare host is
@@ -165,10 +148,8 @@ type S3StorageConfig struct {
 	// Region is the AWS region (default "us-east-1")
 	Region string `koanf:"region"`
 	// Bucket is the S3 bucket name. Required when default_backend = "s3".
-	Bucket string `koanf:"bucket"`
-	// AccessKeyID is the AWS access key
-	AccessKeyID string `koanf:"access_key_id"`
-	// SecretAccessKey is the AWS secret key
+	Bucket          string `koanf:"bucket"`
+	AccessKeyID     string `koanf:"access_key_id"`
 	SecretAccessKey string `koanf:"secret_access_key"`
 	// ForcePathStyle uses path-style addressing (required for MinIO)
 	ForcePathStyle bool `koanf:"force_path_style"`
@@ -230,7 +211,6 @@ type RateLimitConfig struct {
 	AnonymousUploadWindow time.Duration `koanf:"anonymous_upload_window"`
 }
 
-// LogConfig controls structured logging.
 type LogConfig struct {
 	// Level is one of "debug", "info", "warn", "error" (default "info")
 	Level string `koanf:"level"`
@@ -238,7 +218,6 @@ type LogConfig struct {
 	Format string `koanf:"format"`
 }
 
-// FeaturesConfig contains feature flags.
 type FeaturesConfig struct {
 	// EnableRegistration allows new users to self-register (default true)
 	EnableRegistration bool `koanf:"enable_registration"`
@@ -261,16 +240,15 @@ func Defaults() (*Config, error) {
 
 // Load reads configuration from an optional file and environment variables.
 // Environment variables take precedence over the file.
-// All variables must be prefixed with FILEMONK_ (e.g. FILEMONK_SERVER_PORT=9000).
+// All variables must be prefixed with FILEMONK_ (e.g.
+// FILEMONK_SERVER__PORT=9000).
 func Load(configPath string) (*Config, error) {
 	k := koanf.New(".")
 
-	// Apply built-in defaults first.
 	if err := k.Load(defaultsProvider(), nil); err != nil {
 		return nil, fmt.Errorf("failed to load defaults: %w", err)
 	}
 
-	// Load config file if it exists.
 	loadedFile := ""
 	if configPath != "" {
 		if _, err := os.Stat(configPath); err == nil {
@@ -290,15 +268,8 @@ func Load(configPath string) (*Config, error) {
 		fromFile[key] = k.Exists(key)
 	}
 
-	// Overlay environment variables: FILEMONK_SERVER__PORT sets server.port,
-	// a doubled underscore marking each level of nesting.
-	//
-	// The value has to be returned along with the key. This discarded it and
-	// returned nil, so every environment variable set its key to nothing —
-	// strings became empty and numbers became zero. Container deployments,
-	// which configure exclusively this way, silently ran on defaults: the
-	// compose stack could not reach its own database, and setting a port
-	// produced a server listening on :0.
+	// A double underscore marks each level of nesting: FILEMONK_SERVER__PORT
+	// sets server.port.
 	if err := k.Load(env.Provider(".", env.Opt{
 		Prefix: "FILEMONK_",
 		TransformFunc: func(key, value string) (string, any) {
@@ -357,8 +328,6 @@ func decode(k *koanf.Koanf) (*Config, error) {
 	return &cfg, nil
 }
 
-// ─── The System section ──────────────────────────────────────────────────────
-
 // trackedKeys are the keys whose provenance the System section reports. All of
 // them are secret or decide where a secret comes from; for everything else the
 // value itself is shown, which says more than its source would.
@@ -370,7 +339,6 @@ var trackedKeys = []string{
 	"database.url",
 }
 
-// envNameFor maps a config key to the environment variable that sets it.
 func envNameFor(key string) string {
 	return "FILEMONK_" + strings.ToUpper(strings.ReplaceAll(key, ".", "__"))
 }
@@ -392,7 +360,6 @@ type SystemInfo struct {
 	Sections []SystemSection `json:"sections"`
 }
 
-// SystemSection groups related settings under a heading.
 type SystemSection struct {
 	Title string       `json:"title"`
 	Note  string       `json:"note,omitempty"`
@@ -401,18 +368,14 @@ type SystemSection struct {
 
 // SystemItem is one setting. Value is display text and is never a secret.
 type SystemItem struct {
-	// Key is the config key, so an operator knows what to edit.
-	Key   string `json:"key"`
-	Label string `json:"label"`
-	Value string `json:"value"`
-	// Secret marks an item whose real value is deliberately withheld, so the
-	// UI can say so rather than leaving "configured" looking like a value.
-	Secret bool `json:"secret,omitempty"`
+	Key    string `json:"key"`
+	Label  string `json:"label"`
+	Value  string `json:"value"`
+	Secret bool   `json:"secret,omitempty"`
 	// Source is where a secret came from — file or environment.
 	Source string `json:"source,omitempty"`
 }
 
-// SystemInfo builds the read-only, redacted view of bootstrap configuration.
 func (c *Config) SystemInfo() SystemInfo {
 	return SystemInfo{Sections: []SystemSection{
 		{
@@ -578,7 +541,6 @@ func pathStyleLabel(forcePathStyle bool) string {
 // enough to impersonate anybody on the instance.
 const sampleJWTSecret = "change-this-in-production"
 
-// validate checks required fields after all layers are applied.
 func validate(cfg *Config) error {
 	if cfg.Database.URL == "" {
 		return fmt.Errorf("database.url is required")
@@ -587,17 +549,8 @@ func validate(cfg *Config) error {
 		return fmt.Errorf("auth.jwt_secret is required")
 	}
 
-	// A placeholder is worse than an empty value, because an empty one stops
-	// the server and a placeholder does not. Anyone holding this string can
-	// mint a token for any account on the instance, and it ships in
-	// config.sample.huml and docker-compose.yml — so it is public.
-	//
-	// The way this happens is not carelessness. The README documented
-	// single-underscore environment variables, which do not map to anything;
-	// an operator who set FILEMONK_AUTH_JWT_SECRET and saw the server start
-	// had every reason to think it had taken effect, while the sample value
-	// was still signing every session. Refusing here is what turns that into a
-	// message instead of a silent compromise.
+	// The sample secret is public. Anyone holding it can mint a token for any
+	// account on the instance.
 	if cfg.Auth.JWTSecret == sampleJWTSecret {
 		return fmt.Errorf(
 			"auth.jwt_secret is still the sample value from config.sample.huml, which is " +
@@ -626,7 +579,6 @@ func validate(cfg *Config) error {
 	return nil
 }
 
-// defaultsProvider returns a koanf provider loaded with built-in defaults.
 func defaultsProvider() koanf.Provider {
 	return &mapProvider{m: map[string]interface{}{
 		"rate_limit.password_reset_requests":       10,
@@ -649,17 +601,13 @@ func defaultsProvider() koanf.Provider {
 		"storage.local.root_dir":             "data/storage",
 		"log.level":                          "info",
 		"log.format":                         "json",
-		// Invite-only by default. This decides whether an identity the OIDC
-		// provider vouches for, but this instance has never seen, may create
-		// its own account on first sign-in. It defaulted to true, which meant
-		// enabling OIDC also silently opened self-registration to anyone the
-		// provider would authenticate.
+		// Invite-only by default. An identity known only to the OIDC provider
+		// cannot create an account on first sign-in.
 		"features.enable_registration": false,
 		"features.enable_metrics":      true,
 	}}
 }
 
-// mapProvider is a simple koanf Provider that serves nested default values.
 type mapProvider struct {
 	m map[string]interface{}
 }

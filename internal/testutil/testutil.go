@@ -47,16 +47,9 @@ func NewTestEnv(t *testing.T) *TestEnv {
 
 	ensureTestDatabase(t, connStr)
 
-	// Only one test process may use this database at a time. Every TestEnv
-	// truncates every table, so two concurrent `go test` runs delete each
-	// other's rows mid-test: the symptom is a foreign-key violation or a
-	// vanished row in a *different* test each run, which reads exactly like a
-	// real concurrency bug in the code under test. It has cost three separate
-	// investigations already.
-	//
-	// A session-scoped advisory lock makes the second run wait rather than
-	// interleave. It is released when the connection closes, so a killed test
-	// binary does not wedge the next one.
+	// Concurrent test processes would truncate each other's fixtures. A
+	// PostgreSQL session advisory lock is released when the connection
+	// closes, including when a test process is killed.
 	lockTestDatabase(t, connStr)
 
 	ctx := context.Background()
@@ -90,8 +83,6 @@ func NewTestEnv(t *testing.T) *TestEnv {
 	return &TestEnv{Application: application, T: t, StoragePath: storagePath}
 }
 
-// cleanDatabase resets every table a test can touch.
-//
 // background_jobs and job_runs are included because a job lease outlives the
 // test that took it: a run that ends without releasing leaves the row claimed
 // for the lease duration, and the next test — or the next invocation of the
@@ -155,7 +146,6 @@ func (e *TestEnv) CreateProject(owner *model.User, name, slug string) *model.Pro
 	return project
 }
 
-// CreateShareGrant resolves the fixture's role before using the production write.
 func (e *TestEnv) CreateShareGrant(ctx context.Context, grant *model.ShareGrant) error {
 	role, err := e.AuthorizationRepo.GetRoleByScopeAndSlug(ctx, "share", string(grant.Role))
 	if err != nil {
@@ -252,10 +242,6 @@ func (e *TestEnv) CreateFile(folder *model.Folder, uploadedBy *model.User, name 
 		SizeBytes:  int64(len(content)),
 		MimeType:   "application/octet-stream",
 		StorageKey: storageKey,
-		// A real digest of the real bytes. It used to be the literal string
-		// "test-checksum", which was harmless while nothing compared checksums
-		// to objects — and became a fixture that reports every test file as
-		// corrupt the moment the reconciler started verifying them.
 		ChecksumSHA256: func() string {
 			sum := sha256.Sum256(content)
 			return hex.EncodeToString(sum[:])
@@ -406,7 +392,6 @@ func lockTestDatabase(t *testing.T, connStr string) {
 			t.Fatalf("Failed to connect for the test lock: %v", err)
 		}
 
-		// Blocks until any other test process lets go.
 		if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock($1)`, lockTestDatabaseKey); err != nil {
 			t.Fatalf("Failed to lock the test database: %v", err)
 		}
@@ -418,12 +403,8 @@ func lockTestDatabase(t *testing.T, connStr string) {
 	}
 }
 
-// ensureTestDatabase creates the test database if it is not there.
-//
-// It gets destroyed regularly — `docker compose down -v` takes it with the
-// volume — and the failure that follows is a wall of "database does not exist"
-// across every test, which reads like something broke rather than like a
-// missing setup step. Creating it is cheap and idempotent.
+// ensureTestDatabase lets tests recover from a development database volume
+// removed by docker compose down -v.
 func ensureTestDatabase(t *testing.T, connStr string) {
 	t.Helper()
 
@@ -444,7 +425,6 @@ func ensureTestDatabase(t *testing.T, connStr string) {
 		t.Fatal("The test database URL has no database name")
 	}
 
-	// Connect to the maintenance database to issue the CREATE.
 	admin := *u
 	admin.Path = "/postgres"
 
@@ -465,14 +445,9 @@ func ensureTestDatabase(t *testing.T, connStr string) {
 	}
 }
 
-// DrainObjectDeletions runs the object reaper over everything queued, without
-// waiting out the grace period.
-//
-// Purging no longer deletes bytes; it queues them, and the object reaper
-// removes them once the deletion grace has passed — which is what
-// keeps a backup's object copy consistent with a dump taken before the purge.
-// A test that wants to assert the bytes are gone has to stand in for the two
-// hours in between, so this backdates the queue and runs the job.
+// DrainObjectDeletions lets tests assert that bytes are gone without waiting
+// for the grace period that keeps object backups consistent with earlier
+// database dumps.
 func (e *TestEnv) DrainObjectDeletions(t *testing.T) {
 	t.Helper()
 

@@ -1,16 +1,11 @@
-# === Development ===
-
 # Reset everything - removes database volumes and local data
 reset:
     docker compose down -v
     rm -rf data/files/*
     @echo "Reset complete. Run 'just setup' to reinitialize."
 
-# Start all (db + server + asset watcher)
-#
-# The frontend is server-rendered, so there is no separate dev server: the Go
-# process serves the pages. Templates re-parse per request and the watcher
-# rebuilds CSS/JS on save, so only Go changes need a restart.
+# Templates reload per request. Only Go changes need a server restart.
+# Start the database, object store, server and asset watcher.
 dev:
     docker compose up -d db minio minio-init
     @echo "Waiting for database and object store..."
@@ -29,8 +24,6 @@ dev-assets:
 build-assets:
     cd ui && bun install && bun run build
 
-# === Build ===
-
 # Build backend server
 build-backend:
     go build -o bin/server ./cmd/server
@@ -46,10 +39,7 @@ build-prod:
     cd ui && bun install && bun run build
     go build -tags embed -ldflags="-w -s" -o bin/filemonk-server ./cmd/server
 
-# === Test ===
-
-# Pure frontend logic (table sorting and filtering). No browser needed, so it
-# runs in the same second as the Go unit tests rather than with the e2e suite.
+# Run frontend unit tests without a browser or server.
 test-frontend-unit:
     cd ui && bun test src/js
 
@@ -62,12 +52,8 @@ test-e2e-backend:
     @docker compose exec -T db psql -U filemonk -d filemonk -c "CREATE DATABASE filemonk_test;" 2>/dev/null || true
     go test -v ./internal/e2e/... -count=1
 
-# Run frontend E2E tests (requires a running server — see `just dev`).
-#
-# Seeds first: the suite signs in as fixed accounts, and a stack brought up on
-# empty volumes has only the administrator the compose seed creates. Without
-# this the whole suite fails at the login form, which looks like the app is
-# broken rather than like a missing fixture.
+# The suite signs in as fixed accounts that are absent from a fresh stack.
+# Seed the fixtures and run browser tests against a running server.
 test-e2e-frontend: seed
     cd ui && bun install && bun run test:e2e
 
@@ -77,8 +63,6 @@ test-e2e-frontend-ui:
 
 # Run all tests
 test: test-frontend-unit test-backend test-e2e-backend
-
-# === Lint/Format ===
 
 # Run backend linter
 lint-backend:
@@ -91,13 +75,7 @@ lint: lint-backend
 fmt:
     go fmt ./...
 
-# === Database ===
-
-# Start database
-# Regenerate the sqlc query layer. The sqlc version is pinned as a Go tool
-# dependency in go.mod, so this produces the same output on every machine —
-# before it was pinned, regenerating on a newer sqlc silently changed column
-# nullability on unrelated queries.
+# Regenerate the query layer using the sqlc version pinned in tools/go.mod.
 sqlc:
     go tool -modfile=tools/go.mod sqlc generate
     go build ./...
@@ -118,9 +96,8 @@ sqlc-check:
     fi
     go build ./...
 
-# Create the first administrator. Required on a fresh install: there is no
-# registration endpoint, and every user-creation API needs an admin to call it,
-# so without this the only way in is hand-writing a bcrypt hash into SQL.
+# Bootstrap the first administrator on a fresh install. Account creation
+# otherwise requires an existing administrator.
 #
 #   FILEMONK_ADMIN_PASSWORD=... just create-admin you@example.com
 create-admin email name="":
@@ -191,8 +168,6 @@ db-reset:
 db-shell:
     docker compose exec db psql -U filemonk -d filemonk
 
-# === Documentation ===
-#
 # Zensical site. The config must be passed explicitly: auto-discovery looks
 # for mkdocs.yml, not zensical.yml.
 docs-dev:
@@ -202,8 +177,6 @@ docs-dev:
 docs-build:
     cd docs && uv run zensical build -f zensical.yml
 
-# === Release ===
-#
 # Builds the container image and pushes it to a registry. These targets are for
 # whoever deploys this; nothing here is required to develop or run FileMonk.
 #

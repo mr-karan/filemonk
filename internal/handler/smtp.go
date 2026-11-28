@@ -35,11 +35,8 @@ func (h *SMTPHandler) RegisterRoutes(r chi.Router) {
 	r.Post("/test", h.Test)
 }
 
-// SMTPView is what an administrator may read back.
-//
-// There is no password field, and there must never be one. Whether a password
-// is stored is the only thing worth saying about it — the same shape
-// StorageLocationView uses, for the same reason.
+// SMTPView exposes whether a password exists. It must never expose the password
+// itself.
 type SMTPView struct {
 	Configured         bool   `json:"configured"`
 	Host               string `json:"host"`
@@ -51,7 +48,6 @@ type SMTPView struct {
 	PasswordConfigured bool   `json:"password_configured"`
 }
 
-// SMTPRequest is an administrator setting the relay up.
 type SMTPRequest struct {
 	Host        string `json:"host"`
 	Port        int    `json:"port"`
@@ -196,8 +192,7 @@ func (h *SMTPHandler) Save(w http.ResponseWriter, r *http.Request) {
 		UserID:       actorID(actor),
 		Action:       model.AuditSettingsSMTPUpdate,
 		ResourceType: "smtp",
-		// Never the password, and never a field that could hold it.
-		Metadata: model.JSONB{"host": cfg.Host, "port": cfg.Port, "from": cfg.FromAddress},
+		Metadata:     model.JSONB{"host": cfg.Host, "port": cfg.Port, "from": cfg.FromAddress},
 	})
 
 	h.Get(w, r)
@@ -219,20 +214,14 @@ func (h *SMTPHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	NoContent(w)
 }
 
-// TestRecipient is one address a test message may be sent to.
 type TestRecipient struct {
 	Email string `json:"email"`
 	Name  string `json:"name"`
 	Self  bool   `json:"self"`
 }
 
-// TestRecipients lists who a test message may go to: administrators, and
-// nobody else.
-//
-// It exists so the dropdown is populated from the same query that enforces the
-// choice. A list built from /users and filtered in the browser would be a
-// second definition of "eligible", and the two would eventually disagree —
-// which is how a client-side restriction becomes no restriction.
+// TestRecipients populates the dropdown from the same administrator query that
+// governs delivery.
 func (h *SMTPHandler) TestRecipients(w http.ResponseWriter, r *http.Request) {
 	actor := middleware.GetUserFromContext(r.Context())
 
@@ -258,16 +247,9 @@ type TestRequest struct {
 	To string `json:"to"`
 }
 
-// Test sends a message to an administrator, and to nobody else.
-//
-// Synchronously, unlike every other send, so a misconfiguration surfaces here
-// rather than in an invitation that quietly never arrives.
-//
-// The recipient is checked against MailableAdmins rather than trusted from the
-// request. Without that this endpoint is a way for one administrator to send
-// instance-branded mail to any address they can type — a phish with the right
-// envelope — and the dropdown in the UI would be the only thing standing in the
-// way, which is to say nothing at all.
+// Test sends synchronously so relay failures reach the administrator. Restricting
+// delivery to administrators prevents this endpoint from sending instance-branded
+// mail to arbitrary addresses.
 func (h *SMTPHandler) Test(w http.ResponseWriter, r *http.Request) {
 	actor := middleware.GetUserFromContext(r.Context())
 	if actor == nil {
@@ -275,7 +257,6 @@ func (h *SMTPHandler) Test(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// A body is optional: with none, the test goes to the caller.
 	var req TestRequest
 	if r.Body != nil {
 		_ = json.NewDecoder(r.Body).Decode(&req)

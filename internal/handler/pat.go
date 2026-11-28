@@ -14,37 +14,31 @@ import (
 	"github.com/mr-karan/filemonk/internal/repository"
 )
 
-// PersonalAccessTokenHandler handles PAT endpoints
-// Tokens are scoped to the current user.
+// PersonalAccessTokenHandler scopes tokens to the current user.
 type PersonalAccessTokenHandler struct {
 	patRepo *repository.PersonalAccessTokenRepository
 }
 
-// NewPersonalAccessTokenHandler creates a new PersonalAccessTokenHandler
 func NewPersonalAccessTokenHandler(patRepo *repository.PersonalAccessTokenRepository) *PersonalAccessTokenHandler {
 	return &PersonalAccessTokenHandler{patRepo: patRepo}
 }
 
-// RegisterRoutes registers PAT routes
 func (h *PersonalAccessTokenHandler) RegisterRoutes(r chi.Router) {
 	r.Get("/", h.List)
 	r.Post("/", h.Create)
 	r.Delete("/{id}", h.Revoke)
 }
 
-// CreatePATRequest represents a request to create a PAT
 type CreatePATRequest struct {
 	Name      string  `json:"name"`
 	ExpiresAt *string `json:"expires_at,omitempty"`
 }
 
-// CreatePATResponse represents a PAT creation response
 type CreatePATResponse struct {
 	Token string                     `json:"token"`
 	PAT   *model.PersonalAccessToken `json:"pat"`
 }
 
-// Create creates a new PAT
 func (h *PersonalAccessTokenHandler) Create(w http.ResponseWriter, r *http.Request) {
 	user := middleware.GetUserFromContext(r.Context())
 	if user == nil {
@@ -86,7 +80,6 @@ func mintPAT(w http.ResponseWriter, r *http.Request, repo *repository.PersonalAc
 	Created(w, CreatePATResponse{Token: token, PAT: pat})
 }
 
-// List lists PATs for the current user
 func (h *PersonalAccessTokenHandler) List(w http.ResponseWriter, r *http.Request) {
 	user := middleware.GetUserFromContext(r.Context())
 	if user == nil {
@@ -105,7 +98,6 @@ func (h *PersonalAccessTokenHandler) List(w http.ResponseWriter, r *http.Request
 	Paginated(w, tokens, total, limit, offset)
 }
 
-// Revoke revokes a PAT
 func (h *PersonalAccessTokenHandler) Revoke(w http.ResponseWriter, r *http.Request) {
 	user := middleware.GetUserFromContext(r.Context())
 	if user == nil {

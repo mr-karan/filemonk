@@ -18,9 +18,7 @@ import (
 var ErrQuotaExceeded = errors.New("storage quota exceeded")
 var ErrRevisionConflict = errors.New("file version changed; reload the file before replacing it")
 
-// CreateFileWithinQuota publishes an object registered in the deletion
-// queue. It re-checks the destination under lock and claims the object in the
-// transaction that creates the file.
+// CreateFileWithinQuota expects the object to be registered in the deletion queue.
 func (r *TreeStore) CreateFileWithinQuota(ctx context.Context, projectID uuid.UUID, file *model.File, destination authorization.FolderMutationCheck) error {
 	return r.createFileWithinQuota(ctx, projectID, file, nil, destination, nil)
 }
@@ -31,9 +29,7 @@ func (r *TreeStore) CreateFileReplacing(ctx context.Context, projectID uuid.UUID
 	return r.createFileWithinQuota(ctx, projectID, file, nil, destination, &replacement)
 }
 
-// PublishUpload turns a fully staged upload into a file. versionLimit applies
-// when the upload replaces an existing file. The target check runs under
-// lock before replacing the current revision.
+// PublishUpload applies versionLimit only when replacing an existing file.
 func (r *TreeStore) PublishUpload(ctx context.Context, projectID, uploadID, lease uuid.UUID, file *model.File, versionLimit int, target authorization.FileMutationCheck, destination authorization.FolderMutationCheck) error {
 	return r.createFileWithinQuota(ctx, projectID, file, &uploadPublication{id: uploadID, lease: lease, versionLimit: versionLimit, target: target}, destination, nil)
 }
@@ -61,8 +57,6 @@ func lockProjectQuota(ctx context.Context, q *sqlc.Queries, projectID uuid.UUID)
 	return &quota.StorageQuotaBytes, nil
 }
 
-// checkQuota rejects incoming bytes that would take an already locked
-// project past its limit.
 func (m *projectMutation) checkQuota(ctx context.Context, incoming int64) error {
 	if m.quota == nil {
 		return nil
@@ -167,10 +161,8 @@ func (r *TreeStore) replaceFileContentWithinQuota(ctx context.Context, projectID
 	return r.db.mutateProject(ctx, projectID, true, func(m *projectMutation) error {
 		queries := m.q
 		if source != nil {
-			// A MOVE deletes its source, so the source needs the same treatment the
-			// destination gets. The fence below pins id, revision, folder and name,
-			// which catches a source that changed but not one whose folder moved
-			// out of the caller's reach while the object was being copied.
+			// A MOVE deletes the source. Its original folder can also move out of the
+			// caller's reach while the bytes are being copied.
 			if sourceCheck != nil {
 				if err := m.lockFileInProject(ctx, source.ID, sourceCheck, ErrRevisionConflict); err != nil {
 					return err
@@ -204,14 +196,9 @@ func (m *projectMutation) replaceContent(ctx context.Context, fileID, expected u
 	if err != nil {
 		return fmt.Errorf("locking current version: %w", err)
 	}
-	// Authority first, then the concurrency fence. Overwriting is a write to the
-	// file that is already there, so it needs the same authority as deleting it,
-	// and the fence says nothing about a file that moved out of the caller's
-	// reach while their bytes were arriving.
-	//
-	// Order matters for what the caller is told as much as for correctness: a
-	// caller who may not touch this file should hear that, not "the version
-	// changed", which would answer a question they were never entitled to ask.
+	// Overwrite requires delete authority on the destination. Check authority
+	// before reporting a version conflict so a caller cannot learn that a file
+	// outside their reach changed.
 	if err := m.checkFile(ctx, fileID, current.FolderID, target); err != nil {
 		return err
 	}
@@ -273,21 +260,12 @@ func (r *TreeStore) createFile(ctx context.Context, q *sqlc.Queries, file *model
 	return nil
 }
 
-// Create inserts a folder, deriving its path from its parent's.
-//
-// Deriving and inserting happen in one transaction, under the same per-project
-// lock Relocate takes, because they are two halves of one decision. Read
-// outside a transaction, the parent's path could be stale by the time the row
-// landed: a relocation of /a to /b could commit in between, and the insert
-// still went in with parent_id pointing at /b and a path under /a. Share
-// containment is decided by path prefixes, so that folder was reachable through
-// a share of a subtree it had already been moved out of.
+// Create takes the same project lock as Relocate. Shares use path prefixes
+// for containment, so using a stale parent path would expose the new folder
+// through a share it no longer belongs to.
 func (r *TreeStore) CreateFolder(ctx context.Context, folder *model.Folder, check authorization.FolderMutationCheck) error {
 	result, err := mutateProject(ctx, r.db, folder.ProjectID, false, func(m *projectMutation) (sqlc.Folder, error) {
 		if folder.ParentID != nil {
-			// FOR UPDATE as well as the advisory lock: the lock serializes this
-			// against a relocation, and the row lock means the path this folder is
-			// built from cannot move between being read and being used.
 			parent, err := m.lockFolder(ctx, *folder.ParentID, ErrInvalidEntryParent)
 			if err != nil {
 				return sqlc.Folder{}, err
@@ -358,8 +336,6 @@ func chooseEntryName(ctx context.Context, queries *sqlc.Queries, folderID uuid.U
 	}
 }
 
-// splitExtension divides name at its last dot, keeping a leading dot as part
-// of the stem (".bashrc") and a .tar.* compound extension whole.
 func splitExtension(name string) (stem, ext string) {
 	stem = name
 	if dot := strings.LastIndexByte(name, '.'); dot > 0 {

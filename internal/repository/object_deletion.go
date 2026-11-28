@@ -12,7 +12,6 @@ import (
 	"github.com/mr-karan/filemonk/internal/model"
 )
 
-// PendingObjectDeletion is one object waiting out its grace period.
 type PendingObjectDeletion struct {
 	ID          uuid.UUID
 	StorageKey  string
@@ -21,13 +20,8 @@ type PendingObjectDeletion struct {
 	DeleteAfter time.Time
 }
 
-// ObjectDeletionRepository queues object deletions instead of performing them.
-//
-// Deleting the bytes the moment a row goes is the obvious thing and it is wrong
-// twice over: a backup taken before the purge cannot restore the file it still
-// has a row for, and a process that stops mid-delete loses both the work and
-// any record of what it was doing. Queuing makes the deletion durable and gives
-// it a delay.
+// ObjectDeletionRepository retains bytes for backups and records cleanup work
+// that must survive a process crash.
 type ObjectDeletionRepository struct {
 	db *DB
 }
@@ -51,7 +45,6 @@ func (r *ObjectDeletionRepository) Enqueue(ctx context.Context, backend model.St
 	return enqueueObjectDeletions(ctx, r.db.Queries, backend, keys, pgtype.Timestamptz{})
 }
 
-// EnqueueAt queues objects at an explicit due time for tests.
 func (r *ObjectDeletionRepository) EnqueueAt(ctx context.Context, backend model.StorageBackend, keys []string, after time.Time) error {
 	return enqueueObjectDeletions(ctx, r.db.Queries, backend, keys, pgtype.Timestamptz{Time: after, Valid: true})
 }
@@ -93,7 +86,6 @@ func claimObjectForPublication(ctx context.Context, queries *sqlc.Queries, proje
 	return nil
 }
 
-// Due returns objects whose grace period has passed.
 func (r *ObjectDeletionRepository) Due(ctx context.Context, cutoff time.Time, after *PendingObjectDeletion, limit int) ([]PendingObjectDeletion, error) {
 	params := sqlc.ListDueObjectDeletionsParams{Cutoff: cutoff, BatchSize: int32(limit)}
 	if after != nil {
@@ -114,7 +106,6 @@ func (r *ObjectDeletionRepository) Due(ctx context.Context, cutoff time.Time, af
 	return out, nil
 }
 
-// Done removes a queue entry after its object is gone.
 func (r *ObjectDeletionRepository) Done(ctx context.Context, id uuid.UUID) error {
 	if err := r.db.Queries.DeletePendingObjectDeletion(ctx, id); err != nil {
 		return fmt.Errorf("failed to clear a pending object deletion: %w", err)
@@ -122,11 +113,8 @@ func (r *ObjectDeletionRepository) Done(ctx context.Context, id uuid.UUID) error
 	return nil
 }
 
-// Failed records an attempt that did not succeed and pushes the next one out.
-//
-// The row is kept. A storage outage must not turn into a permanently orphaned
-// object, and the attempt count is what tells an operator that a key is stuck
-// rather than merely waiting.
+// Failed keeps the object eligible for retry after a storage outage. Operators
+// can use the attempt count to identify keys that repeatedly fail.
 func (r *ObjectDeletionRepository) Failed(ctx context.Context, id uuid.UUID, cause string, retryAfter time.Time) error {
 	if err := r.db.Queries.FailPendingObjectDeletion(ctx, sqlc.FailPendingObjectDeletionParams{ID: id, LastError: &cause, DeleteAfter: retryAfter}); err != nil {
 		return fmt.Errorf("failed to record a deletion failure: %w", err)

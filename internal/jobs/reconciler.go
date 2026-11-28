@@ -18,15 +18,8 @@ const (
 	ReconcilerBatchSize   = 500
 	reconcilerGracePeriod = 15 * time.Minute
 
-	// ReconcilerVerifyBatch is how many objects have their bytes re-read and
-	// hashed each pass.
-	//
-	// Small on purpose. Verification is the only part of this job that moves
-	// data, and on S3 that is egress billed by the gigabyte — so it samples
-	// rather than sweeps. At one pass every thirty minutes this is a few
-	// hundred files a day, which on an instance this size comes round often
-	// enough to catch corruption long before anyone opens the file, without
-	// anybody noticing the cost.
+	// ReconcilerVerifyBatch bounds a sample because reading objects to verify
+	// their hashes can incur S3 egress charges.
 	ReconcilerVerifyBatch = 10
 
 	// reconcilerVerifyMaxBytes skips objects too large to be worth streaming
@@ -75,7 +68,6 @@ func NewReconcilerJob(store *repository.JobRepository, storageManager *storage.M
 	}
 }
 
-// run checks recent files against storage and reports anything inconsistent.
 func (j *reconciler) run(ctx context.Context) (int, error) {
 	missing, err := j.findMissingObjects(ctx)
 	if err != nil {
@@ -104,24 +96,8 @@ func (j *reconciler) run(ctx context.Context) (int, error) {
 	return missing + stalled + mismatched, nil
 }
 
-// verifyChecksums re-reads a sample of objects and checks their bytes against
-// the digest recorded when they were uploaded.
-//
-// Nothing did this before. Every upload path hashes what it receives and stores
-// the result on the file row, and that digest was then never compared to
-// anything again — a comment in the S3 backend claimed the reconciler checked
-// it, and the reconciler only checked that the object existed. So a file whose
-// bytes were wrong looked identical to one that was fine, at every layer, for
-// as long as it sat there.
-//
-// That is not hypothetical. The resume path could publish a file padded with
-// zeros where its first chunks should have been: exactly the right length, so
-// every size check passed, and a stored checksum describing bytes the object no
-// longer contained. This is the check that would have said so.
-//
-// A mismatch is reported, never repaired. The right bytes are not available
-// here, and overwriting either side would destroy the evidence needed to
-// recover the file from a backup.
+// verifyChecksums reports mismatches. Overwriting either side would destroy
+// evidence needed for recovery from a backup.
 func (j *reconciler) verifyChecksums(ctx context.Context) (int, error) {
 	return j.scan(ctx, "checksum", ReconcilerVerifyBatch,
 		func(ctx context.Context, after repository.ReconciliationCursor, before time.Time, limit int) ([]repository.ReconciliationCandidate, error) {

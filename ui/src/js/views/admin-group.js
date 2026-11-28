@@ -14,10 +14,8 @@ function component({ group, members, projects, grantRole }) {
     grantProjectID: '',
     grantRoleValue: grantRole,
 
-
     limits: { quotaGiB: '', maxFileGiB: '', ttlDays: '' },
 
-    // Only offer people who aren't in the team already.
     get addableUsers() {
       const inTeam = new Set(this.members.map((m) => m.id));
       return this.users.filter((usr) => !inTeam.has(usr.id));

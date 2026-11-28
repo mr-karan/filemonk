@@ -13,13 +13,11 @@ import (
 
 type resolveAccess func(ctx context.Context, userID, projectID uuid.UUID, kind ResourceKind, resourceID *uuid.UUID) (EffectiveAccess, error)
 
-// AccessStore returns persisted authorization facts.
 type AccessStore interface {
 	ResolveEffectiveAccess(ctx context.Context, userID, projectID uuid.UUID, kind ResourceKind, resourceID *uuid.UUID) (EffectiveAccess, error)
 	ResolveEffectiveProjectAccessFor(ctx context.Context, userID uuid.UUID, projectIDs []uuid.UUID) (map[uuid.UUID]EffectiveAccess, error)
 }
 
-// Evaluator makes authorization decisions from normalized role permissions.
 type Evaluator struct {
 	access AccessStore
 }
@@ -160,7 +158,6 @@ type SharedFolderAccess struct {
 	Capabilities Capabilities
 }
 
-// ReadSharedFolder checks both permissions needed to enumerate a folder.
 func (e *Evaluator) ReadSharedFolder(ctx context.Context, principal Principal, resource Resource) (SharedFolderAccess, error) {
 	access, err := require(ctx, principal, resource, e.resolve, true, ActionFolderRead, ActionFileRead)
 	if err != nil {
@@ -173,20 +170,17 @@ func (e *Evaluator) ReadSharedFolder(ctx context.Context, principal Principal, r
 	}, nil
 }
 
-// RequireMutation evaluates permissions using the transaction's current tree and bindings.
 func RequireMutation(ctx context.Context, principal Principal, resource Resource, access TxAccess, action Action, additional ...Action) error {
 	_, err := require(ctx, principal, resource, access.EffectiveAccess, false, action, additional...)
 	return err
 }
 
-// FolderMutationCheck rechecks authority to change a folder inside the write transaction.
 func (e *Evaluator) FolderMutationCheck(principal Principal, action Action) FolderMutationCheck {
 	return func(ctx context.Context, folder FolderSnapshot, access TxAccess) error {
 		return RequireMutation(ctx, principal, FolderResource(folder.ProjectID, folder.ID), access, action)
 	}
 }
 
-// FileMutationCheck rechecks authority to change a file inside the write transaction.
 func (e *Evaluator) FileMutationCheck(principal Principal, action Action) FileMutationCheck {
 	return func(ctx context.Context, file FileSnapshot, access TxAccess) error {
 		return RequireMutation(ctx, principal, FileResource(file.ProjectID, file.ID), access, action)
@@ -220,7 +214,6 @@ func (e *Evaluator) FolderDeleteCheck(principal Principal) FolderMutationCheck {
 	}
 }
 
-// AllFileMutationChecks runs checks in order and fails on the first denial.
 func AllFileMutationChecks(checks ...FileMutationCheck) FileMutationCheck {
 	return func(ctx context.Context, file FileSnapshot, access TxAccess) error {
 		for _, check := range checks {

@@ -21,11 +21,8 @@ ORDER BY sg.created_at DESC;
 DELETE FROM share_grants WHERE id = $1 RETURNING id;
 
 -- name: SubtreeHasShareGrantRootForSubject :one
--- Whether deleting this folder would take a grant root of the caller's with it.
--- A grant root is the thing that was shared: the grantee works inside it, but
--- removing it is the granter's call. The whole subtree counts, because a delete
--- trashes every folder below the target too — checking only the named folder
--- let a caller destroy a separately granted folder by deleting its parent.
+-- A share grant gives no authority to remove its root. A grantee could
+-- otherwise remove a separately granted folder by deleting an ancestor.
 SELECT EXISTS (
     SELECT 1
     FROM user_grant_bindings sg

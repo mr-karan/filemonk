@@ -223,9 +223,8 @@ const getFolderProject = `-- name: GetFolderProject :one
 SELECT project_id FROM folders WHERE id = $1 AND deleted_at IS NULL
 `
 
-// Which project a folder belongs to. Used to re-establish scope after a row
-// lock that deliberately does not join, so the lock cannot be confused by
-// EvalPlanQual but the caller still refuses a resource from another project.
+// The caller checks project scope after locking the folder without a join
+// to avoid EvalPlanQual dropping the match when the folder moves.
 func (q *Queries) GetFolderProject(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {
 	row := q.db.QueryRow(ctx, getFolderProject, id)
 	var project_id uuid.UUID

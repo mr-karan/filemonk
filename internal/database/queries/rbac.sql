@@ -78,7 +78,6 @@ WITH candidate_roles AS (
 
     UNION
 
-    -- Exact grants apply to the requested resource.
     SELECT sg.role_id, sg.resource_type::text, NULL
     FROM user_grant_bindings sg
     WHERE sqlc.narg('resource_id')::uuid IS NOT NULL
@@ -89,13 +88,8 @@ WITH candidate_roles AS (
 
     UNION
 
-    -- Folder grants inherit to descendants of the requested file or folder.
-    --
-    -- The granted folder must still be live. Trashing keeps a folder's path, and
-    -- the unique index over paths covers only live rows, so a trashed folder's
-    -- path can be taken by a new one. Without this filter a grant on a trashed
-    -- folder kept matching whatever later occupied its path, handing the grantee
-    -- authority over a subtree nobody had shared with them.
+    -- A new folder can reuse a trashed folder's path. A grant on the trashed
+    -- folder must never confer access to the new folder.
     SELECT sg.role_id, 'folder', granted.path
     FROM user_grant_bindings sg
     JOIN folders granted ON granted.id = sg.resource_id
@@ -149,8 +143,7 @@ LEFT JOIN rbac_role_permissions rrp ON rrp.role_id = cr.role_id
 LEFT JOIN rbac_permissions rp ON rp.id = rrp.permission_id;
 
 -- name: ResolveEffectiveProjectAccessFor :many
--- Resolve a project listing in one round trip. Role permissions are unioned,
--- matching ResolveEffectiveAccess when direct and team grants overlap.
+-- Direct and team grants combine the same way here as in ResolveEffectiveAccess.
 WITH requested_projects AS (
     SELECT UNNEST(sqlc.arg('project_ids')::uuid[]) AS project_id
 ), candidate_roles AS (

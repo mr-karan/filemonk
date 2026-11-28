@@ -2,9 +2,8 @@
 {{ template "header" . }}
 
 <section x-data="usersView({{ ToJSON .InviteURL }})">
-	{{/* The filter controls live in the page header and the rows live in the
-	     card below, so the table component has to own both. This wrapper is
-	     display:contents, present only to give them one Alpine scope. */}}
+	{{/* The table component needs both the header controls and the card rows
+	     in the same Alpine scope. */}}
 	<div class="table-scope" {{ if eq .Page.Pages 1 }}x-data="table({ sort: 'name' })"{{ end }}>
 	<header class="page-header">
 		<div>
@@ -12,9 +11,8 @@
 			<p class="page-subtitle">Everyone with an account on this instance.</p>
 		</div>
 		<div class="page-actions">
-			{{/* Every user is on the page, so the filter is instant and local.
-			     The GET form is kept so it still works with JavaScript off,
-			     where the server does the same search. */}}
+			{{/* Local filtering requires a single page of results. The GET form
+			     works without JavaScript. */}}
 				<form method="get" class="search-form">
 				<fieldset class="group">
 					<input type="search" name="q" value="{{ .Query }}" placeholder="Search name or email" aria-label="Search users" data-cy="search"
@@ -30,8 +28,6 @@
 				<option value="member">Members</option>
 				<option value="service">Service accounts</option>
 			</select>
-			{{/* The heading keeps the instance total, which is a fact about the
-			     instance. This says how much of it you are looking at. */}}
 			<span class="table-count" role="status" aria-live="polite" data-cy="match-count"
 				x-cloak x-show="filtered" x-text="`${matches} of ${total}`"></span>
 			{{ end }}
@@ -169,11 +165,9 @@
 			</div>
 		</div>
 	{{ end }}
-	</div>{{/* .table-scope */}}
+	</div>
 
 
-
-	{{/* Create + invite dialog. */}}
 	<dialog x-ref="dialog" closedby="any">
 		<form @submit.prevent="submitNew">
 			<header><h3>Invite a user</h3></header>
@@ -188,8 +182,7 @@
 					<input type="email" x-model="form.email" required maxlength="255" data-cy="invite-email" />
 					{{/* Said before the invitation is created, not only after, because
 					     it decides whether the administrator needs to keep the link
-					     or can close the dialog. The old copy — "nothing is emailed"
-					     — predates SMTP support and was simply wrong. */}}
+					     or can close the dialog. */}}
 					<small data-hint>
 						{{ if .MailConfigured }}
 						<span>

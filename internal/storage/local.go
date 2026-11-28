@@ -12,7 +12,6 @@ import (
 	"time"
 )
 
-// LocalBackend stores files on the local filesystem.
 type LocalBackend struct {
 	rootDir string
 
@@ -31,8 +30,6 @@ type LocalBackend struct {
 	prune sync.RWMutex
 }
 
-// NewLocalBackend creates a new LocalBackend.
-// rootDir is the directory under which all files will be stored.
 func NewLocalBackend(rootDir string) (*LocalBackend, error) {
 	if err := os.MkdirAll(rootDir, 0750); err != nil {
 		return nil, fmt.Errorf("failed to create local storage root %q: %w", rootDir, err)
@@ -80,9 +77,6 @@ func (b *LocalBackend) Put(_ context.Context, key string, reader io.Reader, size
 		return fmt.Errorf("failed to close file %q after writing: %w", key, closeErr)
 	}
 
-	// A declared size that does not match what arrived means the caller and
-	// the stream disagree. Keeping the file would record a length the bytes
-	// do not support, so the partial write is discarded.
 	if sizeMismatch {
 		_ = root.Remove(dest)
 		return fmt.Errorf("size mismatch writing %q: declared %d, wrote %d", key, size, written)
@@ -107,7 +101,6 @@ func (b *LocalBackend) Put(_ context.Context, key string, reader io.Reader, size
 	return nil
 }
 
-// Get opens and returns a ReadCloser for the given key.
 func (b *LocalBackend) Get(_ context.Context, key string) (io.ReadCloser, error) {
 	path, err := b.keyPath(key)
 	if err != nil {
@@ -151,7 +144,6 @@ func (b *LocalBackend) Delete(_ context.Context, key string) error {
 	return nil
 }
 
-// GetRange returns part of a file without reading what comes before it.
 func (b *LocalBackend) GetRange(_ context.Context, key string, offset, length int64) (io.ReadCloser, error) {
 	path, err := b.keyPath(key)
 	if err != nil {
@@ -187,7 +179,6 @@ func (b *LocalBackend) GetRange(_ context.Context, key string, offset, length in
 	return readCloser{Reader: io.LimitReader(f, length), Closer: f}, nil
 }
 
-// readCloser pairs a reader with a closer that owns a different resource.
 type readCloser struct {
 	io.Reader
 	io.Closer
@@ -200,7 +191,6 @@ func (b *LocalBackend) GetPresignedURL(context.Context, string, string, time.Dur
 	return "", fmt.Errorf("local storage does not support presigned URLs")
 }
 
-// Exists reports whether a file exists.
 func (b *LocalBackend) Exists(_ context.Context, key string) (bool, error) {
 	path, err := b.keyPath(key)
 	if err != nil {
@@ -223,7 +213,6 @@ func (b *LocalBackend) Exists(_ context.Context, key string) (bool, error) {
 	return false, fmt.Errorf("failed to stat file %q: %w", key, err)
 }
 
-// Copy duplicates a file from srcKey to dstKey.
 func (b *LocalBackend) Copy(_ context.Context, srcKey, dstKey string) error {
 	srcPath, err := b.keyPath(srcKey)
 	if err != nil {
@@ -251,8 +240,6 @@ func (b *LocalBackend) Copy(_ context.Context, srcKey, dstKey string) error {
 		return fmt.Errorf("failed to create destination file %q: %w", dstKey, err)
 	}
 
-	// As in Put, the close is where a buffered write can fail, so both errors
-	// are gathered before the destination is declared good.
 	_, copyErr := io.Copy(dst, src)
 	closeErr := dst.Close()
 	if copyErr != nil {
@@ -266,11 +253,6 @@ func (b *LocalBackend) Copy(_ context.Context, srcKey, dstKey string) error {
 	return nil
 }
 
-// createUnderDir creates a file, making its parent directories first.
-//
-// Held against the pruner for the whole MkdirAll-then-Create, which is the only
-// way to be sure the directory still exists when the file lands in it. See the
-// prune mutex on LocalBackend.
 func (b *LocalBackend) createUnderDir(root *os.Root, dest string) (*os.File, error) {
 	b.prune.RLock()
 	defer b.prune.RUnlock()
@@ -282,8 +264,6 @@ func (b *LocalBackend) createUnderDir(root *os.Root, dest string) (*os.File, err
 	return root.OpenFile(dest, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0640)
 }
 
-// ErrPathTraversal is returned for a key that tries to escape the storage
-// root.
 var ErrPathTraversal = errors.New("path traversal in storage key")
 
 // keyPath converts a storage key to a clean path relative to the storage root.

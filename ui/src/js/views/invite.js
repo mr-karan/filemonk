@@ -4,8 +4,6 @@ import * as u from '../utils.js';
 function component() {
   return {
     token: '',
-    // True when the token arrived in the link, which decides whether the
-    // paste-a-token field is shown at all.
     fromLink: false,
 
     init() {
@@ -37,9 +35,7 @@ function component() {
         password: this.password,
       });
 
-      // Redemption also establishes the HttpOnly browser session. Asking for
-      // the new password again here made “Set password & sign in” a lie and
-      // turned onboarding into two authentication steps.
+      // Redemption also establishes the HttpOnly browser session.
       u.redirect('/', 'Password set — you are signed in');
     },
   };

@@ -54,7 +54,7 @@ func (r *SMTPRepository) Get(ctx context.Context) (*SMTPConfig, error) {
 	return c, nil
 }
 
-// Save writes the relay settings. A nil password clears the stored one.
+// Save clears the stored password when password is nil.
 func (r *SMTPRepository) Save(ctx context.Context, c *SMTPConfig) error {
 	var version *int32
 	var keyID *string
@@ -74,7 +74,6 @@ func (r *SMTPRepository) Save(ctx context.Context, c *SMTPConfig) error {
 	return nil
 }
 
-// Delete removes the relay settings, turning mail off.
 func (r *SMTPRepository) Delete(ctx context.Context) error {
 	if err := r.db.Queries.DeleteSMTPConfig(ctx); err != nil {
 		return fmt.Errorf("failed to remove the smtp configuration: %w", err)

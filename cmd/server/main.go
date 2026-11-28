@@ -25,8 +25,6 @@ import (
 var (
 	configPath = flag.String("config", "", "path to HUML config file")
 
-	// A fresh install has no users and no registration endpoint, so there is
-	// otherwise no way to get the first administrator in.
 	createAdminEmail = flag.String("create-admin", "", "create or update an administrator with this email, then exit (password from "+adminPasswordEnv+")")
 	createAdminName  = flag.String("admin-name", "", "display name for -create-admin (defaults to the email)")
 	createAdminIsAdm = flag.Bool("admin", true, "whether -create-admin grants administrator rights")
@@ -74,7 +72,6 @@ func run() error {
 		return fmt.Errorf("failed to load config: %w", err)
 	}
 
-	// Adjust log level from config.
 	logLevel := slog.LevelInfo
 	switch strings.ToLower(cfg.Log.Level) {
 	case "debug":
@@ -105,7 +102,6 @@ func run() error {
 
 	logger.Info("starting FileMonk server", "version", version)
 
-	// ── Database ──────────────────────────────────────────────────────────
 	ctx := context.Background()
 	db, err := app.OpenDatabase(ctx, cfg.Database, logger)
 	if err != nil {
@@ -119,7 +115,6 @@ func run() error {
 
 	logger.Info("database connected")
 
-	// ── HTTP server ───────────────────────────────────────────────────────
 	addr := fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.Port)
 
 	srv := &http.Server{
@@ -137,7 +132,6 @@ func run() error {
 		},
 	}
 
-	// Graceful shutdown
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
 	defer signal.Stop(quit)
@@ -178,7 +172,6 @@ func isTerminal(f *os.File) bool {
 	return info.Mode()&os.ModeCharDevice != 0
 }
 
-// bootstrapHandler builds the handler used before configuration is available.
 func bootstrapHandler() slog.Handler {
 	if isTerminal(os.Stdout) {
 		return tint.NewTextHandler(os.Stdout, &tint.Options{
