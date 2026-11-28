@@ -3,7 +3,11 @@
 <section>
 	<header class="page-header">
 		<nav class="breadcrumb" aria-label="Breadcrumb">
-			<a href="/p/{{ .Project.Slug }}">{{ .Project.Name }}</a>
+			{{ if and .Perms.CanReadFolders .Perms.CanReadFiles }}
+				<a href="/p/{{ .Project.Slug }}">{{ .Project.Name }}</a>
+			{{ else }}
+				<span>{{ .Project.Name }}</span>
+			{{ end }}
 			<span class="sep">{{ Icon "chevron-right" }}</span>
 			<h1 class="page-title" aria-current="page">Audit log</h1>
 		</nav>

@@ -7,8 +7,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mr-karan/filemonk/internal/authorization"
 	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/model"
+	"github.com/mr-karan/filemonk/internal/repository"
 )
 
 func TestAdminAuditPageAndExport(t *testing.T) {
@@ -165,6 +167,50 @@ func TestAuditPanelShowsOnlyChangedPairsAndMarksEmptyList(t *testing.T) {
 	for _, label := range []string{"Old name", "New name", "Old permissions", "New permissions"} {
 		if strings.Contains(body, "<dt>"+label+"</dt>") {
 			t.Errorf("audit panel shows the unchanged field %q", label)
+		}
+	}
+}
+
+// A role can grant the audit log without the files. The breadcrumb must not
+// link such a member to a project page that answers 403.
+func TestProjectAuditBreadcrumbLinksOnlyWhenTheProjectIsReadable(t *testing.T) {
+	env := webTestEnv(t)
+	owner := env.CreateUser("audit-crumb-owner@example.com", "Owner", false)
+	auditor := env.CreateUser("audit-crumb-auditor@example.com", "Auditor", false)
+	project := env.CreateProject(owner, "Ledger", "ledger")
+	role, err := env.AuthorizationRepo.CreateRole(t.Context(), repository.RoleDefinition{
+		Scope: "project", DisplayName: "Auditor", Slug: "auditor",
+		Permissions: []string{string(authorization.ActionProjectRead), string(authorization.ActionAuditRead)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.AddMember(project.ID, auditor.ID, model.Role(role.Slug))
+
+	link := `href="/p/ledger"`
+	for _, tc := range []struct {
+		user     *model.User
+		wantLink bool
+	}{{owner, true}, {auditor, false}} {
+		req := httptest.NewRequest(http.MethodGet, "/p/ledger/audit", nil)
+		req.AddCookie(&http.Cookie{Name: middleware.SessionCookie, Value: env.GetToken(tc.user)})
+		res := httptest.NewRecorder()
+		env.Router.ServeHTTP(res, req)
+		if res.Code != http.StatusOK {
+			t.Fatalf("%s: project audit returned %d", tc.user.Email, res.Code)
+		}
+		body := res.Body.String()
+		start := strings.Index(body, `class="breadcrumb"`)
+		if start < 0 {
+			t.Fatalf("%s: project audit has no breadcrumb", tc.user.Email)
+		}
+		crumb := body[start:]
+		crumb = crumb[:strings.Index(crumb, "</nav>")]
+		if got := strings.Contains(crumb, link); got != tc.wantLink {
+			t.Errorf("%s: breadcrumb link present = %v, want %v", tc.user.Email, got, tc.wantLink)
+		}
+		if !strings.Contains(crumb, "Ledger") {
+			t.Errorf("%s: breadcrumb lost the project name", tc.user.Email)
 		}
 	}
 }
