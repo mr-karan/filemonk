@@ -138,7 +138,7 @@ export function previewMixin() {
       const p = {
         id: f.id,
         name: f.name,
-        url: f.url,
+        url: kind === 'pdf' ? sameOriginPreviewURL(f.url) : f.url,
         kind,
         state: 'loading',
         reason: '',

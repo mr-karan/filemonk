@@ -137,7 +137,7 @@ test.describe('File preview and download', () => {
     expect(response.headers()['content-disposition']).toMatch(/^inline/)
     expect(response.headers()['x-frame-options']).toBe('SAMEORIGIN')
     expect(response.headers()['content-security-policy']).toContain("frame-ancestors 'self'")
-    await expect(page.locator('iframe[title="report.pdf"]')).toBeVisible()
+    await expect(page.locator('iframe.preview-frame')).toBeVisible()
     await expect.poll(() => page.frames().some(frame => frame.url() === response.url())).toBe(true)
 
     await page.keyboard.press('Escape')
