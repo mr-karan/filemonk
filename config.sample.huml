@@ -54,13 +54,19 @@ auth::
   access_token_expiry: "15m"
   refresh_token_expiry: "168h"
 
-  # OIDC providers (optional), keyed by provider name. Also set
-  # features.enable_oidc: true below.
+  # OIDC providers (optional), keyed by provider name (^[a-z0-9][a-z0-9_-]{0,31}$).
+  # Redirect URI is always {server.base_url}/api/v1/auth/callback/<name>.
+  # Enable with features.enable_oidc: true.
   # oidc::
-  #   google::
+  #   zitadel::
+  #     issuer_url: "https://auth.example.com"   # exact `issuer` from the discovery document
   #     client_id: "your-client-id"
-  #     client_secret: "your-client-secret"
-  #     issuer_url: "https://accounts.google.com"
+  #     client_secret: "your-client-secret"      # may be empty for a PKCE-only public client
+  #     display_name: "Acme SSO"                 # optional, defaults to the provider name
+  #     scopes::                                 # optional, defaults shown
+  #       - "openid"
+  #       - "profile"
+  #       - "email"
 
 # Every limit here keys on the client address, which is only truthful when
 # server.trusted_proxies names the proxies in front. Behind a load balancer that
@@ -146,14 +152,12 @@ log::
   format: "json"
 
 features::
+  # Master switch for OIDC sign-in; discovery runs at startup.
+  enable_oidc: false
+  # Allow verified SSO users in an allowed email domain to self-register.
+  enable_registration: false
   enable_metrics: true
   metrics_path: "/metrics"
   # Serve metrics on their own listener instead of the public server, for
   # example "127.0.0.1:9100". Empty keeps them on the public server.
   metrics_addr: ""
-
-  # Master switch for OIDC sign-in (configure providers under auth.oidc).
-  enable_oidc: false
-  # Lets an OIDC identity create its own account on first sign-in. Off means
-  # an administrator invites every account.
-  enable_registration: false

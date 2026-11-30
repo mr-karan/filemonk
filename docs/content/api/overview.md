@@ -148,7 +148,8 @@ that made the change stays signed in.
 
 ### OIDC
 
-`GET /api/v1/auth/providers` lists configured providers with their login URLs.
+`GET /api/v1/auth/providers` lists configured providers with their `name`,
+`display_name`, and `login_url`.
 The `/auth/login/{provider}` (accepting an optional same-site `next` path) and
 `/auth/callback/{provider}` routes exist only when OIDC is configured, and are
 for browsers, not API clients. The callback always responds with `303`: to the
@@ -254,8 +255,8 @@ follow their share grants on `/api/v1/shared` routes.
 
 | Method | Path | Notes |
 |---|---|---|
-| GET | `/auth/providers` | Configured OIDC providers, or `[]` when none |
-| GET | `/auth/capabilities` | `{"password_reset": bool}`, whether a mail relay is configured |
+| GET | `/auth/providers` | Configured OIDC providers (`name`, `display_name`, `login_url`), or `[]` when none |
+| GET | `/auth/capabilities` | `{"password_login": bool, "password_reset": bool}` |
 | POST | `/auth/login` | Email + password → JWT pair |
 | POST | `/auth/password-reset/request` | `{"email"}` → generic `202` whether the request is accepted, throttled, or for an unknown address |
 | POST | `/auth/invite/redeem` | Single-use invitation or password-reset token + new password → JWT pair |
@@ -273,6 +274,7 @@ follow their share grants on `/api/v1/shared` routes.
 | GET | `/users/search?q=` | Any user | By name or email, for pickers |
 | GET/POST | `/users` · GET/PATCH/DELETE `/users/{id}` | Instance admin | POST also issues an invite token. Demoting or deleting the last active instance admin returns `409` |
 | POST | `/users/{id}/invite` | Instance admin | New invite, also the password-reset path |
+| DELETE | `/users/{id}/identity` | Instance admin | Unlinks a user's SSO identity so a new verified sign-in can relink. Returns `204` (or `404` when none is linked) |
 | GET/POST | `/tokens` · DELETE `/tokens/{id}` | Any user | Own PATs only |
 | GET/POST/PATCH/DELETE | `/service-accounts…` | Instance admin | Includes `POST /service-accounts/{id}/tokens` |
 | GET | `/groups`, `/groups/{id}`, `/groups/{id}/members` | Any user | Teams |

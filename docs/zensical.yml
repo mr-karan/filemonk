@@ -57,6 +57,7 @@ nav:
   - Configuration: configuration.md
   - Deployment: deployment.md
   - Features:
+      - Authentication: features/authentication.md
       - Sharing: features/sharing.md
       - Roles & teams: features/rbac.md
       - Storage & retention: features/storage.md

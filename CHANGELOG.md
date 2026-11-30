@@ -21,6 +21,8 @@ FileMonk uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
 - `password_login_enabled` runtime setting in Admin → Settings → Accounts to
   disable password sign-in when OIDC is configured and an administrator has a
   linked identity.
+- Authentication guide (`docs/content/features/authentication.md`) with an
+  end-to-end Zitadel walkthrough.
 
 ### Changed
 

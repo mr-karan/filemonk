@@ -11,7 +11,7 @@ answers where to change it.
 |---|---|---|---|
 | **Bootstrap** | `database.url`, `auth.jwt_secret`, listen address, `settings.encryption_key` | HUML file or environment variables | by redeploying |
 | **Infrastructure** | storage locations and credentials, SMTP relay | `storage_locations` and `smtp_config` in PostgreSQL | admin UI, with constraints |
-| **Policy** | upload limits, share rules, retention, TTL defaults | `settings` row in PostgreSQL | admin UI |
+| **Policy** | upload limits, share rules, retention, email domains, `password_login_enabled` | `settings` row in PostgreSQL | admin UI |
 
 Bootstrap values stay outside the database because the server needs them before
 connecting to PostgreSQL or signing administrator sessions. Infrastructure and
@@ -58,6 +58,21 @@ project quota. See [Architecture](architecture.md) for how versions are stored.
 **`chunk_size_bytes`** sets the browser client's preferred TUS `PATCH` size,
 with a 5 MiB floor. The server stages each `PATCH` as its own block regardless
 of size, so other TUS clients can send any chunk size.
+
+## Runtime account and sign-in settings
+
+Two account policy settings live under **Administration > Settings > Accounts**
+in the database `settings` row:
+
+- **`allowed_email_domains`** restricts which email domains may be invited and
+  which verified addresses may sign in through SSO (checked on every SSO
+  sign-in, not only at creation). Empty allows invitations and existing SSO
+  accounts on any domain, but blocks OIDC self-registration.
+- **`password_login_enabled`** (default `true`) turns local password sign-in,
+  invitations, and password resets off while OIDC is active. Requires OIDC to
+  be enabled and the acting administrator to have a linked SSO identity. See
+  [Authentication](features/authentication.md) for details and break-glass
+  recovery.
 
 ---
 
@@ -129,6 +144,7 @@ degraded state:
 | `auth.jwt_secret` shorter than 32 characters | Too short to resist brute force. |
 | `server.base_url` missing or not an absolute URL | CSRF protection compares unsafe browser requests against this origin. Without an origin, the control cannot run. |
 | `features.enable_oidc` set with no `auth.oidc` providers | Providers configured while `features.enable_oidc` is `false` log a warning instead, because password login still works. |
+| Invalid `auth.oidc.<name>` configuration when `features.enable_oidc` is `true` | Rejects provider names outside `^[a-z0-9][a-z0-9_-]{0,31}$`, empty `client_id`, missing `issuer_url` (except built-in `github` and `google`), or an `issuer_url` that is not absolute, contains a query/fragment, or uses plain `http` on a non-loopback host. |
 | An OIDC provider unreachable at boot | Starting without it locks out OIDC users without an obvious error. |
 | `server.trusted_proxies` entry that is not a CIDR block | The proxy middleware drops entries it cannot parse, so a typo would silently trust nothing. |
 | `features.metrics_addr` not `host:port`, or on the public server's port and address | The metrics listener would fail to bind or shadow the public server. |
@@ -180,9 +196,11 @@ version as current.
 | `jwt_secret` | string | none (required) | See section 3. |
 | `access_token_expiry` | duration | `"15m"` | Short-lived JWT lifetime. |
 | `refresh_token_expiry` | duration | `"168h"` | 7 days. |
-| `oidc.<name>.client_id` | string | none | Providers are keyed by name (`auth.oidc.google...`). Requires `features.enable_oidc`. |
-| `oidc.<name>.client_secret` | string | none | Provider client secret. |
-| `oidc.<name>.issuer_url` | string | none | Provider OIDC issuer URL. |
+| `oidc.<name>.client_id` | string | none | Providers are keyed by name (`^[a-z0-9][a-z0-9_-]{0,31}$`, e.g. `auth.oidc.zitadel...`). Requires `features.enable_oidc`. See [Authentication](features/authentication.md). |
+| `oidc.<name>.client_secret` | string | none | Provider client secret. May be empty for PKCE-only public clients. |
+| `oidc.<name>.issuer_url` | string | none | Exact OIDC issuer URL from `/.well-known/openid-configuration`. Must be `https` (or `http` on `localhost`, `127.0.0.1`, or `::1`). Optional for built-in `github` and `google`. |
+| `oidc.<name>.display_name` | string | `<name>` | Label shown on the sign-in button ("Sign in with …"). |
+| `oidc.<name>.scopes` | list of strings | `["openid", "profile", "email"]` | OAuth scopes requested from the provider. `openid` is always included. |
 
 ### `rate_limit`
 
@@ -247,8 +265,8 @@ deployments that need a cluster-wide ceiling should enforce one at the proxy.
 
 | Key | Type | Default | Notes |
 |---|---|---|---|
-| `enable_registration` | bool | `false` | Allows an OIDC identity to create its own account on first sign-in. Off by default so an administrator invites every account. |
-| `enable_oidc` | bool | `false` | Master switch for OIDC sign-in. |
+| `enable_registration` | bool | `false` | Allows a verified OIDC identity to create its own non-admin account on first sign-in. Requires a non-empty `allowed_email_domains` allowlist; while the list is empty, no account is created. Off by default so an administrator invites every account. |
+| `enable_oidc` | bool | `false` | Master switch for OIDC sign-in. See [Authentication](features/authentication.md). |
 | `enable_metrics` | bool | `true` | Exposes the Prometheus metrics endpoint. |
 | `metrics_path` | string | `"/metrics"` | HTTP path for Prometheus scraping. |
 | `metrics_addr` | string | `""` | `host:port` for a separate metrics listener, such as `127.0.0.1:9100`. When set, the public server no longer serves metrics. Empty serves them on the public server. |

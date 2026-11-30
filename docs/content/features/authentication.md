@@ -1,0 +1,258 @@
+---
+title: Authentication
+---
+
+# Authentication
+
+FileMonk supports local passwords, OpenID Connect (OIDC) single sign-on, or
+both at once. New installations start invite-only with password sign-in
+enabled. When OIDC is configured, the sign-in page adds one button per provider
+above the password form, and administrators can optionally turn password
+sign-in off once they have verified their own SSO access.
+
+---
+
+## 1. Sign-in methods
+
+- **Local passwords** work out of the box. Administrators create accounts under
+  **Administration > Users** and hand over a single-use invitation link (or let
+  the configured mail relay deliver it).
+- **OIDC single sign-on** is configured in `config.huml` (or `FILEMONK_*`
+  environment variables) under `auth.oidc.<name>` and enabled with
+  `features.enable_oidc: true`. Every flow uses Authorization Code with `S256`
+  PKCE, `state`, and `nonce` stored in an `HttpOnly` flow cookie
+  (`__Host-fm_oidc` over HTTPS, `fm_oidc` over plain HTTP).
+- **Both together** is the default when OIDC is enabled. One account can hold
+  both a local password and a linked SSO identity.
+
+By default, `features.enable_registration` is `false`. Turning on OIDC does not
+open self-registration: an administrator still invites each person, and their
+first SSO sign-in links the external identity to that invited account.
+
+---
+
+## 2. How an identity becomes an account
+
+After verifying the ID token signature, issuer, audience, expiry, and nonce
+(falling back to the provider's UserInfo endpoint when the ID token omits
+`email`), FileMonk resolves the identity in order:
+
+1. **Policy gates.** The identity must carry a non-empty `sub`, a valid email
+   address, and `email_verified` set to `true` (boolean `true` or the string
+   `"true"`). If the email domain allowlist is non-empty, the verified email's
+   domain must be in it.
+2. **Existing identity match.** If an active account already matches
+   `(oidc_issuer, oidc_subject)`, that account signs in. FileMonk does not
+   overwrite the stored local email if the IdP's email changed; the differing
+   `email_claim` is recorded in the sign-in audit event instead.
+3. **Legacy upgrade.** A pre-v0.2 binding stored under `(oidc_provider,
+   oidc_subject)` with no `oidc_issuer` is upgraded in place with the verified
+   issuer.
+4. **First-time link by email.** If an active human account matches the
+   verified email and has no linked SSO identity yet, FileMonk links it and
+   expires any outstanding invitation or password-reset tokens in the same
+   transaction. Service accounts are never linked.
+5. **Identity conflict.** If an account with that email is already linked to a
+   *different* `(issuer, subject)` (for example, an address was reassigned or
+   recreated at the IdP), sign-in is refused. An administrator can clear the
+   old binding with **Unlink SSO identity** under **Administration > Users**
+   (or `DELETE /api/v1/users/{id}/identity`), or delete the account.
+6. **Self-registration.** If no account matches, sign-in is refused unless
+   `features.enable_registration` is `true` **and** the email domain allowlist
+   is non-empty. Newly provisioned accounts are non-admin, have no password,
+   and belong to no projects until added.
+
+### Denial messages
+
+Callback failures always redirect to `/login?sso_error=<code>` and render a
+fixed message. Text supplied by the identity provider is never displayed.
+
+| Code | Message shown on `/login` | Cause |
+|---|---|---|
+| `domain_not_allowed` | Your email domain is not allowed on this instance. | The verified email domain is not in `allowed_email_domains`. |
+| `email_unverified` | Your identity provider did not supply a verified email address. Verify it there and try again. | The IdP omitted `email`, or did not send `email_verified=true`. |
+| `no_account` | There is no account for your address. Ask an administrator for an invitation. | No account exists and self-registration is off (or the allowlist is empty), or the address belongs to a service account. |
+| `identity_conflict` | This address already belongs to an account linked to a different identity. Ask an administrator. | The account is already linked to another `(issuer, subject)`. |
+| `cancelled` | Sign-in was cancelled. | The IdP returned `error=access_denied`. |
+| `rate_limited` | Too many attempts. Try again shortly. | The client address exhausted `rate_limit.login_attempts`. |
+| `failed` | Sign-in could not be completed. Try again. | State mismatch, missing/expired flow cookie, code exchange failure, or invalid ID token. |
+
+### Audit actions
+
+| Action | Label | Recorded when |
+|---|---|---|
+| `user.oidc.login` | Signed in with SSO | A session is issued via OIDC. Includes `provider`, `issuer`, and `email_claim` when the claim differs from the stored email. |
+| `user.oidc.link` | Linked SSO identity | First-time email link or legacy issuer upgrade. Includes `provider`, `issuer`, and `subject`. |
+| `user.oidc.denied` | SSO sign-in denied | Policy denial after a verified ID token. Includes `provider`, `issuer`, `subject`, `email`, `email_verified`, and `reason`. |
+| `user.oidc.unlink` | Unlinked SSO identity | An administrator unlinks an account's SSO identity. Includes `email`, `provider`, and `issuer`. |
+| `user.register` | Registered user | Auto-provisioned SSO account. Includes `provider` and `issuer`. |
+
+Protocol failures before a verified token (such as a bad state cookie or an
+invalid authorization code) are logged as warnings and counted in
+`filemonk_auth_attempts_total{method="oidc"}`, but are not written to the audit
+log so unauthenticated traffic cannot flood it.
+
+---
+
+## 3. Email domain allowlist
+
+Edit the allowlist under **Administration > Settings > Accounts**
+(`allowed_email_domains`).
+
+- **Empty list (default):** invitations are not restricted by domain, and
+  existing invited or linked accounts can sign in through SSO on any domain.
+  **Self-registration creates no accounts while the list is empty**, even if
+  `features.enable_registration` is `true`.
+- **Non-empty list:** checked whenever an administrator invites an account
+  **and on every SSO sign-in** (new, linking, and returning users alike).
+  Removing a domain stops SSO users on that domain from signing in again.
+  Existing password-only accounts are not affected by allowlist changes.
+
+---
+
+## 4. Turning off password sign-in
+
+Administrators can disable password sign-in under **Administration > Settings >
+Accounts** (`password_login_enabled`).
+
+- The setting only takes effect while `features.enable_oidc` is `true` and at
+  least one provider is configured.
+- Turning it off is refused unless OIDC is active **and** the administrator
+  making the change already has a linked SSO identity. This guarantees at least
+  one administrator can sign in through the IdP.
+- While disabled: password login (HTML form and `POST /api/v1/auth/login`),
+  invitation redemption (`POST /api/v1/auth/invite/redeem`), and password reset
+  requests are refused, `/login` shows only the SSO buttons, and `/invite` and
+  `/reset` redirect to `/login`. Personal access tokens and WebDAV (which use
+  PATs) are unaffected.
+
+### Break-glass recovery
+
+If your identity provider is unavailable and password sign-in was turned off:
+
+1. Set `FILEMONK_FEATURES__ENABLE_OIDC=false` (or `enable_oidc: false` in
+   `config.huml`) and restart FileMonk. When OIDC is off,
+   `password_login_enabled` is ignored and password sign-in works again.
+2. If no administrator remembers a local password, reset one from the server:
+
+   ```bash
+   FILEMONK_ADMIN_PASSWORD='a-strong-temporary-password' \
+     filemonk-server -config config.huml -create-admin admin@example.com
+   ```
+
+---
+
+## 5. Logout and offboarding
+
+Signing out (`POST /logout` or `POST /api/v1/auth/logout`) revokes the
+FileMonk refresh token and clears the local session cookies. FileMonk does not
+call the IdP's `end_session_endpoint` and does not implement back-channel
+logout.
+
+Two consequences follow:
+
+- **Silent re-login:** after signing out of FileMonk, clicking the SSO button
+  signs back in immediately while your IdP session is still active.
+- **Offboarding:** FileMonk does not poll the IdP after issuing a session. To
+  remove someone's access immediately, delete their FileMonk account under
+  **Administration > Users** (their refresh tokens, personal access tokens, and
+  access are revoked immediately; without deletion, an existing session lasts
+  until its refresh token expires).
+
+---
+
+## 6. Zitadel walkthrough
+
+This example connects `https://files.example.com` to a Zitadel instance at
+`https://auth.example.com`.
+
+### 1. Create the application in Zitadel
+
+1. In the Zitadel Console, open **Projects** and select (or create) a project
+   for FileMonk.
+2. Under **Applications**, click **New**.
+3. Give the application a name (for example `FileMonk`), choose type **Web**,
+   and click **Continue**.
+4. Choose authentication method **Code** (confidential client with a client
+   secret; FileMonk also sends `S256` PKCE on every request). A **PKCE**
+   application with no client secret also works — leave `client_secret` empty
+   in `config.huml`.
+5. Under **Redirect Settings**:
+   - Add **Redirect URI**:
+     `https://files.example.com/api/v1/auth/callback/zitadel`
+     (the final path segment must match the provider key under `auth.oidc` in
+     `config.huml`).
+   - Leave **Post Logout URIs** empty.
+   - Leave **Development Mode** off in production. Turn it on only when testing
+     locally with an `http://localhost` redirect URI.
+6. Confirm and save the **Client ID** and **Client Secret** shown once.
+
+### 2. Optional application and project settings
+
+- **User Info inside ID Token (optional):** under the application's **Token
+  Settings**, you may enable **User Info inside ID Token**. Without it, Zitadel
+  omits `email` from the ID token and FileMonk fetches `email` and
+  `email_verified` from Zitadel's UserInfo endpoint automatically.
+- **Verified emails:** every user signing in must have a verified email address
+  in Zitadel (`email_verified: true`).
+- **Restrict who can authenticate (recommended):** in Zitadel **Project
+  Settings**, enable **Project Role Check** (check for project on
+  authentication) so only users granted a role in the FileMonk project can
+  complete sign-in.
+
+### 3. Configure FileMonk
+
+Confirm the exact `issuer` string by fetching
+`https://auth.example.com/.well-known/openid-configuration` (no trailing slash)
+and put it in `config.huml`:
+
+```huml
+auth::
+  oidc::
+    zitadel::
+      issuer_url: "https://auth.example.com"
+      client_id: "123456789012345678@filemonk"
+      client_secret: "..."
+      display_name: "Acme SSO"
+      scopes::
+        - "openid"
+        - "profile"
+        - "email"
+
+features::
+  enable_oidc: true
+  enable_registration: false
+```
+
+FileMonk requests `openid`, `profile`, and `email` by default, and reads the
+`sub`, `email`, `email_verified`, `name`, and `picture` claims.
+
+Restart FileMonk, then open **Administration > Settings > Accounts** and set
+`allowed_email_domains` (for example `example.com`). Invite users under
+**Administration > Users**, or set `features.enable_registration: true` and
+restart if you want verified users in the allowed domains to provision accounts
+on first sign-in.
+
+---
+
+## 7. Other OIDC providers
+
+Any OpenID Connect provider that serves `/.well-known/openid-configuration`
+over HTTPS (or loopback HTTP in development) works with the same
+`auth.oidc.<name>` block. The built-in `google` and `github` provider names
+also remain available and pass through the same verification, email allowlist,
+and audit rules.
+
+Providers that do not supply `email_verified: true` (in either the ID token or
+the UserInfo response) are refused. There is no per-provider override.
+
+---
+
+## 8. Troubleshooting
+
+| Symptom | Cause and fix |
+|---|---|
+| IdP shows a redirect URI mismatch | FileMonk always sends `{server.base_url}/api/v1/auth/callback/<name>`. Verify `server.base_url` has no wrong scheme/port and that `<name>` matches the key under `auth.oidc`. |
+| Server refuses to start with an issuer mismatch or discovery error | `issuer_url` must match the exact `issuer` value in `/.well-known/openid-configuration` (check trailing slashes and scheme) and be reachable from the FileMonk host at boot. |
+| Redirected to `/login` with "Your identity provider did not supply a verified email address" | The user's email is unverified in the IdP, the `email` scope was omitted, or the IdP does not assert `email_verified: true`. |
+| Callback fails with "Sign-in could not be completed" despite valid credentials | Check server logs (`slog.Warn`) for `id_token` expiry or signature errors caused by host clock skew; sync NTP on the FileMonk host. |

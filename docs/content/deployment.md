@@ -218,9 +218,12 @@ change to storage or backup, and read the numbers rather than the exit code.
 How somebody gets an account, and what happens when they cannot get in, is its
 own set of decisions, several of which are irreversible in the same way the
 ones above are. Registration is off by default, and an administrator invites
-every account. The email domain allowlist is empty by default, which means no
-restriction. Without SMTP there is no self-service password reset. An
-administrator re-invites instead.
+every account. The email domain allowlist is empty by default, which means
+invitations and existing SSO accounts are not restricted by domain, while
+non-empty lists are checked on invitations and on every SSO sign-in. For OIDC
+single sign-on, turning off password login, and break-glass recovery, see
+[Authentication](features/authentication.md). Without SMTP there is no
+self-service password reset. An administrator re-invites instead.
 
 ---
 
