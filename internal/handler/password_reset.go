@@ -84,6 +84,10 @@ func (h *AuthHandler) issuePasswordReset(ctx context.Context, job passwordResetJ
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
+	if !h.passwordLogin.IsEnabled() {
+		return
+	}
+
 	if !h.mail.Configured(ctx) {
 		// No relay means no way to deliver a token, so there is nothing to
 		// issue. The login page does not offer a reset in this state; someone
@@ -138,9 +142,13 @@ func (h *AuthHandler) issuePasswordReset(ctx context.Context, job passwordResetJ
 	})
 }
 
-// AuthCapabilities lets the sign-in page offer password reset only when a relay can
-// deliver the link.
+// AuthCapabilities lets the sign-in page offer password sign-in and password
+// reset only when they are enabled.
 func (h *AuthHandler) AuthCapabilities(w http.ResponseWriter, r *http.Request) {
-	configured := h.mail != nil && h.mail.Configured(r.Context())
-	Success(w, map[string]bool{"password_reset": configured})
+	passwordLogin := h.passwordLogin.IsEnabled()
+	configured := passwordLogin && h.mail != nil && h.mail.Configured(r.Context())
+	Success(w, map[string]bool{
+		"password_login": passwordLogin,
+		"password_reset": configured,
+	})
 }

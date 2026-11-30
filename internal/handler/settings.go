@@ -20,10 +20,11 @@ import (
 // SettingsHandler exposes administrator-editable runtime settings, the
 // read-only bootstrap configuration behind them, and the storage locations.
 type SettingsHandler struct {
-	settings *service.SettingsService
-	audit    *service.AuditService
-	system   service.SystemInfo
-	storage  *service.StorageConfigService
+	settings   *service.SettingsService
+	audit      *service.AuditService
+	system     service.SystemInfo
+	storage    *service.StorageConfigService
+	oidcActive bool
 }
 
 func NewSettingsHandler(
@@ -31,8 +32,15 @@ func NewSettingsHandler(
 	audit *service.AuditService,
 	system service.SystemInfo,
 	storage *service.StorageConfigService,
+	oidcActive bool,
 ) *SettingsHandler {
-	return &SettingsHandler{settings: settings, audit: audit, system: system, storage: storage}
+	return &SettingsHandler{
+		settings:   settings,
+		audit:      audit,
+		system:     system,
+		storage:    storage,
+		oidcActive: oidcActive,
+	}
 }
 
 // RegisterRoutes must be mounted behind an administrator guard.
@@ -72,6 +80,17 @@ func (h *SettingsHandler) Update(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		BadRequest(w, "invalid request body")
 		return
+	}
+
+	if before.PasswordLoginEnabled && !in.PasswordLoginEnabled {
+		if !h.oidcActive {
+			BadRequest(w, "configure an identity provider before turning password sign-in off")
+			return
+		}
+		if user.OIDCSubject == nil {
+			BadRequest(w, "sign in through SSO once before turning password sign-in off")
+			return
+		}
 	}
 
 	if err := h.settings.Save(r.Context(), in, user.ID); err != nil {

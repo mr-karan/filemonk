@@ -198,6 +198,9 @@ func (h *AuthHandler) LoginWithPassword(w http.ResponseWriter, r *http.Request) 
 
 	session, err := h.passwordLogin.SignIn(r.Context(), ip, req.Email, req.Password)
 	switch {
+	case errors.Is(err, service.ErrPasswordLoginDisabled):
+		Forbidden(w, err.Error())
+		return
 	case errors.Is(err, service.ErrLoginMissingCredentials):
 		BadRequest(w, err.Error())
 		return
@@ -231,6 +234,10 @@ type RedeemInviteRequest struct {
 // unauthenticated callers.
 func (h *AuthHandler) RedeemInvite(w http.ResponseWriter, r *http.Request) {
 	if h.throttled(w, r, "invite") {
+		return
+	}
+	if !h.passwordLogin.IsEnabled() {
+		Forbidden(w, service.ErrPasswordLoginDisabled.Error())
 		return
 	}
 

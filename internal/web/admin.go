@@ -15,6 +15,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
+	"github.com/mr-karan/filemonk/internal/auth"
 	"github.com/mr-karan/filemonk/internal/authorization"
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
@@ -60,6 +61,10 @@ type inviteView struct {
 }
 
 func (s *Server) ResetPage(w http.ResponseWriter, r *http.Request) {
+	if !s.deps.PasswordLogin.IsEnabled() {
+		http.Redirect(w, r, "/login", http.StatusSeeOther)
+		return
+	}
 	s.render(w, r, "page-invite", inviteView{
 		View:    s.page(r, "Reset your password", "invite"),
 		IsReset: true,
@@ -68,6 +73,10 @@ func (s *Server) ResetPage(w http.ResponseWriter, r *http.Request) {
 
 // InvitePage renders a form whose invitation links carry credentials in the fragment to keep them out of access logs.
 func (s *Server) InvitePage(w http.ResponseWriter, r *http.Request) {
+	if !s.deps.PasswordLogin.IsEnabled() {
+		http.Redirect(w, r, "/login", http.StatusSeeOther)
+		return
+	}
 	s.render(w, r, "page-invite", inviteView{
 		View:    s.page(r, "Join FileMonk", "invite"),
 		IsReset: false,
@@ -538,6 +547,8 @@ type adminSettingsView struct {
 	View
 	Settings            service.Settings
 	RegistrationEnabled bool
+	OIDCProviders       []auth.ProviderInfo
+	AdminHasIdentity    bool
 }
 
 func (s *Server) AdminSettingsFilesPage(w http.ResponseWriter, r *http.Request) {
@@ -557,10 +568,13 @@ func (s *Server) AdminSettingsAccountsPage(w http.ResponseWriter, r *http.Reques
 // only their own fields, and the page needs the rest to tell the user how the
 // parts interact — the file lifetime hint has to know the trash window.
 func (s *Server) renderSettings(w http.ResponseWriter, r *http.Request, title, pageID, tpl string) {
+	view := s.page(r, title, pageID)
 	data := adminSettingsView{
-		View:                s.page(r, title, pageID),
+		View:                view,
 		Settings:            s.deps.Settings.Get(),
 		RegistrationEnabled: s.deps.RegistrationEnabled,
+		OIDCProviders:       s.deps.OIDCProviders,
+		AdminHasIdentity:    view.User != nil && view.User.OIDCSubject != nil,
 	}
 
 	s.render(w, r, tpl, data)

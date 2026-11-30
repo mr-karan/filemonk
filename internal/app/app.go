@@ -256,7 +256,13 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 		return nil, fmt.Errorf("rotate smtp password: %w", err)
 	}
 
-	passwordLogin := service.PasswordLogin{Users: userRepo, Tokens: tokenRepo, JWT: jwtMgr, Attempts: loginAttempts}
+	passwordLogin := service.PasswordLogin{
+		Users:    userRepo,
+		Tokens:   tokenRepo,
+		JWT:      jwtMgr,
+		Attempts: loginAttempts,
+		Enabled:  func() bool { return oidcMgr == nil || settingsService.Get().PasswordLoginEnabled },
+	}
 	oidcLogin := service.OIDCLogin{
 		Users:             userRepo,
 		Settings:          settingsService,
@@ -273,7 +279,7 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 	auditHandler := handler.NewAuditHandler(auditRepo)
 	smtpHandler := handler.NewSMTPHandler(userRepo, mailService, auditService)
 	systemInfo := service.DescribeSystem(cfg)
-	settingsHandler := handler.NewSettingsHandler(settingsService, auditService, systemInfo, storageConfig)
+	settingsHandler := handler.NewSettingsHandler(settingsService, auditService, systemInfo, storageConfig, oidcMgr != nil)
 	webdavHandler := handler.NewWebDAVHandler(operations, tree, cfg.Server.BaseURL)
 
 	jobRepo := repository.NewJobRepository(db.Pool)

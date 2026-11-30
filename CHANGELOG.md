@@ -18,6 +18,9 @@ FileMonk uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
   `display_name` in `GET /api/v1/auth/providers`.
 - Admin action to unlink an account's SSO identity (`DELETE /api/v1/users/{id}/identity`
   and **Unlink SSO identity** in Admin → Users).
+- `password_login_enabled` runtime setting in Admin → Settings → Accounts to
+  disable password sign-in when OIDC is configured and an administrator has a
+  linked identity.
 
 ### Changed
 

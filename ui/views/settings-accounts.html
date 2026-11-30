@@ -3,12 +3,48 @@
 
 <section x-data="settingsAccounts({
 		settings: {{ ToJSON .Settings }},
-		fields: ['allowed_email_domains']
+		fields: ['allowed_email_domains', 'password_login_enabled']
 	})">
 	{{ template "settings-header" . }}
 
 	<div class="settings">
 	<form class="settings" @submit.prevent="save">
+		<article class="card settings-section" data-cy="signin-section">
+			<header>
+				<h2 class="card-title">{{ Icon "key-round" }} Sign-in methods</h2>
+				<p class="section-hint">How people sign in to this instance.</p>
+			</header>
+
+			<div>
+				<strong>Identity providers</strong>
+				{{ if .OIDCProviders }}
+					<ul class="mt-2">
+						{{ range .OIDCProviders }}
+							<li>{{ .DisplayName }} <span class="entry-meta mono">({{ .Name }})</span></li>
+						{{ end }}
+					</ul>
+				{{ else }}
+					<p class="entry-meta mt-2">No identity provider configured.</p>
+				{{ end }}
+			</div>
+
+			<label data-field>
+				<input type="checkbox" role="switch" x-model="form.password_login_enabled"
+					{{ if or (not .OIDCProviders) (and .Settings.PasswordLoginEnabled (not .AdminHasIdentity)) }}disabled{{ end }}
+					data-cy="password-login-toggle" />
+				Allow password sign-in
+				<small data-hint>
+					{{ if not .OIDCProviders }}
+						Configure an identity provider before turning passwords off.
+					{{ else if and .Settings.PasswordLoginEnabled (not .AdminHasIdentity) }}
+						Sign in through SSO once before turning passwords off.
+					{{ else }}
+						When off, users sign in through SSO only. Personal access tokens and WebDAV are unaffected.
+					{{ end }}
+				</small>
+			</label>
+		</article>
+
 		<article class="card settings-section" data-cy="allowlist-section">
 			<header>
 				<h2 class="card-title">{{ Icon "shield-check" }} Email domains</h2>
@@ -36,20 +72,22 @@
 				decided about yet &mdash; the alternative is locking out the person setting it up &mdash; but
 				on a company instance it means a typo in an invitation creates a real account at a real
 				outside address.
+				{{ if .RegistrationEnabled }}
+					Self-registration is on, but no account will be created until a domain is listed.
+				{{ end }}
 			</div>
 
 			<small data-hint>
-				Bare domains, without the <span class="mono">@</span>. Checked on every path that creates an
-				account &mdash; an administrator inviting somebody, and a first sign-in through an identity
-				provider.
+				Bare domains, without the <span class="mono">@</span>. Checked when an administrator invites
+				somebody and on every SSO sign-in.
 				<br /><br />
 				This is not authentication. That an address ends in your domain does not prove the person
 				holding the invitation is who it belongs to; the handover does that. It stops a typo, or a
 				stranger's address, becoming an account.
 				<br /><br />
-				Existing accounts are not affected. This governs creation, not access &mdash; so adding a
-				domain here does not remove anyone already outside it. Check
-				<a href="/admin/users">Users</a> if you need to know who that is.
+				Existing password accounts are unaffected. SSO sign-in checks this list every time, so
+				removing a domain stops SSO users on that domain from signing in. Check
+				<a href="/admin/users">Users</a> if you need to see who holds an account.
 			</small>
 		</article>
 
@@ -74,8 +112,8 @@
 						{{ if .RegistrationEnabled }}
 							<span class="badge" data-variant="warning">on</span>
 							<div class="entry-meta">
-								Anyone your identity provider will authenticate can create an account on
-								first sign-in, subject to the domains above. Change it in
+								Verified SSO users in an allowed domain above can create an account on first
+								sign-in. Requires a non-empty domain list. Change it in
 								<span class="mono">config.huml</span> and restart.
 							</div>
 						{{ else }}

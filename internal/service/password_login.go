@@ -18,6 +18,7 @@ import (
 var (
 	ErrLoginCredentials        = errors.New("invalid email or password")
 	ErrLoginMissingCredentials = errors.New("email and password required")
+	ErrPasswordLoginDisabled   = errors.New("password sign-in is disabled on this instance")
 )
 
 type PasswordLogin struct {
@@ -25,6 +26,14 @@ type PasswordLogin struct {
 	Tokens   *repository.TokenRepository
 	JWT      *auth.JWTManager
 	Attempts *ratelimit.Limiter
+	// Enabled reports whether password sign-in is currently permitted.
+	// A nil callback means enabled.
+	Enabled func() bool
+}
+
+// IsEnabled reports whether password sign-in is permitted.
+func (s PasswordLogin) IsEnabled() bool {
+	return s.Enabled == nil || s.Enabled()
 }
 
 type PasswordSession struct {
@@ -53,6 +62,9 @@ func (s PasswordLogin) Permitted(ip string) bool {
 }
 
 func (s PasswordLogin) SignIn(ctx context.Context, ip, email, password string) (PasswordSession, error) {
+	if !s.IsEnabled() {
+		return PasswordSession{}, ErrPasswordLoginDisabled
+	}
 	if email == "" || password == "" {
 		return PasswordSession{}, ErrLoginMissingCredentials
 	}

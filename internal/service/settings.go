@@ -61,6 +61,11 @@ type Settings struct {
 	// becoming an account, nothing more.
 	AllowedEmailDomains []string `json:"allowed_email_domains"`
 
+	// PasswordLoginEnabled allows password sign-in alongside OIDC. Takes
+	// effect only while OIDC is active; when OIDC is disabled in config,
+	// passwords always work as the break-glass path.
+	PasswordLoginEnabled bool `json:"password_login_enabled"`
+
 	// DefaultTTLDays applies to new files with no folder or upload TTL.
 	// 0 means files are kept indefinitely.
 	DefaultTTLDays int `json:"default_ttl_days"`
@@ -92,6 +97,7 @@ func DefaultSettings() Settings {
 		ShareDefaultExpiryDays:  7,
 		ShareAllowUploadLinks:   false,
 		AllowedEmailDomains:     nil,
+		PasswordLoginEnabled:    true,
 		DefaultTTLDays:          0,
 		TrashRetentionDays:      30,
 		FileVersionLimit:        10,

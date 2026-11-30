@@ -379,6 +379,16 @@ test.describe('Admin pages render', () => {
     await expect(page.locator('[data-cy="allowlist-empty"]')).toBeVisible()
   })
 
+  test('password sign-in cannot be turned off without an identity provider', async ({ page }) => {
+    await login(page)
+    await page.goto('/admin/settings/accounts')
+
+    const section = page.locator('[data-cy="signin-section"]')
+    await expect(section).toBeVisible()
+    await expect(section).toContainText(/no identity provider configured/i)
+    await expect(page.locator('[data-cy="password-login-toggle"]')).toBeDisabled()
+  })
+
   test.afterAll(async ({ browser }) => {
     // Leave no restriction behind, or every later test that creates an account
     // on another domain fails for a reason it cannot see.

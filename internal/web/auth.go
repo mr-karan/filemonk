@@ -45,14 +45,15 @@ func (s *Server) LoginPage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ssoMsg := ssoErrorMessages[r.URL.Query().Get("sso_error")]
+	passwordEnabled := s.deps.PasswordLogin.IsEnabled()
 	data := loginView{
 		View:                   s.page(r, "Sign in", "login"),
 		Next:                   httpx.SafeNext(r.URL.Query().Get("next")),
 		Error:                  ssoMsg,
 		SSOError:               ssoMsg != "",
 		Providers:              s.deps.OIDCProviders,
-		PasswordLogin:          true,
-		PasswordResetAvailable: s.deps.Mail != nil && s.deps.Mail.Configured(r.Context()),
+		PasswordLogin:          passwordEnabled,
+		PasswordResetAvailable: passwordEnabled && s.deps.Mail != nil && s.deps.Mail.Configured(r.Context()),
 	}
 
 	s.render(w, r, "page-login", data)
@@ -76,23 +77,25 @@ func (s *Server) LoginSubmit(w http.ResponseWriter, r *http.Request) {
 		next     = httpx.SafeNext(r.PostFormValue("next"))
 	)
 
-	fail := func(msg string) {
+	failStatus := func(status int, msg string) {
+		passwordEnabled := s.deps.PasswordLogin.IsEnabled()
 		data := loginView{
 			View:          s.page(r, "Sign in", "login"),
 			Next:          next,
 			Error:         msg,
 			Email:         email,
 			Providers:     s.deps.OIDCProviders,
-			PasswordLogin: true,
+			PasswordLogin: passwordEnabled,
 			// Set here too, and this is the path that matters: somebody who
 			// has just been told their password is wrong is exactly who is
 			// looking for the reset link.
-			PasswordResetAvailable: s.deps.Mail != nil && s.deps.Mail.Configured(r.Context()),
+			PasswordResetAvailable: passwordEnabled && s.deps.Mail != nil && s.deps.Mail.Configured(r.Context()),
 		}
-		if err := s.renderer.HTML(w, http.StatusUnauthorized, "page-login", data); err != nil {
+		if err := s.renderer.HTML(w, status, "page-login", data); err != nil {
 			s.deps.Logger.Error("failed to render login page", "error", err)
 		}
 	}
+	fail := func(msg string) { failStatus(http.StatusUnauthorized, msg) }
 
 	ip := middleware.ClientIPFromContext(r.Context())
 	if !s.deps.PasswordLogin.Permitted(ip) {
@@ -102,6 +105,9 @@ func (s *Server) LoginSubmit(w http.ResponseWriter, r *http.Request) {
 
 	session, err := s.deps.PasswordLogin.SignIn(r.Context(), ip, email, password)
 	switch {
+	case errors.Is(err, service.ErrPasswordLoginDisabled):
+		failStatus(http.StatusForbidden, err.Error())
+		return
 	case errors.Is(err, service.ErrLoginMissingCredentials):
 		fail("Enter your email and password.")
 		return

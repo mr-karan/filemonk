@@ -951,3 +951,162 @@ func TestUnlinkRequiresAdministrator(t *testing.T) {
 		t.Fatal("non-admin request must not alter linked identity")
 	}
 }
+
+func TestPasswordLoginCannotBeDisabledWithoutOIDC(t *testing.T) {
+	env := testutil.NewTestEnv(t)
+	defer env.Close()
+
+	admin := env.CreateUser("admin@example.com", "Admin", true)
+	rr := env.Request(http.MethodPut, "/api/v1/admin/settings", map[string]any{
+		"password_login_enabled": false,
+	}, env.GetToken(admin))
+	env.AssertStatus(rr, http.StatusBadRequest)
+
+	if !env.Settings.Get().PasswordLoginEnabled {
+		t.Fatal("password_login_enabled should remain true")
+	}
+}
+
+func TestPasswordLoginCannotBeDisabledByAdminWithoutLinkedIdentity(t *testing.T) {
+	fake := oidcfake.New(t)
+	env := newOIDCEnv(t, fake)
+	defer env.Close()
+
+	admin := env.CreateUser("admin@example.com", "Admin", true)
+	rr := env.Request(http.MethodPut, "/api/v1/admin/settings", map[string]any{
+		"password_login_enabled": false,
+	}, env.GetToken(admin))
+	env.AssertStatus(rr, http.StatusBadRequest)
+
+	if !env.Settings.Get().PasswordLoginEnabled {
+		t.Fatal("password_login_enabled should remain true")
+	}
+}
+
+func TestDisabledPasswordLoginRefusesPasswordPaths(t *testing.T) {
+	fake := oidcfake.New(t)
+	env := newOIDCEnv(t, fake)
+	defer env.Close()
+
+	admin := env.CreateUser("admin@example.com", "Admin", true)
+	if err := env.UserRepo.LinkOIDC(t.Context(), admin.ID, "sso", fake.Issuer, "sub-admin"); err != nil {
+		t.Fatalf("LinkOIDC: %v", err)
+	}
+	invited := env.CreateUser("sam@example.com", "Sam", false)
+	_, inviteToken, err := env.UserRepo.CreateInvite(t.Context(), invited.ID, &admin.ID, 24*60*60*1e9, repository.PurposeInvite)
+	if err != nil {
+		t.Fatalf("CreateInvite: %v", err)
+	}
+
+	// Configure an SMTP relay so password_reset would otherwise be active.
+	smtpRR := env.Request(http.MethodPut, "/api/v1/admin/settings/smtp", map[string]any{
+		"host":         "relay.example.test",
+		"port":         25,
+		"from_address": "filemonk@example.test",
+		"tls_mode":     "none",
+	}, env.GetToken(admin))
+	env.AssertStatus(smtpRR, http.StatusOK)
+
+	// Linked admin can disable password login.
+	putRR := env.Request(http.MethodPut, "/api/v1/admin/settings", map[string]any{
+		"password_login_enabled": false,
+	}, env.GetToken(admin))
+	env.AssertStatus(putRR, http.StatusOK)
+
+	// API password login -> 403.
+	apiLogin := env.Request(http.MethodPost, "/api/v1/auth/login", map[string]string{
+		"email":    admin.Email,
+		"password": "password123",
+	}, "")
+	env.AssertStatus(apiLogin, http.StatusForbidden)
+
+	// HTML form POST -> re-renders with the message and no session cookie.
+	form := url.Values{"email": {admin.Email}, "password": {"password123"}}
+	formReq := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(form.Encode()))
+	formReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	formReq.Header.Set("Origin", "http://localhost:8080")
+	formRR := httptest.NewRecorder()
+	env.Router.ServeHTTP(formRR, formReq)
+	env.AssertStatus(formRR, http.StatusForbidden)
+	if !strings.Contains(formRR.Body.String(), "password sign-in is disabled on this instance") {
+		t.Errorf("form submit body missing disabled message: %s", formRR.Body.String())
+	}
+	if cookieValue(formRR, middleware.SessionCookie) != "" {
+		t.Fatal("disabled form login must not set session cookie")
+	}
+
+	// Invite redemption -> 403.
+	redeemRR := env.Request(http.MethodPost, "/api/v1/auth/invite/redeem", map[string]string{
+		"token":    inviteToken,
+		"password": "new-secure-password-123",
+	}, "")
+	env.AssertStatus(redeemRR, http.StatusForbidden)
+
+	// Password reset request creates no reset token row.
+	resetRR := env.Request(http.MethodPost, "/api/v1/auth/password-reset/request", map[string]string{
+		"email": admin.Email,
+	}, "")
+	env.AssertStatus(resetRR, http.StatusAccepted)
+
+	// /login hides the password form and still shows the SSO button.
+	loginPage := env.Request(http.MethodGet, "/login", nil, "")
+	env.AssertStatus(loginPage, http.StatusOK)
+	if strings.Contains(loginPage.Body.String(), `data-cy="login-form"`) {
+		t.Error("/login should not render login-form when password login is disabled")
+	}
+	if !strings.Contains(loginPage.Body.String(), `data-cy="btn-sso-sso"`) {
+		t.Error("/login should still render SSO button when password login is disabled")
+	}
+
+	// /invite and /reset redirect to /login.
+	for _, path := range []string{"/invite", "/reset"} {
+		rr := env.Request(http.MethodGet, path, nil, "")
+		env.AssertStatus(rr, http.StatusSeeOther)
+		if loc := rr.Header().Get("Location"); loc != "/login" {
+			t.Errorf("GET %s Location = %q, want /login", path, loc)
+		}
+	}
+
+	// Capabilities reports both false.
+	capsRR := env.Request(http.MethodGet, "/api/v1/auth/capabilities", nil, "")
+	env.AssertStatus(capsRR, http.StatusOK)
+	caps := env.ParseResponse(capsRR)["data"].(map[string]any)
+	if caps["password_login"] != false || caps["password_reset"] != false {
+		t.Errorf("capabilities = %v, want password_login=false password_reset=false", caps)
+	}
+
+	var resetCount int
+	if err := env.DB.Pool.QueryRow(t.Context(),
+		`SELECT COUNT(*) FROM user_invites WHERE user_id = $1 AND purpose = 'password_reset'`,
+		admin.ID,
+	).Scan(&resetCount); err != nil {
+		t.Fatalf("count reset tokens: %v", err)
+	}
+	if resetCount != 0 {
+		t.Errorf("password reset tokens created = %d, want 0", resetCount)
+	}
+}
+
+func TestPasswordLoginSettingIgnoredWhenOIDCOff(t *testing.T) {
+	env := testutil.NewTestEnv(t)
+	defer env.Close()
+
+	admin := env.CreateUser("admin@example.com", "Admin", true)
+	settings := env.Settings.Get()
+	settings.PasswordLoginEnabled = false
+	if err := env.Settings.Save(t.Context(), settings, admin.ID); err != nil {
+		t.Fatalf("save settings: %v", err)
+	}
+
+	loginRR := env.Request(http.MethodPost, "/api/v1/auth/login", map[string]string{
+		"email":    admin.Email,
+		"password": "password123",
+	}, "")
+	env.AssertStatus(loginRR, http.StatusOK)
+
+	loginPage := env.Request(http.MethodGet, "/login", nil, "")
+	env.AssertStatus(loginPage, http.StatusOK)
+	if !strings.Contains(loginPage.Body.String(), `data-cy="login-form"`) {
+		t.Error("/login must show login-form when OIDC is off even if password_login_enabled is stored false")
+	}
+}
