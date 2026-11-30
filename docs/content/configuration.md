@@ -130,6 +130,8 @@ degraded state:
 | `server.base_url` missing or not an absolute URL | CSRF protection compares unsafe browser requests against this origin. Without an origin, the control cannot run. |
 | `features.enable_oidc` set with no `auth.oidc` providers | Providers configured while `features.enable_oidc` is `false` log a warning instead, because password login still works. |
 | An OIDC provider unreachable at boot | Starting without it locks out OIDC users without an obvious error. |
+| `server.trusted_proxies` entry that is not a CIDR block | The proxy middleware drops entries it cannot parse, so a typo would silently trust nothing. |
+| `features.metrics_addr` not `host:port`, or on the public server's port and address | The metrics listener would fail to bind or shadow the public server. |
 | `settings.encryption_key` present but not base64 decoding to 32 bytes | Rejects malformed keys instead of padding or hashing a weak value. |
 
 `filemonk-server -migrate` loads only `database` configuration (plus unknown
@@ -260,8 +262,18 @@ ignores `X-Forwarded-For` and attributes every request to the proxy's address.
 That collapses per-address rate limits into one shared bucket and records the
 proxy's IP in every audit row.
 
+```huml
+server::
+  trusted_proxies::
+    - "127.0.0.1/32"
+    - "10.0.0.7/32"
+```
+
+As an environment variable, a list is a JSON array or comma-separated values:
+
 ```bash
 FILEMONK_SERVER__TRUSTED_PROXIES='["127.0.0.1/32", "10.0.0.7/32"]'
+FILEMONK_SERVER__TRUSTED_PROXIES='127.0.0.1/32,10.0.0.7/32'
 ```
 
 Two rules govern how `internal/middleware/real_ip.go` resolves client IP

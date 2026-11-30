@@ -96,6 +96,6 @@ operations do not add a preview dialog to the anonymous share page.
 
 ## Dependencies
 
-The browser uses pinned Papa Parse 5.7.0 for quoted CSV/TSV fields and markdown-it
-15.0.1 with raw HTML disabled for Markdown. Both parsers load in the worker when
+The browser uses pinned Papa Parse for quoted CSV/TSV fields and markdown-it
+with raw HTML disabled for Markdown. Both parsers load in the worker when
 a structured preview opens. ZIP processing uses Go's standard `archive/zip` package.

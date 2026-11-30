@@ -56,7 +56,7 @@ for Linux and macOS (`amd64` and `arm64`) from GitHub Releases.
 | [Go](https://go.dev/dl/) | 1.26+ | Required by `go.mod`. Needed for `just dev`, `just create-admin`, and `just seed`. Not needed for `docker compose up -d`. |
 | [bun](https://bun.sh) | any recent | Frontend asset pipeline (`ui/`). Not needed for the Docker path. |
 
-Path A needs the full toolchain. Path B needs Docker and `just`.
+Path A needs the full toolchain. Path B needs only Docker and `just`.
 
 ---
 
@@ -118,7 +118,8 @@ checkout, run `just build-assets` before `just dev-backend`.
 just dev-docker
 ```
 
-This runs `docker compose up -d` followed by `just seed`. The root
+This starts the stack, waits until the server is healthy, and creates
+`alex@example.com` inside the server image, so Go is not needed. The root
 `docker-compose.yml` builds the server image once and shares it across
 `migrate`, `seed`, `seed-outsider`, and `api`:
 

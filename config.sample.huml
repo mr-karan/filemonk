@@ -54,7 +54,8 @@ auth::
   access_token_expiry: "15m"
   refresh_token_expiry: "168h"
 
-  # OIDC providers (optional), keyed by provider name.
+  # OIDC providers (optional), keyed by provider name. Also set
+  # features.enable_oidc: true below.
   # oidc::
   #   google::
   #     client_id: "your-client-id"
@@ -88,6 +89,10 @@ rate_limit::
   # Every attempt counts here — there is no failed anonymous upload to throttle.
   anonymous_uploads: 30
   anonymous_upload_window: "10m"
+
+  # Failed password attempts on one public share link.
+  share_password_failures: 5
+  share_password_window: "1m"
 
 # Runtime settings an administrator edits in the UI are stored in the database.
 # The key below encrypts the secret ones — currently object-storage credentials
@@ -146,3 +151,9 @@ features::
   # Serve metrics on their own listener instead of the public server, for
   # example "127.0.0.1:9100". Empty keeps them on the public server.
   metrics_addr: ""
+
+  # Master switch for OIDC sign-in (configure providers under auth.oidc).
+  enable_oidc: false
+  # Lets an OIDC identity create its own account on first sign-in. Off means
+  # an administrator invites every account.
+  enable_registration: false

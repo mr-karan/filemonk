@@ -19,12 +19,14 @@ sharing and RBAC model are all welcome without asking first.
 
 ## Setting up
 
-You need Go 1.26+, Bun, PostgreSQL 16+, and `just`.
+You need Go 1.26+, Bun, Docker, and `just`. `just dev` runs PostgreSQL and
+SeaweedFS in Docker.
 
 ```sh
 git clone https://github.com/mr-karan/filemonk
 cd filemonk
 cp config.sample.huml config.huml
+# Set auth.jwt_secret to the output of: openssl rand -base64 48
 just dev
 ```
 

@@ -14,7 +14,6 @@ go.work
 go.work.sum
 
 # Dependencies
-web/node_modules/
 docs/node_modules/
 docs/.venv/
 docs/site/
@@ -22,12 +21,8 @@ docs/.cache/
 **/node_modules/
 
 # Build outputs
-web/dist/
 ui/dist/
-internal/static/dist/
 *.tsbuildinfo
-web/vite.config.js
-web/vite.config.d.ts
 
 # Local data
 data/
@@ -57,8 +52,6 @@ logs/
 
 # Docker volumes (local)
 postgres_data/
-rustfs_data/
-rustfs_logs/
 
 # Personal Claude Code settings
 .claude/settings.local.json

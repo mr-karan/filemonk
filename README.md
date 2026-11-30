@@ -75,6 +75,8 @@ FILEMONK_ADMIN_PASSWORD=change-this-password \
 docker compose up -d --wait
 ```
 
+Open `http://localhost:8080` and sign in as the administrator you just created.
+
 Compose runs database migrations through the `migrate` service before creating
 the administrator or starting the server. Ports bind to `127.0.0.1:8080` and
 `127.0.0.1:9000` for a reverse proxy. Set `FILEMONK_BASE_URL` and
@@ -102,14 +104,14 @@ public.
 
 ### From source
 
-Requires Go 1.26+, PostgreSQL 16+, [bun](https://bun.sh), and
-[just](https://github.com/casey/just).
+Requires Go 1.26+, [bun](https://bun.sh), [just](https://github.com/casey/just),
+and Docker for PostgreSQL and SeaweedFS.
 
 ```bash
 cp config.sample.huml config.huml
 # Edit auth.jwt_secret with the output of: openssl rand -base64 48
-just dev
-FILEMONK_ADMIN_PASSWORD=... just create-admin you@example.com
+just dev                                                 # terminal 1
+FILEMONK_ADMIN_PASSWORD=... just create-admin you@example.com  # terminal 2
 ```
 
 `just dev` starts PostgreSQL and SeaweedFS in Docker, runs `s3-init` to create
