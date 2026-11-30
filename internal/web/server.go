@@ -52,6 +52,7 @@ type Deps struct {
 	StorageConfig       *service.StorageConfigService
 	SystemInfo          service.SystemInfo
 	RegistrationEnabled bool
+	OIDCProviders       []auth.ProviderInfo
 
 	PasswordLogin service.PasswordLogin
 

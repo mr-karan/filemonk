@@ -29,6 +29,13 @@ test.describe('Authentication', () => {
     await expect(page.getByRole('button', { name: /sign in/i })).toBeVisible()
   })
 
+  test('the sign-in page offers no SSO button when no provider is configured', async ({ page }) => {
+    await page.goto('/login')
+
+    await expect(page.locator('[data-cy^="btn-sso-"]')).toHaveCount(0)
+    await expect(page.locator('[data-cy="login-form"]')).toBeVisible()
+  })
+
   test('the form works without JavaScript', async ({ browser }) => {
     // The whole point of server-rendering the login: it must not depend on
     // the bundle having loaded.

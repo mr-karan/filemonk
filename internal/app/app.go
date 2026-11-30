@@ -286,6 +286,11 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 	bearerAuth := authMW.Authenticate
 	requireAdmin := authMW.RequireAdmin
 
+	var oidcProviders []auth.ProviderInfo
+	if oidcMgr != nil {
+		oidcProviders = oidcMgr.Providers()
+	}
+
 	webServer, err := web.NewServer(web.Deps{
 		PasswordLogin:       passwordLogin,
 		Mail:                mailService,
@@ -314,6 +319,7 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 		StorageConfig:       storageConfig,
 		SystemInfo:          systemInfo,
 		RegistrationEnabled: cfg.Features.EnableRegistration,
+		OIDCProviders:       oidcProviders,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to initialise frontend: %w", err)

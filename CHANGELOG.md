@@ -14,6 +14,8 @@ FileMonk uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
 - SSO audit events (`user.oidc.login`, `user.oidc.link`, `user.oidc.denied`,
   `user.oidc.unlink`), SSO rate limiting and metrics, safe `next` redirect
   preservation, and fixed error messages on `/login` via `sso_error`.
+- Server-rendered SSO buttons on `/login` for configured OIDC providers and
+  `display_name` in `GET /api/v1/auth/providers`.
 
 ### Changed
 

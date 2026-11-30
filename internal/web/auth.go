@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mr-karan/filemonk/internal/auth"
 	"github.com/mr-karan/filemonk/internal/httpx"
 	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/service"
@@ -13,9 +14,11 @@ import (
 
 type loginView struct {
 	View
-	Next     string
-	Error    string
-	SSOError bool
+	Next          string
+	Error         string
+	SSOError      bool
+	Providers     []auth.ProviderInfo
+	PasswordLogin bool
 	// Email is echoed back so a failed attempt doesn't clear the field.
 	Email string
 	// Password reset depends on there being a relay: without one, nothing can be
@@ -47,6 +50,8 @@ func (s *Server) LoginPage(w http.ResponseWriter, r *http.Request) {
 		Next:                   httpx.SafeNext(r.URL.Query().Get("next")),
 		Error:                  ssoMsg,
 		SSOError:               ssoMsg != "",
+		Providers:              s.deps.OIDCProviders,
+		PasswordLogin:          true,
 		PasswordResetAvailable: s.deps.Mail != nil && s.deps.Mail.Configured(r.Context()),
 	}
 
@@ -73,10 +78,12 @@ func (s *Server) LoginSubmit(w http.ResponseWriter, r *http.Request) {
 
 	fail := func(msg string) {
 		data := loginView{
-			View:  s.page(r, "Sign in", "login"),
-			Next:  next,
-			Error: msg,
-			Email: email,
+			View:          s.page(r, "Sign in", "login"),
+			Next:          next,
+			Error:         msg,
+			Email:         email,
+			Providers:     s.deps.OIDCProviders,
+			PasswordLogin: true,
 			// Set here too, and this is the path that matters: somebody who
 			// has just been told their password is wrong is exactly who is
 			// looking for the reset link.

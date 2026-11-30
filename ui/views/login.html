@@ -19,6 +19,18 @@
 				<div role="alert" data-variant="error" class="mb-4"{{ if $.SSOError }} data-cy="sso-error"{{ end }}>{{ . }}</div>
 			{{ end }}
 
+			{{ if .Providers }}
+				<div class="sso-providers" x-show="!resetOpen">
+					{{ range .Providers }}
+						<a class="button outline w-100" href="/api/v1/auth/login/{{ .Name }}?next={{ $.Next }}" data-cy="btn-sso-{{ .Name }}">Sign in with {{ .DisplayName }}</a>
+					{{ end }}
+				</div>
+				{{ if .PasswordLogin }}
+					<div class="auth-divider" x-show="!resetOpen" aria-hidden="true"><span>or</span></div>
+				{{ end }}
+			{{ end }}
+
+			{{ if .PasswordLogin }}
 			{{/* x-show without x-cloak, deliberately. Signing in is a plain form
 			     POST so that it works before any JavaScript has run — cloaking it
 			     would mean a failed Alpine load hides the sign-in form completely,
@@ -121,6 +133,7 @@
 						</button>
 					</div>
 				</div>
+			{{ end }}
 			{{ end }}
 		</article>
 	</div>

@@ -153,8 +153,9 @@ func (h *AuthHandler) RegisterRoutes(r chi.Router) {
 }
 
 type ProviderInfo struct {
-	Name     string `json:"name"`
-	LoginURL string `json:"login_url"`
+	Name        string `json:"name"`
+	DisplayName string `json:"display_name"`
+	LoginURL    string `json:"login_url"`
 }
 
 func (h *AuthHandler) ListProviders(w http.ResponseWriter, r *http.Request) {
@@ -168,8 +169,9 @@ func (h *AuthHandler) ListProviders(w http.ResponseWriter, r *http.Request) {
 
 	for _, p := range providers {
 		result = append(result, ProviderInfo{
-			Name:     p.Name,
-			LoginURL: h.oidcManager.LoginURL(p.Name),
+			Name:        p.Name,
+			DisplayName: p.DisplayName,
+			LoginURL:    h.oidcManager.LoginURL(p.Name),
 		})
 	}
 

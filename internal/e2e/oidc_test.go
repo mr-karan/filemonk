@@ -825,3 +825,50 @@ func TestLoginPageShowsSSOError(t *testing.T) {
 		}
 	})
 }
+
+func TestLoginPageOffersConfiguredProviders(t *testing.T) {
+	t.Run("configured provider renders button and display_name", func(t *testing.T) {
+		fake := oidcfake.New(t)
+		env := newOIDCEnv(t, fake)
+		defer env.Close()
+
+		rr := env.Request(http.MethodGet, "/login?next=/shared", nil, "")
+		env.AssertStatus(rr, http.StatusOK)
+		body := rr.Body.String()
+		if !strings.Contains(body, `data-cy="btn-sso-sso"`) {
+			t.Errorf("login page missing SSO button: %s", body)
+		}
+		if !strings.Contains(body, "Sign in with Acme SSO") {
+			t.Error("login page missing provider display_name")
+		}
+		if !strings.Contains(body, `/api/v1/auth/login/sso?next=%2fshared`) && !strings.Contains(body, `/api/v1/auth/login/sso?next=%2Fshared`) {
+			t.Errorf("login page SSO button did not preserve next parameter; body: %s", body)
+		}
+
+		provRR := env.Request(http.MethodGet, "/api/v1/auth/providers", nil, "")
+		env.AssertStatus(provRR, http.StatusOK)
+		list := env.ParseResponse(provRR)["data"].([]any)
+		if len(list) != 1 {
+			t.Fatalf("providers count = %d, want 1", len(list))
+		}
+		item := list[0].(map[string]any)
+		if item["name"] != "sso" || item["display_name"] != "Acme SSO" {
+			t.Errorf("providers item = %v", item)
+		}
+	})
+
+	t.Run("no provider when OIDC is off", func(t *testing.T) {
+		env := testutil.NewTestEnv(t)
+		defer env.Close()
+
+		rr := env.Request(http.MethodGet, "/login", nil, "")
+		env.AssertStatus(rr, http.StatusOK)
+		body := rr.Body.String()
+		if strings.Contains(body, `data-cy="btn-sso-`) {
+			t.Error("login page should render no SSO buttons when OIDC is disabled")
+		}
+		if !strings.Contains(body, `data-cy="login-form"`) {
+			t.Error("login page missing password form when OIDC is disabled")
+		}
+	})
+}
