@@ -1,3 +1,5 @@
+<a href="https://zerodha.tech"><img src="https://zerodha.tech/static/images/github-badge.svg" align="right" /></a>
+
 # FileMonk
 
 FileMonk is self-hosted file sharing for a team. It runs as one Go binary with
