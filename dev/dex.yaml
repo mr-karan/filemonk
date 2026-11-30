@@ -1,0 +1,39 @@
+# A local OIDC provider for trying SSO sign-in during development. Start it
+# with `just dex` and see "Testing SSO locally" in CONTRIBUTING.md.
+#
+# Every account's password is devpass123. Never use this file outside a
+# development machine: the client secret and passwords are public.
+issuer: http://127.0.0.1:5556/dex
+storage:
+  type: memory
+web:
+  http: 0.0.0.0:5556
+oauth2:
+  skipApprovalScreen: true
+staticClients:
+  - id: filemonk
+    name: FileMonk
+    secret: filemonk-dev-secret
+    redirectURIs:
+      - http://localhost:8080/api/v1/auth/callback/dex
+enablePasswordDB: true
+staticPasswords:
+  # The two accounts the browser tests seed. Signing in links them.
+  - email: alex@example.com
+    hash: "$2b$10$n3GyeYhaTB4zL91B3/SGzuxsdR5ubMSiaZFgHBauoO5ppKJVqr7wa"
+    username: alex
+    userID: "00000000-0000-4000-8000-00000000a1e5"
+  - email: sam@example.com
+    hash: "$2b$10$n3GyeYhaTB4zL91B3/SGzuxsdR5ubMSiaZFgHBauoO5ppKJVqr7wa"
+    username: sam
+    userID: "00000000-0000-4000-8000-0000000005a0"
+  # No FileMonk account: refused unless features.enable_registration is on.
+  - email: newcomer@example.com
+    hash: "$2b$10$n3GyeYhaTB4zL91B3/SGzuxsdR5ubMSiaZFgHBauoO5ppKJVqr7wa"
+    username: newcomer
+    userID: "00000000-0000-4000-8000-0000000000ee"
+  # Outside example.com: refused once the allowlist names example.com.
+  - email: outsider@example.org
+    hash: "$2b$10$n3GyeYhaTB4zL91B3/SGzuxsdR5ubMSiaZFgHBauoO5ppKJVqr7wa"
+    username: outsider
+    userID: "00000000-0000-4000-8000-0000000000aa"

@@ -11,6 +11,11 @@ dev:
     docker compose run --rm --no-deps -T s3-init
     just dev-assets & assets_pid=$!; trap "kill $assets_pid 2>/dev/null; exit 0" INT TERM; just dev-backend; kill $assets_pid 2>/dev/null; exit 0
 
+# Start Dex, a local OIDC provider for testing SSO sign-in. See "Testing SSO
+# locally" in CONTRIBUTING.md for the config.huml block that points at it.
+dex:
+    docker compose --profile oidc up -d dex
+
 # Start the server only (assumes assets are already built)
 dev-backend:
     go run ./cmd/server -config config.huml

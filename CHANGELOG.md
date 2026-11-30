@@ -7,6 +7,9 @@ FileMonk uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `just dex` starts Dex, a local OIDC provider with test accounts, for trying
+  SSO sign-in during development. See "Testing SSO locally" in CONTRIBUTING.md.
+
 - OIDC protocol hardening: PKCE (`S256`) and `nonce` on every flow, a single
   `__Host-fm_oidc` / `fm_oidc` flow cookie, UserInfo fallback when the ID token
   omits `email`, a 10-second outbound HTTP timeout, and per-provider
@@ -35,6 +38,9 @@ FileMonk uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
   allowlist is empty; callback failures redirect `303` to `/login?sso_error=<code>`.
 
 ### Fixed
+
+- Settings switches render their saved state on first paint instead of
+  animating from off to on once the page script loads.
 
 - Opening a project as a member whose role grants the audit log but not the
   files now goes to the audit log instead of a 403. This covers the sidebar,

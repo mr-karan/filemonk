@@ -79,6 +79,16 @@ services:
     restart: unless-stopped
 
   # Wait for the bucket before starting FileMonk.
+  # A local OIDC provider for testing SSO sign-in. Opt-in: `just dex`.
+  dex:
+    image: ghcr.io/dexidp/dex:v2.46.1
+    profiles: ["oidc"]
+    command: ["dex", "serve", "/etc/dex/config.yaml"]
+    ports:
+      - "127.0.0.1:5556:5556"
+    volumes:
+      - ./dev/dex.yaml:/etc/dex/config.yaml:ro
+
   s3-init:
     image: amazon/aws-cli:2.42.6
     environment:

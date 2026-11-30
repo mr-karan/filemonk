@@ -68,6 +68,32 @@ Set `FILEMONK_URL` if the server is not on `http://localhost:8080`. A few specs
 write fixture rows straight to the database; they default to the Compose
 database, so set `FILEMONK_TEST_DATABASE_URL` when your server uses another one.
 
+## Testing SSO locally
+
+`just dex` starts [Dex](https://dexidp.io), a small OIDC provider, on
+`127.0.0.1:5556` with the accounts in `dev/dex.yaml` (password `devpass123`).
+Point `just dev` at it by adding this to `config.huml` and restarting:
+
+```huml
+auth::
+  oidc::
+    dex::
+      issuer_url: "http://127.0.0.1:5556/dex"
+      client_id: "filemonk"
+      client_secret: "filemonk-dev-secret"
+      display_name: "Dex"
+
+features::
+  enable_oidc: true
+```
+
+The login page then offers **Sign in with Dex**. `alex@example.com` and
+`sam@example.com` link to the seeded accounts, `newcomer@example.com` has no
+account, and `outsider@example.org` is outside `example.com` once you set the
+allowlist under **Admin → Settings → Accounts**. This works with `just dev`
+only: under `just dev-docker` the server runs in a container and cannot reach
+Dex at `127.0.0.1`.
+
 ## What a reviewable change looks like
 
 - One concern per pull request. A fix plus a refactor plus a rename is three
