@@ -1,13 +1,25 @@
 -- name: CreateUser :one
-INSERT INTO users (id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject, is_admin, is_service_account)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+INSERT INTO users (id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject, is_admin, is_service_account, oidc_issuer)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 RETURNING id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject,
-          is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version;
--- name: GetUserByOIDC :one
+          is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version, oidc_issuer;
+
+-- name: GetUserByOIDCIdentity :one
 SELECT id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject,
-       is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version
+       is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version, oidc_issuer
 FROM users
-WHERE oidc_provider = $1 AND oidc_subject = $2 AND deleted_at IS NULL;
+WHERE oidc_issuer = $1 AND oidc_subject = $2 AND deleted_at IS NULL;
+
+-- name: ClaimLegacyOIDCIdentity :one
+UPDATE users SET oidc_issuer = sqlc.arg(issuer), updated_at = NOW()
+WHERE oidc_provider = sqlc.arg(provider) AND oidc_subject = sqlc.arg(subject)
+  AND oidc_issuer IS NULL AND deleted_at IS NULL
+RETURNING id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject,
+          is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version, oidc_issuer;
+
+-- name: UnlinkUserOIDC :execrows
+UPDATE users SET oidc_provider = NULL, oidc_issuer = NULL, oidc_subject = NULL, updated_at = NOW()
+WHERE id = $1 AND deleted_at IS NULL AND oidc_subject IS NOT NULL;
 
 -- name: LockInstanceAdminChanges :exec
 SELECT pg_advisory_xact_lock(4272, 0);
@@ -23,7 +35,7 @@ UPDATE users
 SET name = $2, avatar_url = $3, is_admin = $4, updated_at = NOW()
 WHERE id = $1 AND deleted_at IS NULL
 RETURNING id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject,
-          is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version;
+          is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version, oidc_issuer;
 
 -- name: UpdateUserPassword :execrows
 UPDATE users SET password_hash = $2, password_version = password_version + 1, updated_at = NOW()
@@ -31,20 +43,21 @@ WHERE id = $1 AND deleted_at IS NULL;
 
 -- name: GetUsersByIDs :many
 SELECT id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject,
-       is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version
+       is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version, oidc_issuer
 FROM users
 WHERE id = ANY($1::uuid[]) AND deleted_at IS NULL;
 
 -- name: ListUsers :many
 SELECT id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject,
-       is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version
+       is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version, oidc_issuer
 FROM users
 WHERE is_service_account = FALSE AND deleted_at IS NULL
 ORDER BY created_at DESC
 LIMIT $1 OFFSET $2;
+
 -- name: ListServiceAccounts :many
 SELECT id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject,
-       is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version
+       is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version, oidc_issuer
 FROM users
 WHERE is_service_account = TRUE AND deleted_at IS NULL
 ORDER BY created_at DESC
@@ -55,13 +68,13 @@ SELECT COUNT(*) FROM users WHERE is_service_account = TRUE AND deleted_at IS NUL
 
 -- name: GetActiveUserByID :one
 SELECT id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject,
-       is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version
+       is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version, oidc_issuer
 FROM users
 WHERE id = $1 AND deleted_at IS NULL;
 
 -- name: GetActiveUserByEmail :one
 SELECT id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject,
-       is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version
+       is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version, oidc_issuer
 FROM users
 WHERE lower(email) = lower($1) AND deleted_at IS NULL;
 
@@ -74,7 +87,7 @@ WHERE deleted_at IS NULL AND (email ILIKE $1 OR name ILIKE $1);
 
 -- name: ListActiveUsers :many
 SELECT id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject,
-       is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version
+       is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version, oidc_issuer
 FROM users
 WHERE deleted_at IS NULL
 ORDER BY email
@@ -82,7 +95,7 @@ LIMIT $1 OFFSET $2;
 
 -- name: ListActiveUsersBySearch :many
 SELECT id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject,
-       is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version
+       is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version, oidc_issuer
 FROM users
 WHERE deleted_at IS NULL AND (email ILIKE $1 OR name ILIKE $1)
 ORDER BY email
@@ -97,9 +110,9 @@ ORDER BY email;
 
 -- name: LinkUserOIDC :execrows
 UPDATE users
-SET oidc_provider = $2, oidc_subject = $3, updated_at = NOW()
+SET oidc_provider = $2, oidc_issuer = $3, oidc_subject = $4, updated_at = NOW()
 WHERE id = $1 AND deleted_at IS NULL
-  AND oidc_provider IS NULL AND oidc_subject IS NULL;
+  AND NOT is_service_account AND oidc_subject IS NULL;
 
 -- name: LockActiveUser :one
 SELECT password_version FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE;
@@ -153,7 +166,7 @@ removed_access_tokens AS (DELETE FROM personal_access_tokens WHERE user_id = $1 
 removed_invites AS (DELETE FROM user_invites WHERE user_id = $1 RETURNING 1)
 UPDATE users
 SET email = 'deleted+' || id::text || '@filemonk.invalid', name = 'Deleted user', avatar_url = NULL,
-    password_hash = '', oidc_provider = NULL, oidc_subject = NULL, is_admin = FALSE,
+    password_hash = '', oidc_provider = NULL, oidc_issuer = NULL, oidc_subject = NULL, is_admin = FALSE,
     deleted_at = NOW(), last_sign_in_at = NULL, updated_at = NOW()
 WHERE users.id = $1 AND users.deleted_at IS NULL;
 

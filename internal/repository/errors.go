@@ -8,12 +8,12 @@ import (
 
 var (
 	ErrGroupNotFound               = errors.New("group not found")
+	ErrIdentityLinked              = errors.New("account already has a linked identity")
 	ErrPersonalAccessTokenNotFound = errors.New("personal access token not found")
 	ErrShareGrantNotFound          = errors.New("share grant not found")
 	ErrShareLinkNotFound           = errors.New("share link not found")
 	ErrUploadNotFound              = errors.New("upload not found")
 
-	errIdentityLinked       = errors.New("account already has a linked identity")
 	errUnknownPermission    = errors.New("unknown permission")
 	errObjectNotPublishable = errors.New("object is no longer eligible for publication")
 )

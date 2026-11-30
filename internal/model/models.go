@@ -43,6 +43,7 @@ type User struct {
 	PasswordHash     string     `json:"-"`
 	PasswordVersion  int64      `json:"-"`
 	OIDCProvider     *string    `json:"-"`
+	OIDCIssuer       *string    `json:"-"`
 	OIDCSubject      *string    `json:"-"`
 	IsAdmin          bool       `json:"is_admin"`
 	IsServiceAccount bool       `json:"is_service_account"`

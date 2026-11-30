@@ -201,7 +201,7 @@ func (q *Queries) GrantTeamProjectAccessWithRoleID(ctx context.Context, arg Gran
 }
 
 const listGroupMembers = `-- name: ListGroupMembers :many
-SELECT u.id, u.email, u.name, u.avatar_url, u.password_hash, u.oidc_provider, u.oidc_subject, u.is_admin, u.is_service_account, u.created_at, u.updated_at, u.last_sign_in_at, u.deleted_at, u.password_version
+SELECT u.id, u.email, u.name, u.avatar_url, u.password_hash, u.oidc_provider, u.oidc_subject, u.is_admin, u.is_service_account, u.created_at, u.updated_at, u.last_sign_in_at, u.deleted_at, u.password_version, u.oidc_issuer
 FROM users u
 JOIN group_members gm ON u.id = gm.user_id
 WHERE gm.group_id = $1 AND u.deleted_at IS NULL
@@ -232,6 +232,7 @@ func (q *Queries) ListGroupMembers(ctx context.Context, groupID uuid.UUID) ([]Us
 			&i.LastSignInAt,
 			&i.DeletedAt,
 			&i.PasswordVersion,
+			&i.OidcIssuer,
 		); err != nil {
 			return nil, err
 		}
@@ -244,7 +245,7 @@ func (q *Queries) ListGroupMembers(ctx context.Context, groupID uuid.UUID) ([]Us
 }
 
 const listGroupMembersForGroups = `-- name: ListGroupMembersForGroups :many
-SELECT gm.group_id, u.id, u.email, u.name, u.avatar_url, u.password_hash, u.oidc_provider, u.oidc_subject, u.is_admin, u.is_service_account, u.created_at, u.updated_at, u.last_sign_in_at, u.deleted_at, u.password_version
+SELECT gm.group_id, u.id, u.email, u.name, u.avatar_url, u.password_hash, u.oidc_provider, u.oidc_subject, u.is_admin, u.is_service_account, u.created_at, u.updated_at, u.last_sign_in_at, u.deleted_at, u.password_version, u.oidc_issuer
 FROM users u
 JOIN group_members gm ON u.id = gm.user_id
 WHERE gm.group_id = ANY($1::uuid[]) AND u.deleted_at IS NULL
@@ -281,6 +282,7 @@ func (q *Queries) ListGroupMembersForGroups(ctx context.Context, dollar_1 []uuid
 			&i.User.LastSignInAt,
 			&i.User.DeletedAt,
 			&i.User.PasswordVersion,
+			&i.User.OidcIssuer,
 		); err != nil {
 			return nil, err
 		}

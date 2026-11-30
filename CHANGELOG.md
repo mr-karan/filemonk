@@ -12,6 +12,13 @@ FileMonk uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
   omits `email`, a 10-second outbound HTTP timeout, and per-provider
   `display_name` and `scopes` configuration with startup validation.
 
+### Changed
+
+- OIDC identities are now bound to `(oidc_issuer, oidc_subject)` via migration
+  `000002_oidc_issuer`; pre-existing bindings are upgraded on next sign-in.
+- First SSO sign-in on an invited account expires its outstanding invitation
+  tokens in the same transaction.
+
 ### Fixed
 
 - Opening a project as a member whose role grants the audit log but not the

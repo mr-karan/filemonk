@@ -13,6 +13,43 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const claimLegacyOIDCIdentity = `-- name: ClaimLegacyOIDCIdentity :one
+UPDATE users SET oidc_issuer = $1, updated_at = NOW()
+WHERE oidc_provider = $2 AND oidc_subject = $3
+  AND oidc_issuer IS NULL AND deleted_at IS NULL
+RETURNING id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject,
+          is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version, oidc_issuer
+`
+
+type ClaimLegacyOIDCIdentityParams struct {
+	Issuer   *string `db:"issuer" json:"issuer"`
+	Provider *string `db:"provider" json:"provider"`
+	Subject  *string `db:"subject" json:"subject"`
+}
+
+func (q *Queries) ClaimLegacyOIDCIdentity(ctx context.Context, arg ClaimLegacyOIDCIdentityParams) (User, error) {
+	row := q.db.QueryRow(ctx, claimLegacyOIDCIdentity, arg.Issuer, arg.Provider, arg.Subject)
+	var i User
+	err := row.Scan(
+		&i.ID,
+		&i.Email,
+		&i.Name,
+		&i.AvatarUrl,
+		&i.PasswordHash,
+		&i.OidcProvider,
+		&i.OidcSubject,
+		&i.IsAdmin,
+		&i.IsServiceAccount,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.LastSignInAt,
+		&i.DeletedAt,
+		&i.PasswordVersion,
+		&i.OidcIssuer,
+	)
+	return i, err
+}
+
 const clearDeletedUserAttribution = `-- name: ClearDeletedUserAttribution :exec
 WITH
 cleared_audit_actor AS (UPDATE audit_logs SET user_id = NULL WHERE user_id = $1 RETURNING 1),
@@ -87,10 +124,10 @@ func (q *Queries) CountServiceAccounts(ctx context.Context) (int64, error) {
 }
 
 const createUser = `-- name: CreateUser :one
-INSERT INTO users (id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject, is_admin, is_service_account)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+INSERT INTO users (id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject, is_admin, is_service_account, oidc_issuer)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 RETURNING id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject,
-          is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version
+          is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version, oidc_issuer
 `
 
 type CreateUserParams struct {
@@ -103,6 +140,7 @@ type CreateUserParams struct {
 	OidcSubject      *string   `db:"oidc_subject" json:"oidc_subject"`
 	IsAdmin          bool      `db:"is_admin" json:"is_admin"`
 	IsServiceAccount bool      `db:"is_service_account" json:"is_service_account"`
+	OidcIssuer       *string   `db:"oidc_issuer" json:"oidc_issuer"`
 }
 
 func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (User, error) {
@@ -116,6 +154,7 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (User, e
 		arg.OidcSubject,
 		arg.IsAdmin,
 		arg.IsServiceAccount,
+		arg.OidcIssuer,
 	)
 	var i User
 	err := row.Scan(
@@ -133,6 +172,7 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (User, e
 		&i.LastSignInAt,
 		&i.DeletedAt,
 		&i.PasswordVersion,
+		&i.OidcIssuer,
 	)
 	return i, err
 }
@@ -202,7 +242,7 @@ func (q *Queries) ExpireOutstandingInvitesForPurpose(ctx context.Context, arg Ex
 
 const getActiveUserByEmail = `-- name: GetActiveUserByEmail :one
 SELECT id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject,
-       is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version
+       is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version, oidc_issuer
 FROM users
 WHERE lower(email) = lower($1) AND deleted_at IS NULL
 `
@@ -225,13 +265,14 @@ func (q *Queries) GetActiveUserByEmail(ctx context.Context, lower string) (User,
 		&i.LastSignInAt,
 		&i.DeletedAt,
 		&i.PasswordVersion,
+		&i.OidcIssuer,
 	)
 	return i, err
 }
 
 const getActiveUserByID = `-- name: GetActiveUserByID :one
 SELECT id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject,
-       is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version
+       is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version, oidc_issuer
 FROM users
 WHERE id = $1 AND deleted_at IS NULL
 `
@@ -254,24 +295,25 @@ func (q *Queries) GetActiveUserByID(ctx context.Context, id uuid.UUID) (User, er
 		&i.LastSignInAt,
 		&i.DeletedAt,
 		&i.PasswordVersion,
+		&i.OidcIssuer,
 	)
 	return i, err
 }
 
-const getUserByOIDC = `-- name: GetUserByOIDC :one
+const getUserByOIDCIdentity = `-- name: GetUserByOIDCIdentity :one
 SELECT id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject,
-       is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version
+       is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version, oidc_issuer
 FROM users
-WHERE oidc_provider = $1 AND oidc_subject = $2 AND deleted_at IS NULL
+WHERE oidc_issuer = $1 AND oidc_subject = $2 AND deleted_at IS NULL
 `
 
-type GetUserByOIDCParams struct {
-	OidcProvider *string `db:"oidc_provider" json:"oidc_provider"`
-	OidcSubject  *string `db:"oidc_subject" json:"oidc_subject"`
+type GetUserByOIDCIdentityParams struct {
+	OidcIssuer  *string `db:"oidc_issuer" json:"oidc_issuer"`
+	OidcSubject *string `db:"oidc_subject" json:"oidc_subject"`
 }
 
-func (q *Queries) GetUserByOIDC(ctx context.Context, arg GetUserByOIDCParams) (User, error) {
-	row := q.db.QueryRow(ctx, getUserByOIDC, arg.OidcProvider, arg.OidcSubject)
+func (q *Queries) GetUserByOIDCIdentity(ctx context.Context, arg GetUserByOIDCIdentityParams) (User, error) {
+	row := q.db.QueryRow(ctx, getUserByOIDCIdentity, arg.OidcIssuer, arg.OidcSubject)
 	var i User
 	err := row.Scan(
 		&i.ID,
@@ -288,13 +330,14 @@ func (q *Queries) GetUserByOIDC(ctx context.Context, arg GetUserByOIDCParams) (U
 		&i.LastSignInAt,
 		&i.DeletedAt,
 		&i.PasswordVersion,
+		&i.OidcIssuer,
 	)
 	return i, err
 }
 
 const getUsersByIDs = `-- name: GetUsersByIDs :many
 SELECT id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject,
-       is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version
+       is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version, oidc_issuer
 FROM users
 WHERE id = ANY($1::uuid[]) AND deleted_at IS NULL
 `
@@ -323,6 +366,7 @@ func (q *Queries) GetUsersByIDs(ctx context.Context, dollar_1 []uuid.UUID) ([]Us
 			&i.LastSignInAt,
 			&i.DeletedAt,
 			&i.PasswordVersion,
+			&i.OidcIssuer,
 		); err != nil {
 			return nil, err
 		}
@@ -364,19 +408,25 @@ func (q *Queries) IsUserInviteRedeemable(ctx context.Context, tokenHash string) 
 
 const linkUserOIDC = `-- name: LinkUserOIDC :execrows
 UPDATE users
-SET oidc_provider = $2, oidc_subject = $3, updated_at = NOW()
+SET oidc_provider = $2, oidc_issuer = $3, oidc_subject = $4, updated_at = NOW()
 WHERE id = $1 AND deleted_at IS NULL
-  AND oidc_provider IS NULL AND oidc_subject IS NULL
+  AND NOT is_service_account AND oidc_subject IS NULL
 `
 
 type LinkUserOIDCParams struct {
 	ID           uuid.UUID `db:"id" json:"id"`
 	OidcProvider *string   `db:"oidc_provider" json:"oidc_provider"`
+	OidcIssuer   *string   `db:"oidc_issuer" json:"oidc_issuer"`
 	OidcSubject  *string   `db:"oidc_subject" json:"oidc_subject"`
 }
 
 func (q *Queries) LinkUserOIDC(ctx context.Context, arg LinkUserOIDCParams) (int64, error) {
-	result, err := q.db.Exec(ctx, linkUserOIDC, arg.ID, arg.OidcProvider, arg.OidcSubject)
+	result, err := q.db.Exec(ctx, linkUserOIDC,
+		arg.ID,
+		arg.OidcProvider,
+		arg.OidcIssuer,
+		arg.OidcSubject,
+	)
 	if err != nil {
 		return 0, err
 	}
@@ -385,7 +435,7 @@ func (q *Queries) LinkUserOIDC(ctx context.Context, arg LinkUserOIDCParams) (int
 
 const listActiveUsers = `-- name: ListActiveUsers :many
 SELECT id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject,
-       is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version
+       is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version, oidc_issuer
 FROM users
 WHERE deleted_at IS NULL
 ORDER BY email
@@ -421,6 +471,7 @@ func (q *Queries) ListActiveUsers(ctx context.Context, arg ListActiveUsersParams
 			&i.LastSignInAt,
 			&i.DeletedAt,
 			&i.PasswordVersion,
+			&i.OidcIssuer,
 		); err != nil {
 			return nil, err
 		}
@@ -434,7 +485,7 @@ func (q *Queries) ListActiveUsers(ctx context.Context, arg ListActiveUsersParams
 
 const listActiveUsersBySearch = `-- name: ListActiveUsersBySearch :many
 SELECT id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject,
-       is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version
+       is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version, oidc_issuer
 FROM users
 WHERE deleted_at IS NULL AND (email ILIKE $1 OR name ILIKE $1)
 ORDER BY email
@@ -471,6 +522,7 @@ func (q *Queries) ListActiveUsersBySearch(ctx context.Context, arg ListActiveUse
 			&i.LastSignInAt,
 			&i.DeletedAt,
 			&i.PasswordVersion,
+			&i.OidcIssuer,
 		); err != nil {
 			return nil, err
 		}
@@ -483,7 +535,7 @@ func (q *Queries) ListActiveUsersBySearch(ctx context.Context, arg ListActiveUse
 }
 
 const listMailableAdmins = `-- name: ListMailableAdmins :many
-SELECT id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject, is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version
+SELECT id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject, is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version, oidc_issuer
 FROM users
 WHERE deleted_at IS NULL
   AND is_admin AND NOT is_service_account AND password_hash <> ''
@@ -514,6 +566,7 @@ func (q *Queries) ListMailableAdmins(ctx context.Context) ([]User, error) {
 			&i.LastSignInAt,
 			&i.DeletedAt,
 			&i.PasswordVersion,
+			&i.OidcIssuer,
 		); err != nil {
 			return nil, err
 		}
@@ -527,7 +580,7 @@ func (q *Queries) ListMailableAdmins(ctx context.Context) ([]User, error) {
 
 const listServiceAccounts = `-- name: ListServiceAccounts :many
 SELECT id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject,
-       is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version
+       is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version, oidc_issuer
 FROM users
 WHERE is_service_account = TRUE AND deleted_at IS NULL
 ORDER BY created_at DESC
@@ -563,6 +616,7 @@ func (q *Queries) ListServiceAccounts(ctx context.Context, arg ListServiceAccoun
 			&i.LastSignInAt,
 			&i.DeletedAt,
 			&i.PasswordVersion,
+			&i.OidcIssuer,
 		); err != nil {
 			return nil, err
 		}
@@ -576,7 +630,7 @@ func (q *Queries) ListServiceAccounts(ctx context.Context, arg ListServiceAccoun
 
 const listUsers = `-- name: ListUsers :many
 SELECT id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject,
-       is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version
+       is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version, oidc_issuer
 FROM users
 WHERE is_service_account = FALSE AND deleted_at IS NULL
 ORDER BY created_at DESC
@@ -612,6 +666,7 @@ func (q *Queries) ListUsers(ctx context.Context, arg ListUsersParams) ([]User, e
 			&i.LastSignInAt,
 			&i.DeletedAt,
 			&i.PasswordVersion,
+			&i.OidcIssuer,
 		); err != nil {
 			return nil, err
 		}
@@ -737,7 +792,7 @@ removed_access_tokens AS (DELETE FROM personal_access_tokens WHERE user_id = $1 
 removed_invites AS (DELETE FROM user_invites WHERE user_id = $1 RETURNING 1)
 UPDATE users
 SET email = 'deleted+' || id::text || '@filemonk.invalid', name = 'Deleted user', avatar_url = NULL,
-    password_hash = '', oidc_provider = NULL, oidc_subject = NULL, is_admin = FALSE,
+    password_hash = '', oidc_provider = NULL, oidc_issuer = NULL, oidc_subject = NULL, is_admin = FALSE,
     deleted_at = NOW(), last_sign_in_at = NULL, updated_at = NOW()
 WHERE users.id = $1 AND users.deleted_at IS NULL
 `
@@ -750,12 +805,25 @@ func (q *Queries) SoftDeleteUser(ctx context.Context, id uuid.UUID) (int64, erro
 	return result.RowsAffected(), nil
 }
 
+const unlinkUserOIDC = `-- name: UnlinkUserOIDC :execrows
+UPDATE users SET oidc_provider = NULL, oidc_issuer = NULL, oidc_subject = NULL, updated_at = NOW()
+WHERE id = $1 AND deleted_at IS NULL AND oidc_subject IS NOT NULL
+`
+
+func (q *Queries) UnlinkUserOIDC(ctx context.Context, id uuid.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, unlinkUserOIDC, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const updateUser = `-- name: UpdateUser :one
 UPDATE users
 SET name = $2, avatar_url = $3, is_admin = $4, updated_at = NOW()
 WHERE id = $1 AND deleted_at IS NULL
 RETURNING id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject,
-          is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version
+          is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version, oidc_issuer
 `
 
 type UpdateUserParams struct {
@@ -788,6 +856,7 @@ func (q *Queries) UpdateUser(ctx context.Context, arg UpdateUserParams) (User, e
 		&i.LastSignInAt,
 		&i.DeletedAt,
 		&i.PasswordVersion,
+		&i.OidcIssuer,
 	)
 	return i, err
 }

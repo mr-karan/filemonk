@@ -171,6 +171,7 @@ func modelUser(row sqlc.User) *model.User {
 		PasswordHash:     row.PasswordHash,
 		PasswordVersion:  row.PasswordVersion,
 		OIDCProvider:     row.OidcProvider,
+		OIDCIssuer:       row.OidcIssuer,
 		OIDCSubject:      row.OidcSubject,
 		IsAdmin:          row.IsAdmin,
 		IsServiceAccount: row.IsServiceAccount,

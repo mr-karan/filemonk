@@ -542,7 +542,16 @@ var (
 // email is a way to take over a colleague's account.
 func (h *AuthHandler) resolveOIDCUser(ctx context.Context, facts model.RequestFacts, providerName string, info *auth.Identity) (*model.User, error) {
 	subject := info.Subject
-	user, err := h.userRepo.GetByOIDC(ctx, &providerName, &subject)
+	issuer := info.Issuer
+	user, err := h.userRepo.GetByOIDCIdentity(ctx, issuer, subject)
+	if err != nil {
+		return nil, err
+	}
+	if user != nil {
+		return user, nil
+	}
+
+	user, err = h.userRepo.ClaimLegacyOIDC(ctx, providerName, subject, issuer)
 	if err != nil {
 		return nil, err
 	}
@@ -559,10 +568,11 @@ func (h *AuthHandler) resolveOIDCUser(ctx context.Context, facts model.RequestFa
 			if !info.EmailVerified {
 				return nil, errOIDCUnverifiedEmail
 			}
-			if err := h.userRepo.LinkOIDC(ctx, existing.ID, providerName, subject); err != nil {
+			if err := h.userRepo.LinkOIDC(ctx, existing.ID, providerName, issuer, subject); err != nil {
 				return nil, err
 			}
 			existing.OIDCProvider = &providerName
+			existing.OIDCIssuer = &issuer
 			existing.OIDCSubject = &subject
 			return existing, nil
 		}
@@ -582,6 +592,7 @@ func (h *AuthHandler) resolveOIDCUser(ctx context.Context, facts model.RequestFa
 		Name:         info.Name,
 		AvatarURL:    avatarURL,
 		OIDCProvider: &providerName,
+		OIDCIssuer:   &issuer,
 		OIDCSubject:  &subject,
 	}
 	if created.Email == "" {

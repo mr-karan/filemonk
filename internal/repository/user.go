@@ -175,25 +175,78 @@ func (r *UserRepository) ChangePassword(ctx context.Context, id uuid.UUID, verif
 
 // LinkOIDC supports an invited user signing in before setting a password.
 // An existing provider identity must remain bound even if someone else
-// asserts the same email address.
-func (r *UserRepository) LinkOIDC(ctx context.Context, userID uuid.UUID, provider, subject string) error {
-	updated, err := r.db.Queries.LinkUserOIDC(ctx, sqlc.LinkUserOIDCParams{ID: userID, OidcProvider: &provider, OidcSubject: &subject})
+// asserts the same email address, and linking retires any outstanding
+// invitation or reset tokens in the same transaction.
+func (r *UserRepository) LinkOIDC(ctx context.Context, userID uuid.UUID, provider, issuer, subject string) error {
+	tx, queries, err := r.db.BeginTx(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	updated, err := queries.LinkUserOIDC(ctx, sqlc.LinkUserOIDCParams{
+		ID:           userID,
+		OidcProvider: &provider,
+		OidcIssuer:   &issuer,
+		OidcSubject:  &subject,
+	})
 	if err != nil {
 		return fmt.Errorf("failed to link oidc identity: %w", err)
 	}
 	if updated == 0 {
-		return errIdentityLinked
+		return ErrIdentityLinked
+	}
+	if err := queries.ExpireOtherOutstandingInvites(ctx, sqlc.ExpireOtherOutstandingInvitesParams{
+		UserID: userID,
+		ID:     uuid.Nil,
+	}); err != nil {
+		return fmt.Errorf("failed to retire outstanding invitations on oidc link: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("failed to commit oidc link: %w", err)
 	}
 	return nil
 }
 
-func (r *UserRepository) GetByOIDC(ctx context.Context, provider, subject *string) (*model.User, error) {
-	row, err := r.db.Queries.GetUserByOIDC(ctx, sqlc.GetUserByOIDCParams{OidcProvider: provider, OidcSubject: subject})
+// UnlinkOIDC clears the stored OIDC identity from an active account.
+func (r *UserRepository) UnlinkOIDC(ctx context.Context, userID uuid.UUID) error {
+	updated, err := r.db.Queries.UnlinkUserOIDC(ctx, userID)
+	if err != nil {
+		return fmt.Errorf("failed to unlink oidc identity: %w", err)
+	}
+	if updated == 0 {
+		return ErrUserNotFound
+	}
+	return nil
+}
+
+func (r *UserRepository) GetByOIDCIdentity(ctx context.Context, issuer, subject string) (*model.User, error) {
+	row, err := r.db.Queries.GetUserByOIDCIdentity(ctx, sqlc.GetUserByOIDCIdentityParams{
+		OidcIssuer:  &issuer,
+		OidcSubject: &subject,
+	})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, nil
 		}
-		return nil, fmt.Errorf("failed to get user by oidc: %w", err)
+		return nil, fmt.Errorf("failed to get user by oidc identity: %w", err)
+	}
+	return modelUser(row), nil
+}
+
+// ClaimLegacyOIDC upgrades a pre-issuer binding (oidc_provider, oidc_subject)
+// by recording the verified issuer in place.
+func (r *UserRepository) ClaimLegacyOIDC(ctx context.Context, provider, subject, issuer string) (*model.User, error) {
+	row, err := r.db.Queries.ClaimLegacyOIDCIdentity(ctx, sqlc.ClaimLegacyOIDCIdentityParams{
+		Issuer:   &issuer,
+		Provider: &provider,
+		Subject:  &subject,
+	})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("failed to claim legacy oidc identity: %w", err)
 	}
 	return modelUser(row), nil
 }
@@ -208,7 +261,18 @@ func (r *UserRepository) Create(ctx context.Context, user *model.User) error {
 }
 
 func (r *UserRepository) create(ctx context.Context, user *model.User) error {
-	row, err := r.db.Queries.CreateUser(ctx, sqlc.CreateUserParams{ID: NewUUID(), Email: user.Email, Name: user.Name, AvatarUrl: user.AvatarURL, PasswordHash: user.PasswordHash, OidcProvider: user.OIDCProvider, OidcSubject: user.OIDCSubject, IsAdmin: user.IsAdmin, IsServiceAccount: user.IsServiceAccount})
+	row, err := r.db.Queries.CreateUser(ctx, sqlc.CreateUserParams{
+		ID:               NewUUID(),
+		Email:            user.Email,
+		Name:             user.Name,
+		AvatarUrl:        user.AvatarURL,
+		PasswordHash:     user.PasswordHash,
+		OidcProvider:     user.OIDCProvider,
+		OidcSubject:      user.OIDCSubject,
+		IsAdmin:          user.IsAdmin,
+		IsServiceAccount: user.IsServiceAccount,
+		OidcIssuer:       user.OIDCIssuer,
+	})
 	if err != nil {
 		return fmt.Errorf("failed to create user: %w", err)
 	}

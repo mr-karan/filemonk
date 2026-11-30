@@ -711,6 +711,7 @@ type User struct {
 	LastSignInAt     pgtype.Timestamptz `db:"last_sign_in_at" json:"last_sign_in_at"`
 	DeletedAt        pgtype.Timestamptz `db:"deleted_at" json:"deleted_at"`
 	PasswordVersion  int64              `db:"password_version" json:"password_version"`
+	OidcIssuer       *string            `db:"oidc_issuer" json:"oidc_issuer"`
 }
 
 type UserGrantBinding struct {
