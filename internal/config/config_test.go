@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -175,6 +176,38 @@ func TestMetricsAddrIsValidated(t *testing.T) {
 			}
 			if tc.ok && cfg.Features.MetricsAddr != tc.addr {
 				t.Fatalf("metrics_addr = %q, want %q", cfg.Features.MetricsAddr, tc.addr)
+			}
+		})
+	}
+}
+
+func TestTrustedProxiesFromEnvironment(t *testing.T) {
+	t.Setenv("FILEMONK_DATABASE__URL", "postgres://u:p@db:5432/filemonk?sslmode=disable")
+	t.Setenv("FILEMONK_AUTH__JWT_SECRET", "a-secret-long-enough-to-pass-validation-32")
+	t.Setenv("FILEMONK_SERVER__BASE_URL", "https://files.example.com")
+
+	want := []string{"127.0.0.1/32", "10.0.0.7/32"}
+	for _, value := range []string{
+		`["127.0.0.1/32", "10.0.0.7/32"]`,
+		"127.0.0.1/32, 10.0.0.7/32",
+	} {
+		t.Run(value, func(t *testing.T) {
+			t.Setenv("FILEMONK_SERVER__TRUSTED_PROXIES", value)
+			cfg, err := Load("")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(cfg.Server.TrustedProxies, want) {
+				t.Fatalf("trusted_proxies = %q, want %q", cfg.Server.TrustedProxies, want)
+			}
+		})
+	}
+
+	for _, value := range []string{`["10.0.0.7/32"`, "10.0.0.7", "not-a-cidr"} {
+		t.Run("rejects "+value, func(t *testing.T) {
+			t.Setenv("FILEMONK_SERVER__TRUSTED_PROXIES", value)
+			if _, err := Load(""); err == nil {
+				t.Fatalf("trusted_proxies %q was accepted", value)
 			}
 		})
 	}

@@ -2,6 +2,7 @@
 package config
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -301,7 +302,7 @@ func load(configPath string) (*Config, error) {
 
 	// A double underscore marks each level of nesting: FILEMONK_SERVER__PORT
 	// sets server.port.
-	var unknown []string
+	var unknown, listErrs []string
 	configType := reflect.TypeFor[Config]()
 	if err := k.Load(env.Provider(".", env.Opt{
 		Prefix: "FILEMONK_",
@@ -310,9 +311,18 @@ func load(configPath string) (*Config, error) {
 				return "", nil
 			}
 			parts := strings.Split(strings.ToLower(strings.TrimPrefix(key, "FILEMONK_")), "__")
-			if strings.Contains(key, ".") || !configLeaf(configType, parts) {
+			leaf, ok := configLeaf(configType, parts)
+			if strings.Contains(key, ".") || !ok {
 				unknown = append(unknown, key)
 				return "", nil
+			}
+			if leaf.Kind() == reflect.Slice && leaf.Elem().Kind() == reflect.String {
+				list, err := parseEnvList(value)
+				if err != nil {
+					listErrs = append(listErrs, fmt.Sprintf("%s: %v", key, err))
+					return "", nil
+				}
+				return strings.Join(parts, "."), list
 			}
 			return strings.Join(parts, "."), value
 		},
@@ -322,6 +332,9 @@ func load(configPath string) (*Config, error) {
 	if len(unknown) != 0 {
 		slices.Sort(unknown)
 		return nil, fmt.Errorf("unknown FileMonk environment variable(s): %s (use a double underscore between config levels)", strings.Join(unknown, ", "))
+	}
+	if len(listErrs) != 0 {
+		return nil, fmt.Errorf("invalid list in environment: %s", strings.Join(listErrs, "; "))
 	}
 
 	cfg, err := decode(k)
@@ -342,12 +355,14 @@ func load(configPath string) (*Config, error) {
 	return cfg, nil
 }
 
-func configLeaf(typ reflect.Type, path []string) bool {
+// configLeaf reports the type of the config value at path, and whether path
+// names a settable leaf at all.
+func configLeaf(typ reflect.Type, path []string) (reflect.Type, bool) {
 	if len(path) == 0 {
-		return typ.Kind() != reflect.Struct && typ.Kind() != reflect.Map
+		return typ, typ.Kind() != reflect.Struct && typ.Kind() != reflect.Map
 	}
 	if path[0] == "" {
-		return false
+		return nil, false
 	}
 	switch typ.Kind() {
 	case reflect.Struct:
@@ -360,7 +375,32 @@ func configLeaf(typ reflect.Type, path []string) bool {
 		// OIDC provider names come from the operator. Validate their fields.
 		return configLeaf(typ.Elem(), path[1:])
 	}
-	return false
+	return nil, false
+}
+
+// parseEnvList reads a list from one environment variable, either as a JSON
+// array or as comma-separated values. Left as a string, koanf would decode it
+// into a one-element list holding the whole value.
+func parseEnvList(value string) ([]string, error) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return []string{}, nil
+	}
+	var list []string
+	if strings.HasPrefix(value, "[") {
+		if err := json.Unmarshal([]byte(value), &list); err != nil {
+			return nil, fmt.Errorf("not a JSON array of strings")
+		}
+	} else {
+		list = strings.Split(value, ",")
+	}
+	out := make([]string, 0, len(list))
+	for _, item := range list {
+		if item = strings.TrimSpace(item); item != "" {
+			out = append(out, item)
+		}
+	}
+	return out, nil
 }
 
 func decode(k *koanf.Koanf) (*Config, error) {
@@ -452,6 +492,13 @@ func validate(cfg *Config) error {
 	}
 	if u, err := url.Parse(cfg.Server.BaseURL); err != nil || u.Scheme == "" || u.Host == "" {
 		return fmt.Errorf("server.base_url must be an absolute URL such as https://files.example.com, got %q", cfg.Server.BaseURL)
+	}
+	// The middleware drops what it cannot parse, so that a typo cannot widen
+	// trust. It also means a typo trusts nothing, silently. Refuse it here.
+	for _, block := range cfg.Server.TrustedProxies {
+		if _, _, err := net.ParseCIDR(strings.TrimSpace(block)); err != nil {
+			return fmt.Errorf("server.trusted_proxies entry %q is not a CIDR block such as 10.0.0.7/32", block)
+		}
 	}
 	if cfg.Features.MetricsAddr != "" {
 		host, port, err := net.SplitHostPort(cfg.Features.MetricsAddr)

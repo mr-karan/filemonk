@@ -10,6 +10,13 @@ FileMonk uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
 - Opening a project as a member whose role grants the audit log but not the
   files now goes to the audit log instead of a 403. This covers the sidebar,
   the project list and the Open menu.
+- `FILEMONK_SERVER__TRUSTED_PROXIES` as documented (a JSON array) was read as
+  one invalid entry, so no proxy was trusted. List-valued environment variables
+  now accept a JSON array or comma-separated values.
+- Startup refuses a `server.trusted_proxies` entry that is not a CIDR block,
+  instead of silently ignoring it.
+- `just dev-docker` waits for the stack and seeds the browser-test account
+  inside the server image, so it needs only Docker and `just`.
 
 ## v0.1.1 - 2026-11-29
 

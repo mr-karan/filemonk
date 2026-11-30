@@ -2,7 +2,7 @@
 reset:
     docker compose down -v
     rm -rf data/files/*
-    @echo "Reset complete. Run 'just setup' to reinitialize."
+    @echo "Reset complete. Run 'just dev' or 'just dev-docker' to start again."
 
 # Templates reload per request. Only Go changes need a server restart.
 # Start the database, object store, server and asset watcher.
@@ -128,10 +128,12 @@ reseed:
     @until curl -sf -o /dev/null http://localhost:8080/health; do sleep 2; done
     ./scripts/seed-dev.sh
 
-# Start PostgreSQL, SeaweedFS, and FileMonk in Docker, then seed the browser-test accounts.
+# Start PostgreSQL, SeaweedFS, and FileMonk in Docker, then seed the
+# browser-test accounts. Needs only Docker and just: the seed runs inside the
+# server image, not through Go on the host.
 dev-docker:
-    docker compose up -d
-    just seed
+    docker compose up -d --wait api
+    docker compose run --rm --no-deps -T -e FILEMONK_ADMIN_PASSWORD=devpass123 api -create-admin alex@example.com -admin-name "Alex Morgan"
 
 # Back up both halves of the state: the database and the objects. Pass a
 # destination directory.
