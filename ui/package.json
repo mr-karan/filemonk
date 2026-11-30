@@ -13,7 +13,7 @@
   },
   "dependencies": {
     "@knadh/oat": "1.1.0",
-    "alpinejs": "3.17.1",
+    "alpinejs": "3.17.5",
     "markdown-it": "15.0.3",
     "papaparse": "5.7.1"
   },

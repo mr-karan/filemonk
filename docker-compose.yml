@@ -80,7 +80,7 @@ services:
 
   # Wait for the bucket before starting FileMonk.
   s3-init:
-    image: amazon/aws-cli:2.42.5
+    image: amazon/aws-cli:2.42.6
     environment:
       AWS_ENDPOINT_URL: http://seaweedfs:9000
       AWS_DEFAULT_REGION: us-east-1

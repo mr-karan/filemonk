@@ -12,7 +12,7 @@ COPY ui/src ./src
 RUN bun run build
 
 # ── Go build ──────────────────────────────────────────────────────────────
-FROM --platform=$BUILDPLATFORM golang:1.26.11-alpine AS builder
+FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine AS builder
 
 RUN apk add --no-cache git ca-certificates
 
@@ -37,7 +37,7 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -tags embed \
     -ldflags="-w -s -X main.version=${VERSION}" -o /filemonk ./cmd/server
 
 # ── Runtime ───────────────────────────────────────────────────────────────
-FROM alpine:3.23
+FROM alpine:3.24
 
 RUN apk add --no-cache ca-certificates rsync tzdata && \
     adduser -D -u 1000 filemonk && \

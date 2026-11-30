@@ -18,6 +18,14 @@ FileMonk uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
 - `just dev-docker` waits for the stack and seeds the browser-test account
   inside the server image, so it needs only Docker and `just`.
 
+### Changed
+
+- Go 1.27.4 for builds and the release image, on Alpine 3.24.
+- Dependency updates: pgx 5.13.0, chi 5.5.0, golang-migrate 4.20.1, AWS SDK
+  for Go v2 (S3 1.117.0), golang.org/x/crypto 0.59.0, x/oauth2 0.38.0,
+  x/sync 0.25.0, tint 1.2.1, Alpine.js 3.17.5, aws-cli 2.42.6 in Compose, and
+  zensical 0.1.4 for the docs, which now needs Python 3.11 or newer.
+
 ## v0.1.1 - 2026-11-29
 
 ### Added
