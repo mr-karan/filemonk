@@ -20,8 +20,8 @@ const (
 	OIDCLoginPath    = "/login"
 	OIDCCallbackPath = "/callback"
 
-	githubIssuer     = "https://github.com"
-	oidcHTTPTimeout  = 10 * time.Second
+	githubIssuer    = "https://github.com"
+	oidcHTTPTimeout = 10 * time.Second
 )
 
 type OIDCProviderConfig struct {
@@ -35,11 +35,30 @@ type OIDCProviderConfig struct {
 type ProviderInfo struct {
 	Name        string
 	DisplayName string
+	// Issuer is what this provider stamps on an identity: the discovered
+	// issuer for OIDC, and a fixed value for GitHub.
+	Issuer string
+}
+
+// UsableIdentity reports whether a user linked under issuer can sign in
+// through one of providers today. A link to a removed or renamed issuer
+// cannot, so it must not count as a way back in.
+func UsableIdentity(issuer *string, providers []ProviderInfo) bool {
+	if issuer == nil || *issuer == "" {
+		return false
+	}
+	for _, p := range providers {
+		if p.Issuer == *issuer {
+			return true
+		}
+	}
+	return false
 }
 
 type OIDCProvider struct {
 	name         string
 	displayName  string
+	issuer       string
 	oauthConfig  *oauth2.Config
 	httpClient   *http.Client
 	oidcProvider *oidc.Provider
@@ -91,6 +110,7 @@ func (m *OIDCManager) setupProvider(ctx context.Context, name string, cfg OIDCPr
 		return &OIDCProvider{
 			name:        name,
 			displayName: displayName,
+			issuer:      githubIssuer,
 			oauthConfig: oauthConfig,
 			httpClient:  httpClient,
 			isGitHub:    true,
@@ -111,9 +131,18 @@ func (m *OIDCManager) setupProvider(ctx context.Context, name string, cfg OIDCPr
 	oauthConfig.Endpoint = provider.Endpoint()
 	oauthConfig.Scopes = normalizeOIDCScopes(cfg.Scopes)
 	verifier := provider.Verifier(&oidc.Config{ClientID: cfg.ClientID})
+	// The discovery document's issuer is the value go-oidc checks every ID
+	// token against, so it is the one a linked identity carries.
+	var discovered struct {
+		Issuer string `json:"issuer"`
+	}
+	if err := provider.Claims(&discovered); err != nil || discovered.Issuer == "" {
+		return nil, fmt.Errorf("read issuer from discovery for provider %s: %w", name, err)
+	}
 	return &OIDCProvider{
 		name:         name,
 		displayName:  displayName,
+		issuer:       discovered.Issuer,
 		oauthConfig:  oauthConfig,
 		httpClient:   httpClient,
 		oidcProvider: provider,
@@ -150,7 +179,7 @@ func (m *OIDCManager) GetProvider(name string) (*OIDCProvider, bool) {
 func (m *OIDCManager) Providers() []ProviderInfo {
 	out := make([]ProviderInfo, 0, len(m.providers))
 	for name, p := range m.providers {
-		out = append(out, ProviderInfo{Name: name, DisplayName: p.displayName})
+		out = append(out, ProviderInfo{Name: name, DisplayName: p.displayName, Issuer: p.issuer})
 	}
 	slices.SortFunc(out, func(a, b ProviderInfo) int {
 		return strings.Compare(a.Name, b.Name)
@@ -312,8 +341,8 @@ func fetchGitHubIdentity(ctx context.Context, client *http.Client) (*Identity, e
 			Primary  bool   `json:"primary"`
 			Verified bool   `json:"verified"`
 		}
-		// An already linked account can still sign in by subject if its
-		// private address is unavailable.
+		// A failed lookup leaves the email empty, and sign-in policy refuses
+		// an identity with no verified email, linked or not.
 		if err := readGitHubJSON(ctx, client, "/user/emails", &emails); err == nil {
 			for _, address := range emails {
 				if !address.Verified || address.Email == "" {

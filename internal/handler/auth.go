@@ -512,7 +512,20 @@ func (h *AuthHandler) Callback(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		h.spendAttempt(r)
 		metrics.AuthAttempts.WithLabelValues("oidc", "failure").Inc()
-		h.logger.WarnContext(r.Context(), "OIDC code exchange failed", "provider", providerName, "error", err)
+		// The token endpoint's error_description and body are IdP-supplied
+		// text. Log only the code and status.
+		attrs := []any{"provider", providerName}
+		var retrieveErr *oauth2.RetrieveError
+		if errors.As(err, &retrieveErr) {
+			status := 0
+			if retrieveErr.Response != nil {
+				status = retrieveErr.Response.StatusCode
+			}
+			attrs = append(attrs, "error_code", retrieveErr.ErrorCode, "status", status)
+		} else {
+			attrs = append(attrs, "error", err)
+		}
+		h.logger.WarnContext(r.Context(), "OIDC code exchange failed", attrs...)
 		fail("failed")
 		return
 	}

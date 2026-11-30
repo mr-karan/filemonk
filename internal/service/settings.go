@@ -357,21 +357,26 @@ func (s *SettingsService) EmailDomainAllowed(email string) (allowed, restricted 
 	if len(list) == 0 {
 		return true, false
 	}
+	return EmailDomainIn(email, list), true
+}
+
+// EmailDomainIn reports whether email's domain is in list. It is a plain
+// comparison: lists are normalised on the way in by Settings.normaliseDomains,
+// so anything stored is already a bare lowercase domain. A hand-edited row
+// that is not simply fails to match, which refuses an account rather than
+// admitting one.
+func EmailDomainIn(email string, list []string) bool {
 	at := strings.LastIndex(email, "@")
 	if at < 0 || at == len(email)-1 {
-		return false, true
+		return false
 	}
 	domain := strings.ToLower(email[at+1:])
-	// A plain comparison: the list is normalised on the way in by
-	// Settings.normaliseDomains, so anything stored is already a bare
-	// lowercase domain. A hand-edited row that is not simply fails to
-	// match, which refuses an account rather than admitting one.
 	for _, d := range list {
-		if d == domain {
-			return true, true
+		if strings.ToLower(strings.TrimSpace(d)) == domain {
+			return true
 		}
 	}
-	return false, true
+	return false
 }
 
 // EmailPolicy returns the rule for which addresses may hold an account, read

@@ -279,7 +279,11 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 	auditHandler := handler.NewAuditHandler(auditRepo)
 	smtpHandler := handler.NewSMTPHandler(userRepo, mailService, auditService)
 	systemInfo := service.DescribeSystem(cfg)
-	settingsHandler := handler.NewSettingsHandler(settingsService, auditService, systemInfo, storageConfig, oidcMgr != nil)
+	var configuredProviders []auth.ProviderInfo
+	if oidcMgr != nil {
+		configuredProviders = oidcMgr.Providers()
+	}
+	settingsHandler := handler.NewSettingsHandler(settingsService, auditService, systemInfo, storageConfig, configuredProviders)
 	webdavHandler := handler.NewWebDAVHandler(operations, tree, cfg.Server.BaseURL)
 
 	jobRepo := repository.NewJobRepository(db.Pool)

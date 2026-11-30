@@ -86,7 +86,7 @@ func newStorageFixture(t *testing.T, cfg *config.Config) *storageFixture {
 	admin := env.CreateUser("storage-admin@example.com", "Storage Admin", true)
 
 	authMW := middleware.NewAuthenticator(env.JWTManager, env.UserRepo, env.PATRepo, env.TokenRepo, "http://localhost:8080")
-	h := handler.NewSettingsHandler(env.Settings, env.AuditService, service.DescribeSystem(cfg), svc, false)
+	h := handler.NewSettingsHandler(env.Settings, env.AuditService, service.DescribeSystem(cfg), svc, nil)
 
 	r := chi.NewRouter()
 	r.Use(middleware.RequestInfo)

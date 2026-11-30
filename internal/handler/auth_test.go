@@ -79,7 +79,7 @@ func TestOAuthLoginRedirectUsesFreshURLSafeState(t *testing.T) {
 		if err := json.Unmarshal(raw, &flow); err != nil {
 			t.Fatalf("flow cookie JSON: %v", err)
 		}
-		if flow.Provider != "github" || flow.State != state || flow.Verifier == "" {
+		if flow.Provider != "github" || flow.State != state || flow.Verifier == "" || flow.Nonce == "" {
 			t.Fatalf("unexpected flow cookie payload: %+v", flow)
 		}
 	}

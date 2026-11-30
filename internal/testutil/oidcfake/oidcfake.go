@@ -197,15 +197,15 @@ func (s *Server) Code(authURL string, u User, opts ...Option) string {
 
 func (s *Server) handleDiscovery(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
-		"issuer":                           s.Issuer,
-		"authorization_endpoint":           s.Issuer + "/authorize",
-		"token_endpoint":                   s.Issuer + "/token",
-		"userinfo_endpoint":                s.Issuer + "/userinfo",
-		"jwks_uri":                         s.Issuer + "/keys",
+		"issuer":                                s.Issuer,
+		"authorization_endpoint":                s.Issuer + "/authorize",
+		"token_endpoint":                        s.Issuer + "/token",
+		"userinfo_endpoint":                     s.Issuer + "/userinfo",
+		"jwks_uri":                              s.Issuer + "/keys",
 		"id_token_signing_alg_values_supported": []string{"RS256"},
-		"response_types_supported":         []string{"code"},
-		"subject_types_supported":          []string{"public"},
-		"code_challenge_methods_supported": []string{"S256"},
+		"response_types_supported":              []string{"code"},
+		"subject_types_supported":               []string{"public"},
+		"code_challenge_methods_supported":      []string{"S256"},
 	})
 }
 

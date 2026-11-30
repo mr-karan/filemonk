@@ -11,6 +11,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
+	"github.com/mr-karan/filemonk/internal/auth"
 	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
@@ -20,11 +21,11 @@ import (
 // SettingsHandler exposes administrator-editable runtime settings, the
 // read-only bootstrap configuration behind them, and the storage locations.
 type SettingsHandler struct {
-	settings   *service.SettingsService
-	audit      *service.AuditService
-	system     service.SystemInfo
-	storage    *service.StorageConfigService
-	oidcActive bool
+	settings  *service.SettingsService
+	audit     *service.AuditService
+	system    service.SystemInfo
+	storage   *service.StorageConfigService
+	providers []auth.ProviderInfo
 }
 
 func NewSettingsHandler(
@@ -32,14 +33,14 @@ func NewSettingsHandler(
 	audit *service.AuditService,
 	system service.SystemInfo,
 	storage *service.StorageConfigService,
-	oidcActive bool,
+	providers []auth.ProviderInfo,
 ) *SettingsHandler {
 	return &SettingsHandler{
-		settings:   settings,
-		audit:      audit,
-		system:     system,
-		storage:    storage,
-		oidcActive: oidcActive,
+		settings:  settings,
+		audit:     audit,
+		system:    system,
+		storage:   storage,
+		providers: providers,
 	}
 }
 
@@ -83,14 +84,23 @@ func (h *SettingsHandler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if before.PasswordLoginEnabled && !in.PasswordLoginEnabled {
-		if !h.oidcActive {
+		if len(h.providers) == 0 {
 			BadRequest(w, "configure an identity provider before turning password sign-in off")
 			return
 		}
-		if user.OIDCSubject == nil {
-			BadRequest(w, "sign in through SSO once before turning password sign-in off")
+		if !auth.UsableIdentity(user.OIDCIssuer, h.providers) {
+			BadRequest(w, "sign in through a configured identity provider once before turning password sign-in off")
 			return
 		}
+	}
+
+	// With passwords off, SSO is the only way in, and SSO checks the allowlist
+	// on every sign-in. An allowlist that excludes the administrator saving it
+	// would lock them out on their next sign-in.
+	if len(h.providers) > 0 && !in.PasswordLoginEnabled && len(in.AllowedEmailDomains) > 0 &&
+		!service.EmailDomainIn(user.Email, in.AllowedEmailDomains) {
+		BadRequest(w, "with password sign-in off, the email domain allowlist must include your own domain")
+		return
 	}
 
 	if err := h.settings.Save(r.Context(), in, user.ID); err != nil {

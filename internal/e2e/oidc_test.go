@@ -6,6 +6,9 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/mr-karan/filemonk/internal/config"
 	"github.com/mr-karan/filemonk/internal/middleware"
@@ -62,7 +65,12 @@ func ssoSignInPath(t *testing.T, env *testutil.TestEnv, fake *oidcfake.Server, l
 	q.Set("code", code)
 	q.Set("state", parsed.Query().Get("state"))
 
-	cbReq := httptest.NewRequest(http.MethodGet, "/api/v1/auth/callback/sso?"+q.Encode(), nil)
+	login, err := url.Parse(loginPath)
+	if err != nil {
+		t.Fatalf("parse login path: %v", err)
+	}
+	provider := login.Path[strings.LastIndex(login.Path, "/")+1:]
+	cbReq := httptest.NewRequest(http.MethodGet, "/api/v1/auth/callback/"+provider+"?"+q.Encode(), nil)
 	for _, c := range loginRec.Result().Cookies() {
 		cbReq.AddCookie(c)
 	}
@@ -1075,16 +1083,119 @@ func TestDisabledPasswordLoginRefusesPasswordPaths(t *testing.T) {
 		t.Errorf("capabilities = %v, want password_login=false password_reset=false", caps)
 	}
 
-	var resetCount int
-	if err := env.DB.Pool.QueryRow(t.Context(),
-		`SELECT COUNT(*) FROM user_invites WHERE user_id = $1 AND purpose = 'password_reset'`,
-		admin.ID,
-	).Scan(&resetCount); err != nil {
-		t.Fatalf("count reset tokens: %v", err)
+	// Reset work runs in a single background worker, in order. Re-enable
+	// passwords and request a reset for another account: once that token
+	// exists, the worker has handled the earlier request for the admin.
+	enableRR := env.Request(http.MethodPut, "/api/v1/admin/settings", map[string]any{
+		"password_login_enabled": true,
+	}, env.GetToken(admin))
+	env.AssertStatus(enableRR, http.StatusOK)
+	control := env.CreateUser("control@example.com", "Control", false)
+	controlRR := env.Request(http.MethodPost, "/api/v1/auth/password-reset/request", map[string]string{
+		"email": control.Email,
+	}, "")
+	env.AssertStatus(controlRR, http.StatusAccepted)
+
+	countResets := func(userID uuid.UUID) int {
+		t.Helper()
+		var n int
+		if err := env.DB.Pool.QueryRow(t.Context(),
+			`SELECT COUNT(*) FROM user_invites WHERE user_id = $1 AND purpose = 'password_reset'`,
+			userID,
+		).Scan(&n); err != nil {
+			t.Fatalf("count reset tokens: %v", err)
+		}
+		return n
 	}
-	if resetCount != 0 {
-		t.Errorf("password reset tokens created = %d, want 0", resetCount)
+	deadline := time.Now().Add(10 * time.Second)
+	for countResets(control.ID) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the control reset was never issued, so the worker never drained")
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
+	if n := countResets(admin.ID); n != 0 {
+		t.Errorf("password reset tokens created while disabled = %d, want 0", n)
+	}
+}
+
+// Turning passwords back on restores a fallback, so it cannot lock anyone out.
+// An administrator with no linked identity may do it; it is the way back for
+// one who still has a session after the linked administrator is removed.
+func TestUnlinkedAdminCanReenablePasswordLogin(t *testing.T) {
+	fake := oidcfake.New(t)
+	env := newOIDCEnv(t, fake)
+	defer env.Close()
+
+	linked := env.CreateUser("linked@example.com", "Linked", true)
+	if err := env.UserRepo.LinkOIDC(t.Context(), linked.ID, "sso", fake.Issuer, "sub-linked"); err != nil {
+		t.Fatalf("LinkOIDC: %v", err)
+	}
+	env.AssertStatus(env.Request(http.MethodPut, "/api/v1/admin/settings", map[string]any{
+		"password_login_enabled": false,
+	}, env.GetToken(linked)), http.StatusOK)
+
+	unlinked := env.CreateUser("unlinked@example.com", "Unlinked", true)
+	env.AssertStatus(env.Request(http.MethodPut, "/api/v1/admin/settings", map[string]any{
+		"password_login_enabled": true,
+	}, env.GetToken(unlinked)), http.StatusOK)
+	if !env.Settings.Get().PasswordLoginEnabled {
+		t.Fatal("an unlinked administrator could not turn password sign-in back on")
+	}
+}
+
+// A link only counts if it can be used today. One made under an issuer that
+// is no longer configured cannot sign anybody in.
+func TestPasswordLoginGuardIgnoresLinksToUnconfiguredIssuers(t *testing.T) {
+	fake := oidcfake.New(t)
+	env := newOIDCEnv(t, fake)
+	defer env.Close()
+
+	admin := env.CreateUser("admin@example.com", "Admin", true)
+	if err := env.UserRepo.LinkOIDC(t.Context(), admin.ID, "github", "https://github.com", "4242"); err != nil {
+		t.Fatalf("LinkOIDC: %v", err)
+	}
+	env.AssertStatus(env.Request(http.MethodPut, "/api/v1/admin/settings", map[string]any{
+		"password_login_enabled": false,
+	}, env.GetToken(admin)), http.StatusBadRequest)
+	if !env.Settings.Get().PasswordLoginEnabled {
+		t.Fatal("passwords were turned off by an admin whose only link is to an unconfigured issuer")
+	}
+}
+
+// With passwords off, saving an allowlist that excludes your own domain would
+// deny your next SSO sign-in, and there would be no other way in.
+func TestAllowlistCannotExcludeAdminWhilePasswordsOff(t *testing.T) {
+	fake := oidcfake.New(t)
+	env := newOIDCEnv(t, fake)
+	defer env.Close()
+
+	admin := env.CreateUser("admin@example.com", "Admin", true)
+	if err := env.UserRepo.LinkOIDC(t.Context(), admin.ID, "sso", fake.Issuer, "sub-admin"); err != nil {
+		t.Fatalf("LinkOIDC: %v", err)
+	}
+	token := env.GetToken(admin)
+	env.AssertStatus(env.Request(http.MethodPut, "/api/v1/admin/settings", map[string]any{
+		"password_login_enabled": false,
+	}, token), http.StatusOK)
+
+	env.AssertStatus(env.Request(http.MethodPut, "/api/v1/admin/settings", map[string]any{
+		"allowed_email_domains": []string{"other.example"},
+	}, token), http.StatusBadRequest)
+	if got := env.Settings.Get().AllowedEmailDomains; len(got) != 0 {
+		t.Fatalf("allowlist saved as %v, want it unchanged", got)
+	}
+
+	// Including the admin's own domain is fine.
+	env.AssertStatus(env.Request(http.MethodPut, "/api/v1/admin/settings", map[string]any{
+		"allowed_email_domains": []string{"other.example", "example.com"},
+	}, token), http.StatusOK)
+
+	// So is turning passwords back on and the allowlist off in one save.
+	env.AssertStatus(env.Request(http.MethodPut, "/api/v1/admin/settings", map[string]any{
+		"password_login_enabled": true,
+		"allowed_email_domains":  []string{"other.example"},
+	}, token), http.StatusOK)
 }
 
 func TestPasswordLoginSettingIgnoredWhenOIDCOff(t *testing.T) {
@@ -1108,5 +1219,42 @@ func TestPasswordLoginSettingIgnoredWhenOIDCOff(t *testing.T) {
 	env.AssertStatus(loginPage, http.StatusOK)
 	if !strings.Contains(loginPage.Body.String(), `data-cy="login-form"`) {
 		t.Error("/login must show login-form when OIDC is off even if password_login_enabled is stored false")
+	}
+}
+
+// Accounts are bound to (issuer, subject), not to the provider's key in the
+// config, so renaming the key keeps every link.
+func TestOIDCRenamingProviderKeyKeepsLinks(t *testing.T) {
+	fake := oidcfake.New(t)
+	env := newOIDCEnv(t, fake, func(cfg *config.Config) {
+		cfg.Auth.OIDC = map[string]config.OIDCProviderConfig{
+			"corp": {
+				ClientID:     fake.ClientID,
+				ClientSecret: fake.ClientSecret,
+				IssuerURL:    fake.Issuer,
+				DisplayName:  "Acme SSO",
+			},
+		}
+	})
+	defer env.Close()
+
+	user := env.CreateUser("sam@example.com", "Sam Carter", false)
+	if err := env.UserRepo.LinkOIDC(t.Context(), user.ID, "sso", fake.Issuer, "sub-sam"); err != nil {
+		t.Fatalf("LinkOIDC: %v", err)
+	}
+
+	cb := ssoSignInPath(t, env, fake, "/api/v1/auth/login/corp", oidcfake.User{
+		Subject: "sub-sam", Email: "sam@example.com", Name: "Sam Carter", EmailVerified: true,
+	})
+	env.AssertStatus(cb, http.StatusSeeOther)
+	if loc := cb.Header().Get("Location"); loc != "/" {
+		t.Fatalf("sign-in after renaming the provider key went to %q, want /", loc)
+	}
+	stored, err := env.UserRepo.GetByID(t.Context(), user.ID)
+	if err != nil || stored == nil {
+		t.Fatalf("GetByID: %v", err)
+	}
+	if stored.OIDCSubject == nil || *stored.OIDCSubject != "sub-sam" {
+		t.Fatalf("link lost after renaming the provider key: subject %v", stored.OIDCSubject)
 	}
 }

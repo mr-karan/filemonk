@@ -30,14 +30,16 @@
 
 			<label data-field>
 				<input type="checkbox" role="switch" x-model="form.password_login_enabled"
-					{{ if or (not .OIDCProviders) (and .Settings.PasswordLoginEnabled (not .AdminHasIdentity)) }}disabled{{ end }}
+					{{ if and .Settings.PasswordLoginEnabled (or (not .OIDCProviders) (not .AdminHasIdentity)) }}disabled{{ end }}
 					data-cy="password-login-toggle" />
 				Allow password sign-in
 				<small data-hint>
-					{{ if not .OIDCProviders }}
+					{{ if and (not .Settings.PasswordLoginEnabled) (not .OIDCProviders) }}
+						Stored as off. Turn it back on before you re-enable an identity provider, or passwords stop working again.
+					{{ else if not .OIDCProviders }}
 						Configure an identity provider before turning passwords off.
 					{{ else if and .Settings.PasswordLoginEnabled (not .AdminHasIdentity) }}
-						Sign in through SSO once before turning passwords off.
+						Sign in through a configured identity provider once before turning passwords off.
 					{{ else }}
 						When off, users sign in through SSO only. Personal access tokens and WebDAV are unaffected.
 					{{ end }}

@@ -140,6 +140,11 @@ If your identity provider is unavailable and password sign-in was turned off:
      filemonk-server -config config.huml -create-admin admin@example.com
    ```
 
+3. Sign in with that password and turn **Allow password sign-in** back on in
+   **Admin → Settings → Accounts**. The stored value is still off, so skipping
+   this step turns passwords off again the moment you re-enable OIDC.
+4. Re-enable OIDC and restart.
+
 ---
 
 ## 5. Logout and offboarding
@@ -195,10 +200,12 @@ This example connects `https://files.example.com` to a Zitadel instance at
   `email_verified` from Zitadel's UserInfo endpoint automatically.
 - **Verified emails:** every user signing in must have a verified email address
   in Zitadel (`email_verified: true`).
-- **Restrict who can authenticate (recommended):** in Zitadel **Project
-  Settings**, enable **Project Role Check** (check for project on
-  authentication) so only users granted a role in the FileMonk project can
-  complete sign-in.
+- **Restrict who can authenticate (recommended):** in the FileMonk project's
+  general settings, enable **Check authorization on Authentication**, so only
+  users granted a role in the project can complete sign-in. **Check for Project
+  on Authentication** is a separate setting: it requires the user's
+  organisation to have been granted the project. Label wording varies between
+  Zitadel versions.
 
 ### 3. Configure FileMonk
 

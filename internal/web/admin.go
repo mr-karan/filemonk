@@ -574,7 +574,7 @@ func (s *Server) renderSettings(w http.ResponseWriter, r *http.Request, title, p
 		Settings:            s.deps.Settings.Get(),
 		RegistrationEnabled: s.deps.RegistrationEnabled,
 		OIDCProviders:       s.deps.OIDCProviders,
-		AdminHasIdentity:    view.User != nil && view.User.OIDCSubject != nil,
+		AdminHasIdentity:    view.User != nil && auth.UsableIdentity(view.User.OIDCIssuer, s.deps.OIDCProviders),
 	}
 
 	s.render(w, r, tpl, data)

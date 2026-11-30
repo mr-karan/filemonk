@@ -57,7 +57,10 @@ func (h *AuthHandler) RequestPasswordReset(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	email := strings.ToLower(strings.TrimSpace(req.Email))
-	if email == "" {
+	// Checked here as well as in the worker, so a disabled instance never
+	// queues work at all. The worker check covers a switch made while a job
+	// waits.
+	if email == "" || !h.passwordLogin.IsEnabled() {
 		return
 	}
 
