@@ -46,7 +46,7 @@
 			</label>
 
 			<label data-field>
-				<input type="checkbox" role="switch" x-model="form.restrictFileTypes" data-cy="restrict-file-types" />
+				<input type="checkbox" role="switch" x-model="form.restrictFileTypes" {{ if .Settings.AllowedFileExtensions }}checked{{ end }} data-cy="restrict-file-types" />
 				Restrict uploaded file types
 				<small data-hint>Checks filename extensions only. It does not inspect contents or replace malware scanning. Existing files are unaffected.</small>
 			</label>
@@ -60,7 +60,7 @@
 				</label>
 
 				<label data-field>
-					<input type="checkbox" role="switch" x-model="form.allow_extensionless_files"
+					<input type="checkbox" role="switch" x-model="form.allow_extensionless_files" {{ if .Settings.AllowExtensionlessFiles }}checked{{ end }}
 						data-cy="allow-extensionless-files" />
 					Allow files without an extension
 				</label>

@@ -30,6 +30,7 @@
 
 			<label data-field>
 				<input type="checkbox" role="switch" x-model="form.password_login_enabled"
+					{{ if .Settings.PasswordLoginEnabled }}checked{{ end }}
 					{{ if and .Settings.PasswordLoginEnabled (or (not .OIDCProviders) (not .AdminHasIdentity)) }}disabled{{ end }}
 					data-cy="password-login-toggle" />
 				Allow password sign-in

@@ -17,20 +17,20 @@
 			</header>
 
 			<label data-field>
-				<input type="checkbox" role="switch" x-model="form.share_links_enabled" data-cy="share-enabled" />
+				<input type="checkbox" role="switch" x-model="form.share_links_enabled" {{ if .Settings.ShareLinksEnabled }}checked{{ end }} data-cy="share-enabled" />
 				Allow public share links
 				<small data-hint>When off, nobody can create links that work without signing in.</small>
 			</label>
 
 			<div :class="form.share_links_enabled ? '' : 'dimmed'">
 				<label data-field>
-					<input type="checkbox" role="switch" x-model="form.share_require_password"
+					<input type="checkbox" role="switch" x-model="form.share_require_password" {{ if .Settings.ShareRequirePassword }}checked{{ end }}
 						:disabled="!form.share_links_enabled" data-cy="share-require-password" />
 					Require a password on every link
 				</label>
 
 				<label data-field>
-					<input type="checkbox" role="switch" x-model="form.share_allow_upload_links"
+					<input type="checkbox" role="switch" x-model="form.share_allow_upload_links" {{ if .Settings.ShareAllowUploadLinks }}checked{{ end }}
 						:disabled="!form.share_links_enabled" data-cy="share-allow-upload" />
 					Allow file-drop links
 					<small data-hint>Lets a link accept uploads from anyone who has it.</small>
