@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	stdmaps "maps"
 	"net"
 	"net/url"
 	"os"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -121,9 +123,11 @@ type AuthConfig struct {
 }
 
 type OIDCProviderConfig struct {
-	ClientID     string `koanf:"client_id"`
-	ClientSecret string `koanf:"client_secret"`
-	IssuerURL    string `koanf:"issuer_url"`
+	ClientID     string   `koanf:"client_id"`
+	ClientSecret string   `koanf:"client_secret"`
+	IssuerURL    string   `koanf:"issuer_url"`
+	DisplayName  string   `koanf:"display_name"`
+	Scopes       []string `koanf:"scopes"`
 }
 
 type StorageConfig struct {
@@ -509,7 +513,59 @@ func validate(cfg *Config) error {
 			return fmt.Errorf("features.metrics_addr %q overlaps the public server on port %s; pick another port", cfg.Features.MetricsAddr, port)
 		}
 	}
+	if cfg.Features.EnableOIDC {
+		if err := validateOIDCProviders(cfg.Auth.OIDC); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+var oidcProviderNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
+
+func validateOIDCProviders(providers map[string]OIDCProviderConfig) error {
+	for _, name := range slices.Sorted(stdmaps.Keys(providers)) {
+		p := providers[name]
+		prefix := "auth.oidc." + name
+		if !oidcProviderNamePattern.MatchString(name) {
+			return fmt.Errorf("%s: provider name must match ^[a-z0-9][a-z0-9_-]{0,31}$", prefix)
+		}
+		if strings.TrimSpace(p.ClientID) == "" {
+			return fmt.Errorf("%s.client_id is required", prefix)
+		}
+		if strings.TrimSpace(p.IssuerURL) == "" {
+			if name == "github" || name == "google" {
+				continue
+			}
+			return fmt.Errorf("%s.issuer_url is required", prefix)
+		}
+		if err := validateOIDCIssuerURL(prefix, p.IssuerURL); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateOIDCIssuerURL(prefix, raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return fmt.Errorf("%s.issuer_url must be an absolute URL such as https://auth.example.com, got %q", prefix, raw)
+	}
+	if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.ContainsAny(raw, "?#") {
+		return fmt.Errorf("%s.issuer_url must not contain a query or fragment, got %q", prefix, raw)
+	}
+	switch u.Scheme {
+	case "https":
+		return nil
+	case "http":
+		host := strings.ToLower(u.Hostname())
+		if host == "localhost" || host == "127.0.0.1" || host == "::1" {
+			return nil
+		}
+		return fmt.Errorf("%s.issuer_url must use https unless the host is localhost, 127.0.0.1 or ::1, got %q", prefix, raw)
+	default:
+		return fmt.Errorf("%s.issuer_url must use https, got %q", prefix, raw)
+	}
 }
 
 const (

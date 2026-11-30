@@ -212,3 +212,155 @@ func TestTrustedProxiesFromEnvironment(t *testing.T) {
 		})
 	}
 }
+
+func TestOIDCProviderValidation(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		enableOIDC bool
+		providers  map[string]OIDCProviderConfig
+		wantOK     bool
+		wantKey    string
+	}{
+		{
+			name:       "bad provider name uppercase",
+			enableOIDC: true,
+			providers: map[string]OIDCProviderConfig{
+				"BadName": {ClientID: "cid", IssuerURL: "https://auth.example.com"},
+			},
+			wantOK:  false,
+			wantKey: "auth.oidc.BadName",
+		},
+		{
+			name:       "bad provider name leading hyphen",
+			enableOIDC: true,
+			providers: map[string]OIDCProviderConfig{
+				"-bad": {ClientID: "cid", IssuerURL: "https://auth.example.com"},
+			},
+			wantOK:  false,
+			wantKey: "auth.oidc.-bad",
+		},
+		{
+			name:       "bad provider name too long",
+			enableOIDC: true,
+			providers: map[string]OIDCProviderConfig{
+				"a12345678901234567890123456789012": {ClientID: "cid", IssuerURL: "https://auth.example.com"},
+			},
+			wantOK:  false,
+			wantKey: "auth.oidc.a12345678901234567890123456789012",
+		},
+		{
+			name:       "missing client_id",
+			enableOIDC: true,
+			providers: map[string]OIDCProviderConfig{
+				"zitadel": {IssuerURL: "https://auth.example.com"},
+			},
+			wantOK:  false,
+			wantKey: "auth.oidc.zitadel.client_id",
+		},
+		{
+			name:       "missing issuer_url for generic provider",
+			enableOIDC: true,
+			providers: map[string]OIDCProviderConfig{
+				"zitadel": {ClientID: "cid"},
+			},
+			wantOK:  false,
+			wantKey: "auth.oidc.zitadel.issuer_url",
+		},
+		{
+			name:       "non-absolute issuer_url",
+			enableOIDC: true,
+			providers: map[string]OIDCProviderConfig{
+				"zitadel": {ClientID: "cid", IssuerURL: "auth.example.com"},
+			},
+			wantOK:  false,
+			wantKey: "auth.oidc.zitadel.issuer_url",
+		},
+		{
+			name:       "http non-loopback issuer_url",
+			enableOIDC: true,
+			providers: map[string]OIDCProviderConfig{
+				"zitadel": {ClientID: "cid", IssuerURL: "http://auth.example.com"},
+			},
+			wantOK:  false,
+			wantKey: "auth.oidc.zitadel.issuer_url",
+		},
+		{
+			name:       "issuer_url with query",
+			enableOIDC: true,
+			providers: map[string]OIDCProviderConfig{
+				"zitadel": {ClientID: "cid", IssuerURL: "https://auth.example.com?foo=bar"},
+			},
+			wantOK:  false,
+			wantKey: "auth.oidc.zitadel.issuer_url",
+		},
+		{
+			name:       "issuer_url with fragment",
+			enableOIDC: true,
+			providers: map[string]OIDCProviderConfig{
+				"zitadel": {ClientID: "cid", IssuerURL: "https://auth.example.com#frag"},
+			},
+			wantOK:  false,
+			wantKey: "auth.oidc.zitadel.issuer_url",
+		},
+		{
+			name:       "valid https provider",
+			enableOIDC: true,
+			providers: map[string]OIDCProviderConfig{
+				"zitadel": {ClientID: "cid", IssuerURL: "https://auth.example.com", DisplayName: "Acme SSO"},
+			},
+			wantOK: true,
+		},
+		{
+			name:       "valid loopback http providers",
+			enableOIDC: true,
+			providers: map[string]OIDCProviderConfig{
+				"local_1": {ClientID: "cid", IssuerURL: "http://localhost:8080"},
+				"local-2": {ClientID: "cid", IssuerURL: "http://127.0.0.1:9000"},
+				"local3":  {ClientID: "cid", IssuerURL: "http://[::1]:9000"},
+			},
+			wantOK: true,
+		},
+		{
+			name:       "built-in github and google without issuer_url",
+			enableOIDC: true,
+			providers: map[string]OIDCProviderConfig{
+				"github": {ClientID: "cid"},
+				"google": {ClientID: "cid"},
+			},
+			wantOK: true,
+		},
+		{
+			name:       "invalid providers ignored when enable_oidc is false",
+			enableOIDC: false,
+			providers: map[string]OIDCProviderConfig{
+				"BadName": {IssuerURL: "http://not-loopback.example.com?x=1"},
+			},
+			wantOK: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := Defaults()
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg.Database.URL = "postgres://u:p@db:5432/filemonk?sslmode=disable"
+			cfg.Auth.JWTSecret = "a-secret-long-enough-to-pass-validation-32"
+			cfg.Server.BaseURL = "https://files.example.com"
+			cfg.Features.EnableOIDC = tc.enableOIDC
+			cfg.Auth.OIDC = tc.providers
+
+			err = validate(cfg)
+			if tc.wantOK && err != nil {
+				t.Fatalf("validate() unexpected error: %v", err)
+			}
+			if !tc.wantOK {
+				if err == nil {
+					t.Fatal("validate() accepted invalid OIDC configuration")
+				}
+				if tc.wantKey != "" && !strings.Contains(err.Error(), tc.wantKey) {
+					t.Errorf("error %q does not name key %q", err.Error(), tc.wantKey)
+				}
+			}
+		})
+	}
+}

@@ -135,14 +135,23 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 		providers := make(map[string]auth.OIDCProviderConfig, len(cfg.Auth.OIDC))
 		for name, provider := range cfg.Auth.OIDC {
 			providers[name] = auth.OIDCProviderConfig{
-				ClientID: provider.ClientID, ClientSecret: provider.ClientSecret, IssuerURL: provider.IssuerURL,
+				ClientID:     provider.ClientID,
+				ClientSecret: provider.ClientSecret,
+				IssuerURL:    provider.IssuerURL,
+				DisplayName:  provider.DisplayName,
+				Scopes:       provider.Scopes,
 			}
 		}
 		oidcMgr, err = auth.NewOIDCManager(ctx, providers, strings.TrimRight(cfg.Server.BaseURL, "/")+apiV1Path+authPath)
 		if err != nil {
 			return nil, fmt.Errorf("failed to init OIDC: %w", err)
 		}
-		logger.Info("OIDC enabled", "providers", strings.Join(oidcMgr.ListProviders(), ", "))
+		configured := oidcMgr.Providers()
+		names := make([]string, len(configured))
+		for i, p := range configured {
+			names[i] = p.Name
+		}
+		logger.Info("OIDC enabled", "providers", strings.Join(names, ", "))
 	case len(cfg.Auth.OIDC) > 0:
 		logger.Warn("ignoring configured auth.oidc providers because features.enable_oidc is false")
 	}

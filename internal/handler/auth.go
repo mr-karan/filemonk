@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	cryptoRand "crypto/rand"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -10,11 +11,13 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"golang.org/x/crypto/bcrypt"
+	"golang.org/x/oauth2"
 
 	"github.com/mr-karan/filemonk/internal/auth"
 	"github.com/mr-karan/filemonk/internal/metrics"
@@ -158,13 +161,13 @@ func (h *AuthHandler) ListProviders(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	providers := h.oidcManager.ListProviders()
+	providers := h.oidcManager.Providers()
 	result := make([]ProviderInfo, 0, len(providers))
 
-	for _, name := range providers {
+	for _, p := range providers {
 		result = append(result, ProviderInfo{
-			Name:     name,
-			LoginURL: h.oidcManager.LoginURL(name),
+			Name:     p.Name,
+			LoginURL: h.oidcManager.LoginURL(p.Name),
 		})
 	}
 
@@ -341,6 +344,71 @@ func (h *AuthHandler) issueTokens(r *http.Request, user *model.User) (string, st
 	return accessToken, refreshToken, expiresAt, nil
 }
 
+type oidcFlow struct {
+	Provider string `json:"provider"`
+	State    string `json:"state"`
+	Nonce    string `json:"nonce"`
+	Verifier string `json:"verifier"`
+	Next     string `json:"next"`
+}
+
+func (h *AuthHandler) oidcFlowCookieName() string {
+	if isHTTPS(h.baseURL) {
+		return "__Host-fm_oidc"
+	}
+	return "fm_oidc"
+}
+
+func (h *AuthHandler) setOIDCFlowCookie(w http.ResponseWriter, flow oidcFlow) error {
+	raw, err := json.Marshal(flow)
+	if err != nil {
+		return fmt.Errorf("encode OIDC flow cookie: %w", err)
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     h.oidcFlowCookieName(),
+		Value:    base64.RawURLEncoding.EncodeToString(raw),
+		Path:     "/",
+		MaxAge:   600, // 10 minutes
+		HttpOnly: true,
+		Secure:   isHTTPS(h.baseURL),
+		SameSite: http.SameSiteLaxMode,
+	})
+	return nil
+}
+
+func (h *AuthHandler) readOIDCFlowCookie(r *http.Request) (oidcFlow, error) {
+	c, err := r.Cookie(h.oidcFlowCookieName())
+	if err != nil {
+		return oidcFlow{}, err
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(c.Value)
+	if err != nil {
+		return oidcFlow{}, fmt.Errorf("decode OIDC flow cookie: %w", err)
+	}
+	var flow oidcFlow
+	if err := json.Unmarshal(raw, &flow); err != nil {
+		return oidcFlow{}, fmt.Errorf("parse OIDC flow cookie: %w", err)
+	}
+	return flow, nil
+}
+
+func (h *AuthHandler) clearOIDCFlowCookie(w http.ResponseWriter) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     h.oidcFlowCookieName(),
+		Value:    "",
+		Path:     "/",
+		MaxAge:   -1,
+		HttpOnly: true,
+		Secure:   isHTTPS(h.baseURL),
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
+func isHTTPS(baseURL string) bool {
+	u, err := url.Parse(baseURL)
+	return err == nil && u.Scheme == "https"
+}
+
 func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 	providerName := chi.URLParam(r, "provider")
 
@@ -355,18 +423,24 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 		InternalError(w, "failed to generate state")
 		return
 	}
+	nonce, err := generateRandomStateE()
+	if err != nil {
+		InternalError(w, "failed to generate nonce")
+		return
+	}
+	verifier := oauth2.GenerateVerifier()
 
-	http.SetCookie(w, &http.Cookie{
-		Name:     "oauth_state",
-		Value:    state,
-		Path:     "/",
-		MaxAge:   600, // 10 minutes
-		HttpOnly: true,
-		Secure:   strings.HasPrefix(h.baseURL, "https"),
-		SameSite: http.SameSiteLaxMode,
-	})
+	if err := h.setOIDCFlowCookie(w, oidcFlow{
+		Provider: providerName,
+		State:    state,
+		Nonce:    nonce,
+		Verifier: verifier,
+	}); err != nil {
+		InternalError(w, "failed to store flow state")
+		return
+	}
 
-	authURL := provider.OAuth2Config.AuthCodeURL(state)
+	authURL := provider.AuthCodeURL(state, nonce, verifier)
 	http.Redirect(w, r, authURL, http.StatusTemporaryRedirect)
 }
 
@@ -379,24 +453,19 @@ func (h *AuthHandler) Callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	stateCookie, err := r.Cookie("oauth_state")
+	flow, err := h.readOIDCFlowCookie(r)
+	h.clearOIDCFlowCookie(w)
 	if err != nil {
 		BadRequest(w, "missing state cookie")
 		return
 	}
 
-	if r.URL.Query().Get("state") != stateCookie.Value {
+	state := r.URL.Query().Get("state")
+	if flow.Provider != providerName || flow.State == "" ||
+		subtle.ConstantTimeCompare([]byte(state), []byte(flow.State)) != 1 {
 		BadRequest(w, "state mismatch")
 		return
 	}
-
-	http.SetCookie(w, &http.Cookie{
-		Name:     "oauth_state",
-		Value:    "",
-		Path:     "/",
-		MaxAge:   -1,
-		HttpOnly: true,
-	})
 
 	if errParam := r.URL.Query().Get("error"); errParam != "" {
 		errDesc := r.URL.Query().Get("error_description")
@@ -410,19 +479,19 @@ func (h *AuthHandler) Callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	token, err := provider.OAuth2Config.Exchange(r.Context(), code)
+	token, err := provider.Exchange(r.Context(), code, flow.Verifier)
 	if err != nil {
 		InternalError(w, "failed to exchange code for token")
 		return
 	}
 
-	userInfo, err := provider.GetUserInfo(r.Context(), token)
+	identity, err := provider.Identity(r.Context(), token, flow.Nonce)
 	if err != nil {
 		InternalError(w, "failed to get user info")
 		return
 	}
 
-	user, err := h.resolveOIDCUser(r.Context(), middleware.RequestFacts(r.Context()), providerName, userInfo)
+	user, err := h.resolveOIDCUser(r.Context(), middleware.RequestFacts(r.Context()), providerName, identity)
 	if err != nil {
 		switch {
 		case errors.Is(err, errOIDCNoAccount):
@@ -471,7 +540,7 @@ var (
 // Joining by address is only safe when the provider says the address is
 // verified: without that claim a directory where anyone may type their own
 // email is a way to take over a colleague's account.
-func (h *AuthHandler) resolveOIDCUser(ctx context.Context, facts model.RequestFacts, providerName string, info *auth.UserInfo) (*model.User, error) {
+func (h *AuthHandler) resolveOIDCUser(ctx context.Context, facts model.RequestFacts, providerName string, info *auth.Identity) (*model.User, error) {
 	subject := info.Subject
 	user, err := h.userRepo.GetByOIDC(ctx, &providerName, &subject)
 	if err != nil {
@@ -634,5 +703,5 @@ func generateRandomStateE() (string, error) {
 	if _, err := io.ReadFull(cryptoRand.Reader, b); err != nil {
 		return "", err
 	}
-	return base64.URLEncoding.EncodeToString(b), nil
+	return base64.RawURLEncoding.EncodeToString(b), nil
 }

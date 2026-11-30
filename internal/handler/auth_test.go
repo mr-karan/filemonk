@@ -2,6 +2,7 @@ package handler_test
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -50,15 +51,36 @@ func TestOAuthLoginRedirectUsesFreshURLSafeState(t *testing.T) {
 		}
 		states[state] = true
 
+		if location.Query().Get("code_challenge") == "" || location.Query().Get("code_challenge_method") != "S256" {
+			t.Fatal("login redirect does not carry an S256 PKCE code_challenge")
+		}
+
 		var cookie *http.Cookie
 		for _, candidate := range res.Result().Cookies() {
-			if candidate.Name == "oauth_state" {
+			if candidate.Name == "__Host-fm_oidc" {
 				cookie = candidate
 				break
 			}
 		}
-		if cookie == nil || cookie.Value != state || !cookie.Secure || !cookie.HttpOnly {
-			t.Fatal("login did not attach the current state in a secure HTTP-only cookie")
+		if cookie == nil || !cookie.Secure || !cookie.HttpOnly || cookie.Path != "/" {
+			t.Fatal("login did not attach a secure HTTP-only __Host-fm_oidc flow cookie")
+		}
+
+		raw, err := base64.RawURLEncoding.DecodeString(cookie.Value)
+		if err != nil {
+			t.Fatalf("flow cookie is not base64url: %v", err)
+		}
+		var flow struct {
+			Provider string `json:"provider"`
+			State    string `json:"state"`
+			Nonce    string `json:"nonce"`
+			Verifier string `json:"verifier"`
+		}
+		if err := json.Unmarshal(raw, &flow); err != nil {
+			t.Fatalf("flow cookie JSON: %v", err)
+		}
+		if flow.Provider != "github" || flow.State != state || flow.Verifier == "" {
+			t.Fatalf("unexpected flow cookie payload: %+v", flow)
 		}
 	}
 }

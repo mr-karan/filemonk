@@ -5,6 +5,13 @@ FileMonk uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+### Added
+
+- OIDC protocol hardening: PKCE (`S256`) and `nonce` on every flow, a single
+  `__Host-fm_oidc` / `fm_oidc` flow cookie, UserInfo fallback when the ID token
+  omits `email`, a 10-second outbound HTTP timeout, and per-provider
+  `display_name` and `scopes` configuration with startup validation.
+
 ### Fixed
 
 - Opening a project as a member whose role grants the audit log but not the

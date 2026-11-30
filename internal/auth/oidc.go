@@ -2,10 +2,12 @@ package auth
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -14,21 +16,36 @@ import (
 	"golang.org/x/oauth2/github"
 )
 
+const (
+	OIDCLoginPath    = "/login"
+	OIDCCallbackPath = "/callback"
+
+	githubIssuer     = "https://github.com"
+	oidcHTTPTimeout  = 10 * time.Second
+)
+
 type OIDCProviderConfig struct {
 	ClientID     string
 	ClientSecret string
 	IssuerURL    string
+	DisplayName  string
+	Scopes       []string
+}
+
+type ProviderInfo struct {
+	Name        string
+	DisplayName string
 }
 
 type OIDCProvider struct {
-	OAuth2Config  *oauth2.Config
-	fetchUserInfo func(context.Context, *oauth2.Token) (*UserInfo, error)
+	name         string
+	displayName  string
+	oauthConfig  *oauth2.Config
+	httpClient   *http.Client
+	oidcProvider *oidc.Provider
+	verifier     *oidc.IDTokenVerifier
+	isGitHub     bool
 }
-
-const (
-	OIDCLoginPath    = "/login"
-	OIDCCallbackPath = "/callback"
-)
 
 type OIDCManager struct {
 	providers map[string]*OIDCProvider
@@ -58,42 +75,70 @@ func (m *OIDCManager) LoginURL(name string) string {
 
 func (m *OIDCManager) setupProvider(ctx context.Context, name string, cfg OIDCProviderConfig) (*OIDCProvider, error) {
 	redirectURL := m.authURL + OIDCCallbackPath + "/" + name
+	displayName := strings.TrimSpace(cfg.DisplayName)
+	if displayName == "" {
+		displayName = name
+	}
+	httpClient := &http.Client{Timeout: oidcHTTPTimeout}
 	oauthConfig := &oauth2.Config{
-		ClientID: cfg.ClientID, ClientSecret: cfg.ClientSecret, RedirectURL: redirectURL,
+		ClientID:     cfg.ClientID,
+		ClientSecret: cfg.ClientSecret,
+		RedirectURL:  redirectURL,
 	}
 	if name == "github" {
 		oauthConfig.Endpoint = github.Endpoint
 		oauthConfig.Scopes = []string{"user:email", "read:user"}
 		return &OIDCProvider{
-			OAuth2Config: oauthConfig,
-			fetchUserInfo: func(ctx context.Context, token *oauth2.Token) (*UserInfo, error) {
-				ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-				defer cancel()
-				return fetchGitHubUserInfo(ctx, oauthConfig.Client(ctx, token))
-			},
+			name:        name,
+			displayName: displayName,
+			oauthConfig: oauthConfig,
+			httpClient:  httpClient,
+			isGitHub:    true,
 		}, nil
 	}
 
 	issuer := cfg.IssuerURL
-	if name == "google" {
+	if name == "google" && issuer == "" {
 		issuer = "https://accounts.google.com"
 	}
 	if issuer == "" {
 		return nil, fmt.Errorf("issuer URL required for provider %s", name)
 	}
-	provider, err := oidc.NewProvider(ctx, issuer)
+	provider, err := oidc.NewProvider(oidc.ClientContext(ctx, httpClient), issuer)
 	if err != nil {
 		return nil, fmt.Errorf("discover OIDC issuer: %w", err)
 	}
 	oauthConfig.Endpoint = provider.Endpoint()
-	oauthConfig.Scopes = []string{oidc.ScopeOpenID, "profile", "email"}
+	oauthConfig.Scopes = normalizeOIDCScopes(cfg.Scopes)
 	verifier := provider.Verifier(&oidc.Config{ClientID: cfg.ClientID})
 	return &OIDCProvider{
-		OAuth2Config: oauthConfig,
-		fetchUserInfo: func(ctx context.Context, token *oauth2.Token) (*UserInfo, error) {
-			return fetchOIDCUserInfo(ctx, verifier, token)
-		},
+		name:         name,
+		displayName:  displayName,
+		oauthConfig:  oauthConfig,
+		httpClient:   httpClient,
+		oidcProvider: provider,
+		verifier:     verifier,
 	}, nil
+}
+
+func normalizeOIDCScopes(configured []string) []string {
+	if len(configured) == 0 {
+		return []string{oidc.ScopeOpenID, "profile", "email"}
+	}
+	seen := make(map[string]bool, len(configured)+1)
+	out := make([]string, 0, len(configured)+1)
+	for _, raw := range configured {
+		scope := strings.TrimSpace(raw)
+		if scope == "" || seen[scope] {
+			continue
+		}
+		seen[scope] = true
+		out = append(out, scope)
+	}
+	if !seen[oidc.ScopeOpenID] {
+		out = append([]string{oidc.ScopeOpenID}, out...)
+	}
+	return out
 }
 
 func (m *OIDCManager) GetProvider(name string) (*OIDCProvider, bool) {
@@ -101,15 +146,21 @@ func (m *OIDCManager) GetProvider(name string) (*OIDCProvider, bool) {
 	return provider, ok
 }
 
-func (m *OIDCManager) ListProviders() []string {
-	var names []string
-	for name := range m.providers {
-		names = append(names, name)
+// Providers returns configured providers sorted by their configuration key.
+func (m *OIDCManager) Providers() []ProviderInfo {
+	out := make([]ProviderInfo, 0, len(m.providers))
+	for name, p := range m.providers {
+		out = append(out, ProviderInfo{Name: name, DisplayName: p.displayName})
 	}
-	return names
+	slices.SortFunc(out, func(a, b ProviderInfo) int {
+		return strings.Compare(a.Name, b.Name)
+	})
+	return out
 }
 
-type UserInfo struct {
+// Identity is the verified claim set produced by an OIDC or GitHub callback.
+type Identity struct {
+	Issuer  string
 	Subject string
 	Email   string
 	// EmailVerified is whether the provider vouches for the address. Matching
@@ -136,19 +187,54 @@ func (b *claimBool) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-func (p *OIDCProvider) GetUserInfo(ctx context.Context, token *oauth2.Token) (*UserInfo, error) {
-	return p.fetchUserInfo(ctx, token)
+// AuthCodeURL builds the authorization redirect URL with S256 PKCE and, for
+// OIDC providers, a nonce.
+func (p *OIDCProvider) AuthCodeURL(state, nonce, verifier string) string {
+	opts := []oauth2.AuthCodeOption{oauth2.S256ChallengeOption(verifier)}
+	if !p.isGitHub {
+		opts = append(opts, oidc.Nonce(nonce))
+	}
+	return p.oauthConfig.AuthCodeURL(state, opts...)
 }
 
-func fetchOIDCUserInfo(ctx context.Context, verifier *oidc.IDTokenVerifier, token *oauth2.Token) (*UserInfo, error) {
+// Exchange trades an authorization code and PKCE verifier for tokens using the
+// provider's bounded HTTP client.
+func (p *OIDCProvider) Exchange(ctx context.Context, code, verifier string) (*oauth2.Token, error) {
+	ctx = oidc.ClientContext(ctx, p.httpClient)
+	token, err := p.oauthConfig.Exchange(ctx, code, oauth2.VerifierOption(verifier))
+	if err != nil {
+		return nil, fmt.Errorf("exchange authorization code: %w", err)
+	}
+	return token, nil
+}
+
+// Identity verifies the token response and extracts the user's identity.
+func (p *OIDCProvider) Identity(ctx context.Context, token *oauth2.Token, nonce string) (*Identity, error) {
+	ctx = oidc.ClientContext(ctx, p.httpClient)
+	if p.isGitHub {
+		return fetchGitHubIdentity(ctx, p.oauthConfig.Client(ctx, token))
+	}
+	return fetchOIDCIdentity(ctx, p.oidcProvider, p.verifier, token, nonce)
+}
+
+func fetchOIDCIdentity(
+	ctx context.Context,
+	provider *oidc.Provider,
+	verifier *oidc.IDTokenVerifier,
+	token *oauth2.Token,
+	nonce string,
+) (*Identity, error) {
 	rawIDToken, ok := token.Extra("id_token").(string)
-	if !ok {
+	if !ok || rawIDToken == "" {
 		return nil, fmt.Errorf("no id_token in token response")
 	}
 
 	idToken, err := verifier.Verify(ctx, rawIDToken)
 	if err != nil {
 		return nil, fmt.Errorf("failed to verify id_token: %w", err)
+	}
+	if nonce == "" || subtle.ConstantTimeCompare([]byte(idToken.Nonce), []byte(nonce)) != 1 {
+		return nil, fmt.Errorf("id_token nonce mismatch")
 	}
 
 	var claims struct {
@@ -158,21 +244,55 @@ func fetchOIDCUserInfo(ctx context.Context, verifier *oidc.IDTokenVerifier, toke
 		Name          string    `json:"name"`
 		Picture       string    `json:"picture"`
 	}
-
 	if err := idToken.Claims(&claims); err != nil {
 		return nil, fmt.Errorf("failed to parse claims: %w", err)
 	}
 
-	return &UserInfo{
-		Subject:       claims.Subject,
+	subject := idToken.Subject
+	if subject == "" {
+		subject = claims.Subject
+	}
+
+	identity := &Identity{
+		Issuer:        idToken.Issuer,
+		Subject:       subject,
 		Email:         claims.Email,
 		EmailVerified: bool(claims.EmailVerified),
 		Name:          claims.Name,
 		AvatarURL:     claims.Picture,
-	}, nil
+	}
+
+	if strings.TrimSpace(identity.Email) == "" {
+		userInfo, err := provider.UserInfo(ctx, oauth2.StaticTokenSource(token))
+		if err != nil {
+			return nil, fmt.Errorf("failed to fetch userinfo: %w", err)
+		}
+		if userInfo.Subject == "" || userInfo.Subject != subject {
+			return nil, fmt.Errorf("userinfo subject does not match id_token subject")
+		}
+		var uiClaims struct {
+			Email         string    `json:"email"`
+			EmailVerified claimBool `json:"email_verified"`
+			Name          string    `json:"name"`
+			Picture       string    `json:"picture"`
+		}
+		if err := userInfo.Claims(&uiClaims); err != nil {
+			return nil, fmt.Errorf("failed to parse userinfo claims: %w", err)
+		}
+		identity.Email = uiClaims.Email
+		identity.EmailVerified = bool(uiClaims.EmailVerified)
+		if identity.Name == "" {
+			identity.Name = uiClaims.Name
+		}
+		if identity.AvatarURL == "" {
+			identity.AvatarURL = uiClaims.Picture
+		}
+	}
+
+	return identity, nil
 }
 
-func fetchGitHubUserInfo(ctx context.Context, client *http.Client) (*UserInfo, error) {
+func fetchGitHubIdentity(ctx context.Context, client *http.Client) (*Identity, error) {
 	var profile struct {
 		ID        int64  `json:"id"`
 		Login     string `json:"login"`
@@ -211,9 +331,13 @@ func fetchGitHubUserInfo(ctx context.Context, client *http.Client) (*UserInfo, e
 	if profile.Name == "" {
 		profile.Name = profile.Login
 	}
-	return &UserInfo{
-		Subject: fmt.Sprintf("%d", profile.ID), Email: profile.Email,
-		EmailVerified: profile.Email != "", Name: profile.Name, AvatarURL: profile.AvatarURL,
+	return &Identity{
+		Issuer:        githubIssuer,
+		Subject:       fmt.Sprintf("%d", profile.ID),
+		Email:         profile.Email,
+		EmailVerified: profile.Email != "",
+		Name:          profile.Name,
+		AvatarURL:     profile.AvatarURL,
 	}, nil
 }
 
