@@ -45,9 +45,9 @@ After verifying the ID token signature, issuer, audience, expiry, and nonce
    `(oidc_issuer, oidc_subject)`, that account signs in. FileMonk does not
    overwrite the stored local email if the IdP's email changed; the differing
    `email_claim` is recorded in the sign-in audit event instead.
-3. **Legacy upgrade.** A pre-v0.2 binding stored under `(oidc_provider,
-   oidc_subject)` with no `oidc_issuer` is upgraded in place with the verified
-   issuer.
+3. **Legacy upgrade.** A binding made before v0.1.2, stored under
+   `(oidc_provider, oidc_subject)` with no `oidc_issuer`, is upgraded in place
+   with the verified issuer.
 4. **First-time link by email.** If an active human account matches the
    verified email and has no linked SSO identity yet, FileMonk links it and
    expires any outstanding invitation or password-reset tokens in the same

@@ -36,6 +36,11 @@ projects, folders, files, and access control.
 - [File version history](docs/content/features/versions.md) keeps previous
   content under the same file ID when a file is replaced. The default limit is
   10 versions per file, including the current version.
+- Invite-only accounts. An administrator invites each person; there is no
+  public sign-up. [SSO through any OIDC provider](docs/content/features/authentication.md)
+  (Zitadel, Keycloak, Google, and others) works alongside or instead of
+  passwords, with a verified email required, an email domain allowlist checked
+  on every sign-in, and optional self-registration for allowlisted domains.
 - Self-service **Account** page (`/account`) for changing local passwords
   (ending other sessions) and managing scoped personal access tokens
   (read-only or read-write, optional single-project binding, and explicit
