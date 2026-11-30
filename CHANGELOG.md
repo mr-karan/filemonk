@@ -3,6 +3,14 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 FileMonk uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Fixed
+
+- Opening a project as a member whose role grants the audit log but not the
+  files now goes to the audit log instead of a 403. This covers the sidebar,
+  the project list and the Open menu.
+
 ## v0.1.1 - 2026-11-29
 
 ### Added

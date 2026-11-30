@@ -214,3 +214,40 @@ func TestProjectAuditBreadcrumbLinksOnlyWhenTheProjectIsReadable(t *testing.T) {
 		}
 	}
 }
+
+// The sidebar, the project list and the Open menu all link to the project
+// root. A member who may read only the audit log is sent there instead of a
+// 403. A folder URL stays forbidden.
+func TestAuditOnlyMemberIsSentToTheAuditLog(t *testing.T) {
+	env := webTestEnv(t)
+	owner := env.CreateUser("audit-home-owner@example.com", "Owner", false)
+	auditor := env.CreateUser("audit-home-auditor@example.com", "Auditor", false)
+	project := env.CreateProject(owner, "Ledger", "ledger")
+	root := env.GetRootFolder(project)
+	role, err := env.AuthorizationRepo.CreateRole(t.Context(), repository.RoleDefinition{
+		Scope: "project", DisplayName: "Auditor", Slug: "auditor",
+		Permissions: []string{string(authorization.ActionProjectRead), string(authorization.ActionAuditRead)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.AddMember(project.ID, auditor.ID, model.Role(role.Slug))
+
+	get := func(user *model.User, path string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.AddCookie(&http.Cookie{Name: middleware.SessionCookie, Value: env.GetToken(user)})
+		res := httptest.NewRecorder()
+		env.Router.ServeHTTP(res, req)
+		return res
+	}
+
+	if res := get(auditor, "/p/ledger/"); res.Code != http.StatusSeeOther || res.Header().Get("Location") != "/p/ledger/audit" {
+		t.Fatalf("audit-only member at the project root got %d to %q", res.Code, res.Header().Get("Location"))
+	}
+	if res := get(auditor, "/p/ledger/folders/"+root.ID.String()); res.Code != http.StatusForbidden {
+		t.Fatalf("audit-only member at a folder got %d, want 403", res.Code)
+	}
+	if res := get(owner, "/p/ledger/"); res.Code != http.StatusOK {
+		t.Fatalf("owner at the project root got %d", res.Code)
+	}
+}
