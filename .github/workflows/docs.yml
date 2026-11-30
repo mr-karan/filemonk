@@ -1,6 +1,7 @@
 name: Docs
 
 on:
+  workflow_dispatch:
   push:
     branches:
       - main
@@ -34,12 +35,12 @@ jobs:
         with:
           path: docs/site
 
-  # Only main publishes. A pull request builds to prove the site still compiles
+  # Only main publishes, on a push or a manual run. A pull request builds to prove the site still compiles
   # and stops there. Publishing also needs a public repository: Pages is not
   # available on a private repo on this plan, so skip the deploy there rather
   # than failing every docs change while private.
   deploy:
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push' && github.event.repository.visibility == 'public'
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && github.event.repository.visibility == 'public'
     needs: build
     runs-on: ubuntu-latest
     environment:
