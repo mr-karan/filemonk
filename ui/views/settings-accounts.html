@@ -15,14 +15,14 @@
 				<p class="section-hint">How people sign in to this instance.</p>
 			</header>
 
-			<div>
-				<strong>Identity providers</strong>
+			<div class="signin-providers-block">
+				<div class="signin-providers-label">Identity providers</div>
 				{{ if .OIDCProviders }}
-					<ul class="mt-2">
+					<div class="signin-providers">
 						{{ range .OIDCProviders }}
-							<li>{{ .DisplayName }} <span class="entry-meta mono">({{ .Name }})</span></li>
+							<span class="badge outline">{{ .DisplayName }} <span class="entry-meta mono">({{ .Name }})</span></span>
 						{{ end }}
-					</ul>
+					</div>
 				{{ else }}
 					<p class="entry-meta mt-2">No identity provider configured.</p>
 				{{ end }}

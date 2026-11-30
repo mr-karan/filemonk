@@ -1735,10 +1735,30 @@ a:hover,
     font-size: var(--text-7);
   }
 
+  .centered-page .card > header {
+    margin-block-end: var(--space-4);
+  }
+
   .sso-providers {
     display: flex;
     flex-direction: column;
     gap: var(--space-2);
+  }
+
+  .signin-providers {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+    margin-block-start: var(--space-2);
+  }
+
+  .signin-providers-block {
+    margin-block-end: var(--space-4);
+  }
+
+  .signin-providers-label {
+    font-size: var(--text-7);
+    font-weight: var(--font-medium);
   }
 
   .auth-divider {
