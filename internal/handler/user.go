@@ -43,6 +43,7 @@ func (h *UserHandler) RegisterRoutes(r chi.Router) {
 	r.Patch("/{id}", h.Update)
 	r.Delete("/{id}", h.Delete)
 	r.Post("/{id}/invite", h.Invite)
+	r.Delete("/{id}/identity", h.UnlinkIdentity)
 }
 
 func (h *UserHandler) List(w http.ResponseWriter, r *http.Request) {
@@ -222,6 +223,56 @@ func (h *UserHandler) Invite(w http.ResponseWriter, r *http.Request) {
 	queued := h.deliverInvite(r, user, token)
 
 	Created(w, InviteResponse{User: user, InviteToken: token, InviteURL: h.mail.AccountLink(token), InviteExpiresAt: invite.ExpiresAt, Emailed: queued})
+}
+
+// UnlinkIdentity removes the stored SSO identity from an account so a new
+// verified sign-in for that address can link cleanly.
+func (h *UserHandler) UnlinkIdentity(w http.ResponseWriter, r *http.Request) {
+	id, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		BadRequest(w, "invalid user ID")
+		return
+	}
+
+	user, err := h.userRepo.GetByID(r.Context(), id)
+	if err != nil {
+		InternalError(w, "failed to get user")
+		return
+	}
+	if user == nil || user.OIDCSubject == nil {
+		NotFound(w, "identity not found")
+		return
+	}
+
+	if err := h.userRepo.UnlinkOIDC(r.Context(), id); err != nil {
+		if errors.Is(err, repository.ErrUserNotFound) {
+			NotFound(w, "identity not found")
+			return
+		}
+		InternalError(w, "failed to unlink identity")
+		return
+	}
+
+	provider := ""
+	if user.OIDCProvider != nil {
+		provider = *user.OIDCProvider
+	}
+	issuer := ""
+	if user.OIDCIssuer != nil {
+		issuer = *user.OIDCIssuer
+	}
+	h.auditService.Log(middleware.RequestFacts(r.Context()), service.AuditEntry{
+		Action:       model.AuditUserOIDCUnlink,
+		ResourceType: "user",
+		ResourceID:   user.ID,
+		Metadata: model.JSONB{
+			"email":    user.Email,
+			"provider": provider,
+			"issuer":   issuer,
+		},
+	})
+
+	NoContent(w)
 }
 
 func (h *UserHandler) issueInvite(r *http.Request, user *model.User) (*repository.Invite, string, error) {

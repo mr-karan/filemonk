@@ -48,6 +48,18 @@ function component(inviteBase) {
       this.showToken(out, name);
     },
 
+    async unlinkIdentity(id) {
+      if (!(await u.confirm(
+        'The next person who signs in through SSO with this verified address will be linked to this account.',
+        'Unlink SSO identity', 'danger',
+      ))) {
+        return;
+      }
+
+      await api('unlink', `/users/${id}/identity`, 'DELETE');
+      u.reload('Identity unlinked');
+    },
+
     async setAdmin(id, name, isAdmin) {
       const prompt = isAdmin
         ? `Make ${name} an administrator? They will have full access to every project and this admin area.`

@@ -872,3 +872,82 @@ func TestLoginPageOffersConfiguredProviders(t *testing.T) {
 		}
 	})
 }
+
+func TestAdminUnlinksIdentity(t *testing.T) {
+	fake := oidcfake.New(t)
+	env := newOIDCEnv(t, fake)
+	defer env.Close()
+
+	admin := env.CreateUser("admin@example.com", "Admin", true)
+	user := env.CreateUser("sam@example.com", "Sam Carter", false)
+	if err := env.UserRepo.LinkOIDC(t.Context(), user.ID, "sso", fake.Issuer, "sub-old"); err != nil {
+		t.Fatalf("LinkOIDC: %v", err)
+	}
+
+	adminToken := env.GetToken(admin)
+	unlinkRR := env.Request(http.MethodDelete, "/api/v1/users/"+user.ID.String()+"/identity", nil, adminToken)
+	env.AssertStatus(unlinkRR, http.StatusNoContent)
+
+	stored, err := env.UserRepo.GetByID(t.Context(), user.ID)
+	if err != nil || stored == nil {
+		t.Fatalf("GetByID: %v", err)
+	}
+	if stored.OIDCProvider != nil || stored.OIDCIssuer != nil || stored.OIDCSubject != nil {
+		t.Errorf("identity fields not cleared: provider=%v issuer=%v subject=%v",
+			stored.OIDCProvider, stored.OIDCIssuer, stored.OIDCSubject)
+	}
+
+	// Unlinking an already unlinked account returns 404.
+	againRR := env.Request(http.MethodDelete, "/api/v1/users/"+user.ID.String()+"/identity", nil, adminToken)
+	env.AssertStatus(againRR, http.StatusNotFound)
+
+	// A later SSO sign-in with a new subject relinks by email.
+	cb := ssoSignIn(t, env, fake, oidcfake.User{
+		Subject:       "sub-new",
+		Email:         "sam@example.com",
+		Name:          "Sam Carter",
+		EmailVerified: true,
+	})
+	env.AssertStatus(cb, http.StatusSeeOther)
+	if loc := cb.Header().Get("Location"); loc != "/" {
+		t.Fatalf("relink Location = %q, want /", loc)
+	}
+
+	relinked, err := env.UserRepo.GetByID(t.Context(), user.ID)
+	if err != nil || relinked == nil {
+		t.Fatalf("GetByID after relink: %v", err)
+	}
+	if relinked.OIDCSubject == nil || *relinked.OIDCSubject != "sub-new" {
+		t.Errorf("OIDCSubject after relink = %v, want sub-new", relinked.OIDCSubject)
+	}
+
+	unlinks := listAuditByAction(t, env, model.AuditUserOIDCUnlink)
+	if len(unlinks) != 1 {
+		t.Fatalf("user.oidc.unlink rows = %d, want 1", len(unlinks))
+	}
+	if unlinks[0].Metadata["email"] != "sam@example.com" ||
+		unlinks[0].Metadata["provider"] != "sso" ||
+		unlinks[0].Metadata["issuer"] != fake.Issuer {
+		t.Errorf("unlink audit metadata = %v", unlinks[0].Metadata)
+	}
+}
+
+func TestUnlinkRequiresAdministrator(t *testing.T) {
+	fake := oidcfake.New(t)
+	env := newOIDCEnv(t, fake)
+	defer env.Close()
+
+	member := env.CreateUser("member@example.com", "Member", false)
+	target := env.CreateUser("target@example.com", "Target", false)
+	if err := env.UserRepo.LinkOIDC(t.Context(), target.ID, "sso", fake.Issuer, "sub-target"); err != nil {
+		t.Fatalf("LinkOIDC: %v", err)
+	}
+
+	rr := env.Request(http.MethodDelete, "/api/v1/users/"+target.ID.String()+"/identity", nil, env.GetToken(member))
+	env.AssertStatus(rr, http.StatusForbidden)
+
+	stored, _ := env.UserRepo.GetByID(t.Context(), target.ID)
+	if stored.OIDCSubject == nil || *stored.OIDCSubject != "sub-target" {
+		t.Fatal("non-admin request must not alter linked identity")
+	}
+}

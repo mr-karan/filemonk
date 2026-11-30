@@ -110,6 +110,12 @@
 													@click="reissue({{ ToJSON .ID }}, {{ ToJSON .Name }})">
 													{{ Icon "mail" }} Reissue invitation
 												</button>
+												{{ if .OIDCSubject }}
+													<button type="button" role="menuitem" class="ghost" data-cy="btn-unlink-sso"
+														@click="unlinkIdentity({{ ToJSON .ID }})">
+														{{ Icon "link-2" }} Unlink SSO identity
+													</button>
+												{{ end }}
 												{{ if ne .ID $.User.ID }}
 													{{ if .IsAdmin }}
 														<button type="button" role="menuitem" class="ghost" data-cy="btn-change-role"

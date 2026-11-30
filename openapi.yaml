@@ -1662,6 +1662,15 @@ paths:
       responses:
         '200': { $ref: '#/components/responses/JSON' }
         'default': { $ref: '#/components/responses/Error' }
+  /api/v1/users/{id}/identity:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    delete:
+      operationId: deleteUsersByIdIdentity
+      summary: Unlink a user's SSO identity
+      responses:
+        '204': { description: Request succeeded }
+        'default': { $ref: '#/components/responses/Error' }
   /api/v1/users/{id}/invite:
     parameters:
       - { name: id, in: path, required: true, schema: { type: string, format: uuid } }

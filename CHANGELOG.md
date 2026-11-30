@@ -16,6 +16,8 @@ FileMonk uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
   preservation, and fixed error messages on `/login` via `sso_error`.
 - Server-rendered SSO buttons on `/login` for configured OIDC providers and
   `display_name` in `GET /api/v1/auth/providers`.
+- Admin action to unlink an account's SSO identity (`DELETE /api/v1/users/{id}/identity`
+  and **Unlink SSO identity** in Admin → Users).
 
 ### Changed
 
