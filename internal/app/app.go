@@ -257,7 +257,13 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 	}
 
 	passwordLogin := service.PasswordLogin{Users: userRepo, Tokens: tokenRepo, JWT: jwtMgr, Attempts: loginAttempts}
-	authHandler := handler.NewAuthHandler(oidcMgr, cfg.Features.EnableRegistration, jwtMgr, userRepo, tokenRepo, auditService, cfg.Server.BaseURL, passwordLogin, resetAttempts, resetCooldown, mailService, logger)
+	oidcLogin := service.OIDCLogin{
+		Users:             userRepo,
+		Settings:          settingsService,
+		Audit:             auditService,
+		AllowRegistration: cfg.Features.EnableRegistration,
+	}
+	authHandler := handler.NewAuthHandler(oidcMgr, oidcLogin, jwtMgr, userRepo, tokenRepo, auditService, cfg.Server.BaseURL, passwordLogin, resetAttempts, resetCooldown, mailService, logger)
 	cleanup.auth = authHandler
 	userHandler := handler.NewUserHandler(userRepo, mailService, auditService)
 	groupHandler := handler.NewGroupHandler(groupRepo, userRepo, teamRepo, projectRepo, authorizationRepo)

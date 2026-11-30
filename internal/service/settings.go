@@ -344,6 +344,30 @@ func (s *SettingsService) ShareExpiry(requested *time.Time) *time.Time {
 	return requested
 }
 
+// EmailDomainAllowed reports whether email's domain is admitted by the
+// configured allowlist and whether a restriction is active.
+func (s *SettingsService) EmailDomainAllowed(email string) (allowed, restricted bool) {
+	list := s.Get().AllowedEmailDomains
+	if len(list) == 0 {
+		return true, false
+	}
+	at := strings.LastIndex(email, "@")
+	if at < 0 || at == len(email)-1 {
+		return false, true
+	}
+	domain := strings.ToLower(email[at+1:])
+	// A plain comparison: the list is normalised on the way in by
+	// Settings.normaliseDomains, so anything stored is already a bare
+	// lowercase domain. A hand-edited row that is not simply fails to
+	// match, which refuses an account rather than admitting one.
+	for _, d := range list {
+		if d == domain {
+			return true, true
+		}
+	}
+	return false, true
+}
+
 // EmailPolicy returns the rule for which addresses may hold an account, read
 // fresh on each call so an administrator's change applies without a restart.
 //
@@ -367,18 +391,9 @@ func (s *SettingsService) EmailPolicy() repository.EmailPolicy {
 			return nil
 		}
 
-		allowed := s.Get().AllowedEmailDomains
-		if len(allowed) == 0 {
+		allowed, restricted := s.EmailDomainAllowed(email)
+		if !restricted || allowed {
 			return nil
-		}
-		// A plain comparison: the list is normalised on the way in by
-		// Settings.normaliseDomains, so anything stored is already a bare
-		// lowercase domain. A hand-edited row that is not simply fails to
-		// match, which refuses an account rather than admitting one.
-		for _, d := range allowed {
-			if d == domain {
-				return nil
-			}
 		}
 
 		return fmt.Errorf("%w: %s is not in the allowed domains", repository.ErrEmailNotAllowed, domain)

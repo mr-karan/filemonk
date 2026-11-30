@@ -20,6 +20,7 @@ import (
 	"golang.org/x/oauth2"
 
 	"github.com/mr-karan/filemonk/internal/auth"
+	"github.com/mr-karan/filemonk/internal/httpx"
 	"github.com/mr-karan/filemonk/internal/metrics"
 	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/model"
@@ -30,13 +31,12 @@ import (
 
 type AuthHandler struct {
 	oidcManager  *auth.OIDCManager
+	oidcLogin    service.OIDCLogin
 	jwtManager   *auth.JWTManager
 	userRepo     *repository.UserRepository
 	tokenRepo    *repository.TokenRepository
 	auditService *service.AuditService
 	baseURL      string
-
-	allowOIDCRegistration bool
 
 	// Without a limit, one unauthenticated caller can tie up CPU with bcrypt
 	// comparisons by repeatedly guessing passwords.
@@ -68,7 +68,7 @@ type AuthHandler struct {
 
 func NewAuthHandler(
 	oidcManager *auth.OIDCManager,
-	allowOIDCRegistration bool,
+	oidcLogin service.OIDCLogin,
 	jwtManager *auth.JWTManager,
 	userRepo *repository.UserRepository,
 	tokenRepo *repository.TokenRepository,
@@ -83,21 +83,21 @@ func NewAuthHandler(
 ) *AuthHandler {
 	ctx, cancel := context.WithCancel(context.Background())
 	h := &AuthHandler{
-		passwordLogin:         passwordLogin,
-		resetAttempts:         resetAttempts,
-		resetCooldown:         resetCooldown,
-		resetRequests:         make(chan passwordResetJob, resetQueueDepth),
-		cancelResets:          cancel,
-		resetsDone:            make(chan struct{}),
-		mail:                  mailService,
-		logger:                logger.With("component", "auth_handler"),
-		oidcManager:           oidcManager,
-		allowOIDCRegistration: allowOIDCRegistration,
-		jwtManager:            jwtManager,
-		userRepo:              userRepo,
-		tokenRepo:             tokenRepo,
-		auditService:          auditService,
-		baseURL:               baseURL,
+		passwordLogin: passwordLogin,
+		resetAttempts: resetAttempts,
+		resetCooldown: resetCooldown,
+		resetRequests: make(chan passwordResetJob, resetQueueDepth),
+		cancelResets:  cancel,
+		resetsDone:    make(chan struct{}),
+		mail:          mailService,
+		logger:        logger.With("component", "auth_handler"),
+		oidcManager:   oidcManager,
+		oidcLogin:     oidcLogin,
+		jwtManager:    jwtManager,
+		userRepo:      userRepo,
+		tokenRepo:     tokenRepo,
+		auditService:  auditService,
+		baseURL:       baseURL,
 	}
 	go h.runPasswordResets(ctx)
 	return h
@@ -132,7 +132,9 @@ func (h *AuthHandler) throttled(w http.ResponseWriter, r *http.Request, method s
 // attacker — and the people locked out would be the ones with the right
 // password.
 func (h *AuthHandler) spendAttempt(r *http.Request) {
-	h.passwordLogin.Attempts.Record(middleware.ClientIPFromContext(r.Context()))
+	if h.passwordLogin.Attempts != nil {
+		h.passwordLogin.Attempts.Record(middleware.ClientIPFromContext(r.Context()))
+	}
 }
 
 func (h *AuthHandler) RegisterRoutes(r chi.Router) {
@@ -435,6 +437,7 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 		State:    state,
 		Nonce:    nonce,
 		Verifier: verifier,
+		Next:     httpx.SafeNext(r.URL.Query().Get("next")),
 	}); err != nil {
 		InternalError(w, "failed to store flow state")
 		return
@@ -449,60 +452,84 @@ func (h *AuthHandler) Callback(w http.ResponseWriter, r *http.Request) {
 
 	provider, ok := h.oidcManager.GetProvider(providerName)
 	if !ok {
-		BadRequest(w, "provider not found")
+		NotFound(w, "provider not found")
+		return
+	}
+
+	fail := func(code string) {
+		h.clearOIDCFlowCookie(w)
+		http.Redirect(w, r, "/login?sso_error="+url.QueryEscape(code), http.StatusSeeOther)
+	}
+
+	ip := middleware.ClientIPFromContext(r.Context())
+	if h.passwordLogin.Attempts != nil && !h.passwordLogin.Attempts.Permitted(ip) {
+		metrics.AuthAttempts.WithLabelValues("oidc", "rate_limited").Inc()
+		fail("rate_limited")
 		return
 	}
 
 	flow, err := h.readOIDCFlowCookie(r)
-	h.clearOIDCFlowCookie(w)
-	if err != nil {
-		BadRequest(w, "missing state cookie")
+	state := r.URL.Query().Get("state")
+	if err != nil || flow.Provider != providerName || flow.State == "" ||
+		subtle.ConstantTimeCompare([]byte(state), []byte(flow.State)) != 1 {
+		h.spendAttempt(r)
+		metrics.AuthAttempts.WithLabelValues("oidc", "failure").Inc()
+		h.logger.WarnContext(r.Context(), "OIDC callback flow cookie or state mismatch", "provider", providerName)
+		fail("failed")
 		return
 	}
 
-	state := r.URL.Query().Get("state")
-	if flow.Provider != providerName || flow.State == "" ||
-		subtle.ConstantTimeCompare([]byte(state), []byte(flow.State)) != 1 {
-		BadRequest(w, "state mismatch")
-		return
-	}
+	h.clearOIDCFlowCookie(w)
 
 	if errParam := r.URL.Query().Get("error"); errParam != "" {
-		errDesc := r.URL.Query().Get("error_description")
-		BadRequest(w, fmt.Sprintf("OAuth error: %s - %s", errParam, errDesc))
+		h.logger.WarnContext(r.Context(), "OIDC provider returned error", "provider", providerName, "error_code", errParam)
+		metrics.AuthAttempts.WithLabelValues("oidc", "failure").Inc()
+		if errParam == "access_denied" {
+			fail("cancelled")
+			return
+		}
+		fail("failed")
 		return
 	}
 
 	code := r.URL.Query().Get("code")
 	if code == "" {
-		BadRequest(w, "missing authorization code")
+		metrics.AuthAttempts.WithLabelValues("oidc", "failure").Inc()
+		fail("failed")
 		return
 	}
 
 	token, err := provider.Exchange(r.Context(), code, flow.Verifier)
 	if err != nil {
-		InternalError(w, "failed to exchange code for token")
+		h.spendAttempt(r)
+		metrics.AuthAttempts.WithLabelValues("oidc", "failure").Inc()
+		h.logger.WarnContext(r.Context(), "OIDC code exchange failed", "provider", providerName, "error", err)
+		fail("failed")
 		return
 	}
 
 	identity, err := provider.Identity(r.Context(), token, flow.Nonce)
 	if err != nil {
-		InternalError(w, "failed to get user info")
+		h.spendAttempt(r)
+		metrics.AuthAttempts.WithLabelValues("oidc", "failure").Inc()
+		h.logger.WarnContext(r.Context(), "OIDC identity verification failed", "provider", providerName, "error", err)
+		fail("failed")
 		return
 	}
 
-	user, err := h.resolveOIDCUser(r.Context(), middleware.RequestFacts(r.Context()), providerName, identity)
+	facts := middleware.RequestFacts(r.Context())
+	user, err := h.oidcLogin.Resolve(r.Context(), facts, providerName, *identity)
 	if err != nil {
-		switch {
-		case errors.Is(err, errOIDCNoAccount):
-			Forbidden(w, "no account exists for this address — ask an administrator for an invitation")
-		case errors.Is(err, errOIDCUnverifiedEmail):
-			Forbidden(w, "the provider does not vouch for this address, so it cannot be matched to an existing account")
-		case errors.Is(err, repository.ErrEmailNotAllowed):
-			Forbidden(w, "this instance does not accept accounts on that email domain")
-		default:
-			InternalError(w, "failed to create/update user")
+		var denied *service.OIDCDeniedError
+		if errors.As(err, &denied) {
+			h.spendAttempt(r)
+			metrics.AuthAttempts.WithLabelValues("oidc", "denied").Inc()
+			fail(ssoErrorCode(denied.Reason))
+			return
 		}
+		h.logger.ErrorContext(r.Context(), "OIDC user resolution failed", "provider", providerName, "error", err)
+		metrics.AuthAttempts.WithLabelValues("oidc", "failure").Inc()
+		fail("failed")
 		return
 	}
 
@@ -510,11 +537,47 @@ func (h *AuthHandler) Callback(w http.ResponseWriter, r *http.Request) {
 	// exchange: pages authenticate by cookie, so there is nothing for a
 	// second round trip to do.
 	if err := h.startSession(w, r, user); err != nil {
-		InternalError(w, "failed to start session")
+		h.logger.ErrorContext(r.Context(), "failed to start OIDC session", "provider", providerName, "error", err)
+		metrics.AuthAttempts.WithLabelValues("oidc", "failure").Inc()
+		fail("failed")
 		return
 	}
 
-	http.Redirect(w, r, "/", http.StatusSeeOther)
+	loginMeta := model.JSONB{
+		"provider": providerName,
+		"issuer":   identity.Issuer,
+	}
+	if claimed := strings.ToLower(strings.TrimSpace(identity.Email)); claimed != "" && !strings.EqualFold(claimed, user.Email) {
+		loginMeta["email_claim"] = claimed
+	}
+	if h.auditService != nil {
+		h.auditService.Log(facts, service.AuditEntry{
+			UserID:       &user.ID,
+			ActorLabel:   user.Email,
+			Action:       model.AuditUserOIDCLogin,
+			ResourceType: "user",
+			ResourceID:   user.ID,
+			Metadata:     loginMeta,
+		})
+	}
+
+	metrics.AuthAttempts.WithLabelValues("oidc", "success").Inc()
+	http.Redirect(w, r, httpx.SafeNext(flow.Next), http.StatusSeeOther)
+}
+
+func ssoErrorCode(reason service.OIDCDenial) string {
+	switch reason {
+	case service.OIDCDenyEmailMissing, service.OIDCDenyEmailUnverified:
+		return "email_unverified"
+	case service.OIDCDenyAllowlistRequired, service.OIDCDenyNoAccount:
+		return "no_account"
+	case service.OIDCDenyDomainNotAllowed:
+		return "domain_not_allowed"
+	case service.OIDCDenyIdentityConflict:
+		return "identity_conflict"
+	default:
+		return "failed"
+	}
 }
 
 func (h *AuthHandler) startSession(w http.ResponseWriter, r *http.Request, user *model.User) error {
@@ -527,94 +590,6 @@ func (h *AuthHandler) startSession(w http.ResponseWriter, r *http.Request, user 
 		h.jwtManager.GetAccessExpiry(), time.Until(expiresAt))
 
 	return nil
-}
-
-var (
-	errOIDCNoAccount       = errors.New("no local account for this identity")
-	errOIDCUnverifiedEmail = errors.New("provider did not verify the email address")
-)
-
-// An administrator-provisioned account can be linked on its first OIDC sign-in.
-// Creating an account for a new address requires operator-enabled registration.
-//
-// Joining by address is only safe when the provider says the address is
-// verified: without that claim a directory where anyone may type their own
-// email is a way to take over a colleague's account.
-func (h *AuthHandler) resolveOIDCUser(ctx context.Context, facts model.RequestFacts, providerName string, info *auth.Identity) (*model.User, error) {
-	subject := info.Subject
-	issuer := info.Issuer
-	user, err := h.userRepo.GetByOIDCIdentity(ctx, issuer, subject)
-	if err != nil {
-		return nil, err
-	}
-	if user != nil {
-		return user, nil
-	}
-
-	user, err = h.userRepo.ClaimLegacyOIDC(ctx, providerName, subject, issuer)
-	if err != nil {
-		return nil, err
-	}
-	if user != nil {
-		return user, nil
-	}
-
-	if info.Email != "" {
-		existing, err := h.userRepo.GetByEmail(ctx, info.Email)
-		if err != nil {
-			return nil, err
-		}
-		if existing != nil {
-			if !info.EmailVerified {
-				return nil, errOIDCUnverifiedEmail
-			}
-			if err := h.userRepo.LinkOIDC(ctx, existing.ID, providerName, issuer, subject); err != nil {
-				return nil, err
-			}
-			existing.OIDCProvider = &providerName
-			existing.OIDCIssuer = &issuer
-			existing.OIDCSubject = &subject
-			return existing, nil
-		}
-	}
-
-	if !h.allowOIDCRegistration {
-		return nil, errOIDCNoAccount
-	}
-
-	var avatarURL *string
-	if info.AvatarURL != "" {
-		avatarURL = &info.AvatarURL
-	}
-
-	created := &model.User{
-		Email:        strings.ToLower(strings.TrimSpace(info.Email)),
-		Name:         info.Name,
-		AvatarURL:    avatarURL,
-		OIDCProvider: &providerName,
-		OIDCIssuer:   &issuer,
-		OIDCSubject:  &subject,
-	}
-	if created.Email == "" {
-		return nil, fmt.Errorf("provider returned no email address")
-	}
-	if created.Name == "" {
-		created.Name = created.Email
-	}
-	if err := h.userRepo.Create(ctx, created); err != nil {
-		return nil, err
-	}
-
-	h.auditService.Log(facts, service.AuditEntry{
-		UserID:       &created.ID,
-		ActorLabel:   created.Email,
-		Action:       model.AuditUserRegister,
-		ResourceType: "user",
-		ResourceID:   created.ID,
-		Metadata:     model.JSONB{"provider": providerName},
-	})
-
-	return created, nil
 }
 
 type RefreshRequest struct {

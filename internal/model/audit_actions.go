@@ -57,6 +57,10 @@ const (
 	AuditUserCreate                 AuditAction = "user.create"
 	AuditUserInvite                 AuditAction = "user.invite"
 	AuditUserInviteRedeem           AuditAction = "user.invite.redeem"
+	AuditUserOIDCDenied             AuditAction = "user.oidc.denied"
+	AuditUserOIDCLink               AuditAction = "user.oidc.link"
+	AuditUserOIDCLogin              AuditAction = "user.oidc.login"
+	AuditUserOIDCUnlink             AuditAction = "user.oidc.unlink"
 	AuditUserPasswordChange         AuditAction = "user.password.change"
 	AuditUserPasswordResetCompleted AuditAction = "user.password.reset_completed"
 	AuditUserPasswordResetRequested AuditAction = "user.password.reset_requested"
@@ -139,6 +143,10 @@ var auditLabels = map[AuditAction]string{
 	AuditUserCreate:                 "Created user",
 	AuditUserInvite:                 "Invited user",
 	AuditUserInviteRedeem:           "Redeemed invitation",
+	AuditUserOIDCDenied:             "SSO sign-in denied",
+	AuditUserOIDCLink:               "Linked SSO identity",
+	AuditUserOIDCLogin:              "Signed in with SSO",
+	AuditUserOIDCUnlink:             "Unlinked SSO identity",
 	AuditUserPasswordChange:         "Changed password",
 	AuditUserPasswordResetCompleted: "Reset password",
 	AuditUserPasswordResetRequested: "Requested password reset",

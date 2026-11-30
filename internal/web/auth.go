@@ -3,18 +3,19 @@ package web
 import (
 	"errors"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
+	"github.com/mr-karan/filemonk/internal/httpx"
 	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/service"
 )
 
 type loginView struct {
 	View
-	Next  string
-	Error string
+	Next     string
+	Error    string
+	SSOError bool
 	// Email is echoed back so a failed attempt doesn't clear the field.
 	Email string
 	// Password reset depends on there being a relay: without one, nothing can be
@@ -24,15 +25,28 @@ type loginView struct {
 	PasswordResetAvailable bool
 }
 
+var ssoErrorMessages = map[string]string{
+	"domain_not_allowed": "Your email domain is not allowed on this instance.",
+	"email_unverified":   "Your identity provider did not supply a verified email address. Verify it there and try again.",
+	"no_account":         "There is no account for your address. Ask an administrator for an invitation.",
+	"identity_conflict":  "This address already belongs to an account linked to a different identity. Ask an administrator.",
+	"cancelled":          "Sign-in was cancelled.",
+	"rate_limited":       "Too many attempts. Try again shortly.",
+	"failed":             "Sign-in could not be completed. Try again.",
+}
+
 func (s *Server) LoginPage(w http.ResponseWriter, r *http.Request) {
 	if user := middleware.GetUserFromContext(r.Context()); user != nil {
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 		return
 	}
 
+	ssoMsg := ssoErrorMessages[r.URL.Query().Get("sso_error")]
 	data := loginView{
 		View:                   s.page(r, "Sign in", "login"),
-		Next:                   safeNext(r.URL.Query().Get("next")),
+		Next:                   httpx.SafeNext(r.URL.Query().Get("next")),
+		Error:                  ssoMsg,
+		SSOError:               ssoMsg != "",
 		PasswordResetAvailable: s.deps.Mail != nil && s.deps.Mail.Configured(r.Context()),
 	}
 
@@ -54,7 +68,7 @@ func (s *Server) LoginSubmit(w http.ResponseWriter, r *http.Request) {
 	var (
 		email    = strings.TrimSpace(r.PostFormValue("email"))
 		password = r.PostFormValue("password")
-		next     = safeNext(r.PostFormValue("next"))
+		next     = httpx.SafeNext(r.PostFormValue("next"))
 	)
 
 	fail := func(msg string) {
@@ -109,26 +123,4 @@ func (s *Server) Logout(w http.ResponseWriter, r *http.Request) {
 
 	middleware.ClearSession(w, s.deps.BaseURL)
 	http.Redirect(w, r, "/login", http.StatusSeeOther)
-}
-
-// safeNext sanitises the post-login redirect target. Only same-site absolute
-// paths are honoured, so the parameter can't be used for open redirects.
-func safeNext(next string) string {
-	if next == "" {
-		return "/"
-	}
-
-	// Backslashes are rejected outright. Browsers normalise "\" to "/" in a
-	// Location header, so "/\evil.com" would leave here looking like a local
-	// path and arrive as protocol-relative "//evil.com".
-	if !strings.HasPrefix(next, "/") || strings.HasPrefix(next, "//") || strings.Contains(next, `\`) {
-		return "/"
-	}
-
-	u, err := url.Parse(next)
-	if err != nil || u.Scheme != "" || u.Host != "" {
-		return "/"
-	}
-
-	return u.RequestURI()
 }

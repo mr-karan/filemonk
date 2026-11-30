@@ -16,7 +16,7 @@
 			</header>
 
 			{{ with .Error }}
-				<div role="alert" data-variant="error" class="mb-4">{{ . }}</div>
+				<div role="alert" data-variant="error" class="mb-4"{{ if $.SSOError }} data-cy="sso-error"{{ end }}>{{ . }}</div>
 			{{ end }}
 
 			{{/* x-show without x-cloak, deliberately. Signing in is a plain form

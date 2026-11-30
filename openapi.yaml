@@ -265,11 +265,11 @@ paths:
       summary: Complete browser authentication with an OAuth provider when enabled
       security: []
       parameters:
-        - { name: code, in: query, required: true, schema: { type: string } }
-        - { name: state, in: query, required: true, schema: { type: string } }
+        - { name: code, in: query, required: false, schema: { type: string } }
+        - { name: state, in: query, required: false, schema: { type: string } }
+        - { name: error, in: query, required: false, schema: { type: string } }
       responses:
         '303': { $ref: '#/components/responses/Redirect' }
-        'default': { $ref: '#/components/responses/Error' }
   /api/v1/auth/capabilities:
     get:
       operationId: getAuthCapabilities
@@ -321,6 +321,8 @@ paths:
       operationId: getAuthLoginByProvider
       summary: Start browser authentication with an OAuth provider when enabled
       security: []
+      parameters:
+        - { name: next, in: query, required: false, schema: { type: string } }
       responses:
         '307': { $ref: '#/components/responses/Redirect' }
         'default': { $ref: '#/components/responses/Error' }

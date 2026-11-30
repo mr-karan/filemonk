@@ -149,8 +149,10 @@ that made the change stays signed in.
 ### OIDC
 
 `GET /api/v1/auth/providers` lists configured providers with their login URLs.
-The `/auth/login/{provider}` and `/auth/callback/{provider}` routes exist only
-when OIDC is configured, and are for browsers, not API clients.
+The `/auth/login/{provider}` (accepting an optional same-site `next` path) and
+`/auth/callback/{provider}` routes exist only when OIDC is configured, and are
+for browsers, not API clients. The callback always responds with `303`: to the
+`next` path on success, or to `/login?sso_error=<code>` on failure.
 
 ---
 
@@ -260,7 +262,7 @@ follow their share grants on `/api/v1/shared` routes.
 | POST | `/auth/refresh` | Exchanges the refresh token for a new access and refresh token |
 | POST | `/auth/session` | Renews browser cookies when needed. Returns `204` |
 | POST | `/auth/logout` | Revokes the refresh token, returns `204` |
-| GET | `/auth/login/{provider}` · `/auth/callback/{provider}` | OIDC browser flow, exists only when OIDC is configured |
+| GET | `/auth/login/{provider}` · `/auth/callback/{provider}` | OIDC browser flow (optional `next` on login; callback always redirects `303`), exists only when OIDC is configured |
 
 ### Users, tokens, service accounts, teams
 

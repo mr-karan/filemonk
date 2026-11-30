@@ -4,10 +4,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/mr-karan/filemonk/internal/config"
 	"github.com/mr-karan/filemonk/internal/middleware"
+	"github.com/mr-karan/filemonk/internal/model"
+	"github.com/mr-karan/filemonk/internal/repository"
 	"github.com/mr-karan/filemonk/internal/testutil"
 	"github.com/mr-karan/filemonk/internal/testutil/oidcfake"
 )
@@ -30,12 +33,7 @@ func newOIDCEnv(t *testing.T, fake *oidcfake.Server, configure ...func(*config.C
 	return testutil.NewTestEnv(t, opts...)
 }
 
-func ssoSignIn(t *testing.T, env *testutil.TestEnv, fake *oidcfake.Server, user oidcfake.User, opts ...oidcfake.Option) *httptest.ResponseRecorder {
-	t.Helper()
-	return ssoSignInPath(t, env, fake, "/api/v1/auth/login/sso", user, opts...)
-}
-
-func ssoSignInPath(t *testing.T, env *testutil.TestEnv, fake *oidcfake.Server, loginPath string, user oidcfake.User, opts ...oidcfake.Option) *httptest.ResponseRecorder {
+func startOIDCFlow(t *testing.T, env *testutil.TestEnv, loginPath string) (*httptest.ResponseRecorder, *url.URL) {
 	t.Helper()
 	loginReq := httptest.NewRequest(http.MethodGet, loginPath, nil)
 	loginRec := httptest.NewRecorder()
@@ -43,13 +41,22 @@ func ssoSignInPath(t *testing.T, env *testutil.TestEnv, fake *oidcfake.Server, l
 	if loginRec.Code != http.StatusTemporaryRedirect {
 		t.Fatalf("OIDC login returned %d: %s", loginRec.Code, loginRec.Body.String())
 	}
-
-	authURL := loginRec.Header().Get("Location")
-	parsed, err := url.Parse(authURL)
+	parsed, err := url.Parse(loginRec.Header().Get("Location"))
 	if err != nil {
-		t.Fatalf("parse login redirect %q: %v", authURL, err)
+		t.Fatalf("parse login redirect: %v", err)
 	}
-	code := fake.Code(authURL, user, opts...)
+	return loginRec, parsed
+}
+
+func ssoSignIn(t *testing.T, env *testutil.TestEnv, fake *oidcfake.Server, user oidcfake.User, opts ...oidcfake.Option) *httptest.ResponseRecorder {
+	t.Helper()
+	return ssoSignInPath(t, env, fake, "/api/v1/auth/login/sso", user, opts...)
+}
+
+func ssoSignInPath(t *testing.T, env *testutil.TestEnv, fake *oidcfake.Server, loginPath string, user oidcfake.User, opts ...oidcfake.Option) *httptest.ResponseRecorder {
+	t.Helper()
+	loginRec, parsed := startOIDCFlow(t, env, loginPath)
+	code := fake.Code(parsed.String(), user, opts...)
 
 	q := url.Values{}
 	q.Set("code", code)
@@ -71,6 +78,42 @@ func cookieValue(rr *httptest.ResponseRecorder, name string) string {
 		}
 	}
 	return ""
+}
+
+func assertSSOErrorRedirect(t *testing.T, rr *httptest.ResponseRecorder, wantCode string) {
+	t.Helper()
+	if rr.Code != http.StatusSeeOther {
+		t.Fatalf("status = %d, want 303; body: %s", rr.Code, rr.Body.String())
+	}
+	loc, err := url.Parse(rr.Header().Get("Location"))
+	if err != nil {
+		t.Fatalf("parse Location %q: %v", rr.Header().Get("Location"), err)
+	}
+	if loc.Path != "/login" || loc.Query().Get("sso_error") != wantCode {
+		t.Fatalf("Location = %q, want /login?sso_error=%s", rr.Header().Get("Location"), wantCode)
+	}
+	if tok := cookieValue(rr, middleware.SessionCookie); tok != "" {
+		t.Fatal("denied/failed callback must not issue a session cookie")
+	}
+}
+
+func listAuditByAction(t *testing.T, env *testutil.TestEnv, action model.AuditAction) []*model.AuditLog {
+	t.Helper()
+	env.AuditService.Stop()
+	entries, _, err := env.AuditRepo.List(t.Context(), repository.AuditQuery{Action: string(action), Limit: 50})
+	if err != nil {
+		t.Fatalf("list audit %s: %v", action, err)
+	}
+	return entries
+}
+
+func setAllowedDomains(t *testing.T, env *testutil.TestEnv, admin *model.User, domains []string) {
+	t.Helper()
+	s := env.Settings.Get()
+	s.AllowedEmailDomains = domains
+	if err := env.Settings.Save(t.Context(), s, admin.ID); err != nil {
+		t.Fatalf("save allowed domains: %v", err)
+	}
 }
 
 func TestOIDCSignInLinksInvitedAccount(t *testing.T) {
@@ -98,8 +141,7 @@ func TestOIDCSignInLinksInvitedAccount(t *testing.T) {
 		t.Fatalf("Location = %q, want /", loc)
 	}
 
-	sessionToken := cookieValue(cb, middleware.SessionCookie)
-	if sessionToken == "" {
+	if cookieValue(cb, middleware.SessionCookie) == "" {
 		t.Fatal("callback did not set session cookie")
 	}
 
@@ -132,38 +174,24 @@ func TestOIDCSignInLinksInvitedAccount(t *testing.T) {
 		"password": "new-secure-password-123",
 	}, "")
 	env.AssertStatus(redeemRR, http.StatusBadRequest)
-}
 
-func TestOIDCLegacyProviderBindingIsUpgraded(t *testing.T) {
-	fake := oidcfake.New(t)
-	env := newOIDCEnv(t, fake)
-	defer env.Close()
-
-	user := env.CreateUser("legacy@example.com", "Legacy User", false)
-	if _, err := env.DB.Pool.Exec(t.Context(),
-		`UPDATE users SET oidc_provider = $1, oidc_subject = $2, oidc_issuer = NULL WHERE id = $3`,
-		"sso", "legacy-sub", user.ID,
-	); err != nil {
-		t.Fatalf("seed legacy binding: %v", err)
+	env.AuditService.Stop()
+	links, _, err := env.AuditRepo.List(t.Context(), repository.AuditQuery{Action: string(model.AuditUserOIDCLink)})
+	if err != nil || len(links) != 1 {
+		t.Fatalf("user.oidc.link rows = %d (err=%v), want 1", len(links), err)
 	}
-
-	cb := ssoSignIn(t, env, fake, oidcfake.User{
-		Subject:       "legacy-sub",
-		Email:         "legacy@example.com",
-		Name:          "Legacy User",
-		EmailVerified: true,
-	})
-	env.AssertStatus(cb, http.StatusSeeOther)
-
-	stored, err := env.UserRepo.GetByID(t.Context(), user.ID)
-	if err != nil || stored == nil {
-		t.Fatalf("GetByID: %v", err)
+	if links[0].Metadata["provider"] != "sso" || links[0].Metadata["issuer"] != fake.Issuer || links[0].Metadata["subject"] != "sub-sam" {
+		t.Errorf("link metadata = %v", links[0].Metadata)
 	}
-	if stored.OIDCIssuer == nil || *stored.OIDCIssuer != fake.Issuer {
-		t.Errorf("OIDCIssuer = %v, want %q", stored.OIDCIssuer, fake.Issuer)
+	logins, _, err := env.AuditRepo.List(t.Context(), repository.AuditQuery{Action: string(model.AuditUserOIDCLogin)})
+	if err != nil || len(logins) != 1 {
+		t.Fatalf("user.oidc.login rows = %d (err=%v), want 1", len(logins), err)
 	}
-	if stored.OIDCSubject == nil || *stored.OIDCSubject != "legacy-sub" {
-		t.Errorf("OIDCSubject = %v, want legacy-sub", stored.OIDCSubject)
+	if logins[0].Metadata["provider"] != "sso" || logins[0].Metadata["issuer"] != fake.Issuer {
+		t.Errorf("login metadata = %v", logins[0].Metadata)
+	}
+	if _, hasClaim := logins[0].Metadata["email_claim"]; hasClaim {
+		t.Errorf("email_claim should be omitted when claim matches stored email: %v", logins[0].Metadata)
 	}
 }
 
@@ -201,4 +229,599 @@ func TestOIDCSignInBySubjectSurvivesEmailChange(t *testing.T) {
 	if data["email"] != "original@example.com" {
 		t.Errorf("email = %v, want original@example.com unchanged", data["email"])
 	}
+
+	logins := listAuditByAction(t, env, model.AuditUserOIDCLogin)
+	if len(logins) != 1 {
+		t.Fatalf("user.oidc.login rows = %d, want 1", len(logins))
+	}
+	if logins[0].Metadata["email_claim"] != "renamed@example.com" {
+		t.Errorf("email_claim = %v, want renamed@example.com", logins[0].Metadata["email_claim"])
+	}
+}
+
+func TestOIDCRegistrationCreatesAccountInAllowedDomain(t *testing.T) {
+	fake := oidcfake.New(t)
+	env := newOIDCEnv(t, fake, func(cfg *config.Config) {
+		cfg.Features.EnableRegistration = true
+	})
+	defer env.Close()
+
+	admin := env.CreateUser("admin@example.com", "Admin", true)
+	setAllowedDomains(t, env, admin, []string{"example.com"})
+
+	cb := ssoSignIn(t, env, fake, oidcfake.User{
+		Subject:       "new-sub",
+		Email:         "newuser@example.com",
+		Name:          "New User",
+		EmailVerified: true,
+	})
+	env.AssertStatus(cb, http.StatusSeeOther)
+	if cookieValue(cb, middleware.SessionCookie) == "" {
+		t.Fatal("expected session cookie for registered user")
+	}
+
+	stored, err := env.UserRepo.GetByEmail(t.Context(), "newuser@example.com")
+	if err != nil || stored == nil {
+		t.Fatalf("registered user not found: %v", err)
+	}
+	if stored.IsAdmin {
+		t.Error("registered user must not be admin")
+	}
+	if stored.PasswordHash != "" {
+		t.Error("registered SSO user must have no password hash")
+	}
+	if stored.OIDCIssuer == nil || *stored.OIDCIssuer != fake.Issuer {
+		t.Errorf("OIDCIssuer = %v, want %q", stored.OIDCIssuer, fake.Issuer)
+	}
+
+	// Verify no project memberships.
+	projectsRR := env.Request(http.MethodGet, "/api/v1/projects", nil, env.GetToken(stored))
+	env.AssertStatus(projectsRR, http.StatusOK)
+	page := env.ParseResponse(projectsRR)["data"].(map[string]any)
+	if list := page["data"].([]any); len(list) != 0 {
+		t.Errorf("new user has %d projects, want 0", len(list))
+	}
+
+	regs := listAuditByAction(t, env, model.AuditUserRegister)
+	if len(regs) != 1 {
+		t.Fatalf("user.register rows = %d, want 1", len(regs))
+	}
+	if regs[0].Metadata["provider"] != "sso" || regs[0].Metadata["issuer"] != fake.Issuer {
+		t.Errorf("register metadata = %v", regs[0].Metadata)
+	}
+}
+
+func TestOIDCLegacyProviderBindingIsUpgraded(t *testing.T) {
+	fake := oidcfake.New(t)
+	env := newOIDCEnv(t, fake)
+	defer env.Close()
+
+	user := env.CreateUser("legacy@example.com", "Legacy User", false)
+	if _, err := env.DB.Pool.Exec(t.Context(),
+		`UPDATE users SET oidc_provider = $1, oidc_subject = $2, oidc_issuer = NULL WHERE id = $3`,
+		"sso", "legacy-sub", user.ID,
+	); err != nil {
+		t.Fatalf("seed legacy binding: %v", err)
+	}
+
+	cb := ssoSignIn(t, env, fake, oidcfake.User{
+		Subject:       "legacy-sub",
+		Email:         "legacy@example.com",
+		Name:          "Legacy User",
+		EmailVerified: true,
+	})
+	env.AssertStatus(cb, http.StatusSeeOther)
+
+	stored, err := env.UserRepo.GetByID(t.Context(), user.ID)
+	if err != nil || stored == nil {
+		t.Fatalf("GetByID: %v", err)
+	}
+	if stored.OIDCIssuer == nil || *stored.OIDCIssuer != fake.Issuer {
+		t.Errorf("OIDCIssuer = %v, want %q", stored.OIDCIssuer, fake.Issuer)
+	}
+	if stored.OIDCSubject == nil || *stored.OIDCSubject != "legacy-sub" {
+		t.Errorf("OIDCSubject = %v, want legacy-sub", stored.OIDCSubject)
+	}
+
+	links := listAuditByAction(t, env, model.AuditUserOIDCLink)
+	if len(links) != 1 {
+		t.Fatalf("legacy upgrade user.oidc.link rows = %d, want 1", len(links))
+	}
+}
+
+func TestOIDCUsesUserInfoWhenIDTokenHasNoEmail(t *testing.T) {
+	fake := oidcfake.New(t)
+	env := newOIDCEnv(t, fake)
+	defer env.Close()
+
+	env.CreateUser("userinfo@example.com", "Info User", false)
+
+	cb := ssoSignIn(t, env, fake, oidcfake.User{
+		Subject: "sub-userinfo",
+	}, oidcfake.WithUserInfo(oidcfake.User{
+		Subject:       "sub-userinfo",
+		Email:         "userinfo@example.com",
+		Name:          "Info User",
+		EmailVerified: true,
+	}))
+	env.AssertStatus(cb, http.StatusSeeOther)
+	if loc := cb.Header().Get("Location"); loc != "/" {
+		t.Fatalf("Location = %q, want /", loc)
+	}
+	if cookieValue(cb, middleware.SessionCookie) == "" {
+		t.Fatal("expected session cookie after UserInfo fallback")
+	}
+}
+
+func TestOIDCCallbackHonoursSafeNext(t *testing.T) {
+	fake := oidcfake.New(t)
+	env := newOIDCEnv(t, fake)
+	defer env.Close()
+
+	env.CreateUser("sam@example.com", "Sam Carter", false)
+
+	cb := ssoSignInPath(t, env, fake, "/api/v1/auth/login/sso?next=/shared", oidcfake.User{
+		Subject:       "sub-sam",
+		Email:         "sam@example.com",
+		EmailVerified: true,
+	})
+	env.AssertStatus(cb, http.StatusSeeOther)
+	if loc := cb.Header().Get("Location"); loc != "/shared" {
+		t.Errorf("Location = %q, want /shared", loc)
+	}
+
+	cbEvil := ssoSignInPath(t, env, fake, "/api/v1/auth/login/sso?next=//evil.example", oidcfake.User{
+		Subject:       "sub-sam",
+		Email:         "sam@example.com",
+		EmailVerified: true,
+	})
+	env.AssertStatus(cbEvil, http.StatusSeeOther)
+	if loc := cbEvil.Header().Get("Location"); loc != "/" {
+		t.Errorf("evil next Location = %q, want /", loc)
+	}
+}
+
+func TestOIDCDeniesUnknownAccountWhenRegistrationOff(t *testing.T) {
+	fake := oidcfake.New(t)
+	env := newOIDCEnv(t, fake)
+	defer env.Close()
+
+	cb := ssoSignIn(t, env, fake, oidcfake.User{
+		Subject:       "stranger-sub",
+		Email:         "stranger@example.com",
+		Name:          "Stranger",
+		EmailVerified: true,
+	})
+	assertSSOErrorRedirect(t, cb, "no_account")
+
+	if u, _ := env.UserRepo.GetByEmail(t.Context(), "stranger@example.com"); u != nil {
+		t.Fatal("unknown user should not have been created")
+	}
+	denied := listAuditByAction(t, env, model.AuditUserOIDCDenied)
+	if len(denied) != 1 || denied[0].Metadata["reason"] != "no_account" {
+		t.Fatalf("denied audit = %+v", denied)
+	}
+}
+
+func TestOIDCDeniesUnverifiedEmail(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		verified any
+	}{
+		{"bool false", false},
+		{"claim absent", nil},
+		{"string false", "false"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := oidcfake.New(t)
+			env := newOIDCEnv(t, fake, func(cfg *config.Config) {
+				cfg.Features.EnableRegistration = true
+			})
+			defer env.Close()
+
+			admin := env.CreateUser("admin@example.com", "Admin", true)
+			setAllowedDomains(t, env, admin, []string{"example.com"})
+			invited := env.CreateUser("sam@example.com", "Sam", false)
+
+			cb := ssoSignIn(t, env, fake, oidcfake.User{
+				Subject:       "sub-sam",
+				Email:         "sam@example.com",
+				EmailVerified: tc.verified,
+			})
+			assertSSOErrorRedirect(t, cb, "email_unverified")
+
+			stored, _ := env.UserRepo.GetByID(t.Context(), invited.ID)
+			if stored.OIDCSubject != nil {
+				t.Fatal("invited account must remain unlinked when email is unverified")
+			}
+
+			denied := listAuditByAction(t, env, model.AuditUserOIDCDenied)
+			if len(denied) != 1 || denied[0].Metadata["reason"] != "email_unverified" {
+				t.Fatalf("denied audit = %+v", denied)
+			}
+		})
+	}
+}
+
+func TestOIDCDeniesMissingEmail(t *testing.T) {
+	fake := oidcfake.New(t)
+	env := newOIDCEnv(t, fake)
+	defer env.Close()
+
+	cb := ssoSignIn(t, env, fake, oidcfake.User{
+		Subject:       "sub-no-email",
+		EmailVerified: true,
+	})
+	assertSSOErrorRedirect(t, cb, "email_unverified")
+
+	denied := listAuditByAction(t, env, model.AuditUserOIDCDenied)
+	if len(denied) != 1 || denied[0].Metadata["reason"] != "email_missing" || denied[0].ActorLabel != "unknown" {
+		t.Fatalf("denied audit = %+v", denied)
+	}
+}
+
+func TestOIDCDeniesDomainOutsideAllowlist(t *testing.T) {
+	t.Run("new identity with registration on", func(t *testing.T) {
+		fake := oidcfake.New(t)
+		env := newOIDCEnv(t, fake, func(cfg *config.Config) {
+			cfg.Features.EnableRegistration = true
+		})
+		defer env.Close()
+
+		admin := env.CreateUser("admin@example.com", "Admin", true)
+		setAllowedDomains(t, env, admin, []string{"example.com"})
+
+		cb := ssoSignIn(t, env, fake, oidcfake.User{
+			Subject:       "sub-ext",
+			Email:         "outsider@other.example",
+			EmailVerified: true,
+		})
+		assertSSOErrorRedirect(t, cb, "domain_not_allowed")
+
+		if u, _ := env.UserRepo.GetByEmail(t.Context(), "outsider@other.example"); u != nil {
+			t.Fatal("outsider account should not be created")
+		}
+		denied := listAuditByAction(t, env, model.AuditUserOIDCDenied)
+		if len(denied) != 1 || denied[0].Metadata["reason"] != "domain_not_allowed" {
+			t.Fatalf("denied audit = %+v", denied)
+		}
+	})
+
+	t.Run("invited account", func(t *testing.T) {
+		fake := oidcfake.New(t)
+		env := newOIDCEnv(t, fake)
+		defer env.Close()
+
+		admin := env.CreateUser("admin@example.com", "Admin", true)
+		invited := env.CreateUser("contractor@other.example", "Contractor", false)
+		setAllowedDomains(t, env, admin, []string{"example.com"})
+
+		cb := ssoSignIn(t, env, fake, oidcfake.User{
+			Subject:       "sub-contractor",
+			Email:         "contractor@other.example",
+			EmailVerified: true,
+		})
+		assertSSOErrorRedirect(t, cb, "domain_not_allowed")
+
+		stored, _ := env.UserRepo.GetByID(t.Context(), invited.ID)
+		if stored.OIDCSubject != nil {
+			t.Fatal("invited account outside allowlist must remain unlinked")
+		}
+		denied := listAuditByAction(t, env, model.AuditUserOIDCDenied)
+		if len(denied) != 1 || denied[0].Metadata["reason"] != "domain_not_allowed" {
+			t.Fatalf("denied audit = %+v", denied)
+		}
+	})
+
+	t.Run("returning linked user", func(t *testing.T) {
+		fake := oidcfake.New(t)
+		env := newOIDCEnv(t, fake)
+		defer env.Close()
+
+		admin := env.CreateUser("admin@example.com", "Admin", true)
+		linked := env.CreateUser("contractor@other.example", "Contractor", false)
+		if err := env.UserRepo.LinkOIDC(t.Context(), linked.ID, "sso", fake.Issuer, "sub-linked"); err != nil {
+			t.Fatalf("LinkOIDC: %v", err)
+		}
+		setAllowedDomains(t, env, admin, []string{"example.com"})
+
+		cb := ssoSignIn(t, env, fake, oidcfake.User{
+			Subject:       "sub-linked",
+			Email:         "contractor@other.example",
+			EmailVerified: true,
+		})
+		assertSSOErrorRedirect(t, cb, "domain_not_allowed")
+
+		denied := listAuditByAction(t, env, model.AuditUserOIDCDenied)
+		if len(denied) != 1 || denied[0].Metadata["reason"] != "domain_not_allowed" {
+			t.Fatalf("denied audit = %+v", denied)
+		}
+	})
+}
+
+func TestOIDCRegistrationRefusedWhileAllowlistEmpty(t *testing.T) {
+	fake := oidcfake.New(t)
+	env := newOIDCEnv(t, fake, func(cfg *config.Config) {
+		cfg.Features.EnableRegistration = true
+	})
+	defer env.Close()
+
+	cb := ssoSignIn(t, env, fake, oidcfake.User{
+		Subject:       "sub-new",
+		Email:         "new@example.com",
+		EmailVerified: true,
+	})
+	assertSSOErrorRedirect(t, cb, "no_account")
+
+	if u, _ := env.UserRepo.GetByEmail(t.Context(), "new@example.com"); u != nil {
+		t.Fatal("no account should be created while allowlist is empty")
+	}
+	denied := listAuditByAction(t, env, model.AuditUserOIDCDenied)
+	if len(denied) != 1 || denied[0].Metadata["reason"] != "allowlist_required" {
+		t.Fatalf("denied audit = %+v", denied)
+	}
+}
+
+func TestOIDCDeniesEmailOwnedByAnotherIdentity(t *testing.T) {
+	fake := oidcfake.New(t)
+	env := newOIDCEnv(t, fake)
+	defer env.Close()
+
+	existing := env.CreateUser("sam@example.com", "Sam", false)
+	if err := env.UserRepo.LinkOIDC(t.Context(), existing.ID, "sso", fake.Issuer, "sub-original"); err != nil {
+		t.Fatalf("LinkOIDC: %v", err)
+	}
+
+	cb := ssoSignIn(t, env, fake, oidcfake.User{
+		Subject:       "sub-reassigned",
+		Email:         "sam@example.com",
+		EmailVerified: true,
+	})
+	assertSSOErrorRedirect(t, cb, "identity_conflict")
+
+	stored, _ := env.UserRepo.GetByID(t.Context(), existing.ID)
+	if stored.OIDCSubject == nil || *stored.OIDCSubject != "sub-original" {
+		t.Fatalf("existing binding changed to %v", stored.OIDCSubject)
+	}
+	denied := listAuditByAction(t, env, model.AuditUserOIDCDenied)
+	if len(denied) != 1 || denied[0].Metadata["reason"] != "identity_conflict" {
+		t.Fatalf("denied audit = %+v", denied)
+	}
+	if denied[0].ResourceID == nil || *denied[0].ResourceID != existing.ID {
+		t.Errorf("conflict ResourceID = %v, want %s", denied[0].ResourceID, existing.ID)
+	}
+}
+
+func TestOIDCDoesNotLinkServiceAccount(t *testing.T) {
+	fake := oidcfake.New(t)
+	env := newOIDCEnv(t, fake)
+	defer env.Close()
+
+	svc, err := env.UserRepo.CreateServiceAccount(t.Context(), "CI Bot", "bot@"+repository.ServiceAccountDomain)
+	if err != nil {
+		t.Fatalf("CreateServiceAccount: %v", err)
+	}
+
+	cb := ssoSignIn(t, env, fake, oidcfake.User{
+		Subject:       "sub-bot",
+		Email:         svc.Email,
+		EmailVerified: true,
+	})
+	assertSSOErrorRedirect(t, cb, "no_account")
+
+	stored, _ := env.UserRepo.GetByID(t.Context(), svc.ID)
+	if stored.OIDCSubject != nil {
+		t.Fatal("service account must never be linked to an OIDC identity")
+	}
+	denied := listAuditByAction(t, env, model.AuditUserOIDCDenied)
+	if len(denied) != 1 || denied[0].Metadata["reason"] != "no_account" {
+		t.Fatalf("denied audit = %+v", denied)
+	}
+}
+
+func TestOIDCCallbackRejectsStateMismatch(t *testing.T) {
+	fake := oidcfake.New(t)
+	env := newOIDCEnv(t, fake)
+	defer env.Close()
+
+	loginRec, parsed := startOIDCFlow(t, env, "/api/v1/auth/login/sso")
+	code := fake.Code(parsed.String(), oidcfake.User{
+		Subject: "sub-sam", Email: "sam@example.com", EmailVerified: true,
+	})
+
+	cbReq := httptest.NewRequest(http.MethodGet, "/api/v1/auth/callback/sso?code="+url.QueryEscape(code)+"&state=wrong-state", nil)
+	for _, c := range loginRec.Result().Cookies() {
+		cbReq.AddCookie(c)
+	}
+	cbRec := httptest.NewRecorder()
+	env.Router.ServeHTTP(cbRec, cbReq)
+	assertSSOErrorRedirect(t, cbRec, "failed")
+
+	if denied := listAuditByAction(t, env, model.AuditUserOIDCDenied); len(denied) != 0 {
+		t.Fatalf("protocol failure must not audit, got %d rows", len(denied))
+	}
+}
+
+func TestOIDCCallbackRejectsMissingFlowCookie(t *testing.T) {
+	fake := oidcfake.New(t)
+	env := newOIDCEnv(t, fake)
+	defer env.Close()
+
+	cbReq := httptest.NewRequest(http.MethodGet, "/api/v1/auth/callback/sso?code=abc&state=xyz", nil)
+	cbRec := httptest.NewRecorder()
+	env.Router.ServeHTTP(cbRec, cbReq)
+	assertSSOErrorRedirect(t, cbRec, "failed")
+
+	if denied := listAuditByAction(t, env, model.AuditUserOIDCDenied); len(denied) != 0 {
+		t.Fatalf("protocol failure must not audit, got %d rows", len(denied))
+	}
+}
+
+func TestOIDCCallbackRejectsFlowCookieFromAnotherProvider(t *testing.T) {
+	fake := oidcfake.New(t)
+	env := newOIDCEnv(t, fake, func(cfg *config.Config) {
+		cfg.Auth.OIDC["github"] = config.OIDCProviderConfig{
+			ClientID:     "gh-client",
+			ClientSecret: "gh-secret",
+		}
+	})
+	defer env.Close()
+
+	loginRec, parsed := startOIDCFlow(t, env, "/api/v1/auth/login/github")
+	cbReq := httptest.NewRequest(http.MethodGet, "/api/v1/auth/callback/sso?code=abc&state="+url.QueryEscape(parsed.Query().Get("state")), nil)
+	for _, c := range loginRec.Result().Cookies() {
+		cbReq.AddCookie(c)
+	}
+	cbRec := httptest.NewRecorder()
+	env.Router.ServeHTTP(cbRec, cbReq)
+	assertSSOErrorRedirect(t, cbRec, "failed")
+
+	if denied := listAuditByAction(t, env, model.AuditUserOIDCDenied); len(denied) != 0 {
+		t.Fatalf("protocol failure must not audit, got %d rows", len(denied))
+	}
+}
+
+func TestOIDCCallbackRejectsReplayedCode(t *testing.T) {
+	fake := oidcfake.New(t)
+	env := newOIDCEnv(t, fake)
+	defer env.Close()
+
+	env.CreateUser("sam@example.com", "Sam", false)
+
+	loginRec, parsed := startOIDCFlow(t, env, "/api/v1/auth/login/sso")
+	code := fake.Code(parsed.String(), oidcfake.User{
+		Subject: "sub-sam", Email: "sam@example.com", EmailVerified: true,
+	})
+	cbURL := "/api/v1/auth/callback/sso?code=" + url.QueryEscape(code) + "&state=" + url.QueryEscape(parsed.Query().Get("state"))
+
+	firstReq := httptest.NewRequest(http.MethodGet, cbURL, nil)
+	for _, c := range loginRec.Result().Cookies() {
+		firstReq.AddCookie(c)
+	}
+	firstRec := httptest.NewRecorder()
+	env.Router.ServeHTTP(firstRec, firstReq)
+	env.AssertStatus(firstRec, http.StatusSeeOther)
+	if firstRec.Header().Get("Location") != "/" {
+		t.Fatalf("first callback Location = %q, want /", firstRec.Header().Get("Location"))
+	}
+
+	replayReq := httptest.NewRequest(http.MethodGet, cbURL, nil)
+	for _, c := range loginRec.Result().Cookies() {
+		replayReq.AddCookie(c)
+	}
+	replayRec := httptest.NewRecorder()
+	env.Router.ServeHTTP(replayRec, replayReq)
+	assertSSOErrorRedirect(t, replayRec, "failed")
+
+	if denied := listAuditByAction(t, env, model.AuditUserOIDCDenied); len(denied) != 0 {
+		t.Fatalf("replayed code must not write denied audit, got %d rows", len(denied))
+	}
+}
+
+func TestOIDCCallbackRejectsInvalidIDToken(t *testing.T) {
+	fake := oidcfake.New(t)
+	env := newOIDCEnv(t, fake)
+	defer env.Close()
+
+	env.CreateUser("sam@example.com", "Sam", false)
+
+	cb := ssoSignIn(t, env, fake, oidcfake.User{
+		Subject: "sub-sam", Email: "sam@example.com", EmailVerified: true,
+	}, oidcfake.WithForeignKey())
+	assertSSOErrorRedirect(t, cb, "failed")
+
+	if denied := listAuditByAction(t, env, model.AuditUserOIDCDenied); len(denied) != 0 {
+		t.Fatalf("invalid ID token must not write denied audit, got %d rows", len(denied))
+	}
+}
+
+func TestOIDCCallbackDoesNotEchoProviderError(t *testing.T) {
+	fake := oidcfake.New(t)
+	env := newOIDCEnv(t, fake)
+	defer env.Close()
+
+	loginRec, parsed := startOIDCFlow(t, env, "/api/v1/auth/login/sso")
+	const payload = "<script>alert(1)</script>"
+	q := url.Values{}
+	q.Set("state", parsed.Query().Get("state"))
+	q.Set("error", "access_denied")
+	q.Set("error_description", payload)
+
+	cbReq := httptest.NewRequest(http.MethodGet, "/api/v1/auth/callback/sso?"+q.Encode(), nil)
+	for _, c := range loginRec.Result().Cookies() {
+		cbReq.AddCookie(c)
+	}
+	cbRec := httptest.NewRecorder()
+	env.Router.ServeHTTP(cbRec, cbReq)
+	assertSSOErrorRedirect(t, cbRec, "cancelled")
+
+	loginPage := env.Request(http.MethodGet, cbRec.Header().Get("Location"), nil, "")
+	env.AssertStatus(loginPage, http.StatusOK)
+	body := loginPage.Body.String()
+	if strings.Contains(body, payload) {
+		t.Fatal("login page echoed IdP error_description")
+	}
+	if !strings.Contains(body, "Sign-in was cancelled.") {
+		t.Error("login page did not render the fixed cancellation message")
+	}
+
+	if denied := listAuditByAction(t, env, model.AuditUserOIDCDenied); len(denied) != 0 {
+		t.Fatalf("provider error must not audit, got %d rows", len(denied))
+	}
+}
+
+func TestOIDCFailuresAreRationed(t *testing.T) {
+	fake := oidcfake.New(t)
+	env := newOIDCEnv(t, fake, func(cfg *config.Config) {
+		cfg.RateLimit.LoginAttempts = 2
+	})
+	defer env.Close()
+
+	for range 2 {
+		cb := ssoSignIn(t, env, fake, oidcfake.User{
+			Subject: "stranger", Email: "stranger@example.com", EmailVerified: true,
+		})
+		assertSSOErrorRedirect(t, cb, "no_account")
+	}
+
+	cb := ssoSignIn(t, env, fake, oidcfake.User{
+		Subject: "stranger", Email: "stranger@example.com", EmailVerified: true,
+	})
+	assertSSOErrorRedirect(t, cb, "rate_limited")
+}
+
+func TestLoginPageShowsSSOError(t *testing.T) {
+	env := testutil.NewTestEnv(t)
+	defer env.Close()
+
+	for _, tc := range []struct {
+		code string
+		want string
+	}{
+		{"domain_not_allowed", "Your email domain is not allowed on this instance."},
+		{"email_unverified", "Your identity provider did not supply a verified email address. Verify it there and try again."},
+		{"no_account", "There is no account for your address. Ask an administrator for an invitation."},
+		{"identity_conflict", "This address already belongs to an account linked to a different identity. Ask an administrator."},
+		{"cancelled", "Sign-in was cancelled."},
+		{"rate_limited", "Too many attempts. Try again shortly."},
+		{"failed", "Sign-in could not be completed. Try again."},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			rr := env.Request(http.MethodGet, "/login?sso_error="+tc.code, nil, "")
+			env.AssertStatus(rr, http.StatusOK)
+			body := rr.Body.String()
+			if !strings.Contains(body, `data-cy="sso-error"`) || !strings.Contains(body, tc.want) {
+				t.Errorf("login page for %q missing expected alert text %q", tc.code, tc.want)
+			}
+		})
+	}
+
+	t.Run("unknown code renders no alert", func(t *testing.T) {
+		rr := env.Request(http.MethodGet, "/login?sso_error=made_up_code", nil, "")
+		env.AssertStatus(rr, http.StatusOK)
+		body := rr.Body.String()
+		if strings.Contains(body, `data-cy="sso-error"`) || strings.Contains(body, `role="alert"`) {
+			t.Error("unknown sso_error code should render no alert")
+		}
+	})
 }

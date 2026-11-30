@@ -11,6 +11,9 @@ FileMonk uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
   `__Host-fm_oidc` / `fm_oidc` flow cookie, UserInfo fallback when the ID token
   omits `email`, a 10-second outbound HTTP timeout, and per-provider
   `display_name` and `scopes` configuration with startup validation.
+- SSO audit events (`user.oidc.login`, `user.oidc.link`, `user.oidc.denied`,
+  `user.oidc.unlink`), SSO rate limiting and metrics, safe `next` redirect
+  preservation, and fixed error messages on `/login` via `sso_error`.
 
 ### Changed
 
@@ -18,6 +21,9 @@ FileMonk uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
   `000002_oidc_issuer`; pre-existing bindings are upgraded on next sign-in.
 - First SSO sign-in on an invited account expires its outstanding invitation
   tokens in the same transaction.
+- SSO sign-in now requires a verified email address and checks the email domain
+  allowlist on every sign-in; self-registration creates no account while the
+  allowlist is empty; callback failures redirect `303` to `/login?sso_error=<code>`.
 
 ### Fixed
 

@@ -24,7 +24,7 @@ func TestOAuthLoginRedirectUsesFreshURLSafeState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := handler.NewAuthHandler(providers, false, nil, nil, nil, nil, baseURL,
+	h := handler.NewAuthHandler(providers, service.OIDCLogin{}, nil, nil, nil, nil, baseURL,
 		service.PasswordLogin{}, nil, nil, nil, slog.New(slog.DiscardHandler))
 	t.Cleanup(h.Close)
 	router := chi.NewRouter()
