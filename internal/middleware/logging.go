@@ -11,6 +11,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	chimw "github.com/go-chi/chi/v5/middleware"
+
 	"github.com/mr-karan/filemonk/internal/metrics"
 )
 

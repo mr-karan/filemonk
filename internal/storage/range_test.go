@@ -3,6 +3,7 @@ package storage
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -201,14 +202,14 @@ func TestRangeSeekerHandlesEdges(t *testing.T) {
 		}
 
 		buf := make([]byte, 4)
-		if _, err := s.Read(buf); err != io.EOF {
+		if _, err := s.Read(buf); !errors.Is(err, io.EOF) {
 			t.Errorf("read at end = %v, want io.EOF", err)
 		}
 
 		if _, err := s.Seek(999, io.SeekStart); err != nil {
 			t.Fatalf("seek past end failed: %v", err)
 		}
-		if _, err := s.Read(buf); err != io.EOF {
+		if _, err := s.Read(buf); !errors.Is(err, io.EOF) {
 			t.Errorf("read past end = %v, want io.EOF", err)
 		}
 	})

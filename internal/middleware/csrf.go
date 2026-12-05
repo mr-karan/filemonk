@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"errors"
 	"net/http"
 	"net/url"
 	"strings"
@@ -45,7 +46,7 @@ func sameOriginOrCookieless(r *http.Request, expected string) bool {
 	}
 
 	for _, name := range [...]string{SessionCookie, RefreshCookie, ShareUnlockCookie} {
-		if _, err := r.Cookie(name); err != http.ErrNoCookie {
+		if _, err := r.Cookie(name); !errors.Is(err, http.ErrNoCookie) {
 			return false
 		}
 	}

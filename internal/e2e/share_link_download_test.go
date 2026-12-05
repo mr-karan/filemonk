@@ -77,7 +77,7 @@ func TestShareFolderDownloadErrorsAreJSON(t *testing.T) {
 			beforeRead: func(ctx context.Context) error {
 				ok, err := env.ShareLinkRepo.TryIncrementDownloadCount(ctx, link.ID)
 				if !ok || err != nil {
-					return fmt.Errorf("claiming last download slot: claimed=%t, error=%v", ok, err)
+					return fmt.Errorf("claiming last download slot: claimed=%t, error=%v", ok, err) //nolint:errorlint // err is nil when the slot was not claimed
 				}
 				return nil
 			},

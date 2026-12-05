@@ -12,8 +12,9 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/mr-karan/filemonk/internal/database/sqlc"
 	"golang.org/x/sync/singleflight"
+
+	"github.com/mr-karan/filemonk/internal/database/sqlc"
 )
 
 type RefreshToken struct {

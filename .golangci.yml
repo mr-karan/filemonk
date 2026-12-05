@@ -1,0 +1,29 @@
+version: "2"
+
+linters:
+  enable:
+    # Errors are wrapped with %w and matched with errors.Is / errors.As, so a
+    # sentinel survives every layer that adds context to it.
+    - errorlint
+    - forbidigo
+    - revive
+  settings:
+    forbidigo:
+      forbid:
+        # Resource IDs must not be enumerable or derivable from their inputs.
+        - pattern: ^uuid\.(NewSHA1|NewMD5|NewHash|NewUUID|NewV6|NewV7|NewDCE\w+)$
+          msg: use a random v4 ID (repository.NewUUID for a new row)
+    revive:
+      rules:
+        - name: context-as-argument
+
+formatters:
+  enable:
+    - gofmt
+    - gci
+  settings:
+    gci:
+      sections:
+        - standard
+        - default
+        - prefix(github.com/mr-karan/filemonk)

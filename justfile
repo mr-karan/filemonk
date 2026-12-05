@@ -45,7 +45,7 @@ build-prod:
 
 # Run frontend unit tests without a browser or server.
 test-frontend-unit:
-    cd ui && bun test src/js
+    cd ui && bun install && bun test src/js
 
 # Run backend tests
 test-backend:
@@ -68,6 +68,13 @@ test-e2e-frontend-ui:
 # Run all tests
 test: test-frontend-unit test-backend test-e2e-backend
 
+# The Go tests need the database from `just db-up`. test-backend already runs
+# internal/e2e, so test-e2e-backend is not repeated here.
+# The gate before a commit: lint, generated code and every test but the browser suite
+check: lint sqlc-check test-frontend-unit test-backend
+
+# .golangci.yml also enables the gofmt and import-order formatters, so
+# unformatted code fails here.
 # Run backend linter
 lint-backend:
     golangci-lint run ./...
@@ -75,9 +82,9 @@ lint-backend:
 # Lint all
 lint: lint-backend
 
-# Format all
+# Apply the formatters that `just lint` checks
 fmt:
-    go fmt ./...
+    golangci-lint fmt ./...
 
 # Regenerate the query layer using the sqlc version pinned in tools/go.mod.
 sqlc:

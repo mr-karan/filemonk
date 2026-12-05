@@ -2,7 +2,6 @@ package e2e
 
 import (
 	"context"
-	"github.com/mr-karan/filemonk/internal/repository"
 	"log/slog"
 	"slices"
 	"strings"
@@ -12,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mr-karan/filemonk/internal/jobs"
+	"github.com/mr-karan/filemonk/internal/repository"
 	"github.com/mr-karan/filemonk/internal/storage"
 	"github.com/mr-karan/filemonk/internal/testutil"
 )

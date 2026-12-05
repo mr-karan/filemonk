@@ -2,13 +2,13 @@ package e2e
 
 import (
 	"context"
-	"github.com/mr-karan/filemonk/internal/repository"
 	"log/slog"
 	"strings"
 	"testing"
 
 	"github.com/mr-karan/filemonk/internal/jobs"
 	"github.com/mr-karan/filemonk/internal/metrics"
+	"github.com/mr-karan/filemonk/internal/repository"
 	"github.com/mr-karan/filemonk/internal/testutil"
 )
 

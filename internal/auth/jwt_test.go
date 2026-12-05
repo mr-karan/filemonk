@@ -1,11 +1,13 @@
 package auth
 
 import (
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
+
 	"github.com/mr-karan/filemonk/internal/model"
 )
 
@@ -37,7 +39,7 @@ func TestValidateAccessTokenRequiresHS256AndFileMonkIssuer(t *testing.T) {
 			if err != nil {
 				t.Fatalf("SignedString() error = %v", err)
 			}
-			if _, err := manager.ValidateAccessToken(token); err != ErrInvalidToken {
+			if _, err := manager.ValidateAccessToken(token); !errors.Is(err, ErrInvalidToken) {
 				t.Fatalf("ValidateAccessToken() error = %v, want %v", err, ErrInvalidToken)
 			}
 		})

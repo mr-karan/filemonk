@@ -312,7 +312,7 @@ func TestMailClosesConnectionWhenRelayRejectsQuit(t *testing.T) {
 				return err
 			}
 			if _, err := reader.ReadByte(); !errors.Is(err, io.EOF) {
-				return fmt.Errorf("client did not close after rejected QUIT (read error: %v)", err)
+				return fmt.Errorf("client did not close after rejected QUIT (read error: %v)", err) //nolint:errorlint // err is nil when the client sent more data
 			}
 			return nil
 		}()
