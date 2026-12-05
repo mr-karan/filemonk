@@ -1,0 +1,78 @@
+package database
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"io/fs"
+	"regexp"
+	"slices"
+	"testing"
+)
+
+// migrationHashes pins the SHA-256 of every migration. A migration that has
+// shipped in a release has already run on other installs, and golang-migrate
+// never runs it there again, so an edit leaves those databases with a schema a
+// fresh install does not have.
+var migrationHashes = map[string]string{
+	"000001_init.down.sql":        "933b02efbbdf941ed761fc474d2bc30de0bd6a4ec7b5f236223e5977960708c3",
+	"000001_init.up.sql":          "18f1619deeba0abda224fda3a6e1dbb5370da8a166fe690f0015b0ee5d333360",
+	"000002_oidc_issuer.down.sql": "5054e544c6a4d8436e374e79e11fe69f906b61b226696774a889d084efc096cd",
+	"000002_oidc_issuer.up.sql":   "60085dead7a4f4debf98714e47e47e3b43bb93de2cfad0b912a63fdaa996102d",
+}
+
+func TestMigrationsArePairedNumberedAndPinned(t *testing.T) {
+	entries, err := fs.ReadDir(migrationsFS, "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	name := regexp.MustCompile(`^(\d{6})_[a-z0-9_]+\.(up|down)\.sql$`)
+	directions := map[string][]string{}
+	present := map[string]bool{}
+	for _, entry := range entries {
+		file := entry.Name()
+		present[file] = true
+		match := name.FindStringSubmatch(file)
+		if match == nil {
+			t.Errorf("%s: name a migration NNNNNN_description.up.sql or .down.sql", file)
+			continue
+		}
+		directions[match[1]] = append(directions[match[1]], match[2])
+
+		data, err := fs.ReadFile(migrationsFS, "migrations/"+file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		digest := sha256.Sum256(data)
+		sum := hex.EncodeToString(digest[:])
+		switch pinned, ok := migrationHashes[file]; {
+		case !ok:
+			t.Errorf("%s is not pinned; add %q: %q to migrationHashes", file, file, sum)
+		case pinned != sum:
+			t.Errorf("%s has changed. If a release contains it, restore it and put the change in a new numbered pair. "+
+				"Only for a migration no release contains, set its hash in migrationHashes to %q", file, sum)
+		}
+	}
+	for file := range migrationHashes {
+		if !present[file] {
+			t.Errorf("%s is pinned but missing; a migration is never deleted or renamed", file)
+		}
+	}
+
+	versions := make([]string, 0, len(directions))
+	for version := range directions {
+		versions = append(versions, version)
+	}
+	slices.Sort(versions)
+	for i, version := range versions {
+		if want := fmt.Sprintf("%06d", i+1); version != want {
+			t.Errorf("migration %s breaks the sequence; the next number is %s", version, want)
+		}
+		found := directions[version]
+		slices.Sort(found)
+		if !slices.Equal(found, []string{"down", "up"}) {
+			t.Errorf("migration %s needs exactly one .up.sql and one .down.sql, found %v", version, found)
+		}
+	}
+}

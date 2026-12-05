@@ -39,20 +39,16 @@ Run `just --list` to see the available targets.
 ## Before you open a pull request
 
 ```sh
-just lint
-just test
+just check
 ```
 
-Both must pass. CI runs the same thing, so a red pipeline means it failed here
-too.
+It runs the linters, the generated-code check and the tests, and CI runs the
+same thing. The Go tests need the database from `just db-up`. The tests also
+hold the conventions a linter cannot: a failure names the rule it protects.
 
-If you touch the frontend, build it. The production binary embeds `ui/dist`
-under the `embed` build tag, so a template or stylesheet change that is not
-built will not appear in a `just build-prod` binary:
-
-```sh
-just build-frontend
-```
+If you touch the frontend, run `just build-frontend`. The production binary
+embeds `ui/dist` under the `embed` build tag, so an unbuilt template or
+stylesheet change does not appear in a `just build-prod` binary.
 
 Browser tests run against a server you start with `just dev`.
 `just test-e2e-frontend` seeds the two accounts they sign in as
@@ -101,9 +97,8 @@ Dex at `127.0.0.1`.
 - A test that fails without your change. For a bug fix this is the whole
   argument that the bug existed.
 - A schema change ships as a new numbered pair in
-  `internal/database/migrations/`, up and down. Never edit a migration that has
-  been released. Somebody has already run it. If you change a query, regenerate
-  with `just sqlc` and check it in.
+  `internal/database/migrations/`, up and down. A released migration is
+  pinned by hash, because somebody has already run it.
 - An access-control change needs a test for the denial, not only the success.
   A grant that permits too much passes every happy-path test.
 - Commit messages in the imperative: `fix: persist storage_key on overwrite`.
