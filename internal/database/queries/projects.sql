@@ -12,11 +12,11 @@ SELECT * FROM projects WHERE slug = $1;
 -- name: UpdateProject :one
 UPDATE projects
 SET name = $2, description = $3, storage_backend = $4, storage_quota_bytes = $5, owner_group_id = $6, updated_at = NOW()
-WHERE id = $1
+WHERE id = $1 AND personal_owner_id IS NULL
 RETURNING *;
 
--- name: DeleteProject :exec
-DELETE FROM projects WHERE id = $1;
+-- name: DeleteProject :execrows
+DELETE FROM projects WHERE id = $1 AND personal_owner_id IS NULL;
 
 -- name: LockProjectStorageBackend :one
 SELECT storage_backend FROM projects WHERE id = $1 FOR UPDATE;
@@ -62,10 +62,13 @@ ORDER BY p.name ASC, p.id ASC
 LIMIT sqlc.arg('limit') OFFSET sqlc.arg('offset');
 
 -- name: CountProjects :one
-SELECT COUNT(*) FROM projects;
+SELECT COUNT(*) FROM projects
+WHERE personal_owner_id IS NULL OR (personal_owner_id = sqlc.narg(personal_owner)::uuid AND personal_retired_at IS NULL);
 
 -- name: ListProjectsByName :many
-SELECT * FROM projects ORDER BY name LIMIT $1 OFFSET $2;
+SELECT * FROM projects
+WHERE personal_owner_id IS NULL OR (personal_owner_id = sqlc.narg(personal_owner)::uuid AND personal_retired_at IS NULL)
+ORDER BY name, id LIMIT $1 OFFSET $2;
 
 -- name: GetProjectStats :one
 SELECT COUNT(f.id) AS file_count, project_storage_used(sqlc.arg(project_id)::uuid)::bigint AS storage_used

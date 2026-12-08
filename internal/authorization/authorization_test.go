@@ -98,8 +98,14 @@ func TestCataloguePermissionsAreUniqueAndScoped(t *testing.T) {
 	}
 }
 
+type regularProjectPrivacy struct{}
+
+func (regularProjectPrivacy) IsPersonalWorkspace(context.Context, uuid.UUID) (bool, error) {
+	return false, nil
+}
+
 func TestInstanceAdminDecisionIsExplicitAndStoreIndependent(t *testing.T) {
-	evaluator := NewEvaluator(nil)
+	evaluator := NewEvaluator(nil, regularProjectPrivacy{})
 	principal := Principal{ID: uuid.New(), IsInstanceAdmin: true}
 
 	if err := evaluator.Require(context.Background(), principal, ActionProjectDelete, ProjectResource(uuid.New())); err != nil {
@@ -108,7 +114,7 @@ func TestInstanceAdminDecisionIsExplicitAndStoreIndependent(t *testing.T) {
 }
 
 func TestEvaluatorFailsClosedWithoutPolicyStore(t *testing.T) {
-	evaluator := NewEvaluator(nil)
+	evaluator := NewEvaluator(nil, regularProjectPrivacy{})
 	err := evaluator.Require(context.Background(), Principal{ID: uuid.New()}, ActionProjectRead, ProjectResource(uuid.New()))
 	if err == nil || IsDenied(err) {
 		t.Fatalf("Require() error = %v, want policy-store failure", err)

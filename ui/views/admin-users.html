@@ -57,7 +57,7 @@
 						<tr data-cy="user-row"
 							data-search="{{ .Name }} {{ .Email }}"
 							data-name="{{ .Name }}"
-							data-status="{{ if or .PasswordHash .OIDCProvider }}joined{{ else if .IsServiceAccount }}active{{ else }}pending{{ end }}"
+							data-status="{{ if .DeactivatedAt }}deactivated{{ else if .IsServiceAccount }}active{{ else if .HasJoined }}joined{{ else }}pending{{ end }}"
 							data-type="{{ if .IsAdmin }}admin{{ else if .IsServiceAccount }}service{{ else }}member{{ end }}"
 							data-created="{{ SortDate .CreatedAt }}"
 							data-signed="{{ SortDate .LastSignInAt }}">
@@ -73,15 +73,17 @@
 								</div>
 							</td>
 							<td class="hide-sm">
-								{{ if .PasswordHash }}
+								{{ if .DeactivatedAt }}
+									<span class="badge" data-cy="badge-deactivated">Deactivated</span>
+								{{ else if .PasswordHash }}
 									<span class="badge" data-variant="success" data-cy="badge-joined">{{ Icon "check" }} Joined · Password</span>
 								{{ else if .OIDCProvider }}
 									<span class="badge" data-variant="success" data-cy="badge-joined">{{ Icon "check" }} Joined · SSO</span>
 								{{ else if .IsServiceAccount }}
 									<span class="badge outline">{{ Icon "key-round" }} Active · Token</span>
+								{{ else if .HasJoined }}
+									<span class="badge" data-variant="success" data-cy="badge-joined">{{ Icon "check" }} Joined</span>
 								{{ else }}
-									{{/* No password and no SSO identity: the invitation
-									     has not been redeemed yet. */}}
 									<span class="badge" data-variant="warning" data-cy="badge-invited">{{ Icon "mail" }} Invitation pending</span>
 								{{ end }}
 							</td>
@@ -102,13 +104,13 @@
 								{{ if not .IsServiceAccount }}
 									<div class="row-actions">
 										<ot-dropdown>
-											<button popovertarget="user-menu-{{ .ID }}" type="button" class="ghost small" aria-label="Actions for {{ .Name }}">
+											<button popovertarget="user-menu-{{ .ID }}" type="button" class="ghost small" aria-label="Actions for {{ .Name }}" data-cy="btn-user-actions">
 												{{ Icon "more-vertical" }}
 											</button>
 											<menu popover id="user-menu-{{ .ID }}">
 												<button type="button" role="menuitem" class="ghost" data-cy="btn-reissue-invite"
-													@click="reissue({{ ToJSON .ID }}, {{ ToJSON .Name }})">
-													{{ Icon "mail" }} Reissue invitation
+													@click="reissue({{ ToJSON .ID }}, {{ ToJSON .Name }}, {{ .HasJoined }})">
+													{{ Icon "mail" }} {{ if .HasJoined }}Email reset link{{ else }}Reissue invitation{{ end }}
 												</button>
 												{{ if .OIDCSubject }}
 													<button type="button" role="menuitem" class="ghost" data-cy="btn-unlink-sso"
@@ -117,6 +119,10 @@
 													</button>
 												{{ end }}
 												{{ if ne .ID $.User.ID }}
+													<button type="button" role="menuitem" class="ghost" data-cy="btn-set-activation"
+														@click="setActivation({{ ToJSON .ID }}, {{ ToJSON .Name }}, {{ if .DeactivatedAt }}true{{ else }}false{{ end }})">
+														{{ if .DeactivatedAt }}Reactivate{{ else }}Deactivate{{ end }}
+													</button>
 													{{ if .IsAdmin }}
 														<button type="button" role="menuitem" class="ghost" data-cy="btn-change-role"
 															@click="setAdmin({{ ToJSON .ID }}, {{ ToJSON .Name }}, false)">

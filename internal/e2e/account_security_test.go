@@ -561,7 +561,7 @@ func TestDeletingAndRedeemingInviteDoNotDeadlock(t *testing.T) {
 		results := make(chan error, 2)
 		go func() {
 			<-start
-			results <- env.UserRepo.Delete(ctx, user.ID)
+			results <- env.UserRepo.Delete(ctx, user.ID, model.RequestFacts{})
 		}()
 		go func() {
 			<-start
@@ -587,7 +587,7 @@ func TestDeletedAccountMutationsReturnNotFound(t *testing.T) {
 
 	ctx := context.Background()
 	user := env.CreateUser("deleted-mutation@test.com", "Deleted Mutation", false)
-	if err := env.UserRepo.Delete(ctx, user.ID); err != nil {
+	if err := env.UserRepo.Delete(ctx, user.ID, model.RequestFacts{}); err != nil {
 		t.Fatalf("failed to delete account: %v", err)
 	}
 
@@ -763,5 +763,49 @@ func TestInviteLinkPutsTheTokenInAFragment(t *testing.T) {
 	}
 	if strings.Contains(url, "?") {
 		t.Errorf("the link uses a query string, which is logged: %s", url)
+	}
+}
+
+func TestDeactivatedAccountCannotRedeemOrReissueTokens(t *testing.T) {
+	env := testutil.NewTestEnv(t)
+	admin := env.CreateUser("token-admin@example.test", "Admin", true)
+	user := env.CreateUser("token-user@example.test", "User", false)
+	adminToken := env.GetToken(admin)
+	path := "/api/v1/users/" + user.ID.String()
+	for _, purpose := range []repository.TokenPurpose{repository.PurposeInvite, repository.PurposePasswordReset} {
+		t.Run(string(purpose), func(t *testing.T) {
+			ctx := t.Context()
+			_, token, err := env.UserRepo.CreateInvite(ctx, user.ID, &admin.ID, time.Hour, purpose)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res := env.Request(http.MethodPut, path+"/activation", map[string]bool{"active": false}, adminToken); res.Code != http.StatusOK {
+				t.Fatalf("deactivating the account returned %d", res.Code)
+			}
+
+			res := env.Request(http.MethodPost, "/api/v1/auth/invite/redeem",
+				map[string]string{"token": token, "password": "replacement password"}, "")
+			if cookies := res.Result().Cookies(); res.Code != http.StatusBadRequest || len(cookies) != 0 {
+				t.Errorf("redemption returned status %d and %d cookies, want 400 and no cookies", res.Code, len(cookies))
+			}
+			if _, _, err := env.UserRepo.RedeemInvite(ctx, token, user.PasswordHash); !errors.Is(err, repository.ErrInviteNotRedeemable) {
+				t.Errorf("redeeming directly in the repository: got %v, want ErrInviteNotRedeemable", err)
+			}
+			var unchanged bool
+			if err := env.DB.Pool.QueryRow(ctx, `
+				SELECT u.password_hash = $2 AND NOT EXISTS (SELECT 1 FROM refresh_tokens WHERE user_id = u.id)
+				FROM users u WHERE u.id = $1`, user.ID, user.PasswordHash).Scan(&unchanged); err != nil || !unchanged {
+				t.Errorf("password or sessions changed after denied redemption: %v", err)
+			}
+			if res := env.Request(http.MethodPost, path+"/invite", nil, adminToken); res.Code != http.StatusConflict {
+				t.Errorf("admin re-invite returned %d, want 409", res.Code)
+			}
+			if res := env.Request(http.MethodPut, path+"/activation", map[string]bool{"active": true}, adminToken); res.Code != http.StatusOK {
+				t.Fatalf("reactivating the account returned %d", res.Code)
+			}
+			if ok, err := env.UserRepo.TokenRedeemable(ctx, token); err != nil || !ok {
+				t.Errorf("original token was spent while deactivated: redeemable=%t, err=%v", ok, err)
+			}
+		})
 	}
 }

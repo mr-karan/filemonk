@@ -126,6 +126,42 @@ paths:
       responses:
         '200': { $ref: '#/components/responses/JSON' }
         'default': { $ref: '#/components/responses/Error' }
+  /api/v1/admin/personal-workspaces:
+    get:
+      operationId: listPersonalWorkspaces
+      summary: List personal workspace metadata as an instance administrator
+      parameters:
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 50 } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0, default: 0 } }
+      responses:
+        '200':
+          description: A page of personal workspace metadata
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    required: [data, total, limit, offset]
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: '#/components/schemas/PersonalWorkspaceSummary' }
+                      total: { type: integer }
+                      limit: { type: integer }
+                      offset: { type: integer }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/admin/personal-workspaces/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    delete:
+      operationId: deletePersonalWorkspace
+      summary: Move a personal workspace to trash as an instance administrator
+      description: Owners cannot delete their own workspace. A retired workspace and its contents are removed after trash retention.
+      responses:
+        '204': { description: Workspace moved to trash }
+        'default': { $ref: '#/components/responses/Error' }
   /api/v1/admin/settings:
     get:
       operationId: getAdminSettings
@@ -600,10 +636,27 @@ paths:
       responses:
         '204': { description: Request succeeded }
         'default': { $ref: '#/components/responses/Error' }
+  /api/v1/personal-workspace:
+    post:
+      operationId: openPersonalWorkspace
+      summary: Open the caller's personal workspace
+      description: Creates the workspace on first use when enabled. An existing workspace remains reachable when the setting is off. Service accounts cannot open a personal workspace.
+      responses:
+        '200':
+          description: The caller's personal workspace project
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: '#/components/schemas/PersonalWorkspace' }
+        '404': { description: Personal workspace unavailable }
+        'default': { $ref: '#/components/responses/Error' }
   /api/v1/projects:
     get:
       operationId: listProjects
       summary: List accessible projects
+      description: Personal workspaces appear only in the owner's project list.
       parameters:
         - { name: limit, in: query, schema: { type: integer } }
         - { name: offset, in: query, schema: { type: integer } }
@@ -634,7 +687,7 @@ paths:
       - { name: slug, in: path, required: true, schema: { type: string } }
     delete:
       operationId: deleteProjectsBySlug
-      summary: Delete a project
+      summary: Delete a regular project
       responses:
         '204': { description: Request succeeded }
         'default': { $ref: '#/components/responses/Error' }
@@ -1698,6 +1751,7 @@ paths:
     delete:
       operationId: deleteUsersById
       summary: Delete a user
+      description: A personal workspace moves to trash and is purged after trash retention.
       responses:
         '204': { description: Request succeeded }
         'default': { $ref: '#/components/responses/Error' }
@@ -1722,6 +1776,33 @@ paths:
       responses:
         '200': { $ref: '#/components/responses/JSON' }
         'default': { $ref: '#/components/responses/Error' }
+  /api/v1/users/{id}/activation:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    put:
+      operationId: setUserActivation
+      summary: Deactivate or reactivate a human account as an instance administrator
+      description: Deactivation freezes the personal workspace and suspends its share grants and public links. Reactivation restores access subject to the current sharing policy.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [active]
+              properties:
+                active: { type: boolean }
+      responses:
+        '200':
+          description: Updated user
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: '#/components/schemas/UserActivation' }
+        '409': { description: The last active instance administrator must remain active }
+        'default': { $ref: '#/components/responses/Error' }
   /api/v1/users/{id}/identity:
     parameters:
       - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
@@ -1736,9 +1817,42 @@ paths:
       - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
     post:
       operationId: postUsersByIdInvite
-      summary: Issue a new invitation or reset token
+      summary: Reissue a pending invitation or email a password reset link
       responses:
-        '201': { $ref: '#/components/responses/Created' }
+        '200':
+          description: The SMTP relay accepted the reset email for the joined account.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    required: [user, emailed, invite_expires_at]
+                    additionalProperties: false
+                    properties:
+                      user: { type: object }
+                      emailed: { type: boolean, enum: [true] }
+                      invite_expires_at: { type: string, format: date-time }
+        '201':
+          description: A fresh invitation for a pending account. The response includes a copyable link, with or without SMTP.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    required: [user, emailed, invite_token, invite_url, invite_expires_at]
+                    properties:
+                      user: { type: object }
+                      emailed: { type: boolean, description: Whether the invitation was queued for email delivery }
+                      invite_token: { type: string }
+                      invite_url: { type: string, format: uri-reference }
+                      invite_expires_at: { type: string, format: date-time }
+        '404': { description: User not found }
+        '409': { description: Account is deactivated or SMTP is missing for a joined account }
+        '502': { description: SMTP relay could not deliver the reset link }
         'default': { $ref: '#/components/responses/Error' }
 components:
   securitySchemes:
@@ -1958,6 +2072,54 @@ components:
           minimum: 0
           default: 0
           description: Instance-wide maximum file lifetime in days. Zero disables the cap.
+        personal_workspaces_enabled:
+          type: boolean
+          default: false
+          description: Show My files and create personal workspaces on first use.
+        personal_quota_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+          default: 0
+          description: Storage quota per personal workspace. Zero allows unlimited storage.
+        personal_default_ttl_days:
+          type: integer
+          minimum: 0
+          default: 0
+          description: Default personal file lifetime. Zero uses the maximum when configured or keeps files indefinitely. A positive default must fit within an active maximum when personal workspaces are enabled.
+    PersonalWorkspace:
+      type: object
+      required: [id, name, slug, owner_id, personal_owner_id, storage_backend]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string, const: My files }
+        slug: { type: string }
+        owner_id: { type: string, format: uuid }
+        personal_owner_id: { type: string, format: uuid }
+        storage_backend: { type: string }
+    PersonalWorkspaceSummary:
+      type: object
+      required: [id, owner_id, owner_name, owner_email, frozen, quota_bytes, file_count, storage_used]
+      properties:
+        id: { type: string, format: uuid }
+        owner_id: { type: string, format: uuid }
+        owner_name: { type: string }
+        owner_email: { type: string }
+        frozen: { type: boolean }
+        retired_at: { type: string, format: date-time }
+        quota_bytes: { type: integer, format: int64 }
+        file_count: { type: integer, format: int64 }
+        storage_used: { type: integer, format: int64 }
+    UserActivation:
+      type: object
+      required: [id, email, name, is_admin, is_service_account]
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string }
+        name: { type: string }
+        is_admin: { type: boolean }
+        is_service_account: { type: boolean }
+        deactivated_at: { type: string, format: date-time }
     Envelope:
       type: object
       properties:

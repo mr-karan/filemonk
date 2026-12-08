@@ -165,6 +165,9 @@ func (a *Authenticator) activeUser(ctx context.Context, id uuid.UUID) (*model.Us
 	if err != nil {
 		return nil, fmt.Errorf("load active account: %w", err)
 	}
+	if user != nil && user.DeactivatedAt != nil {
+		return nil, nil
+	}
 	return user, nil
 }
 

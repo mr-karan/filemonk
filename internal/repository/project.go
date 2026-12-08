@@ -167,8 +167,12 @@ func (r *ProjectRepository) DeleteWithCleanup(ctx context.Context, id uuid.UUID)
 			return err
 		}
 
-		if err := queries.DeleteProject(ctx, id); err != nil {
+		deleted, err := queries.DeleteProject(ctx, id)
+		if err != nil {
 			return fmt.Errorf("failed to delete project: %w", err)
+		}
+		if deleted == 0 {
+			return ErrProjectNotFound
 		}
 
 		return nil
@@ -214,13 +218,22 @@ func (r *ProjectRepository) ListAccessibleWithRoles(ctx context.Context, userID 
 	return projects, int(total), nil
 }
 
-// ListAll includes projects regardless of any account's access.
+// ListAll lists team-eligible projects regardless of any account's access.
 func (r *ProjectRepository) ListAll(ctx context.Context, limit, offset int) ([]*model.Project, int, error) {
-	total, err := r.db.Queries.CountProjects(ctx)
+	return r.ListAllFor(ctx, uuid.Nil, limit, offset)
+}
+
+// ListAllFor lists regular projects and the caller's personal workspace, if present.
+func (r *ProjectRepository) ListAllFor(ctx context.Context, ownerID uuid.UUID, limit, offset int) ([]*model.Project, int, error) {
+	var personalOwner pgtype.UUID
+	if ownerID != uuid.Nil {
+		personalOwner = UUIDToNullable(&ownerID)
+	}
+	total, err := r.db.Queries.CountProjects(ctx, personalOwner)
 	if err != nil {
 		return nil, 0, fmt.Errorf("failed to count projects: %w", err)
 	}
-	rows, err := r.db.Queries.ListProjectsByName(ctx, sqlc.ListProjectsByNameParams{Limit: int32(limit), Offset: int32(offset)})
+	rows, err := r.db.Queries.ListProjectsByName(ctx, sqlc.ListProjectsByNameParams{Limit: int32(limit), Offset: int32(offset), PersonalOwner: personalOwner})
 	if err != nil {
 		return nil, 0, fmt.Errorf("failed to list projects: %w", err)
 	}

@@ -64,6 +64,9 @@ INSERT INTO rbac_role_permissions (role_id, permission_id)
 VALUES ($1, $2)
 ON CONFLICT DO NOTHING;
 
+-- name: IsPersonalWorkspace :one
+SELECT EXISTS (SELECT 1 FROM personal_workspace_history WHERE project_id = $1)::boolean AS personal;
+
 -- name: ResolveEffectiveAccess :one
 -- trash-exempt: The requested folder is resolved by the caller; this query checks whether a binding applies.
 -- Returns the union of permissions from every applicable binding. For built-in
@@ -115,7 +118,8 @@ WITH candidate_roles AS (
       AND path_within(requested.path, granted.path)
       AND sg.user_id = sqlc.arg('user_id')
 )
-SELECT COUNT(DISTINCT cr.role_id) > 0 AS has_binding,
+SELECT EXISTS (SELECT 1 FROM personal_workspace_history h WHERE h.project_id = sqlc.arg(project_id)) AS personal,
+       COUNT(DISTINCT cr.role_id) > 0 AS has_binding,
        COALESCE((
            SELECT rr.slug
            FROM candidate_roles shared
@@ -150,7 +154,7 @@ WITH requested_projects AS (
     JOIN user_project_bindings b ON b.project_id = requested.project_id
     WHERE b.user_id = sqlc.arg('user_id')
 )
-SELECT project.id AS project_id,
+SELECT project.id AS project_id, (project.personal_owner_id IS NOT NULL)::boolean AS personal,
        COUNT(DISTINCT candidate.role_id) > 0 AS has_binding,
        COALESCE(
            ARRAY_AGG(DISTINCT permission.slug ORDER BY permission.slug)

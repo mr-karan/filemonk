@@ -96,7 +96,7 @@ func NewTestEnv(t *testing.T, configure ...func(*config.Config)) *TestEnv {
 func cleanDatabase(ctx context.Context, db *repository.DB) error {
 	if _, err := db.Pool.Exec(ctx, `TRUNCATE TABLE
 		incomplete_uploads, share_grants, share_links,
-		files, folders, project_members, projects,
+		files, folders, project_members, projects, personal_workspace_history,
 		group_members, groups, personal_access_tokens,
 		refresh_tokens, audit_logs, users,
 		job_runs, background_jobs, reconciliation_cursors, pending_object_deletions,

@@ -35,15 +35,19 @@ function component(inviteBase) {
       this.showToken(out, this.form.name);
     },
 
-    async reissue(id, name) {
-      if (!(await u.confirm(
-        `Issue a fresh invitation for ${name}? Any earlier invitation token stops working.`,
-        'Reissue', 'primary',
-      ))) {
+    async reissue(id, name, joined) {
+      const prompt = joined ? `Email a password reset link to ${name}?`
+        : `Issue a fresh invitation for ${name}? Any earlier invitation token stops working.`;
+      const action = joined ? 'Email reset link' : 'Reissue';
+      if (!(await u.confirm(prompt, action, 'primary'))) {
         return;
       }
 
       const out = await api('users', `/users/${id}/invite`, 'POST');
+      if (out.emailed && !out.invite_token) {
+        u.reload('Reset link emailed');
+        return;
+      }
       this.createdNew = false;
       this.showToken(out, name);
     },
@@ -62,7 +66,7 @@ function component(inviteBase) {
 
     async setAdmin(id, name, isAdmin) {
       const prompt = isAdmin
-        ? `Make ${name} an administrator? They will have full access to every project and this admin area.`
+        ? `Make ${name} an administrator? They will have full access to team projects and this admin area.`
         : `Make ${name} a member? They will lose access to this admin area but keep their project memberships.`;
       const action = isAdmin ? 'Make administrator' : 'Make member';
 
@@ -74,9 +78,18 @@ function component(inviteBase) {
       u.reload(`Changed ${name} to ${isAdmin ? 'administrator' : 'member'}`);
     },
 
+    async setActivation(id, name, active) {
+      const action = active ? 'Reactivate' : 'Deactivate';
+      const confirmation = active ? `Reactivate ${name} and restore access to their shares?`
+        : `Deactivate ${name}? This freezes their personal workspace and suspends its shares.`;
+      if (!await u.confirm(confirmation, action, active ? 'primary' : 'danger')) return;
+      await api('userActivation', `/users/${id}/activation`, 'PUT', { active });
+      u.reload(`${name} ${active ? 'reactivated' : 'deactivated'}`);
+    },
+
     async deleteUser(id, name) {
       if (!(await u.confirm(
-        `Delete ${name}? Their account and access will be permanently removed.`,
+        `Delete ${name}? Their access will end and files in their personal workspace will go to trash.`,
         'Delete user', 'danger',
       ))) {
         return;

@@ -56,13 +56,8 @@ func mailAAD(c *repository.SMTPConfig) []byte {
 	return b
 }
 
-// MailService sends the two messages this application has: an invitation and a
-// password reset.
-//
-// Sending never happens on a request. A relay that hangs would otherwise hold
-// the request open, and an invitation must not fail because mail is down —
-// the link is on screen either way. Messages go to a small queue and a single
-// worker drains it.
+// MailService queues onboarding and self-service mail. Admin-triggered resets
+// and SMTP tests wait for the relay to accept the message.
 type MailService struct {
 	repo   *repository.SMTPRepository
 	keys   *EncryptionKeyring
@@ -101,7 +96,7 @@ type mailJob struct {
 
 // mailQueueDepth is small on purpose. A backlog here means the relay is down,
 // and the useful behaviour then is to drop with a loud log rather than grow a
-// queue nobody will drain — the token is always recoverable from the admin UI.
+// queue nobody will drain.
 const mailQueueDepth = 64
 
 const smtpTimeout = 15 * time.Second
@@ -127,8 +122,7 @@ func NewMailService(repo *repository.SMTPRepository, keys *EncryptionKeyring, ba
 // at a time with smtpTimeout each, so draining a full queue against a relay
 // that has stopped answering is sixteen minutes — long past any graceful
 // shutdown, and spent on mail nobody is waiting for. Past this the worker is
-// abandoned and the process exits; the links it was carrying are still in the
-// admin UI.
+// abandoned and the process exits.
 const closeGrace = 10 * time.Second
 
 func (s *MailService) Close() {
@@ -150,8 +144,7 @@ func (s *MailService) Close() {
 	select {
 	case <-drained:
 	case <-time.After(closeGrace):
-		s.logger.Warn("gave up waiting for the mail queue to drain",
-			"detail", "undelivered messages were dropped; their links remain available in the admin UI")
+		s.logger.Warn("gave up waiting for the mail queue to drain")
 	}
 }
 
@@ -301,30 +294,40 @@ func (s *MailService) SendInvite(ctx context.Context, to, token string, ttl time
 	if !s.Configured(ctx) {
 		return false
 	}
-	s.enqueue("invitation", to, "You have been invited to FileMonk", strings.Join([]string{
+	s.enqueue(mailJob{kind: "invitation", to: to, subject: "You have been invited to FileMonk", body: strings.Join([]string{
 		"You have been given an account on FileMonk.",
 		"",
 		"Open this link to choose a password:",
-		s.AccountLink(token),
+		s.InviteLink(token),
 		"",
 		"The link works once and expires in " + expiryDuration(ttl) + ". If it has expired, ask",
 		"whoever invited you for another.",
-	}, "\r\n"))
+	}, "\r\n")})
 	return true
 }
 
 func (s *MailService) SendPasswordReset(to, token string, ttl time.Duration) {
-	s.enqueue("password_reset", to, "Reset your FileMonk password", strings.Join([]string{
+	s.enqueue(s.passwordResetMessage(to, token, ttl))
+}
+
+func (s *MailService) DeliverPasswordReset(ctx context.Context, relay *repository.SMTPConfig, to, token string, ttl time.Duration) error {
+	ctx, cancel := context.WithTimeout(ctx, smtpTimeout)
+	defer cancel()
+	return s.sendWithRelay(ctx, relay, s.passwordResetMessage(to, token, ttl))
+}
+
+func (s *MailService) passwordResetMessage(to, token string, ttl time.Duration) mailJob {
+	return mailJob{kind: "password_reset", to: to, subject: "Reset your FileMonk password", body: strings.Join([]string{
 		"Someone asked to reset the password for this account.",
 		"",
 		"Open this link to choose a new one:",
-		s.AccountLink(token),
+		s.baseURL + "/reset#" + token,
 		"",
-		"The link works once and expires in " + expiryDuration(ttl) + ". Opening it signs out",
+		"The link works once and expires in " + expiryDuration(ttl) + ". Setting a new password signs out",
 		"every device currently using the account.",
 		"",
 		"If this was not you, nothing has changed and you can ignore this.",
-	}, "\r\n"))
+	}, "\r\n")}
 }
 
 func expiryDuration(ttl time.Duration) string {
@@ -362,25 +365,24 @@ func (s *MailService) SendTest(ctx context.Context, to string) error {
 	})
 }
 
-func (s *MailService) enqueue(kind, to, subject, body string) {
+func (s *MailService) enqueue(job mailJob) {
 	s.sendMu.RLock()
 	defer s.sendMu.RUnlock()
 	if s.closed {
-		metrics.MailDropped.WithLabelValues(kind, "shutting_down").Inc()
+		metrics.MailDropped.WithLabelValues(job.kind, "shutting_down").Inc()
 		// Shutting down. A detached reset goroutine can still arrive here.
 		return
 	}
 
 	select {
-	case s.queue <- mailJob{kind: kind, to: to, subject: subject, body: body}:
+	case s.queue <- job:
 		metrics.MailQueueDepth.Set(float64(len(s.queue)))
 	default:
-		metrics.MailDropped.WithLabelValues(kind, "queue_full").Inc()
+		metrics.MailDropped.WithLabelValues(job.kind, "queue_full").Inc()
 		// Full means the relay is not keeping up. Dropping loudly beats
 		// blocking a request or growing without bound.
 		s.logger.Error("mail queue is full, dropping a message",
-			"subject", subject,
-			"detail", "the relay is not accepting mail; the link is still available in the admin UI")
+			"subject", job.subject)
 	}
 }
 
@@ -427,7 +429,10 @@ func (s *MailService) send(ctx context.Context, job mailJob) error {
 	if err != nil {
 		return err
 	}
+	return s.sendWithRelay(ctx, cfg, job)
+}
 
+func (s *MailService) sendWithRelay(ctx context.Context, cfg *repository.SMTPConfig, job mailJob) error {
 	msg, err := buildMessage(cfg.FromName, cfg.FromAddress, job.to, job.subject, job.body)
 	if err != nil {
 		return err
@@ -545,12 +550,8 @@ func (s *MailService) RebindPassword(existing, next *repository.SMTPConfig) (*re
 	return s.keys.seal(plaintext, mailAAD(next))
 }
 
-// AccountLink places the token in the fragment so it is available only to the
+// InviteLink places the token in the fragment so it is available only to the
 // browser during navigation to the redemption page.
-func (s *MailService) AccountLink(token string) string {
-	page := "/invite"
-	if strings.HasPrefix(token, repository.ResetPrefix) {
-		page = "/reset"
-	}
-	return s.baseURL + page + "#" + token
+func (s *MailService) InviteLink(token string) string {
+	return s.baseURL + "/invite#" + token
 }

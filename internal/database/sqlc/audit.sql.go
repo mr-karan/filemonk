@@ -7,6 +7,7 @@ package sqlc
 
 import (
 	"context"
+	"encoding/json"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -98,12 +99,13 @@ SELECT a.id, a.project_id, COALESCE(a.project_label, p.name, '') AS project_labe
        a.user_id, COALESCE(a.actor_label, u.email, '') AS actor_label,
        a.action, COALESCE(a.resource_type, '') AS resource_type, a.resource_id,
        COALESCE(a.ip_address, '') AS ip_address, COALESCE(a.user_agent, '') AS user_agent,
-       a.metadata, a.created_at,
+       CASE WHEN privacy.project_id IS NULL THEN a.metadata END::jsonb AS metadata, a.created_at,
+       (privacy.project_id IS NOT NULL)::boolean AS personal_redacted,
        COALESCE(u.name, '') AS actor_name, COALESCE(u.email, '') AS actor_email,
-       COALESCE(p.slug, '') AS project_slug,
-       COALESCE(CASE WHEN file_folder.id IS NOT NULL THEN f.name END, resource_folder.name, subject.name, p_resource.name, '') AS current_resource_name,
-       COALESCE(rtrim(file_folder.path, '/') || '/' || f.name, resource_folder.path, '') AS current_resource_path,
-       COALESCE(resource_folder.id::text, file_folder.id::text, '')::text AS location_id
+       COALESCE(CASE WHEN privacy.project_id IS NULL THEN p.slug END, '')::text AS project_slug,
+       COALESCE(CASE WHEN privacy.project_id IS NULL THEN COALESCE(CASE WHEN file_folder.id IS NOT NULL THEN f.name END, resource_folder.name, subject.name, p_resource.name) END, '')::text AS current_resource_name,
+       COALESCE(CASE WHEN privacy.project_id IS NULL THEN COALESCE(rtrim(file_folder.path, '/') || '/' || f.name, resource_folder.path) END, '')::text AS current_resource_path,
+       COALESCE(CASE WHEN privacy.project_id IS NULL THEN COALESCE(resource_folder.id::text, file_folder.id::text) END, '')::text AS location_id
 FROM (SELECT id, project_id, user_id, action, resource_type, resource_id, ip_address, user_agent, metadata, created_at, project_label, actor_label FROM filtered_audit_logs(
     $1::uuid,
     $2::text,
@@ -118,6 +120,7 @@ FROM (SELECT id, project_id, user_id, action, resource_type, resource_id, ip_add
 )
 ORDER BY created_at DESC, id DESC
 LIMIT $12 OFFSET $11) a
+LEFT JOIN personal_workspace_history privacy ON privacy.project_id = a.project_id AND $13::boolean
 LEFT JOIN projects p ON p.id = a.project_id
 LEFT JOIN users u ON u.id = a.user_id AND u.deleted_at IS NULL
 LEFT JOIN users subject ON a.resource_type IN ('user', 'member') AND subject.id = a.resource_id AND subject.deleted_at IS NULL
@@ -133,18 +136,19 @@ ORDER BY a.created_at DESC, a.id DESC
 `
 
 type ListAuditLogsParams struct {
-	ProjectID    pgtype.UUID        `db:"project_id" json:"project_id"`
-	ActionPrefix *string            `db:"action_prefix" json:"action_prefix"`
-	UserID       pgtype.UUID        `db:"user_id" json:"user_id"`
-	ResourceType *string            `db:"resource_type" json:"resource_type"`
-	ResourceID   pgtype.UUID        `db:"resource_id" json:"resource_id"`
-	FromAt       pgtype.Timestamptz `db:"from_at" json:"from_at"`
-	ToAt         pgtype.Timestamptz `db:"to_at" json:"to_at"`
-	ActorLabel   *string            `db:"actor_label" json:"actor_label"`
-	ProjectLabel *string            `db:"project_label" json:"project_label"`
-	Search       *string            `db:"search" json:"search"`
-	Offset       int32              `db:"offset" json:"offset"`
-	Limit        int32              `db:"limit" json:"limit"`
+	ProjectID      pgtype.UUID        `db:"project_id" json:"project_id"`
+	ActionPrefix   *string            `db:"action_prefix" json:"action_prefix"`
+	UserID         pgtype.UUID        `db:"user_id" json:"user_id"`
+	ResourceType   *string            `db:"resource_type" json:"resource_type"`
+	ResourceID     pgtype.UUID        `db:"resource_id" json:"resource_id"`
+	FromAt         pgtype.Timestamptz `db:"from_at" json:"from_at"`
+	ToAt           pgtype.Timestamptz `db:"to_at" json:"to_at"`
+	ActorLabel     *string            `db:"actor_label" json:"actor_label"`
+	ProjectLabel   *string            `db:"project_label" json:"project_label"`
+	Search         *string            `db:"search" json:"search"`
+	Offset         int32              `db:"offset" json:"offset"`
+	Limit          int32              `db:"limit" json:"limit"`
+	RedactPersonal bool               `db:"redact_personal" json:"redact_personal"`
 }
 
 type ListAuditLogsRow struct {
@@ -158,8 +162,9 @@ type ListAuditLogsRow struct {
 	ResourceID          pgtype.UUID        `db:"resource_id" json:"resource_id"`
 	IpAddress           string             `db:"ip_address" json:"ip_address"`
 	UserAgent           string             `db:"user_agent" json:"user_agent"`
-	Metadata            []byte             `db:"metadata" json:"metadata"`
+	Metadata            json.RawMessage    `db:"metadata" json:"metadata"`
 	CreatedAt           pgtype.Timestamptz `db:"created_at" json:"created_at"`
+	PersonalRedacted    bool               `db:"personal_redacted" json:"personal_redacted"`
 	ActorName           string             `db:"actor_name" json:"actor_name"`
 	ActorEmail          string             `db:"actor_email" json:"actor_email"`
 	ProjectSlug         string             `db:"project_slug" json:"project_slug"`
@@ -182,6 +187,7 @@ func (q *Queries) ListAuditLogs(ctx context.Context, arg ListAuditLogsParams) ([
 		arg.Search,
 		arg.Offset,
 		arg.Limit,
+		arg.RedactPersonal,
 	)
 	if err != nil {
 		return nil, err
@@ -203,6 +209,7 @@ func (q *Queries) ListAuditLogs(ctx context.Context, arg ListAuditLogsParams) ([
 			&i.UserAgent,
 			&i.Metadata,
 			&i.CreatedAt,
+			&i.PersonalRedacted,
 			&i.ActorName,
 			&i.ActorEmail,
 			&i.ProjectSlug,

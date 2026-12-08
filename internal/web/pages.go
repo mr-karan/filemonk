@@ -45,15 +45,19 @@ func (s *Server) ProjectsPage(w http.ResponseWriter, r *http.Request) {
 	page := pageNumber(r)
 	offset := (page - 1) * pageSize
 	if user.IsAdmin {
-		all, count, listErr := s.deps.ProjectRepo.ListAll(r.Context(), pageSize, offset)
+		all, count, listErr := s.deps.ProjectRepo.ListAllFor(r.Context(), user.ID, pageSize, offset)
 		err = listErr
 		total = count
 		projects = make([]repository.AccessibleProject, 0, len(all))
 		for _, project := range all {
+			roleName := "Instance admin"
+			if project.PersonalOwnerID != nil {
+				roleName = "Owner"
+			}
 			projects = append(projects, repository.AccessibleProject{
 				Project:  project,
 				Role:     model.RoleAdmin,
-				RoleName: "Instance admin",
+				RoleName: roleName,
 			})
 		}
 	} else {

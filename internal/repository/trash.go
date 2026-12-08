@@ -314,19 +314,43 @@ func (r *TreeStore) Purge(ctx context.Context, projectID, id uuid.UUID, kind mod
 		if err := check(ctx, &txAccess{queries: m.q}); err != nil {
 			return nil, err
 		}
-		keys, err := purgeTx(ctx, m.q, projectID, id, kind)
-		if err != nil || len(keys) == 0 {
-			return keys, err
-		}
-		backend, err := m.q.GetProjectStorageBackend(ctx, projectID)
+		return m.purgeAndQueueObjects(ctx, id, kind)
+	})
+}
+
+func (r *TreeStore) PurgeExpired(ctx context.Context, entry *ExpiredTrashEntry, cutoff time.Time) ([]string, error) {
+	return mutateProject(ctx, r.db, entry.ProjectID, false, func(m *projectMutation) ([]string, error) {
+		allowed, err := canPurgeExpiredWorkspaceEntry(ctx, m.q, entry.ProjectID, entry.ID, cutoff)
 		if err != nil {
-			return nil, fmt.Errorf("failed to load purge storage backend: %w", err)
+			return nil, fmt.Errorf("check personal workspace retention: %w", err)
 		}
-		if err := enqueueObjectDeletions(ctx, m.q, model.StorageBackend(backend), keys, pgtype.Timestamptz{}); err != nil {
-			return nil, fmt.Errorf("failed to queue purged objects: %w", err)
+		if !allowed {
+			return nil, ErrTrashEntryNotFound
+		}
+		keys, err := m.purgeAndQueueObjects(ctx, entry.ID, entry.Kind)
+		if err != nil {
+			return nil, err
+		}
+		if err := m.q.DeletePurgedPersonalWorkspace(ctx, entry.ProjectID); err != nil {
+			return nil, fmt.Errorf("remove purged personal workspace: %w", err)
 		}
 		return keys, nil
 	})
+}
+
+func (m *projectMutation) purgeAndQueueObjects(ctx context.Context, id uuid.UUID, kind model.ResourceType) ([]string, error) {
+	keys, err := purgeTx(ctx, m.q, m.projectID, id, kind)
+	if err != nil || len(keys) == 0 {
+		return keys, err
+	}
+	backend, err := m.q.GetProjectStorageBackend(ctx, m.projectID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load purge storage backend: %w", err)
+	}
+	if err := enqueueObjectDeletions(ctx, m.q, model.StorageBackend(backend), keys, pgtype.Timestamptz{}); err != nil {
+		return nil, fmt.Errorf("failed to queue purged objects: %w", err)
+	}
+	return keys, nil
 }
 
 func purgeFileTx(ctx context.Context, q *sqlc.Queries, projectID, fileID uuid.UUID) (string, error) {

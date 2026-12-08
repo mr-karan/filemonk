@@ -40,6 +40,14 @@ func NewAuthorizationRepository(db *DB) *AuthorizationRepository {
 	return &AuthorizationRepository{db: db}
 }
 
+func (r *AuthorizationRepository) IsPersonalWorkspace(ctx context.Context, projectID uuid.UUID) (bool, error) {
+	personal, err := r.db.Queries.IsPersonalWorkspace(ctx, projectID)
+	if err != nil {
+		return false, fmt.Errorf("failed to resolve project privacy: %w", err)
+	}
+	return personal, nil
+}
+
 func (r *AuthorizationRepository) ResolveEffectiveAccess(
 	ctx context.Context,
 	userID, projectID uuid.UUID,
@@ -66,6 +74,7 @@ func resolveEffectiveAccess(
 		return authorization.EffectiveAccess{}, fmt.Errorf("failed to resolve effective permissions: %w", err)
 	}
 	return authorization.EffectiveAccess{
+		Personal:        row.Personal,
 		PermissionCodes: row.PermissionCodes,
 		HasBinding:      row.HasBinding,
 		ShareRole:       row.ShareRole,
@@ -92,6 +101,7 @@ func (r *AuthorizationRepository) ResolveEffectiveProjectAccessFor(
 	}
 	for _, row := range rows {
 		access[row.ProjectID] = authorization.EffectiveAccess{
+			Personal:        row.Personal,
 			PermissionCodes: row.PermissionCodes,
 			HasBinding:      row.HasBinding,
 		}

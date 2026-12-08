@@ -20,11 +20,7 @@ type loginView struct {
 	Providers     []auth.ProviderInfo
 	PasswordLogin bool
 	// Email is echoed back so a failed attempt doesn't clear the field.
-	Email string
-	// Password reset depends on there being a relay: without one, nothing can be
-	// delivered, and offering a reset that silently goes nowhere is worse than
-	// not offering one. Where mail is not configured, an administrator
-	// re-inviting is the way back in.
+	Email                  string
 	PasswordResetAvailable bool
 }
 

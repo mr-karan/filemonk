@@ -24,8 +24,7 @@ const inviteTTL = 7 * 24 * time.Hour
 type UserHandler struct {
 	userRepo     *repository.UserRepository
 	auditService *service.AuditService
-	// The link is returned to the administrator even without a relay.
-	mail *service.MailService
+	mail         *service.MailService
 }
 
 func NewUserHandler(userRepo *repository.UserRepository, mailService *service.MailService, auditService *service.AuditService) *UserHandler {
@@ -42,6 +41,7 @@ func (h *UserHandler) RegisterRoutes(r chi.Router) {
 	r.Get("/{id}", h.Get)
 	r.Patch("/{id}", h.Update)
 	r.Delete("/{id}", h.Delete)
+	r.Put("/{id}/activation", h.SetActivation)
 	r.Post("/{id}/invite", h.Invite)
 	r.Delete("/{id}/identity", h.UnlinkIdentity)
 }
@@ -82,23 +82,19 @@ type CreateUserRequest struct {
 	IsAdmin bool   `json:"is_admin"`
 }
 
-// InviteResponse exposes the plaintext token only at issue time. An administrator
-// who loses it must issue a new one.
+// InviteResponse includes a copyable link only for an account awaiting its first sign-in.
 type InviteResponse struct {
 	User *model.User `json:"user"`
-	// Emailed reports that the invitation was handed to the mail queue, not
-	// that it arrived. Delivery happens on a worker afterwards; a relay that
-	// accepts the connection and then rejects the recipient fails out of sight
-	// of this response.
+	// A 201 reports queueing. A 200 means the relay accepted the email.
 	Emailed     bool   `json:"emailed"`
-	InviteToken string `json:"invite_token"`
+	InviteToken string `json:"invite_token,omitempty"`
 	// The token is in the fragment, after the #, and that is deliberate: a
 	// fragment is never sent to the server, so it cannot reach an access log,
 	// a proxy, or a Referer header on the way to the next page. Everything
 	// after the # stays in the browser, where the page reads it with
 	// JavaScript. A query string would have put a working credential into
 	// Cloudflare's logs.
-	InviteURL       string    `json:"invite_url"`
+	InviteURL       string    `json:"invite_url,omitempty"`
 	InviteExpiresAt time.Time `json:"invite_expires_at"`
 }
 
@@ -151,7 +147,11 @@ func (h *UserHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	invite, token, err := h.issueInvite(r, user)
+	invite, token, err := h.userRepo.CreatePendingInvite(r.Context(), user.ID, inviteCreator(r), inviteTTL)
+	if errors.Is(err, repository.ErrAccountAlreadyJoined) {
+		Conflict(w, "account has already joined")
+		return
+	}
 	if err != nil {
 		InternalError(w, "failed to create invitation")
 		return
@@ -168,17 +168,12 @@ func (h *UserHandler) Create(w http.ResponseWriter, r *http.Request) {
 		},
 	})
 
-	queued := h.deliverInvite(r, user, token)
+	queued := h.mail.SendInvite(r.Context(), user.Email, token, inviteTTL)
 
-	Created(w, InviteResponse{User: user, InviteToken: token, InviteURL: h.mail.AccountLink(token), InviteExpiresAt: invite.ExpiresAt, Emailed: queued})
+	Created(w, InviteResponse{User: user, InviteToken: token, InviteURL: h.mail.InviteLink(token), InviteExpiresAt: invite.ExpiresAt, Emailed: queued})
 }
 
-// Invite issues a fresh invitation for an existing account (admin only).
-//
-// Invitations expire, so without this an account whose token ran out before
-// the person got to it would be unreachable forever. It is also the reset
-// path: an account that has lost its password gets a new invitation rather
-// than a password chosen by somebody else.
+// Invite reissues a pending invitation or emails a reset link to a joined account.
 func (h *UserHandler) Invite(w http.ResponseWriter, r *http.Request) {
 	id, err := uuid.Parse(chi.URLParam(r, "id"))
 	if err != nil {
@@ -196,6 +191,11 @@ func (h *UserHandler) Invite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if user.DeactivatedAt != nil {
+		Conflict(w, "account is deactivated")
+		return
+	}
+
 	// Service accounts authenticate with a personal access token and have no
 	// password to set, so an invitation would produce a credential that opens
 	// nothing.
@@ -204,7 +204,32 @@ func (h *UserHandler) Invite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	invite, token, err := h.issueInvite(r, user)
+	ctx := r.Context()
+	createdBy := inviteCreator(r)
+	var (
+		invite *repository.Invite
+		token  string
+		relay  *repository.SMTPConfig
+	)
+	if !user.HasJoined() {
+		invite, token, err = h.userRepo.CreatePendingInvite(ctx, user.ID, createdBy, inviteTTL)
+	}
+	if user.HasJoined() || errors.Is(err, repository.ErrAccountAlreadyJoined) {
+		relay, err = h.mail.Relay(ctx)
+		if errors.Is(err, repository.ErrSMTPNotConfigured) {
+			Conflict(w, "SMTP is required to email a reset link. On the host, set FILEMONK_ADMIN_PASSWORD and run filemonk-server -config <file> -create-admin <email>. Use -admin=false for a member or -admin=true for an administrator.")
+			return
+		}
+		if err != nil {
+			InternalError(w, "failed to load SMTP settings")
+			return
+		}
+		invite, token, err = h.userRepo.CreateInvite(ctx, user.ID, createdBy, inviteTTL, repository.PurposeInvite)
+	}
+	if errors.Is(err, repository.ErrUserNotFound) {
+		NotFound(w, "user not found")
+		return
+	}
 	if err != nil {
 		InternalError(w, "failed to create invitation")
 		return
@@ -220,9 +245,17 @@ func (h *UserHandler) Invite(w http.ResponseWriter, r *http.Request) {
 		},
 	})
 
-	queued := h.deliverInvite(r, user, token)
+	if relay != nil {
+		if err := h.mail.DeliverPasswordReset(ctx, relay, user.Email, token, inviteTTL); err != nil {
+			Error(w, http.StatusBadGateway, "SMTP relay could not deliver the reset link")
+			return
+		}
+		Success(w, InviteResponse{User: user, InviteExpiresAt: invite.ExpiresAt, Emailed: true})
+		return
+	}
 
-	Created(w, InviteResponse{User: user, InviteToken: token, InviteURL: h.mail.AccountLink(token), InviteExpiresAt: invite.ExpiresAt, Emailed: queued})
+	queued := h.mail.SendInvite(ctx, user.Email, token, inviteTTL)
+	Created(w, InviteResponse{User: user, InviteToken: token, InviteURL: h.mail.InviteLink(token), InviteExpiresAt: invite.ExpiresAt, Emailed: queued})
 }
 
 // UnlinkIdentity removes the stored SSO identity from an account so a new
@@ -275,14 +308,11 @@ func (h *UserHandler) UnlinkIdentity(w http.ResponseWriter, r *http.Request) {
 	NoContent(w)
 }
 
-func (h *UserHandler) issueInvite(r *http.Request, user *model.User) (*repository.Invite, string, error) {
-	var createdBy *uuid.UUID
+func inviteCreator(r *http.Request) *uuid.UUID {
 	if actor := middleware.GetUserFromContext(r.Context()); actor != nil {
-		id := actor.ID
-		createdBy = &id
+		return &actor.ID
 	}
-
-	return h.userRepo.CreateInvite(r.Context(), user.ID, createdBy, inviteTTL, repository.PurposeInvite)
+	return nil
 }
 
 func (h *UserHandler) GetMe(w http.ResponseWriter, r *http.Request) {
@@ -382,7 +412,7 @@ func (h *UserHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.userRepo.Delete(r.Context(), id); err != nil {
+	if err := h.userRepo.Delete(r.Context(), id, middleware.RequestFacts(r.Context())); err != nil {
 		if errors.Is(err, repository.ErrLastInstanceAdmin) {
 			Conflict(w, err.Error())
 			return
@@ -398,8 +428,33 @@ func (h *UserHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	NoContent(w)
 }
 
-// A relay outage leaves the invitation link available to the administrator. The
-// delivery flag reports queueing because relay delivery happens on a worker.
-func (h *UserHandler) deliverInvite(r *http.Request, user *model.User, token string) bool {
-	return h.mail.SendInvite(r.Context(), user.Email, token, inviteTTL)
+func (h *UserHandler) SetActivation(w http.ResponseWriter, r *http.Request) {
+	id, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		BadRequest(w, "invalid user ID")
+		return
+	}
+	var req struct {
+		Active *bool `json:"active"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Active == nil {
+		BadRequest(w, "active is required")
+		return
+	}
+	user := middleware.GetUserFromContext(r.Context())
+	if user != nil && user.ID == id && !*req.Active {
+		BadRequest(w, "cannot deactivate yourself")
+		return
+	}
+	updated, err := h.userRepo.SetActivation(r.Context(), id, *req.Active, middleware.RequestFacts(r.Context()))
+	switch {
+	case errors.Is(err, repository.ErrLastInstanceAdmin):
+		Conflict(w, err.Error())
+	case errors.Is(err, repository.ErrUserNotFound):
+		NotFound(w, "user not found")
+	case err != nil:
+		InternalError(w, "failed to change account activation")
+	default:
+		Success(w, updated)
+	}
 }

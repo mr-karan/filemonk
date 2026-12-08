@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/url"
@@ -12,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/mr-karan/filemonk/internal/database"
 	"github.com/mr-karan/filemonk/internal/repository"
@@ -129,4 +131,36 @@ func freshDatabase(t *testing.T) string {
 	fresh := *u
 	fresh.Path = "/" + name
 	return fresh.String()
+}
+
+func TestPersonalWorkspaceDowngradeRefusesWithoutHistory(t *testing.T) {
+	connStr := freshDatabase(t)
+	if err := database.RunMigrations(slog.New(slog.DiscardHandler), connStr); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := pgx.Connect(t.Context(), connStr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+
+	// Seed a workspace without a history record to exercise the project guard.
+	if _, err := conn.Exec(t.Context(), `
+		WITH owner AS (
+			INSERT INTO users (email, name) VALUES ('workspace@example.test', 'Owner')
+			RETURNING id
+		)
+		INSERT INTO projects (name, slug, owner_id, personal_owner_id)
+		SELECT 'My files', 'my-files~' || id::text, id, id FROM owner`); err != nil {
+		t.Fatal(err)
+	}
+	down, err := os.ReadFile("../database/migrations/000004_personal_workspaces.down.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = conn.Exec(t.Context(), string(down))
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Message != "cannot downgrade after using personal workspaces or account deactivation" {
+		t.Fatalf("downgrade returned %v, want the personal workspace guard error", err)
+	}
 }

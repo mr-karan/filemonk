@@ -516,6 +516,17 @@ type PersonalAccessToken struct {
 	Admin      bool               `db:"admin" json:"admin"`
 }
 
+type PersonalWorkspaceHistory struct {
+	ProjectID uuid.UUID `db:"project_id" json:"project_id"`
+}
+
+type PersonalWorkspaceStatus struct {
+	ProjectID uuid.UUID          `db:"project_id" json:"project_id"`
+	RetiredAt pgtype.Timestamptz `db:"retired_at" json:"retired_at"`
+	Frozen    bool               `db:"frozen" json:"frozen"`
+	Available bool               `db:"available" json:"available"`
+}
+
 type Project struct {
 	ID                uuid.UUID          `db:"id" json:"id"`
 	Name              string             `db:"name" json:"name"`
@@ -528,6 +539,8 @@ type Project struct {
 	UpdatedAt         pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
 	OwnerGroupID      pgtype.UUID        `db:"owner_group_id" json:"owner_group_id"`
 	CreatedByUserID   pgtype.UUID        `db:"created_by_user_id" json:"created_by_user_id"`
+	PersonalOwnerID   pgtype.UUID        `db:"personal_owner_id" json:"personal_owner_id"`
+	PersonalRetiredAt pgtype.Timestamptz `db:"personal_retired_at" json:"personal_retired_at"`
 }
 
 type ProjectMember struct {
@@ -713,6 +726,7 @@ type User struct {
 	DeletedAt        pgtype.Timestamptz `db:"deleted_at" json:"deleted_at"`
 	PasswordVersion  int64              `db:"password_version" json:"password_version"`
 	OidcIssuer       *string            `db:"oidc_issuer" json:"oidc_issuer"`
+	DeactivatedAt    pgtype.Timestamptz `db:"deactivated_at" json:"deactivated_at"`
 }
 
 type UserGrantBinding struct {

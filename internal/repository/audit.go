@@ -117,6 +117,9 @@ type AuditQuery struct {
 	ProjectLabel string
 	Limit        int
 	Offset       int
+
+	// IncludePersonalDetails is for an owner's project audit view.
+	IncludePersonalDetails bool
 }
 
 const AuditMaxLimit = 50000
@@ -169,7 +172,7 @@ func auditListParams(query AuditQuery) sqlc.ListAuditLogsParams {
 		value := "%" + escapeLike(query.Search) + "%"
 		search = &value
 	}
-	return sqlc.ListAuditLogsParams{ProjectID: UUIDToNullable(query.ProjectID), ActionPrefix: actionPrefix, UserID: UUIDToNullable(query.UserID), ResourceType: query.ResourceType, ResourceID: UUIDToNullable(query.ResourceID), FromAt: TimePtrToTimestamptz(query.From), ToAt: TimePtrToTimestamptz(query.To), ActorLabel: actorLabel, ProjectLabel: projectLabel, Search: search}
+	return sqlc.ListAuditLogsParams{ProjectID: UUIDToNullable(query.ProjectID), ActionPrefix: actionPrefix, UserID: UUIDToNullable(query.UserID), ResourceType: query.ResourceType, ResourceID: UUIDToNullable(query.ResourceID), FromAt: TimePtrToTimestamptz(query.From), ToAt: TimePtrToTimestamptz(query.To), ActorLabel: actorLabel, ProjectLabel: projectLabel, Search: search, RedactPersonal: query.ProjectID == nil || !query.IncludePersonalDetails}
 }
 
 func auditCountParams(params sqlc.ListAuditLogsParams) sqlc.CountAuditLogsParams {
@@ -189,7 +192,7 @@ func auditLogFromRow(row sqlc.ListAuditLogsRow) (*model.AuditLog, error) {
 		Current: model.AuditReferences{
 			ActorName: row.ActorName, ActorEmail: row.ActorEmail, ProjectSlug: row.ProjectSlug,
 			ResourceName: row.CurrentResourceName, ResourcePath: row.CurrentResourcePath,
-			LocationID: row.LocationID,
+			LocationID: row.LocationID, PersonalRedacted: row.PersonalRedacted,
 		},
 	}, nil
 }

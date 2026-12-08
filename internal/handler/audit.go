@@ -30,7 +30,11 @@ func (h *AuditHandler) List(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	filter := repository.AuditQuery{ProjectID: &project.ID}
+	user := middleware.GetUserFromContext(r.Context())
+	filter := repository.AuditQuery{
+		ProjectID:              &project.ID,
+		IncludePersonalDetails: user != nil && project.PersonalOwnerID != nil && *project.PersonalOwnerID == user.ID,
+	}
 
 	if action := r.URL.Query().Get("action"); action != "" {
 		filter.Action = action

@@ -160,6 +160,13 @@ func (r *TreeStore) GetRootFolder(ctx context.Context, projectID, createdBy uuid
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return root, err
 		}
+		project, err := m.q.GetProjectByID(ctx, projectID)
+		if err != nil {
+			return nil, fmt.Errorf("find project for root folder: %w", err)
+		}
+		if project.PersonalOwnerID.Valid {
+			return nil, ErrProjectNotFound
+		}
 		return createRootFolder(ctx, m.q, projectID, createdBy)
 	})
 }

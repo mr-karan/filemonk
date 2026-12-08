@@ -41,6 +41,7 @@ func projectToModel(p sqlc.Project) *model.Project {
 		StorageQuotaBytes: p.StorageQuotaBytes,
 		OwnerGroupID:      NullableToUUIDPtr(p.OwnerGroupID),
 		CreatedByUserID:   NullableToUUIDPtr(p.CreatedByUserID),
+		PersonalOwnerID:   NullableToUUIDPtr(p.PersonalOwnerID),
 		CreatedAt:         TimestamptzToTime(p.CreatedAt),
 		UpdatedAt:         TimestamptzToTime(p.UpdatedAt),
 	}
@@ -175,6 +176,7 @@ func modelUser(row sqlc.User) *model.User {
 		OIDCSubject:      row.OidcSubject,
 		IsAdmin:          row.IsAdmin,
 		IsServiceAccount: row.IsServiceAccount,
+		DeactivatedAt:    TimestamptzToTimePtr(row.DeactivatedAt),
 		LastSignInAt:     TimestamptzToTimePtr(row.LastSignInAt),
 		CreatedAt:        TimestamptzToTime(row.CreatedAt),
 		UpdatedAt:        TimestamptzToTime(row.UpdatedAt),

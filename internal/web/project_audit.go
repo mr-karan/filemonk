@@ -3,6 +3,7 @@ package web
 import (
 	"net/http"
 
+	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/repository"
 )
 
@@ -24,8 +25,10 @@ func (s *Server) ProjectAuditPage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	page := pageNumber(r)
+	user := middleware.GetUserFromContext(r.Context())
 	entries, total, err := s.deps.AuditRepo.List(r.Context(), repository.AuditQuery{
 		ProjectID: &project.ID, Limit: pageSize, Offset: (page - 1) * pageSize,
+		IncludePersonalDetails: project.PersonalOwnerID != nil && *project.PersonalOwnerID == user.ID,
 	})
 	if err != nil {
 		s.handleError(w, r, err)

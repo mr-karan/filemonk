@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -99,7 +100,7 @@ func (h *AuthHandler) issuePasswordReset(ctx context.Context, job passwordResetJ
 	}
 
 	user, err := h.userRepo.GetByEmail(ctx, job.email)
-	if err != nil || user == nil {
+	if err != nil || user == nil || user.DeactivatedAt != nil {
 		return
 	}
 
@@ -129,6 +130,9 @@ func (h *AuthHandler) issuePasswordReset(ctx context.Context, job passwordResetJ
 	}
 
 	_, token, err := h.userRepo.CreateInvite(ctx, user.ID, nil, resetTTL, repository.PurposePasswordReset)
+	if errors.Is(err, repository.ErrUserNotFound) {
+		return
+	}
 	if err != nil {
 		h.logger.Error("could not issue a password reset", "error", err)
 		return

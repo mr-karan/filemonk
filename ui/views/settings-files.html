@@ -3,7 +3,7 @@
 
 <section x-data="settingsFilesForm({
 		settings: {{ ToJSON .Settings }},
-		fields: ['allow_extensionless_files', 'default_ttl_days', 'max_ttl_days', 'trash_retention_days', 'file_version_limit']
+		fields: ['allow_extensionless_files', 'default_ttl_days', 'max_ttl_days', 'trash_retention_days', 'file_version_limit', 'personal_workspaces_enabled', 'personal_quota_bytes', 'personal_default_ttl_days']
 	})">
 	{{ template "settings-header" . }}
 
@@ -139,6 +139,27 @@
 			</p>
 		</article>
 
+		<article class="card settings-section">
+			<header><h2 class="card-title">Personal workspaces</h2></header>
+			<label data-field>
+				<input type="checkbox" role="switch" x-model="form.personal_workspaces_enabled"
+					{{ if .Settings.PersonalWorkspacesEnabled }}checked{{ end }} data-cy="personal-workspaces-enabled" />
+				Enable My files
+				<small data-hint>Turning this off hides My files. Owners can still open existing spaces from All projects.</small>
+			</label>
+			<label data-field>
+				Quota per workspace (bytes)
+				<input type="number" x-model.number="form.personal_quota_bytes" value="{{ .Settings.PersonalQuotaBytes }}"
+					min="0" required data-cy="personal-quota-bytes" />
+				<small data-hint>0 allows unlimited storage.</small>
+			</label>
+			<label data-field>
+				Default personal file lifetime (days)
+				<input type="number" x-model.number="form.personal_default_ttl_days" value="{{ .Settings.PersonalDefaultTTLDays }}"
+					min="0" required data-cy="personal-default-ttl" />
+				<small data-hint>0 uses the instance maximum if configured and otherwise keeps files indefinitely.</small>
+			</label>
+		</article>
 		{{ template "settings-savebar" . }}
 	</form>
 	{{ if .Settings.MaxTTLDays }}

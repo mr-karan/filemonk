@@ -82,6 +82,10 @@ func (d *Download) Record(ctx context.Context, entry string, archiveEntries int)
 }
 
 func (d *Download) Redirect(ctx context.Context) string {
+	// A storage redirect would remain usable after the workspace freezes.
+	if d.project.PersonalOwnerID != nil {
+		return ""
+	}
 	if link := d.actor.Link; link != nil && (link.HasPassword || link.MaxDownloads != nil) {
 		return ""
 	}

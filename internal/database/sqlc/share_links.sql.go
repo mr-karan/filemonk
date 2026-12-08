@@ -76,7 +76,8 @@ func (q *Queries) CreateShareLink(ctx context.Context, arg CreateShareLinkParams
 }
 
 const getShareLinkByToken = `-- name: GetShareLinkByToken :one
-SELECT id, token, resource_type, resource_id, password_hash, expires_at, max_downloads, download_count, created_by, created_at, is_active, allow_upload, project_id FROM share_links WHERE token = $1
+SELECT sl.id, sl.token, sl.resource_type, sl.resource_id, sl.password_hash, sl.expires_at, sl.max_downloads, sl.download_count, sl.created_by, sl.created_at, sl.is_active, sl.allow_upload, sl.project_id FROM share_links sl WHERE token = $1
+  AND NOT EXISTS (SELECT 1 FROM personal_workspace_status s WHERE s.project_id = sl.project_id AND NOT s.available)
 `
 
 func (q *Queries) GetShareLinkByToken(ctx context.Context, token string) (ShareLink, error) {
@@ -156,6 +157,7 @@ UPDATE share_links
 SET download_count = download_count + 1
 WHERE id = $1
   AND is_active = TRUE
+  AND NOT EXISTS (SELECT 1 FROM personal_workspace_status s WHERE s.project_id = share_links.project_id AND NOT s.available)
   AND (expires_at IS NULL OR expires_at > clock_timestamp())
   AND (max_downloads IS NULL OR download_count < max_downloads)
 RETURNING id

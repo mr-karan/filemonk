@@ -153,6 +153,8 @@ const listExpiredTrash = `-- name: ListExpiredTrash :many
 SELECT 'folder' AS kind, fo.id, fo.deleted_at, fo.project_id, fo.path AS original_path
 FROM folders fo
 WHERE fo.deleted_at IS NOT NULL AND fo.deleted_at <= $2
+  AND NOT EXISTS (SELECT 1 FROM personal_workspace_status s WHERE s.project_id = fo.project_id
+      AND (s.frozen OR (s.retired_at IS NOT NULL AND fo.parent_id IS NOT NULL)))
   AND (fo.deleted_at, fo.id, 'folder'::text) > (
       COALESCE($3::timestamptz, '-infinity'),
       COALESCE($4::uuid, '00000000-0000-0000-0000-000000000000'),
@@ -168,6 +170,8 @@ SELECT 'file', f.id, f.deleted_at, fo.project_id,
 FROM files f
 JOIN folders fo ON fo.id = f.folder_id
 WHERE f.deleted_at IS NOT NULL AND f.deleted_at <= $2
+  AND NOT EXISTS (SELECT 1 FROM personal_workspace_status s WHERE s.project_id = fo.project_id
+      AND (s.frozen OR s.retired_at IS NOT NULL))
   AND (f.deleted_at, f.id, 'file'::text) > (
       COALESCE($3::timestamptz, '-infinity'),
       COALESCE($4::uuid, '00000000-0000-0000-0000-000000000000'),
@@ -366,6 +370,7 @@ FROM files f
 JOIN folders fo ON fo.id = f.folder_id
 WHERE f.expires_at IS NOT NULL AND f.expires_at <= statement_timestamp()
   AND f.deleted_at IS NULL AND fo.deleted_at IS NULL
+  AND NOT EXISTS (SELECT 1 FROM personal_workspace_status s WHERE s.project_id = fo.project_id AND s.frozen)
 ORDER BY fo.project_id
 LIMIT $1
 `
@@ -579,6 +584,7 @@ WHERE id IN (
     WHERE fo.project_id = $1
       AND f.expires_at IS NOT NULL AND f.expires_at <= statement_timestamp()
       AND f.deleted_at IS NULL AND fo.deleted_at IS NULL
+      AND NOT EXISTS (SELECT 1 FROM personal_workspace_status s WHERE s.project_id = fo.project_id AND s.frozen)
     ORDER BY f.id
     LIMIT $2
 )

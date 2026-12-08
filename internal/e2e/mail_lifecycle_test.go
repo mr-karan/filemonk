@@ -156,12 +156,8 @@ func smtpSink(t *testing.T) (addr string, received <-chan string) {
 	}
 	t.Cleanup(func() { _ = ln.Close() })
 
-	out := make(chan string, 1)
-	go func() {
-		conn, err := ln.Accept()
-		if err != nil {
-			return
-		}
+	out := make(chan string, 8)
+	receive := func(conn net.Conn) {
 		defer func() { _ = conn.Close() }()
 		br := bufio.NewReader(conn)
 		say := func(s string) { _, _ = fmt.Fprint(conn, s+"\r\n") }
@@ -198,6 +194,15 @@ func smtpSink(t *testing.T) (addr string, received <-chan string) {
 			default:
 				say("250 ok")
 			}
+		}
+	}
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			receive(conn)
 		}
 	}()
 

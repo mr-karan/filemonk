@@ -54,13 +54,16 @@ func (r *TeamRepository) ListProjectsForGroup(ctx context.Context, groupID uuid.
 }
 
 func (r *TeamRepository) GrantAccessWithRoleID(ctx context.Context, groupID, projectID, roleID uuid.UUID) error {
-	err := r.db.Queries.GrantTeamProjectAccessWithRoleID(ctx, sqlc.GrantTeamProjectAccessWithRoleIDParams{
+	rows, err := r.db.Queries.GrantTeamProjectAccessWithRoleID(ctx, sqlc.GrantTeamProjectAccessWithRoleIDParams{
 		GroupID:   groupID,
 		ProjectID: projectID,
 		RoleID:    roleID,
 	})
 	if err != nil {
 		return fmt.Errorf("failed to grant team access: %w", err)
+	}
+	if rows == 0 {
+		return ErrProjectNotFound
 	}
 	return nil
 }

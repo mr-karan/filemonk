@@ -339,7 +339,7 @@ func protectLastInstanceAdmin(ctx context.Context, queries *sqlc.Queries, id uui
 // cannot prevent deadlocks when different IDs hash to the same keys, so
 // cleanup holds one project lock at a time. A failed deletion may leave
 // trash entries without an actor name. Retrying finishes the cleanup.
-func (r *UserRepository) Delete(ctx context.Context, id uuid.UUID) error {
+func (r *UserRepository) Delete(ctx context.Context, id uuid.UUID, facts model.RequestFacts) error {
 	if err := protectLastInstanceAdmin(ctx, r.db.Queries, id); err != nil {
 		return err
 	}
@@ -360,11 +360,21 @@ func (r *UserRepository) Delete(ctx context.Context, id uuid.UUID) error {
 	if err := protectLastInstanceAdmin(ctx, queries, id); err != nil {
 		return err
 	}
-	if _, err := queries.LockActiveUser(ctx, id); err != nil {
+	workspace, err := lockOwnedWorkspace(ctx, tx, queries, id)
+	if err != nil {
+		return err
+	}
+	if _, err := queries.LockUserForDeletion(ctx, id); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrUserNotFound
 		}
 		return fmt.Errorf("failed to lock user for deletion: %w", err)
+	}
+
+	if workspace.ID != uuid.Nil {
+		if err := retirePersonalWorkspace(ctx, queries, workspace, facts); err != nil {
+			return err
+		}
 	}
 
 	// Keep creator IDs on the tombstone. Clear nullable actor fields so the API
@@ -430,6 +440,8 @@ const ServiceAccountDomain = "service.filemonk.local"
 // use for.
 var ErrInviteNotRedeemable = errors.New("invitation is not redeemable")
 
+var ErrAccountAlreadyJoined = errors.New("account has already joined")
+
 // Invite is an outstanding invitation. It deliberately has no token field:
 // the raw token exists only in the return value of CreateInvite, so no list,
 // get or log path can grow a way to leak it later.
@@ -443,6 +455,16 @@ type Invite struct {
 // CreateInvite issues an invitation for userID and returns it together with
 // the raw token, which is the only time that token is available.
 func (r *UserRepository) CreateInvite(ctx context.Context, userID uuid.UUID, createdBy *uuid.UUID, ttl time.Duration, purpose TokenPurpose) (*Invite, string, error) {
+	return r.createInvite(ctx, userID, createdBy, ttl, purpose, false)
+}
+
+// CreatePendingInvite checks whether the token can be shared with the inviting
+// administrator under the same account lock used for first sign-in.
+func (r *UserRepository) CreatePendingInvite(ctx context.Context, userID uuid.UUID, createdBy *uuid.UUID, ttl time.Duration) (*Invite, string, error) {
+	return r.createInvite(ctx, userID, createdBy, ttl, PurposeInvite, true)
+}
+
+func (r *UserRepository) createInvite(ctx context.Context, userID uuid.UUID, createdBy *uuid.UUID, ttl time.Duration, purpose TokenPurpose, pendingOnly bool) (*Invite, string, error) {
 	prefix := InvitePrefix
 	if purpose == PurposePasswordReset {
 		prefix = ResetPrefix
@@ -466,6 +488,15 @@ func (r *UserRepository) CreateInvite(ctx context.Context, userID uuid.UUID, cre
 			return nil, "", ErrUserNotFound
 		}
 		return nil, "", fmt.Errorf("failed to lock the account: %w", err)
+	}
+	if pendingOnly {
+		row, err := queries.GetActiveUserByID(ctx, userID)
+		if err != nil {
+			return nil, "", fmt.Errorf("failed to read the locked account: %w", err)
+		}
+		if modelUser(row).HasJoined() {
+			return nil, "", ErrAccountAlreadyJoined
+		}
 	}
 
 	// Reissuing a token must invalidate a link sent to the wrong recipient.
@@ -579,4 +610,44 @@ func (r *UserRepository) GetByIDs(ctx context.Context, ids []uuid.UUID) (map[uui
 		users[row.ID] = modelUser(row)
 	}
 	return users, nil
+}
+
+func (r *UserRepository) SetActivation(ctx context.Context, id uuid.UUID, active bool, facts model.RequestFacts) (*model.User, error) {
+	tx, q, err := r.db.BeginTx(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := q.LockInstanceAdminChanges(ctx); err != nil {
+		return nil, fmt.Errorf("lock instance admin changes: %w", err)
+	}
+	if !active {
+		if err := protectLastInstanceAdmin(ctx, q, id); err != nil {
+			return nil, err
+		}
+	}
+	if _, err := lockOwnedWorkspace(ctx, tx, q, id); err != nil {
+		return nil, err
+	}
+	row, err := q.SetUserActivation(ctx, sqlc.SetUserActivationParams{ID: id, Active: active})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrUserNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("set account activation: %w", err)
+	}
+	action := model.AuditUserDeactivate
+	if active {
+		action = model.AuditUserReactivate
+	}
+	if err := createAuditBatch(ctx, q, []*model.AuditLog{{
+		UserID: facts.UserID, Action: string(action), ResourceType: "user", ResourceID: &id,
+		IPAddress: facts.IPAddress, UserAgent: facts.UserAgent, Metadata: model.JSONB{"email": row.Email},
+	}}); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("commit account activation: %w", err)
+	}
+	return modelUser(row), nil
 }

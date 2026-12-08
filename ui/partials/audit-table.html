@@ -25,11 +25,10 @@
 				<td{{ with .ResourcePath }} data-tooltip="{{ . }}"{{ end }}>
 					{{ Default (Default "—" .ResourceType) .ResourceName }}
 					{{ with .ResourcePath }}<span class="audit-subline audit-wide">{{ . }}</span>{{ end }}
-					{{ with .ProjectLabel }}<span class="audit-subline audit-compact">{{ . }}</span>{{ end }}
+					{{ if .Current.PersonalRedacted }}<span class="audit-subline audit-compact">Personal workspace</span>
+					{{ else }}{{ with .ProjectLabel }}<span class="audit-subline audit-compact">{{ . }}</span>{{ end }}{{ end }}
 				</td>
-				<td class="audit-wide">{{ Default "—" .ProjectLabel }}
-					{{ if and .ProjectLabel (not .ProjectURL) }}<span class="badge outline">Deleted</span>{{ end }}
-				</td>
+				<td class="audit-wide">{{ template "audit-project-label" . }}</td>
 				<td>
 					{{ Default (Default "Anonymous" .ActorLabel) .ActorName }}
 					{{ if and .ActorName .ActorEmail }}<span class="audit-subline audit-wide">{{ .ActorEmail }}</span>{{ end }}
@@ -52,8 +51,7 @@
 						</dd></div>
 						<div><dt>Project</dt><dd>
 							{{ if .ProjectURL }}<a href="{{ .ProjectURL }}">{{ .ProjectLabel }}</a>
-							{{ else if .ProjectLabel }}{{ .ProjectLabel }} <span class="badge outline">Deleted</span>
-							{{ else }}—{{ end }}
+							{{ else }}{{ template "audit-project-label" . }}{{ end }}
 						</dd></div>
 						<div><dt>Resource</dt><dd>
 							{{ $resource := Default (Default "—" .ResourceType) .ResourceName }}
@@ -83,4 +81,11 @@
 
 {{ define "audit-time" }}
 <time datetime="{{ .Timestamp }}" title="{{ .Timestamp }}" aria-label="{{ TimeAgo .CreatedAt }}, {{ .Timestamp }}" data-audit-time>{{ TimeAgo .CreatedAt }}</time>
+{{ end }}
+
+{{ define "audit-project-label" }}
+{{ if .Current.PersonalRedacted }}Personal workspace
+{{ else }}{{ Default "—" .ProjectLabel }}
+	{{ if and .ProjectLabel (not .ProjectURL) }}<span class="badge outline">Deleted</span>{{ end }}
+{{ end }}
 {{ end }}

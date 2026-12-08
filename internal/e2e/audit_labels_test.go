@@ -41,7 +41,7 @@ func TestAuditRepositoryFillsDurableLabels(t *testing.T) {
 	if err := env.ProjectRepo.DeleteWithCleanup(ctx, project.ID); err != nil {
 		t.Fatalf("failed to delete project: %v", err)
 	}
-	if err := env.UserRepo.Delete(ctx, actor.ID); err != nil {
+	if err := env.UserRepo.Delete(ctx, actor.ID, model.RequestFacts{}); err != nil {
 		t.Fatalf("failed to delete actor: %v", err)
 	}
 

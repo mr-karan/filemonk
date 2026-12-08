@@ -170,6 +170,17 @@ func (q *Queries) GetRBACRoleByScopeAndSlug(ctx context.Context, arg GetRBACRole
 	return i, err
 }
 
+const isPersonalWorkspace = `-- name: IsPersonalWorkspace :one
+SELECT EXISTS (SELECT 1 FROM personal_workspace_history WHERE project_id = $1)::boolean AS personal
+`
+
+func (q *Queries) IsPersonalWorkspace(ctx context.Context, projectID uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, isPersonalWorkspace, projectID)
+	var personal bool
+	err := row.Scan(&personal)
+	return personal, err
+}
+
 const listDirectGrantTargets = `-- name: ListDirectGrantTargets :many
 SELECT DISTINCT resource_type::text, resource_id
 FROM user_grant_bindings
@@ -334,7 +345,8 @@ WITH candidate_roles AS (
       AND path_within(requested.path, granted.path)
       AND sg.user_id = $2
 )
-SELECT COUNT(DISTINCT cr.role_id) > 0 AS has_binding,
+SELECT EXISTS (SELECT 1 FROM personal_workspace_history h WHERE h.project_id = $1) AS personal,
+       COUNT(DISTINCT cr.role_id) > 0 AS has_binding,
        COALESCE((
            SELECT rr.slug
            FROM candidate_roles shared
@@ -368,6 +380,7 @@ type ResolveEffectiveAccessParams struct {
 }
 
 type ResolveEffectiveAccessRow struct {
+	Personal        bool     `db:"personal" json:"personal"`
 	HasBinding      bool     `db:"has_binding" json:"has_binding"`
 	ShareRole       string   `db:"share_role" json:"share_role"`
 	SharedRootPath  string   `db:"shared_root_path" json:"shared_root_path"`
@@ -387,6 +400,7 @@ func (q *Queries) ResolveEffectiveAccess(ctx context.Context, arg ResolveEffecti
 	)
 	var i ResolveEffectiveAccessRow
 	err := row.Scan(
+		&i.Personal,
 		&i.HasBinding,
 		&i.ShareRole,
 		&i.SharedRootPath,
@@ -404,7 +418,7 @@ WITH requested_projects AS (
     JOIN user_project_bindings b ON b.project_id = requested.project_id
     WHERE b.user_id = $2
 )
-SELECT project.id AS project_id,
+SELECT project.id AS project_id, (project.personal_owner_id IS NOT NULL)::boolean AS personal,
        COUNT(DISTINCT candidate.role_id) > 0 AS has_binding,
        COALESCE(
            ARRAY_AGG(DISTINCT permission.slug ORDER BY permission.slug)
@@ -426,6 +440,7 @@ type ResolveEffectiveProjectAccessForParams struct {
 
 type ResolveEffectiveProjectAccessForRow struct {
 	ProjectID       uuid.UUID `db:"project_id" json:"project_id"`
+	Personal        bool      `db:"personal" json:"personal"`
 	HasBinding      bool      `db:"has_binding" json:"has_binding"`
 	PermissionCodes []string  `db:"permission_codes" json:"permission_codes"`
 }
@@ -440,7 +455,12 @@ func (q *Queries) ResolveEffectiveProjectAccessFor(ctx context.Context, arg Reso
 	items := []ResolveEffectiveProjectAccessForRow{}
 	for rows.Next() {
 		var i ResolveEffectiveProjectAccessForRow
-		if err := rows.Scan(&i.ProjectID, &i.HasBinding, &i.PermissionCodes); err != nil {
+		if err := rows.Scan(
+			&i.ProjectID,
+			&i.Personal,
+			&i.HasBinding,
+			&i.PermissionCodes,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

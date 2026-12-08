@@ -14,18 +14,19 @@ import (
 
 const addProjectMemberWithRoleID = `-- name: AddProjectMemberWithRoleID :one
 INSERT INTO project_members (project_id, user_id, role_id)
-VALUES ($1, $2, $3)
+SELECT p.id, $1, $2 FROM projects p
+WHERE p.id = $3 AND p.personal_owner_id IS NULL
 RETURNING project_id, user_id, created_at, role_id
 `
 
 type AddProjectMemberWithRoleIDParams struct {
-	ProjectID uuid.UUID `db:"project_id" json:"project_id"`
 	UserID    uuid.UUID `db:"user_id" json:"user_id"`
 	RoleID    uuid.UUID `db:"role_id" json:"role_id"`
+	ProjectID uuid.UUID `db:"project_id" json:"project_id"`
 }
 
 func (q *Queries) AddProjectMemberWithRoleID(ctx context.Context, arg AddProjectMemberWithRoleIDParams) (ProjectMember, error) {
-	row := q.db.QueryRow(ctx, addProjectMemberWithRoleID, arg.ProjectID, arg.UserID, arg.RoleID)
+	row := q.db.QueryRow(ctx, addProjectMemberWithRoleID, arg.UserID, arg.RoleID, arg.ProjectID)
 	var i ProjectMember
 	err := row.Scan(
 		&i.ProjectID,
@@ -100,7 +101,7 @@ func (q *Queries) GetProjectMember(ctx context.Context, arg GetProjectMemberPara
 }
 
 const listProjectMembers = `-- name: ListProjectMembers :many
-SELECT pm.project_id, pm.user_id, pm.created_at, pm.role_id, u.id, u.email, u.name, u.avatar_url, u.password_hash, u.oidc_provider, u.oidc_subject, u.is_admin, u.is_service_account, u.created_at, u.updated_at, u.last_sign_in_at, u.deleted_at, u.password_version, u.oidc_issuer,
+SELECT pm.project_id, pm.user_id, pm.created_at, pm.role_id, u.id, u.email, u.name, u.avatar_url, u.password_hash, u.oidc_provider, u.oidc_subject, u.is_admin, u.is_service_account, u.created_at, u.updated_at, u.last_sign_in_at, u.deleted_at, u.password_version, u.oidc_issuer, u.deactivated_at,
        rr.slug AS role_slug, rr.display_name AS role_name
 FROM project_members pm
 JOIN users u ON pm.user_id = u.id
@@ -148,6 +149,7 @@ func (q *Queries) ListProjectMembers(ctx context.Context, projectID uuid.UUID) (
 			&i.User.DeletedAt,
 			&i.User.PasswordVersion,
 			&i.User.OidcIssuer,
+			&i.User.DeactivatedAt,
 			&i.RoleSlug,
 			&i.RoleName,
 		); err != nil {

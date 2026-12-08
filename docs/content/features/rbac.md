@@ -116,18 +116,18 @@ Two different things that share a word:
 |---|---|---|
 | What it is | A membership role in one project | A flag on the account (`user.is_admin`) |
 | Who sets it | A project admin | Another instance admin, or `-create-admin` |
-| Reaches | That project | Every project, plus users, teams, settings |
+| Reaches | That project | Regular projects, plus users, teams, settings |
 
-An instance administrator is the explicit root bypass for every project route.
+An instance administrator bypasses permission checks on regular project routes.
 This rule lives once in the evaluator, not in each handler. On `/shared`
 routes, instance administrators follow their share grants instead of bypassing
 them. The flag remains the bootstrap and recovery authority created by
 `-create-admin`. Project and share roles are the configurable day-to-day
 policy.
 
-The last active instance administrator cannot be demoted or deleted. Attempting
-to remove `is_admin` from or delete the last active administrator returns
-`409`, including when two requests race concurrently.
+The last active instance administrator must keep their role and stay active.
+An attempt to demote, deactivate, or delete them returns `409`, including
+when two requests race.
 
 Beyond the whole admin surface (user and team management, service accounts,
 jobs, settings, the `/admin` pages), two checks that look like project powers
@@ -142,9 +142,49 @@ it through the API. It is fixed at creation from the instance's configured
 default, matching [Storage & retention](storage.md): moving a project's files
 to a different backend is not implemented yet.
 
-The project owner is always admin: creation writes an admin membership row for
-the creator, and the member endpoints refuse to add, re-role, or remove the
+In regular projects, creation writes an admin membership row for the owner, and the member endpoints refuse to add, re-role, or remove the
 account named as owner (`409` / `400` responses, not silent behavior).
+
+### Personal workspaces
+
+A personal workspace belongs to one person. The owner can browse it, manage
+its files, and view its project audit log. They can grant access to selected
+files or folders and create public links under the instance sharing policy.
+A workspace keeps its fixed name and owner and cannot have project members
+or project-level team access.
+
+Only the owner's permissions and explicit shares grant access to personal
+workspace content. Every route follows this rule, including WebDAV and requests
+using administrator tokens. Instance administrators can see owners, storage
+used, quotas, and file counts in **Administration > Personal workspaces**. The
+instance audit log and its CSV export redact personal file and folder details,
+even after the trash reaper purges the workspace.
+
+When an instance administrator resets access for someone who has joined,
+FileMonk sends the reset link only to that account's email address. FileMonk
+audits the request as `user.invite` and the redemption as `user.invite.redeem`.
+Redeeming the link ends the user's existing sessions.
+
+Someone with host or database access can change a user's password and sign in
+as that user. The [host CLI reset](authentication.md#password-recovery-without-smtp)
+logs the account update on the host. Whoever controls the user's SSO provider
+can sign in as the user. FileMonk audits SSO sign-ins as `user.oidc.login`.
+Instance administrators configure the SMTP relay, whose operators can read
+the reset links it delivers.
+
+A grant to a team applies to current and future members. Anyone who can manage
+the team's membership can add themselves and gain the access the grant allows.
+
+Deactivate an account from **Administration > Users** to freeze its personal
+workspace and suspend its grants and links. Reactivating the account restores
+access under the current sharing policy and expiry rules. Deleting the account
+or deleting its workspace from **Administration > Personal workspaces** moves
+the workspace to trash.
+
+If an administrator deletes an active user's workspace, the user can create a
+new workspace only after the trash reaper purges the old one and while personal
+workspace creation is enabled. The reaper purges it after
+`trash_retention_days`. A value of `0` keeps it in trash indefinitely.
 
 ---
 

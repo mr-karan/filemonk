@@ -196,7 +196,6 @@ type ReconciliationCandidate struct {
 	Position       ReconciliationCursor
 	FileID         uuid.UUID
 	ProjectID      uuid.UUID
-	Name           string
 	StorageKey     string
 	StorageBackend model.StorageBackend
 	ChecksumSHA256 string
@@ -214,7 +213,7 @@ func (r *JobRepository) ChecksumCandidates(ctx context.Context, after Reconcilia
 	for i, row := range rows {
 		candidates[i] = ReconciliationCandidate{
 			Position: ReconciliationCursor{CreatedAt: row.CreatedAt, ID: row.ID}, FileID: row.FileID, ProjectID: row.ProjectID,
-			Name: row.Name, StorageKey: row.StorageKey, StorageBackend: model.StorageBackend(row.StorageBackend), ChecksumSHA256: row.ChecksumSha256,
+			StorageKey: row.StorageKey, StorageBackend: model.StorageBackend(row.StorageBackend), ChecksumSHA256: row.ChecksumSha256,
 		}
 	}
 	return candidates, nil
@@ -232,7 +231,7 @@ func (r *JobRepository) MissingObjectCandidates(ctx context.Context, after Recon
 	for i, row := range rows {
 		candidates[i] = ReconciliationCandidate{
 			Position: ReconciliationCursor{CreatedAt: row.CreatedAt, ID: row.ID}, FileID: row.FileID, ProjectID: row.ProjectID,
-			Name: row.Name, StorageKey: row.StorageKey, StorageBackend: model.StorageBackend(row.StorageBackend),
+			StorageKey: row.StorageKey, StorageBackend: model.StorageBackend(row.StorageBackend),
 		}
 	}
 	return candidates, nil

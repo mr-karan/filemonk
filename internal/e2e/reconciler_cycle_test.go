@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"bytes"
 	"context"
 	"log/slog"
 	"strings"
@@ -36,7 +37,9 @@ func TestReconcilerGivesReplacedContentAGracePeriod(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	job := jobs.NewReconcilerJob(repository.NewJobRepository(env.DB.Pool), env.StorageManager, slog.New(slog.DiscardHandler))
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logs, nil))
+	job := jobs.NewReconcilerJob(repository.NewJobRepository(env.DB.Pool), env.StorageManager, logger)
 	if got, err := job.Run(ctx); err != nil || got != 0 {
 		t.Errorf("fresh replacements produced %d findings, want 0 (err=%v)", got, err)
 	}
@@ -48,6 +51,20 @@ func TestReconcilerGivesReplacedContentAGracePeriod(t *testing.T) {
 	}
 	if got, err := job.Run(ctx); err != nil || got != 2 {
 		t.Errorf("aged replacements produced %d findings, want 2 (err=%v)", got, err)
+	}
+	for message, fileID := range map[string]string{
+		"file row has no object in storage":                         missing.ID.String(),
+		"stored bytes do not match the checksum recorded at upload": corrupt.ID.String(),
+	} {
+		finding := findLog(t, logs.String(), message)
+		if finding["file_id"] != fileID || finding["project_id"] != project.ID.String() {
+			t.Errorf("%s: incorrect file or project ID", message)
+		}
+		for _, field := range []string{"name", "storage_key", "recorded", "actual"} {
+			if _, ok := finding[field]; ok {
+				t.Errorf("%s: unexpected %s in log", message, field)
+			}
+		}
 	}
 }
 

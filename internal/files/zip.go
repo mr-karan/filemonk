@@ -133,7 +133,7 @@ func (o *Operations) SelectionZIP(ctx context.Context, actor Actor, project *mod
 		snapshot := *o
 		snapshot.deps.Tree = repository.NewTreeStore(db)
 		snapshot.deps.Projects = repository.NewProjectRepository(db)
-		snapshot.deps.Authorizer = authorization.NewEvaluator(grants)
+		snapshot.deps.Authorizer = authorization.NewEvaluator(grants, grants)
 		var err error
 		archive, err = snapshot.selectionZIP(ctx, actor, project, selection, grants)
 		return err

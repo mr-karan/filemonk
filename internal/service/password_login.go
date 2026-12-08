@@ -78,7 +78,7 @@ func (s PasswordLogin) SignIn(ctx context.Context, ip, email, password string) (
 		metrics.AuthAttempts.WithLabelValues("password", "failure").Inc()
 		return PasswordSession{}, ErrLoginCredentials
 	}
-	if user == nil || user.PasswordHash == "" {
+	if user == nil || user.DeactivatedAt != nil || user.PasswordHash == "" {
 		auth.EqualiseLoginTiming(password)
 		return fail()
 	}
