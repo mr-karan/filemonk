@@ -48,6 +48,7 @@ type Deps struct {
 	AuditRepo           *repository.AuditRepository
 	JobRunner           *jobs.Runner
 	Settings            *service.SettingsService
+	FileTTLBackfill     *repository.FileTTLBackfill
 	Limits              *service.LimitsService
 	StorageConfig       *service.StorageConfigService
 	SystemInfo          service.SystemInfo

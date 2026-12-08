@@ -69,9 +69,9 @@ func (r *JobRepository) RecordOutcome(ctx context.Context, id string, owner uuid
 	return rows != 0, nil
 }
 
-func (r *JobRepository) AcquireLease(ctx context.Context, id string, owner uuid.UUID, ttl time.Duration) (acquired, tookOver bool, err error) {
+func (r *JobRepository) AcquireLease(ctx context.Context, id string, owner uuid.UUID, ttl time.Duration, requirePayload bool) (acquired, tookOver bool, err error) {
 	tookOver, err = r.q.AcquireJobLease(ctx, sqlc.AcquireJobLeaseParams{
-		JobID: id, LeaseOwner: UUIDToNullable(&owner), LeaseTtl: pgtype.Interval{Microseconds: ttl.Microseconds(), Valid: true},
+		JobID: id, RequirePayload: requirePayload, LeaseOwner: UUIDToNullable(&owner), LeaseTtl: pgtype.Interval{Microseconds: ttl.Microseconds(), Valid: true},
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, false, nil

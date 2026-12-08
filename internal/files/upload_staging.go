@@ -202,6 +202,9 @@ func (s *UploadSessions) publishStaged(ctx context.Context, actor Actor, project
 	}
 	checksum := hex.EncodeToString(hasher.Sum(nil))
 	o := s.ops
+	if err := o.deps.Limits.ValidateTTLDays(upload.TTLDays); err != nil {
+		return nil, err
+	}
 	if err := o.validateUploadType(upload.Filename); err != nil {
 		return nil, err
 	}
@@ -229,11 +232,19 @@ func (s *UploadSessions) publishStaged(ctx context.Context, actor Actor, project
 	if hex.EncodeToString(verified.Sum(nil)) != checksum {
 		return nil, errors.New("staged upload checksum mismatch")
 	}
+	resolveExpiry := o.deps.Limits.ExpiresAt
+	if upload.ReplaceFileID != nil {
+		resolveExpiry = o.deps.Limits.RevisionExpiresAt
+	}
+	expiresAt, err := resolveExpiry(ctx, project.ID, upload.FolderID, upload.TTLDays)
+	if err != nil {
+		return nil, err
+	}
 	file := &model.File{
 		FolderID: upload.FolderID, Name: upload.Filename, SizeBytes: upload.SizeBytes,
 		MimeType: upload.MimeType, StorageKey: key, ChecksumSHA256: checksum,
 		Metadata: model.JSONB{}, UploadedBy: upload.UploadedBy,
-		ExpiresAt: o.deps.Limits.ExpiresAt(ctx, project.ID, upload.FolderID, upload.TTLDays),
+		ExpiresAt: expiresAt,
 	}
 	target := fileCheck(actor, authorization.ActionFileUpload, authorization.ActionFileDelete)
 	destination := folderCheck(actor, authorization.ActionFileUpload)

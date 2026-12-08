@@ -33,7 +33,7 @@ function formBase({ settings, fields, toForm = value => ({ ...value }), toPayloa
 }
 
 function settingsFilesForm(options) {
-  return formBase({
+  const base = formBase({
     ...options,
     toForm(settings) {
       const maxBytes = Number(settings.max_file_size_bytes || 0);
@@ -66,6 +66,25 @@ function settingsFilesForm(options) {
         chunk_size_bytes: Math.round(form.chunkSizeMiB * u.BYTE_UNITS.MiB),
         allowed_file_extensions: form.restrictFileTypes ? extensions : [],
       };
+    },
+  });
+
+  return mixin(base, {
+    get defaultLifetimeDays() {
+      const { default_ttl_days: days, max_ttl_days: cap } = this.form;
+      return cap ? Math.min(days || cap, cap) : days;
+    },
+
+    async save() {
+      const previousCap = this.saved.max_ttl_days;
+      await base.save.call(this);
+      if (previousCap !== this.saved.max_ttl_days) u.reload('Settings saved');
+    },
+
+    async applyFileTTL(maxDays) {
+      if (!await u.confirm(`Apply the ${maxDays}-day cap to eligible files?`, 'Apply')) return;
+      await api('fileTTL', '/admin/settings/file-ttl-backfill', 'POST', { max_ttl_days: maxDays });
+      u.reload('File lifetime update queued');
     },
   });
 }

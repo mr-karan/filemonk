@@ -59,6 +59,21 @@ project quota. See [Architecture](architecture.md) for how versions are stored.
 with a 5 MiB floor. The server stages each `PATCH` as its own block regardless
 of size, so other TUS clients can send any chunk size.
 
+## Runtime file lifetime settings
+
+Set these database-backed values under **Administration > Settings > Files**
+or through `PUT /api/v1/admin/settings`.
+
+| Key | Default | Effect |
+|---|---|---|
+| `default_ttl_days` | `0` | Lifetime inherited when the upload, folder, and team supply none. Zero keeps files indefinitely when the cap is off. A positive default must fit within an active cap. |
+| `max_ttl_days` | `0` | Maximum lifetime for new files and new versions in days. Zero turns the cap off. |
+| `trash_retention_days` | `30` | Days that deleted and expired files remain recoverable. Zero retains trash indefinitely. |
+
+The settings page previews existing files affected by the saved cap. Select
+**Apply to existing files** to queue an update. See
+[File lifetimes](features/storage.md#4-what-a-lifetime-is).
+
 ## Runtime account and sign-in settings
 
 Two account policy settings live under **Administration > Settings > Accounts**

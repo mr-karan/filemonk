@@ -122,7 +122,7 @@ func TestShareLinkCanBeRevokedWhileFolderIsTrashed(t *testing.T) {
 		t.Errorf("revoking trashed folder link returned %d, want 204", res.Code)
 	}
 
-	if _, err := env.Tree.RestoreTrashEntry(ctx, project.ID, folder.ID, model.ResourceTypeFolder, testutil.AllowProjectMutation); err != nil {
+	if _, err := env.Tree.RestoreTrashEntry(ctx, project.ID, folder.ID, model.ResourceTypeFolder, nil, testutil.AllowProjectMutation); err != nil {
 		t.Fatal(err)
 	}
 	res = env.Request(http.MethodGet, "/api/v1/s/"+link, nil, "")

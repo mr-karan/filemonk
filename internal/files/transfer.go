@@ -70,7 +70,7 @@ func (o *Operations) Move(ctx context.Context, actor Actor, project *model.Proje
 		}
 		if dst.Existing.Kind == service.ResourceFile {
 			target := dst.Existing.File
-			current, err := o.replaceFromFile(ctx, actor, project, file, target, move.SourcePath, &contentMove{source: file, destination: target, sourceActions: actions})
+			current, err := o.replaceFromFile(ctx, actor, project, file, target, move.SourcePath, nil, &contentMove{source: file, destination: target, sourceActions: actions})
 			return TransferResult{Revision: current}, err
 		}
 		_, err = o.applyFileChanges(ctx, actor, project, file, changes, &move, role, actions)
@@ -137,7 +137,7 @@ func (o *Operations) checkMoveDestination(ctx context.Context, actor Actor, proj
 	return nil
 }
 
-func (o *Operations) Copy(ctx context.Context, actor Actor, project *model.Project, source *model.File, dst Destination, sourcePath string) (TransferResult, error) {
+func (o *Operations) Copy(ctx context.Context, actor Actor, project *model.Project, source *model.File, dst Destination, sourcePath string, ttl *int) (TransferResult, error) {
 	if dst.Parent == nil {
 		return TransferResult{}, repository.ErrInvalidEntryParent
 	}
@@ -152,6 +152,10 @@ func (o *Operations) Copy(ctx context.Context, actor Actor, project *model.Proje
 		return TransferResult{}, err
 	}
 
+	if err := o.deps.Limits.ValidateTTLDays(ttl); err != nil {
+		return TransferResult{}, err
+	}
+
 	created := dst.Existing.Kind == service.ResourceNotFound
 	if !created && !dst.Overwrite {
 		return TransferResult{}, ErrDestinationExists
@@ -162,7 +166,7 @@ func (o *Operations) Copy(ctx context.Context, actor Actor, project *model.Proje
 		if source.ID == dst.Existing.File.ID {
 			return TransferResult{}, ErrSameEntry
 		}
-		current, err := o.replaceFromFile(ctx, actor, project, source, dst.Existing.File, sourcePath, nil)
+		current, err := o.replaceFromFile(ctx, actor, project, source, dst.Existing.File, sourcePath, ttl, nil)
 		return TransferResult{Revision: current}, err
 	case service.ResourceFolder:
 		replacement = &repository.EntryMove{ParentID: dst.Parent.ID, ParentPath: dst.Parent.Path, Name: dst.Name, SourcePath: sourcePath}
@@ -176,7 +180,7 @@ func (o *Operations) Copy(ctx context.Context, actor Actor, project *model.Proje
 		MimeType: source.MimeType, StorageKey: storage.NewObjectKey(project.ID), ChecksumSHA256: source.ChecksumSHA256,
 		Metadata: model.JSONB{}, UploadedBy: actor.Principal.ID,
 	}
-	if err := o.writeNew(ctx, project, file, folderCheck(actor, authorization.ActionFileUpload), nil, source.StorageKey, replacement, model.UploadConflictError); err != nil {
+	if err := o.writeNew(ctx, project, file, folderCheck(actor, authorization.ActionFileUpload), nil, source.StorageKey, replacement, model.UploadConflictError, ttl); err != nil {
 		return TransferResult{}, err
 	}
 	o.record(actor, project, role, model.AuditFileCopy, authorization.FileResource(project.ID, file.ID),
@@ -184,13 +188,13 @@ func (o *Operations) Copy(ctx context.Context, actor Actor, project *model.Proje
 	return TransferResult{Created: created}, nil
 }
 
-func (o *Operations) replaceFromFile(ctx context.Context, actor Actor, project *model.Project, source, destination *model.File, sourcePath string, move *contentMove) (*model.File, error) {
+func (o *Operations) replaceFromFile(ctx context.Context, actor Actor, project *model.Project, source, destination *model.File, sourcePath string, ttl *int, move *contentMove) (*model.File, error) {
 	method, action := "COPY", model.AuditFileCopy
 	if move != nil {
 		method, action = "MOVE", model.AuditFileMove
 	}
 	return o.replace(ctx, actor, project, replacement{
-		fileID: destination.ID, expected: destination.RevisionID,
+		fileID: destination.ID, expected: destination.RevisionID, folderID: destination.FolderID, ttl: ttl,
 		next:      &model.File{SizeBytes: source.SizeBytes, MimeType: source.MimeType, ChecksumSHA256: source.ChecksumSHA256, UploadedBy: actor.Principal.ID},
 		sourceKey: source.StorageKey, move: move, action: action,
 		metadata: model.JSONB{"source_file_id": source.ID, "method": method, "from": sourcePath},

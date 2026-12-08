@@ -58,6 +58,7 @@ FROM (
 ) prev
 WHERE b.id = prev.id
   AND b.enabled = TRUE
+  AND (NOT sqlc.arg(require_payload)::boolean OR b.pending_payload IS NOT NULL)
   AND (b.lease_expires_at IS NULL OR b.lease_expires_at < NOW())
 RETURNING prev.prev_status = 'running' AS was_stuck;
 

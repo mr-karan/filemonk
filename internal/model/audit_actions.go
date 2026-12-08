@@ -40,6 +40,7 @@ const (
 	AuditRoleCreate                 AuditAction = "role.create"
 	AuditRoleDelete                 AuditAction = "role.delete"
 	AuditRoleUpdate                 AuditAction = "role.update"
+	AuditSettingsFileTTLApply       AuditAction = "settings.file_ttl.apply"
 	AuditSettingsSMTPDelete         AuditAction = "settings.smtp.delete"
 	AuditSettingsSMTPTest           AuditAction = "settings.smtp.test"
 	AuditSettingsSMTPUpdate         AuditAction = "settings.smtp.update"
@@ -126,6 +127,7 @@ var auditLabels = map[AuditAction]string{
 	AuditRoleCreate:                 "Created role",
 	AuditRoleDelete:                 "Deleted role",
 	AuditRoleUpdate:                 "Updated role",
+	AuditSettingsFileTTLApply:       "Applied file lifetime cap",
 	AuditSettingsSMTPDelete:         "Removed SMTP settings",
 	AuditSettingsSMTPTest:           "Tested SMTP settings",
 	AuditSettingsSMTPUpdate:         "Updated SMTP settings",

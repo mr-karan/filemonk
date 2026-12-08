@@ -15,13 +15,13 @@ import (
 
 const getFileRevisionObject = `-- name: GetFileRevisionObject :one
 SELECT v.storage_key, v.name, v.size_bytes, v.mime_type, v.checksum_sha256, v.created_at,
-       f.name AS current_name, fo.path AS folder_path
+       f.name AS current_name, fo.path AS folder_path, f.folder_id
 FROM file_revisions v JOIN files f ON f.id = v.file_id JOIN folders fo ON fo.id = f.folder_id
 WHERE f.id = $1 AND v.id = $2 AND fo.project_id = $3
   AND f.deleted_at IS NULL AND fo.deleted_at IS NULL AND (f.expires_at IS NULL OR f.expires_at > NOW())
 UNION ALL
 SELECT f.storage_key, f.name, f.size_bytes, f.mime_type, f.checksum_sha256, f.content_created_at,
-       f.name, fo.path
+       f.name, fo.path, f.folder_id
 FROM files f JOIN folders fo ON fo.id = f.folder_id
 WHERE f.id = $1 AND f.revision_id = $2 AND fo.project_id = $3
   AND f.deleted_at IS NULL AND fo.deleted_at IS NULL AND (f.expires_at IS NULL OR f.expires_at > NOW())
@@ -42,6 +42,7 @@ type GetFileRevisionObjectRow struct {
 	CreatedAt      time.Time `db:"created_at" json:"created_at"`
 	CurrentName    string    `db:"current_name" json:"current_name"`
 	FolderPath     string    `db:"folder_path" json:"folder_path"`
+	FolderID       uuid.UUID `db:"folder_id" json:"folder_id"`
 }
 
 func (q *Queries) GetFileRevisionObject(ctx context.Context, arg GetFileRevisionObjectParams) (GetFileRevisionObjectRow, error) {
@@ -56,6 +57,7 @@ func (q *Queries) GetFileRevisionObject(ctx context.Context, arg GetFileRevision
 		&i.CreatedAt,
 		&i.CurrentName,
 		&i.FolderPath,
+		&i.FolderID,
 	)
 	return i, err
 }
@@ -200,24 +202,27 @@ const publishFileRevision = `-- name: PublishFileRevision :one
 UPDATE files SET storage_key = $1, size_bytes = $2,
     mime_type = $3, checksum_sha256 = $4, uploaded_by = $5,
     revision_id = $6, revision_number = revision_number + 1,
+    expires_at = LEAST(expires_at, $7::timestamptz),
     content_created_at = clock_timestamp(), updated_at = clock_timestamp()
-WHERE id = $7
-RETURNING revision_number, content_created_at
+WHERE id = $8
+RETURNING revision_number, content_created_at, expires_at
 `
 
 type PublishFileRevisionParams struct {
-	StorageKey     string    `db:"storage_key" json:"storage_key"`
-	SizeBytes      int64     `db:"size_bytes" json:"size_bytes"`
-	MimeType       string    `db:"mime_type" json:"mime_type"`
-	ChecksumSha256 string    `db:"checksum_sha256" json:"checksum_sha256"`
-	UploadedBy     uuid.UUID `db:"uploaded_by" json:"uploaded_by"`
-	RevisionID     uuid.UUID `db:"revision_id" json:"revision_id"`
-	ID             uuid.UUID `db:"id" json:"id"`
+	StorageKey     string             `db:"storage_key" json:"storage_key"`
+	SizeBytes      int64              `db:"size_bytes" json:"size_bytes"`
+	MimeType       string             `db:"mime_type" json:"mime_type"`
+	ChecksumSha256 string             `db:"checksum_sha256" json:"checksum_sha256"`
+	UploadedBy     uuid.UUID          `db:"uploaded_by" json:"uploaded_by"`
+	RevisionID     uuid.UUID          `db:"revision_id" json:"revision_id"`
+	ExpiryLimit    pgtype.Timestamptz `db:"expiry_limit" json:"expiry_limit"`
+	ID             uuid.UUID          `db:"id" json:"id"`
 }
 
 type PublishFileRevisionRow struct {
-	RevisionNumber   int64     `db:"revision_number" json:"revision_number"`
-	ContentCreatedAt time.Time `db:"content_created_at" json:"content_created_at"`
+	RevisionNumber   int64              `db:"revision_number" json:"revision_number"`
+	ContentCreatedAt time.Time          `db:"content_created_at" json:"content_created_at"`
+	ExpiresAt        pgtype.Timestamptz `db:"expires_at" json:"expires_at"`
 }
 
 // trash-exempt: The caller updates the live file it already locked.
@@ -229,10 +234,11 @@ func (q *Queries) PublishFileRevision(ctx context.Context, arg PublishFileRevisi
 		arg.ChecksumSha256,
 		arg.UploadedBy,
 		arg.RevisionID,
+		arg.ExpiryLimit,
 		arg.ID,
 	)
 	var i PublishFileRevisionRow
-	err := row.Scan(&i.RevisionNumber, &i.ContentCreatedAt)
+	err := row.Scan(&i.RevisionNumber, &i.ContentCreatedAt, &i.ExpiresAt)
 	return i, err
 }
 

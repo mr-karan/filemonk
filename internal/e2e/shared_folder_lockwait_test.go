@@ -189,7 +189,7 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 				defer func() { _ = tx.Rollback(ctx) }()
 				done := make(chan error, 1)
 				go func() {
-					_, err := env.Tree.RestoreTrashEntry(ctx, project.ID, id, model.ResourceType(kind), testutil.AllowProjectMutation)
+					_, err := env.Tree.RestoreTrashEntry(ctx, project.ID, id, model.ResourceType(kind), nil, testutil.AllowProjectMutation)
 					done <- err
 				}()
 				assertBlocked(t, done, blockerPID)
@@ -620,7 +620,7 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 		done := make(chan error, 1)
 		go func() {
 			done <- env.Tree.ReplaceFileByMove(ctx, project.ID, dst, src,
-				replacementKey(t, env, project), user.ID, 3, target, sourceCheck, model.RequestFacts{})
+				replacementKey(t, env, project), user.ID, nil, 3, target, sourceCheck, model.RequestFacts{})
 		}()
 
 		assertBlocked(t, done, blockerPID)

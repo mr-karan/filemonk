@@ -22,23 +22,30 @@ SET status = 'running',
 FROM (
     SELECT b.id, b.status AS prev_status
     FROM background_jobs b
-    WHERE b.id = $3
+    WHERE b.id = $4
     FOR UPDATE
 ) prev
 WHERE b.id = prev.id
   AND b.enabled = TRUE
+  AND (NOT $3::boolean OR b.pending_payload IS NOT NULL)
   AND (b.lease_expires_at IS NULL OR b.lease_expires_at < NOW())
 RETURNING prev.prev_status = 'running' AS was_stuck
 `
 
 type AcquireJobLeaseParams struct {
-	LeaseOwner pgtype.UUID     `db:"lease_owner" json:"lease_owner"`
-	LeaseTtl   pgtype.Interval `db:"lease_ttl" json:"lease_ttl"`
-	JobID      string          `db:"job_id" json:"job_id"`
+	LeaseOwner     pgtype.UUID     `db:"lease_owner" json:"lease_owner"`
+	LeaseTtl       pgtype.Interval `db:"lease_ttl" json:"lease_ttl"`
+	RequirePayload bool            `db:"require_payload" json:"require_payload"`
+	JobID          string          `db:"job_id" json:"job_id"`
 }
 
 func (q *Queries) AcquireJobLease(ctx context.Context, arg AcquireJobLeaseParams) (bool, error) {
-	row := q.db.QueryRow(ctx, acquireJobLease, arg.LeaseOwner, arg.LeaseTtl, arg.JobID)
+	row := q.db.QueryRow(ctx, acquireJobLease,
+		arg.LeaseOwner,
+		arg.LeaseTtl,
+		arg.RequirePayload,
+		arg.JobID,
+	)
 	var was_stuck bool
 	err := row.Scan(&was_stuck)
 	return was_stuck, err
@@ -123,7 +130,7 @@ func (q *Queries) CreateJobRun(ctx context.Context, arg CreateJobRunParams) (Job
 }
 
 const getJob = `-- name: GetJob :one
-SELECT id, description, schedule, enabled, status, last_run_at, last_success_at, last_error, next_run_at, run_count, fail_count, created_at, updated_at, lease_owner, lease_expires_at FROM background_jobs WHERE id = $1
+SELECT id, description, schedule, enabled, status, last_run_at, last_success_at, last_error, next_run_at, run_count, fail_count, created_at, updated_at, lease_owner, lease_expires_at, pending_payload FROM background_jobs WHERE id = $1
 `
 
 func (q *Queries) GetJob(ctx context.Context, id string) (BackgroundJob, error) {
@@ -145,6 +152,7 @@ func (q *Queries) GetJob(ctx context.Context, id string) (BackgroundJob, error) 
 		&i.UpdatedAt,
 		&i.LeaseOwner,
 		&i.LeaseExpiresAt,
+		&i.PendingPayload,
 	)
 	return i, err
 }
@@ -383,7 +391,7 @@ func (q *Queries) ListJobRuns(ctx context.Context, arg ListJobRunsParams) ([]Job
 }
 
 const listJobs = `-- name: ListJobs :many
-SELECT id, description, schedule, enabled, status, last_run_at, last_success_at, last_error, next_run_at, run_count, fail_count, created_at, updated_at, lease_owner, lease_expires_at FROM background_jobs ORDER BY id
+SELECT id, description, schedule, enabled, status, last_run_at, last_success_at, last_error, next_run_at, run_count, fail_count, created_at, updated_at, lease_owner, lease_expires_at, pending_payload FROM background_jobs ORDER BY id
 `
 
 func (q *Queries) ListJobs(ctx context.Context) ([]BackgroundJob, error) {
@@ -411,6 +419,7 @@ func (q *Queries) ListJobs(ctx context.Context) ([]BackgroundJob, error) {
 			&i.UpdatedAt,
 			&i.LeaseOwner,
 			&i.LeaseExpiresAt,
+			&i.PendingPayload,
 		); err != nil {
 			return nil, err
 		}
@@ -589,7 +598,7 @@ const upsertJob = `-- name: UpsertJob :one
 INSERT INTO background_jobs (id, description, schedule, enabled)
 VALUES ($1, $2, $3, $4)
 ON CONFLICT (id) DO UPDATE SET description = $2, schedule = $3, updated_at = NOW()
-RETURNING id, description, schedule, enabled, status, last_run_at, last_success_at, last_error, next_run_at, run_count, fail_count, created_at, updated_at, lease_owner, lease_expires_at
+RETURNING id, description, schedule, enabled, status, last_run_at, last_success_at, last_error, next_run_at, run_count, fail_count, created_at, updated_at, lease_owner, lease_expires_at, pending_payload
 `
 
 type UpsertJobParams struct {
@@ -623,6 +632,7 @@ func (q *Queries) UpsertJob(ctx context.Context, arg UpsertJobParams) (Backgroun
 		&i.UpdatedAt,
 		&i.LeaseOwner,
 		&i.LeaseExpiresAt,
+		&i.PendingPayload,
 	)
 	return i, err
 }

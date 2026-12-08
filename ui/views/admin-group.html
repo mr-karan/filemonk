@@ -207,12 +207,13 @@
 				<label data-field>
 					Retention
 					<div class="hstack gap-2">
-						<input type="number" x-model="limits.ttlDays" min="0" step="1" style="max-width: 8rem;"
-							placeholder="none" data-cy="limit-ttl" />
+						<input type="number" x-model="limits.ttlDays" {{ with MaxFileTTLDays }}min="1" max="{{ . }}"{{ else }}min="0"{{ end }} step="1" style="max-width: 8rem;"
+							placeholder="{{ if MaxFileTTLDays }}Inherited{{ else }}none{{ end }}" data-cy="limit-ttl" />
 						<span class="text-light">days</span>
 					</div>
 					<small data-hint>
 						How long a new file in these projects is kept. Empty leaves it to the instance setting.
+						{{ with MaxFileTTLDays }}Instance maximum is {{ Pluralize . "day" "days" }}.{{ end }}
 					</small>
 				</label>
 

@@ -33,7 +33,13 @@ func (r *Renderer) funcs() template.FuncMap {
 				AllowUploadLinks:  cfg.ShareAllowUploadLinks,
 			}
 		},
-		"UploadPolicy": r.settings.UploadPolicy,
+		"UploadPolicy":      r.settings.UploadPolicy,
+		"MaxFileTTLDays":    func() int { return r.settings.Get().MaxTTLDays },
+		"FileExpiryOptions": fileExpiryOptions,
+		"CanKeepFileExpiry": func(at *time.Time) bool {
+			capDays := r.settings.Get().MaxTTLDays
+			return at != nil && (capDays == 0 || !at.After(time.Now().UTC().AddDate(0, 0, capDays)))
+		},
 		"UploadAccept": func(p service.UploadPolicy) string { return strings.Join(p.AllowedExtensions, ",") },
 		"UploadHint":   uploadHint,
 		"DefaultRole":  defaultRole,
@@ -286,4 +292,22 @@ func previewMeta(entry listing.Entry) string {
 		parts = append(parts, modified)
 	}
 	return strings.Join(parts, " · ")
+}
+
+func fileExpiryOptions(capDays int) []expiryOption {
+	options := []expiryOption{}
+	for _, days := range []int{1, 7, 30, 90, 365} {
+		if capDays > 0 && days >= capDays {
+			break
+		}
+		label := Pluralize(days, "day", "days")
+		if days == 365 {
+			label = "1 year"
+		}
+		options = append(options, expiryOption{Value: fmt.Sprint(days), Label: label})
+	}
+	if capDays > 0 {
+		options = append(options, expiryOption{Value: fmt.Sprint(capDays), Label: Pluralize(capDays, "day", "days")})
+	}
+	return options
 }

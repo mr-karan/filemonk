@@ -33,7 +33,7 @@ func (r *TreeStore) RevisionObject(ctx context.Context, projectID, fileID, revis
 		return nil, fmt.Errorf("getting file version: %w", err)
 	}
 	return &model.RevisionObject{
-		FileID: fileID, RevisionID: revisionID,
+		FileID: fileID, RevisionID: revisionID, FolderID: row.FolderID,
 		CurrentName: row.CurrentName, FolderPath: row.FolderPath,
 		FileContent: model.FileContent{
 			Name: row.Name, SizeBytes: row.SizeBytes, MimeType: row.MimeType, StorageKey: row.StorageKey,

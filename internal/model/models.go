@@ -124,6 +124,7 @@ func (f *File) Content() FileContent {
 
 // RevisionObject identifies the bytes of a particular file revision.
 type RevisionObject struct {
+	FolderID    uuid.UUID
 	FileID      uuid.UUID
 	RevisionID  uuid.UUID
 	CurrentName string

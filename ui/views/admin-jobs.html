@@ -81,12 +81,16 @@
 								{{ .RunCount }}{{ if gt .FailCount 0 }} <span style="color: var(--danger);">/ {{ .FailCount }} failed</span>{{ end }}
 							</td>
 							<td class="actions">
+								{{ if eq .ID $.FileTTLBackfillJobID }}
+								<a href="/admin/settings/files">Queue from Files settings</a>
+								{{ else }}
 								<div class="row-actions">
 									<button type="button" class="ghost small" @click="runNow({{ ToJSON .ID }})"
 										:disabled="isLoading('jobs')" data-cy="btn-run-now">
 										{{ Icon "refresh-cw" }} Run now
 									</button>
 								</div>
+								{{ end }}
 							</td>
 						</tr>
 

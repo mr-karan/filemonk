@@ -431,20 +431,26 @@ func (q *Queries) PurgeFolder(ctx context.Context, id uuid.UUID) error {
 const restoreFile = `-- name: RestoreFile :exec
 UPDATE files
 SET deleted_at = NULL, deleted_by = NULL, folder_id = $2, name = $3,
-    expires_at = CASE WHEN expires_at <= statement_timestamp() THEN NULL ELSE expires_at END,
+    expires_at = LEAST(CASE WHEN expires_at > statement_timestamp() THEN expires_at END, $4::timestamptz),
     updated_at = NOW()
 WHERE id = $1
 `
 
 type RestoreFileParams struct {
-	ID       uuid.UUID `db:"id" json:"id"`
-	FolderID uuid.UUID `db:"folder_id" json:"folder_id"`
-	Name     string    `db:"name" json:"name"`
+	ID          uuid.UUID          `db:"id" json:"id"`
+	FolderID    uuid.UUID          `db:"folder_id" json:"folder_id"`
+	Name        string             `db:"name" json:"name"`
+	ExpiryLimit pgtype.Timestamptz `db:"expiry_limit" json:"expiry_limit"`
 }
 
 // trash-exempt: The caller has locked the trashed file it is restoring.
 func (q *Queries) RestoreFile(ctx context.Context, arg RestoreFileParams) error {
-	_, err := q.db.Exec(ctx, restoreFile, arg.ID, arg.FolderID, arg.Name)
+	_, err := q.db.Exec(ctx, restoreFile,
+		arg.ID,
+		arg.FolderID,
+		arg.Name,
+		arg.ExpiryLimit,
+	)
 	return err
 }
 
@@ -481,19 +487,20 @@ WITH RECURSIVE subtree AS (
 )
 UPDATE files
 SET deleted_at = NULL, deleted_by = NULL,
-    expires_at = CASE WHEN expires_at <= statement_timestamp() THEN NULL ELSE expires_at END,
+    expires_at = LEAST(CASE WHEN expires_at > statement_timestamp() THEN expires_at END, $3::timestamptz),
     updated_at = NOW()
 WHERE files.folder_id IN (SELECT id FROM subtree) AND files.deleted_at = $2
 `
 
 type RestoreFolderFilesParams struct {
-	ID        uuid.UUID          `db:"id" json:"id"`
-	DeletedAt pgtype.Timestamptz `db:"deleted_at" json:"deleted_at"`
+	ID          uuid.UUID          `db:"id" json:"id"`
+	DeletedAt   pgtype.Timestamptz `db:"deleted_at" json:"deleted_at"`
+	ExpiryLimit pgtype.Timestamptz `db:"expiry_limit" json:"expiry_limit"`
 }
 
 // trash-exempt: Only files with the root deletion stamp come back.
 func (q *Queries) RestoreFolderFiles(ctx context.Context, arg RestoreFolderFilesParams) (int64, error) {
-	result, err := q.db.Exec(ctx, restoreFolderFiles, arg.ID, arg.DeletedAt)
+	result, err := q.db.Exec(ctx, restoreFolderFiles, arg.ID, arg.DeletedAt, arg.ExpiryLimit)
 	if err != nil {
 		return 0, err
 	}

@@ -11,6 +11,7 @@ import (
 	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
+	"github.com/mr-karan/filemonk/internal/service"
 )
 
 func requestActor(r *http.Request, access files.Access) files.Actor {
@@ -49,6 +50,9 @@ var (
 		{files.ErrMissingName, operationError{http.StatusBadRequest, "", files.ErrMissingName.Error()}},
 		{files.ErrInvalidName, operationError{http.StatusBadRequest, "", files.ErrInvalidName.Error()}},
 		{files.ErrInvalidTTL, operationError{http.StatusBadRequest, "", files.ErrInvalidTTL.Error()}},
+		{files.ErrInvalidFileTTL, operationError{http.StatusBadRequest, "", files.ErrInvalidFileTTL.Error()}},
+		{files.ErrConflictingFileExpiry, operationError{http.StatusBadRequest, "", files.ErrConflictingFileExpiry.Error()}},
+		{service.ErrFileTTLRange, operationError{http.StatusBadRequest, "", service.ErrFileTTLRange.Error()}},
 		{files.ErrFileTooLarge, operationError{http.StatusRequestEntityTooLarge, "", files.ErrFileTooLarge.Error()}},
 		{files.ErrZIPEntries, operationError{http.StatusUnprocessableEntity, "", files.ErrZIPEntries.Error()}},
 		{files.ErrZIPBytes, operationError{http.StatusUnprocessableEntity, "", files.ErrZIPBytes.Error()}},
@@ -82,6 +86,12 @@ func isDuplicateError(err error) bool {
 func classifyFileError(err error) operationError {
 	if authorization.IsDenied(err) {
 		return operationError{http.StatusForbidden, "", "access denied"}
+	}
+	if capErr, ok := errors.AsType[*service.FileTTLCapError](err); ok {
+		return operationError{http.StatusBadRequest, "", capErr.Error()}
+	}
+	if uploadErr, ok := errors.AsType[*files.UploadSessionError](err); ok && uploadErr.Issue == files.UploadInvalid {
+		return operationError{http.StatusBadRequest, "", uploadErr.Message}
 	}
 	for _, spec := range fileOperationErrors {
 		if errors.Is(err, spec.cause) {

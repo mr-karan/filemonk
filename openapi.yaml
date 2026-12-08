@@ -131,7 +131,7 @@ paths:
       operationId: getAdminSettings
       summary: Read runtime settings
       responses:
-        '200': { $ref: '#/components/responses/JSON' }
+        '200': { $ref: '#/components/responses/AdminSettings' }
         'default': { $ref: '#/components/responses/Error' }
     put:
       operationId: putAdminSettings
@@ -140,10 +140,63 @@ paths:
         required: true
         content:
           application/json:
+            schema: { $ref: '#/components/schemas/AdminSettings' }
+      responses:
+        '200': { $ref: '#/components/responses/AdminSettings' }
+        '400': { description: Invalid settings, including a default lifetime above the maximum }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/admin/settings/file-ttl-backfill:
+    get:
+      operationId: previewFileTTLBackfill
+      summary: Preview the live files affected by the saved file lifetime cap
+      responses:
+        '200':
+          description: Live estimates of affected file counts and current bytes by project
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      max_ttl_days: { type: integer, minimum: 0 }
+                      projects:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            project_id: { type: string, format: uuid }
+                            project_name: { type: string }
+                            file_count: { type: integer, minimum: 0 }
+                            size_bytes: { type: integer, minimum: 0 }
+        'default': { $ref: '#/components/responses/Error' }
+    post:
+      operationId: applyFileTTLBackfill
+      summary: Queue an update to apply the saved file lifetime cap to live files
+      requestBody:
+        required: true
+        content:
+          application/json:
             schema:
               type: object
+              required: [max_ttl_days]
+              properties:
+                max_ttl_days: { type: integer, minimum: 1, description: The cap shown in the preview }
       responses:
-        '200': { $ref: '#/components/responses/JSON' }
+        '202':
+          description: Existing file lifetime update queued
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      job_id: { type: string, const: file_ttl_backfill }
+        '400': { description: Invalid request or maximum file lifetime disabled }
+        '409': { description: The cap changed, the job is disabled, or an update is already queued }
         'default': { $ref: '#/components/responses/Error' }
   /api/v1/admin/settings/smtp:
     delete:
@@ -650,7 +703,7 @@ paths:
       requestBody: { $ref: '#/components/requestBodies/ProjectUpload' }
       responses:
         '201': { $ref: '#/components/responses/FileCreated' }
-        '400': { description: "Invalid multipart form, filename, folder ID or conflict policy" }
+        '400': { description: "Invalid multipart form, filename, folder ID, conflict policy or file lifetime" }
         '401': { description: Authentication required }
         '403': { description: Upload or replacement is forbidden }
         '404': { description: Project or destination folder is unavailable }
@@ -688,6 +741,7 @@ paths:
                 name: { type: string }
                 folder_id: { type: string, format: uuid }
                 metadata: { type: object }
+                ttl_days: { type: integer, minimum: 1, description: Days from the server's current UTC time. Mutually exclusive with expires_at and clear_ttl. }
                 expires_at: { type: string, format: date-time }
                 clear_ttl: { type: boolean }
       responses:
@@ -736,6 +790,7 @@ paths:
               type: object
               properties:
                 metadata: { type: object }
+                ttl_days: { type: integer, minimum: 1, description: Days from the server's current UTC time. Mutually exclusive with expires_at and clear_ttl. }
                 expires_at: { type: string, format: date-time }
                 clear_ttl: { type: boolean }
       responses:
@@ -1159,7 +1214,11 @@ paths:
       parameters:
         - { name: Tus-Resumable, in: header, required: true, schema: { type: string, const: "1.0.0" } }
         - { name: Upload-Length, in: header, required: true, schema: { type: integer, minimum: 0 } }
-        - { name: Upload-Metadata, in: header, required: true, schema: { type: string } }
+        - name: Upload-Metadata
+          in: header
+          required: true
+          schema: { type: string }
+          description: Accepts ttl_days as a positive day count and clear_ttl=true for indefinite expiry when the cap is off.
       responses:
         '201':
           description: Upload session created
@@ -1167,6 +1226,7 @@ paths:
             Tus-Resumable: { schema: { type: string, const: '1.0.0' } }
             Location: { schema: { type: string } }
             X-File-Id: { schema: { type: string, format: uuid } }
+        '400': { description: Invalid upload metadata or file lifetime }
         default: { description: Upload request failed }
   /api/v1/projects/{slug}/upload/{id}:
     parameters:
@@ -1757,6 +1817,8 @@ components:
             required: [file]
             properties:
               file: { type: string, format: binary }
+              ttl_days: { type: integer, minimum: 1, description: File lifetime in days. Omit to inherit a lifetime. }
+              clear_ttl: { type: boolean, description: Keep the file indefinitely when the instance cap is off. }
               folder_id:
                 type: string
                 format: uuid
@@ -1771,6 +1833,14 @@ components:
                   current revision of an existing file and requires file.delete on it.
                   A folder with the same name cannot be replaced.
   responses:
+    AdminSettings:
+      description: Runtime settings
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              data: { $ref: '#/components/schemas/AdminSettings' }
     JSON:
       description: Request succeeded
       content:
@@ -1874,6 +1944,20 @@ components:
         '*/*':
           schema: { type: string, format: binary }
   schemas:
+    AdminSettings:
+      type: object
+      additionalProperties: true
+      properties:
+        default_ttl_days:
+          type: integer
+          minimum: 0
+          default: 0
+          description: Default file lifetime when an upload, folder, and team supply none. A positive default must fit within an active cap.
+        max_ttl_days:
+          type: integer
+          minimum: 0
+          default: 0
+          description: Instance-wide maximum file lifetime in days. Zero disables the cap.
     Envelope:
       type: object
       properties:
