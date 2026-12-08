@@ -3,17 +3,17 @@ package e2e
 import (
 	"archive/zip"
 	"bytes"
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mr-karan/filemonk/internal/authorization"
+	"github.com/mr-karan/filemonk/internal/database/sqlc"
 	"github.com/mr-karan/filemonk/internal/files"
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
@@ -150,10 +150,21 @@ func TestSelectionZIPPreparationBudget(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	ops := files.New(files.Dependencies{
-		Tree: env.Tree, Projects: env.ProjectRepo, Authorizer: env.Authorizer, Storage: env.StorageManager,
-	})
-	const budget = 2 * time.Second
+	// Trace the real read snapshot on a pool that never runs fixture queries.
+	var tracer queryCounter
+	poolConfig := env.DB.Pool.Config()
+	poolConfig.ConnConfig.Tracer = &tracer
+	pool, err := pgxpool.NewWithConfig(t.Context(), poolConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	db := &repository.DB{Pool: pool, Queries: sqlc.New(pool)}
+	ops := files.New(files.Dependencies{Tree: repository.NewTreeStore(db), Storage: env.StorageManager})
+
+	// Loading a subtree and its inherited permissions takes a fixed number
+	// of queries, regardless of how many entries the archive contains.
+	const queryBudget = 12
 	for _, tc := range []struct {
 		name    string
 		actor   files.Actor
@@ -164,21 +175,19 @@ func TestSelectionZIPPreparationBudget(t *testing.T) {
 	} {
 		for _, folder := range []*model.Folder{documents, dirs} {
 			t.Run(tc.name+"/"+folder.Name, func(t *testing.T) {
-				ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-				defer cancel()
 				selection := []files.ZIPSelection{{Kind: model.ResourceTypeFolder, ID: folder.ID}}
-				start := time.Now()
-				archive, err := ops.SelectionZIP(ctx, tc.actor, tc.project, selection)
-				elapsed := time.Since(start)
-				t.Logf("prepared %d ZIP entries in %v (error: %v)", len(archive.Entries), elapsed, err)
+				before := tracer.queries.Load()
+				archive, err := ops.SelectionZIP(t.Context(), tc.actor, tc.project, selection)
 				if err != nil {
 					t.Fatal(err)
 				}
 				if len(archive.Entries) != 9999 {
 					t.Fatalf("prepared %d entries, want 9999", len(archive.Entries))
 				}
-				if elapsed > budget {
-					t.Errorf("preparation took %v, budget %v", elapsed, budget)
+				count := tracer.queries.Load() - before
+				t.Logf("prepared %d ZIP entries using %d SQL queries", len(archive.Entries), count)
+				if count == 0 || count > queryBudget {
+					t.Errorf("ZIP preparation issued %d SQL queries, want between 1 and %d", count, queryBudget)
 				}
 			})
 		}
