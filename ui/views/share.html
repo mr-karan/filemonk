@@ -71,7 +71,7 @@
 							:disabled="isUploading" data-cy="btn-choose-files">
 							Choose files
 						</button>
-						<input type="file" x-ref="dropInput" multiple hidden accept="{{ UploadAccept $upload }}"
+						<input type="file" x-ref="dropInput" data-cy="drop-upload-input" multiple hidden accept="{{ UploadAccept $upload }}"
 							@change="enqueue([...$event.target.files]); $event.target.value = ''" />
 					</div>
 				</div>

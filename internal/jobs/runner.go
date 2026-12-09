@@ -24,6 +24,7 @@ type Job struct {
 	ID          string
 	Description string
 	Schedule    string
+	QueuedOnly  bool
 	Run         func(context.Context) (itemsProcessed int, err error)
 }
 
@@ -147,7 +148,7 @@ func (r *Runner) runJob(job registeredJob) {
 	logger := r.logger.With("job", job.ID)
 
 	owner := uuid.New()
-	acquired, tookOver, err := r.acquireLease(ctx, job.ID, owner)
+	acquired, tookOver, err := r.store.AcquireLease(ctx, job.ID, owner, r.leaseTTL, job.QueuedOnly)
 	if err != nil {
 		logger.Error("failed to lock job", "error", err)
 		return
@@ -241,16 +242,6 @@ func (r *Runner) recordOutcome(ctx context.Context, jobID string, owner uuid.UUI
 		logger.Warn("discarded the result of a run that no longer held its lease",
 			"detail", "another instance owns this job; its result stands")
 	}
-}
-
-// acquireLease can reclaim a job whose previous process died without clearing
-// its running status.
-func (r *Runner) acquireLease(ctx context.Context, jobID string, owner uuid.UUID) (acquired, tookOver bool, err error) {
-	// RETURNING sees the row as it is *after* the update, where the status is
-	// always 'running' and the lease always fresh — so the interesting value
-	// has to be captured before the write. The subquery does that, and locks
-	// the row so two schedulers cannot both read it as available.
-	return r.store.AcquireLease(ctx, jobID, owner, r.leaseTTL)
 }
 
 // releaseLease hands the job back. Scoped to this owner so a run that was

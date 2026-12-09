@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -30,6 +31,7 @@ type Upload struct {
 	MimeType       string
 	Body           io.Reader
 	ConflictPolicy model.UploadConflictPolicy
+	TTLDays        *int
 }
 
 const (
@@ -68,6 +70,27 @@ func (o *Operations) AuthorizeUpload(ctx context.Context, actor Actor, projectID
 	return o.require(ctx, actor, authorization.FolderResource(projectID, folderID), authorization.ActionFileUpload)
 }
 
+func (o *Operations) ParseUploadTTL(rawDays string, clear bool) (*int, error) {
+	var days int
+	if !clear {
+		if rawDays == "" {
+			return nil, nil
+		}
+		var err error
+		days, err = strconv.Atoi(rawDays)
+		if err != nil {
+			return nil, &UploadSessionError{Issue: UploadInvalid, Message: "invalid ttl_days: must be a number", Cause: err}
+		}
+	}
+	if err := o.deps.Limits.ValidateTTLDays(&days); err != nil {
+		return nil, err
+	}
+	if !clear && days <= 0 {
+		return nil, &UploadSessionError{Issue: UploadInvalid, Message: "invalid ttl_days: must be greater than 0", Cause: ErrInvalidTTL}
+	}
+	return &days, nil
+}
+
 func (o *Operations) Upload(ctx context.Context, actor Actor, project *model.Project, input Upload) (*model.File, error) {
 	role, err := o.AuthorizeUpload(ctx, actor, project.ID, input.FolderID)
 	if err != nil {
@@ -89,6 +112,9 @@ func (o *Operations) Upload(ctx context.Context, actor Actor, project *model.Pro
 	if err := o.ValidateUploadName(input.Name); err != nil {
 		return nil, err
 	}
+	if err := o.deps.Limits.ValidateTTLDays(input.TTLDays); err != nil {
+		return nil, err
+	}
 	if err := o.validateSize(ctx, actor, project.ID, input.Size); err != nil {
 		return nil, err
 	}
@@ -108,12 +134,12 @@ func (o *Operations) Upload(ctx context.Context, actor Actor, project *model.Pro
 		}
 		if current != nil {
 			return o.replace(ctx, actor, project, replacement{
-				fileID: current.ID, expected: current.RevisionID, next: file, body: input.Body,
+				fileID: current.ID, expected: current.RevisionID, folderID: current.FolderID, ttl: input.TTLDays, next: file, body: input.Body,
 				action: action, upload: &input,
 			})
 		}
 	}
-	if err := o.writeNew(ctx, project, file, check, input.Body, "", nil, input.ConflictPolicy); err != nil {
+	if err := o.writeNew(ctx, project, file, check, input.Body, "", nil, input.ConflictPolicy, input.TTLDays); err != nil {
 		if actor.Access == LinkAccess && errors.Is(err, repository.ErrUploadFolderGone) {
 			return nil, ErrShareLinkNoLongerUsable
 		}
@@ -162,10 +188,14 @@ func (o *Operations) validateSize(ctx context.Context, actor Actor, projectID uu
 	return nil
 }
 
-func (o *Operations) writeNew(ctx context.Context, project *model.Project, file *model.File, check authorization.FolderMutationCheck, body io.Reader, sourceKey string, replacement *repository.EntryMove, policy model.UploadConflictPolicy) error {
+func (o *Operations) writeNew(ctx context.Context, project *model.Project, file *model.File, check authorization.FolderMutationCheck, body io.Reader, sourceKey string, replacement *repository.EntryMove, policy model.UploadConflictPolicy, ttl *int) error {
 	backend := o.deps.Storage.GetBackendForProject(project)
 	publish := func(ctx context.Context) error {
-		file.ExpiresAt = o.deps.Limits.ExpiresAt(ctx, project.ID, file.FolderID, nil)
+		expiresAt, err := o.deps.Limits.ExpiresAt(ctx, project.ID, file.FolderID, ttl)
+		if err != nil {
+			return err
+		}
+		file.ExpiresAt = expiresAt
 		if replacement != nil {
 			return o.deps.Tree.CreateFileReplacing(ctx, project.ID, file, check, *replacement)
 		}
@@ -193,6 +223,8 @@ func UploadLinkStillUsable(authorized *model.ShareLink, settings *service.Settin
 type replacement struct {
 	fileID    uuid.UUID
 	expected  uuid.UUID
+	folderID  uuid.UUID
+	ttl       *int
 	next      *model.File
 	body      io.Reader
 	sourceKey string
@@ -214,11 +246,14 @@ func (o *Operations) ReplaceUpload(ctx context.Context, actor Actor, project *mo
 	if err := o.ValidateUploadName(input.Name); err != nil {
 		return nil, err
 	}
+	if err := o.deps.Limits.ValidateTTLDays(input.TTLDays); err != nil {
+		return nil, err
+	}
 	if err := o.validateSize(ctx, actor, project.ID, input.Size); err != nil {
 		return nil, err
 	}
 	return o.replace(ctx, actor, project, replacement{
-		fileID: file.ID, expected: file.RevisionID,
+		fileID: file.ID, expected: file.RevisionID, folderID: file.FolderID, ttl: input.TTLDays,
 		next: &model.File{SizeBytes: input.Size, MimeType: input.MimeType, UploadedBy: actor.Principal.ID},
 		body: input.Body, action: model.AuditFileUpload,
 		upload: &Upload{Name: input.Name, ConflictPolicy: model.UploadConflictReplace},
@@ -227,7 +262,7 @@ func (o *Operations) ReplaceUpload(ctx context.Context, actor Actor, project *mo
 
 func (o *Operations) RestoreRevision(ctx context.Context, actor Actor, project *model.Project, revision *model.RevisionObject, expected uuid.UUID) (*model.File, error) {
 	return o.replace(ctx, actor, project, replacement{
-		fileID: revision.FileID, expected: expected,
+		fileID: revision.FileID, expected: expected, folderID: revision.FolderID,
 		next:      &model.File{SizeBytes: revision.SizeBytes, MimeType: revision.MimeType, ChecksumSHA256: revision.ChecksumSHA256, UploadedBy: actor.Principal.ID},
 		sourceKey: revision.StorageKey, action: model.AuditFileRevisionRestore,
 		metadata: model.JSONB{"source_revision_id": revision.RevisionID},
@@ -254,9 +289,14 @@ func (o *Operations) replace(ctx context.Context, actor Actor, project *model.Pr
 		}
 	}
 	publish := func(ctx context.Context) error {
+		expiresAt, err := o.deps.Limits.RevisionExpiresAt(ctx, project.ID, request.folderID, request.ttl)
+		if err != nil {
+			return err
+		}
+		request.next.ExpiresAt = expiresAt
 		versionLimit := o.deps.Settings.Get().FileVersionLimit
 		if move := request.move; move != nil {
-			return o.deps.Tree.ReplaceFileByMove(ctx, project.ID, move.destination, move.source, request.next.StorageKey, actor.Principal.ID, versionLimit, target,
+			return o.deps.Tree.ReplaceFileByMove(ctx, project.ID, move.destination, move.source, request.next.StorageKey, actor.Principal.ID, request.next.ExpiresAt, versionLimit, target,
 				fileCheck(actor, authorization.ActionFileDelete, move.sourceActions...), actor.auditFacts())
 		}
 		return o.deps.Tree.ReplaceFileContentWithinQuota(ctx, project.ID, request.fileID, request.next, request.expected, versionLimit, target, actor.auditFacts())

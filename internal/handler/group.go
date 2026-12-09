@@ -12,6 +12,7 @@ import (
 	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
+	"github.com/mr-karan/filemonk/internal/service"
 )
 
 // GroupHandler manages instance-wide teams on behalf of system administrators.
@@ -21,6 +22,7 @@ type GroupHandler struct {
 	teamRepo    *repository.TeamRepository
 	projectRepo *repository.ProjectRepository
 	roles       *repository.AuthorizationRepository
+	limits      *service.LimitsService
 }
 
 func NewGroupHandler(
@@ -29,6 +31,7 @@ func NewGroupHandler(
 	teamRepo *repository.TeamRepository,
 	projectRepo *repository.ProjectRepository,
 	roles *repository.AuthorizationRepository,
+	limits *service.LimitsService,
 ) *GroupHandler {
 	return &GroupHandler{
 		groupRepo:   groupRepo,
@@ -36,6 +39,7 @@ func NewGroupHandler(
 		teamRepo:    teamRepo,
 		projectRepo: projectRepo,
 		roles:       roles,
+		limits:      limits,
 	}
 }
 
@@ -208,6 +212,11 @@ func (h *GroupHandler) SetLimits(w http.ResponseWriter, r *http.Request) {
 	var req SetLimitsRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		BadRequest(w, "invalid request body")
+		return
+	}
+
+	if err := h.limits.ValidateTTLDays(req.DefaultTTLDays); err != nil {
+		BadRequest(w, err.Error())
 		return
 	}
 

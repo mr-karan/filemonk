@@ -81,7 +81,7 @@ func TestJobRunnerStopWaitsForManualRun(t *testing.T) {
 		t.Fatal("Stop did not return after the manual run finished")
 	}
 	store := repository.NewJobRepository(env.DB.Pool)
-	acquired, tookOver, err := store.AcquireLease(ctx, job.definition().ID, uuid.New(), time.Minute)
+	acquired, tookOver, err := store.AcquireLease(ctx, job.definition().ID, uuid.New(), time.Minute, false)
 	if err != nil || !acquired || tookOver {
 		t.Errorf("next runner could not acquire the released lease: acquired=%v, tookOver=%v, err=%v", acquired, tookOver, err)
 	}

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -151,7 +150,7 @@ func (s *UploadSessions) Start(ctx context.Context, actor Actor, project *model.
 	if err != nil {
 		return nil, "", err
 	}
-	ttl, err := uploadTTLDays(input.TTLDays, input.ClearTTL)
+	ttl, err := s.ops.ParseUploadTTL(input.TTLDays, input.ClearTTL)
 	if err != nil {
 		return nil, "", err
 	}
@@ -216,24 +215,6 @@ func (s *UploadSessions) destination(ctx context.Context, actor Actor, projectID
 		return uuid.Nil, &UploadSessionError{Issue: UploadInvalid, Message: "invalid folder", Cause: err}
 	}
 	return folderID, nil
-}
-
-func uploadTTLDays(rawDays string, clear bool) (*int, error) {
-	if clear {
-		zero := 0
-		return &zero, nil
-	}
-	if rawDays == "" {
-		return nil, nil
-	}
-	days, err := strconv.Atoi(rawDays)
-	if err != nil {
-		return nil, &UploadSessionError{Issue: UploadInvalid, Message: "invalid ttl_days: must be a number", Cause: err}
-	}
-	if days <= 0 {
-		return nil, &UploadSessionError{Issue: UploadInvalid, Message: "invalid ttl_days: must be greater than 0", Cause: ErrInvalidTTL}
-	}
-	return &days, nil
 }
 
 func (s *UploadSessions) prepareReplacement(ctx context.Context, actor Actor, upload *model.IncompleteUpload, rawFileID, rawRevisionID string) error {

@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/mr-karan/filemonk/internal/auth"
+	"github.com/mr-karan/filemonk/internal/jobs"
 	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
@@ -26,6 +27,8 @@ type SettingsHandler struct {
 	system    service.SystemInfo
 	storage   *service.StorageConfigService
 	providers []auth.ProviderInfo
+	fileTTL   *repository.FileTTLBackfill
+	jobRunner *jobs.Runner
 }
 
 func NewSettingsHandler(
@@ -34,6 +37,8 @@ func NewSettingsHandler(
 	system service.SystemInfo,
 	storage *service.StorageConfigService,
 	providers []auth.ProviderInfo,
+	fileTTL *repository.FileTTLBackfill,
+	jobRunner *jobs.Runner,
 ) *SettingsHandler {
 	return &SettingsHandler{
 		settings:  settings,
@@ -41,6 +46,8 @@ func NewSettingsHandler(
 		system:    system,
 		storage:   storage,
 		providers: providers,
+		fileTTL:   fileTTL,
+		jobRunner: jobRunner,
 	}
 }
 
@@ -48,6 +55,8 @@ func NewSettingsHandler(
 func (h *SettingsHandler) RegisterRoutes(r chi.Router) {
 	r.Get("/", h.Get)
 	r.Put("/", h.Update)
+	r.Get("/file-ttl-backfill", h.PreviewFileTTL)
+	r.Post("/file-ttl-backfill", h.ApplyFileTTL)
 
 	// Bootstrap configuration, redacted. Read-only because it has to be: the
 	// database URL cannot be read from the database, and the JWT secret gates
@@ -133,6 +142,50 @@ func (h *SettingsHandler) Update(w http.ResponseWriter, r *http.Request) {
 	})
 
 	Success(w, after)
+}
+
+func (h *SettingsHandler) PreviewFileTTL(w http.ResponseWriter, r *http.Request) {
+	capDays := h.settings.Get().MaxTTLDays
+	impact, err := h.fileTTL.Preview(r.Context(), capDays)
+	if err != nil {
+		slog.ErrorContext(r.Context(), "failed to preview file lifetime update", "error", err)
+		InternalError(w, "failed to preview file lifetime update")
+		return
+	}
+	Success(w, map[string]any{"max_ttl_days": capDays, "projects": impact})
+}
+
+func (h *SettingsHandler) ApplyFileTTL(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	var in struct {
+		MaxTTLDays int `json:"max_ttl_days"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		BadRequest(w, "invalid request body")
+		return
+	}
+	capDays := h.settings.Get().MaxTTLDays
+	if capDays == 0 {
+		BadRequest(w, "set a maximum file lifetime before applying it")
+		return
+	}
+	if in.MaxTTLDays != capDays {
+		Conflict(w, "the maximum file lifetime changed. Refresh the preview and try again.")
+		return
+	}
+	if err := h.fileTTL.Queue(ctx, capDays, middleware.RequestFacts(ctx)); err != nil {
+		if errors.Is(err, repository.ErrFileTTLBackfillUnavailable) {
+			Conflict(w, err.Error())
+			return
+		}
+		slog.ErrorContext(ctx, "failed to queue file lifetime update", "error", err)
+		InternalError(w, "failed to queue file lifetime update")
+		return
+	}
+	if err := h.jobRunner.RunNow(ctx, repository.FileTTLBackfillJobID); err != nil {
+		slog.WarnContext(ctx, "file lifetime update will run on the next schedule", "error", err)
+	}
+	JSON(w, http.StatusAccepted, Response{Data: map[string]string{"job_id": repository.FileTTLBackfillJobID}})
 }
 
 // System exposes only the bootstrap configuration redacted by service.SystemInfo.

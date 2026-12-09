@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -53,7 +55,8 @@ func (s *LimitsService) ForProject(ctx context.Context, projectID uuid.UUID) Lim
 	return s.effectiveLimits(resolved)
 }
 
-// A project or team override wins even when it raises the instance limit.
+// Project and team overrides take precedence over instance defaults.
+// The instance cap applies to inherited file lifetimes at every tier.
 func (s *LimitsService) effectiveLimits(overrides repository.Limits) Limits {
 	instance := s.settings.Get()
 	limits := Limits{
@@ -69,56 +72,136 @@ func (s *LimitsService) effectiveLimits(overrides repository.Limits) Limits {
 	if overrides.DefaultTTLDays != nil {
 		limits.DefaultTTLDays = *overrides.DefaultTTLDays
 	}
+	limits.DefaultTTLDays = clampInheritedTTLDays(limits.DefaultTTLDays, instance.MaxTTLDays)
 	return limits
 }
 
-// ExpiresAt resolves TTL from the upload, the nearest folder default, then
-// the project's effective default. An explicit zero means keep indefinitely
-// and stops the search.
-func (s *LimitsService) ExpiresAt(ctx context.Context, projectID, folderID uuid.UUID, uploadTTLDays *int) *time.Time {
+var ErrFileTTLRange = errors.New("file lifetime would exceed year 9999")
+
+func exceedsFileTTLRange(days int) bool {
+	lastExpiry := time.Date(9999, time.December, 31, 23, 59, 59, 0, time.UTC)
+	return int64(days) > (lastExpiry.Unix()-time.Now().Unix())/86400
+}
+
+func clampInheritedTTLDays(days, capDays int) int {
+	if capDays > 0 && (days <= 0 || days > capDays) {
+		return capDays
+	}
+	return days
+}
+
+type FileTTLCapError struct {
+	Days int
+}
+
+func (e *FileTTLCapError) Error() string {
+	return fmt.Sprintf("files must expire within the instance maximum of %d days", e.Days)
+}
+
+func (s *LimitsService) ValidateTTLDays(days *int) error {
+	return validateTTLDays(days, s.settings.Get().MaxTTLDays)
+}
+
+func validateTTLDays(days *int, capDays int) error {
+	if capDays > 0 && days != nil && (*days <= 0 || *days > capDays) {
+		return &FileTTLCapError{Days: capDays}
+	}
+	if days != nil && exceedsFileTTLRange(*days) {
+		return ErrFileTTLRange
+	}
+	return nil
+}
+
+func (s *LimitsService) ValidateFileExpiry(expiry *time.Time, clear bool) error {
+	capDays := s.settings.Get().MaxTTLDays
+	if capDays > 0 && (clear || (expiry != nil && expiry.After(time.Now().UTC().AddDate(0, 0, capDays)))) {
+		return &FileTTLCapError{Days: capDays}
+	}
+	return nil
+}
+
+func (s *LimitsService) FileExpiryLimit() *time.Time {
+	capDays := s.settings.Get().MaxTTLDays
+	if capDays == 0 {
+		return nil
+	}
+	at := time.Now().UTC().AddDate(0, 0, capDays)
+	return &at
+}
+
+// ExpiresAt resolves the upload TTL, nearest folder default, then the
+// project's effective default. Inherited values fall within the instance cap.
+func (s *LimitsService) ExpiresAt(ctx context.Context, projectID, folderID uuid.UUID, uploadTTLDays *int) (*time.Time, error) {
+	return s.expiresAt(ctx, projectID, folderID, uploadTTLDays, s.settings.Get().MaxTTLDays)
+}
+
+// RevisionExpiresAt supplies a deadline that can only shorten a file's
+// existing expiry. Without a cap, versions keep the file's original expiry.
+func (s *LimitsService) RevisionExpiresAt(_ context.Context, _, _ uuid.UUID, uploadTTLDays *int) (*time.Time, error) {
+	if uploadTTLDays == nil {
+		return s.FileExpiryLimit(), nil
+	}
+	capDays := s.settings.Get().MaxTTLDays
+	if err := validateTTLDays(uploadTTLDays, capDays); err != nil || capDays == 0 {
+		return nil, err
+	}
+	at := time.Now().UTC().AddDate(0, 0, *uploadTTLDays)
+	return &at, nil
+}
+
+func (s *LimitsService) expiresAt(ctx context.Context, projectID, folderID uuid.UUID, uploadTTLDays *int, capDays int) (*time.Time, error) {
+	if err := validateTTLDays(uploadTTLDays, capDays); err != nil {
+		return nil, err
+	}
 	days := uploadTTLDays
 	if days != nil && *days == 0 {
-		return nil
+		return nil, nil
 	}
 
 	if days == nil {
 		// A folder lookup failure falls through to the project default rather
 		// than to "keep forever": losing the policy is the worse outcome.
 		if inherited, err := s.folders.GetInheritedTTL(ctx, folderID); err == nil {
-			days = inherited
+			if inherited != nil {
+				d := clampInheritedTTLDays(*inherited, capDays)
+				days = &d
+			}
 		} else {
 			s.logger.Warn("failed to resolve inherited TTL, using project default",
 				"folder", folderID, "error", err)
 		}
 	}
 
-	if days == nil || *days <= 0 {
-		if d := s.ForProject(ctx, projectID).DefaultTTLDays; d > 0 {
-			days = &d
-		}
+	if days == nil || (capDays == 0 && *days <= 0) {
+		d := s.ForProject(ctx, projectID).DefaultTTLDays
+		days = &d
+	}
+	if *days <= 0 {
+		return nil, nil
 	}
 
-	if days == nil || *days <= 0 {
-		return nil
+	now := time.Now()
+	if capDays > 0 {
+		now = now.UTC()
 	}
-
-	at := time.Now().AddDate(0, 0, *days)
-	return &at
+	at := now.AddDate(0, 0, *days)
+	return &at, nil
 }
 
 // ForGroup resolves the limits a team's projects inherit from it: the team's
 // own values where it has them, the instance settings where it does not.
 //
 // This is the "effective limits" an administrator sees on a team's page. A
-// project of that team can still end up stricter — its own override, or another
-// team it is shared with — so this is what the team contributes, not a promise.
+// project of that team can have tighter limits through another team or a
+// project override. The instance maximum still applies to file lifetime.
 func (s *LimitsService) ForGroup(group *model.Group) Limits {
-	if group == nil {
-		return s.effectiveLimits(repository.Limits{})
+	overrides := repository.Limits{}
+	if group != nil {
+		overrides = repository.Limits{
+			StorageQuotaBytes: group.StorageQuotaBytes,
+			MaxFileSizeBytes:  group.MaxFileSizeBytes,
+			DefaultTTLDays:    group.DefaultTTLDays,
+		}
 	}
-	return s.effectiveLimits(repository.Limits{
-		StorageQuotaBytes: group.StorageQuotaBytes,
-		MaxFileSizeBytes:  group.MaxFileSizeBytes,
-		DefaultTTLDays:    group.DefaultTTLDays,
-	})
+	return s.effectiveLimits(overrides)
 }

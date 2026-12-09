@@ -30,9 +30,10 @@ WHERE f.id = sqlc.arg(id);
 UPDATE files SET storage_key = sqlc.arg(storage_key), size_bytes = sqlc.arg(size_bytes),
     mime_type = sqlc.arg(mime_type), checksum_sha256 = sqlc.arg(checksum_sha256), uploaded_by = sqlc.arg(uploaded_by),
     revision_id = sqlc.arg(revision_id), revision_number = revision_number + 1,
+    expires_at = LEAST(expires_at, sqlc.narg(expiry_limit)::timestamptz),
     content_created_at = clock_timestamp(), updated_at = clock_timestamp()
 WHERE id = sqlc.arg(id)
-RETURNING revision_number, content_created_at;
+RETURNING revision_number, content_created_at, expires_at;
 
 -- name: PruneFileRevisions :exec
 DELETE FROM file_revisions WHERE id IN (
@@ -76,13 +77,13 @@ ORDER BY revision_number DESC;
 
 -- name: GetFileRevisionObject :one
 SELECT v.storage_key, v.name, v.size_bytes, v.mime_type, v.checksum_sha256, v.created_at,
-       f.name AS current_name, fo.path AS folder_path
+       f.name AS current_name, fo.path AS folder_path, f.folder_id
 FROM file_revisions v JOIN files f ON f.id = v.file_id JOIN folders fo ON fo.id = f.folder_id
 WHERE f.id = sqlc.arg(file_id) AND v.id = sqlc.arg(revision_id) AND fo.project_id = sqlc.arg(project_id)
   AND f.deleted_at IS NULL AND fo.deleted_at IS NULL AND (f.expires_at IS NULL OR f.expires_at > NOW())
 UNION ALL
 SELECT f.storage_key, f.name, f.size_bytes, f.mime_type, f.checksum_sha256, f.content_created_at,
-       f.name, fo.path
+       f.name, fo.path, f.folder_id
 FROM files f JOIN folders fo ON fo.id = f.folder_id
 WHERE f.id = sqlc.arg(file_id) AND f.revision_id = sqlc.arg(revision_id) AND fo.project_id = sqlc.arg(project_id)
   AND f.deleted_at IS NULL AND fo.deleted_at IS NULL AND (f.expires_at IS NULL OR f.expires_at > NOW());

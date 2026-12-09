@@ -81,6 +81,7 @@ type FileChanges struct {
 	Name        *string
 	FolderID    *uuid.UUID
 	Metadata    model.JSONB
+	TTLDays     *int
 	ExpiresAt   *time.Time
 	ClearTTL    bool
 	NameAllowed func(string) bool

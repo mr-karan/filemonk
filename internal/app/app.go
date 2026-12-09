@@ -272,7 +272,7 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 	authHandler := handler.NewAuthHandler(oidcMgr, oidcLogin, jwtMgr, userRepo, tokenRepo, auditService, cfg.Server.BaseURL, passwordLogin, resetAttempts, resetCooldown, mailService, logger)
 	cleanup.auth = authHandler
 	userHandler := handler.NewUserHandler(userRepo, mailService, auditService)
-	groupHandler := handler.NewGroupHandler(groupRepo, userRepo, teamRepo, projectRepo, authorizationRepo)
+	groupHandler := handler.NewGroupHandler(groupRepo, userRepo, teamRepo, projectRepo, authorizationRepo, limitsService)
 	roleHandler := handler.NewRoleHandler(authorizationRepo, auditService)
 	patHandler := handler.NewPersonalAccessTokenHandler(patRepo, projectRepo, authorizer)
 	serviceAccountHandler := handler.NewServiceAccountHandler(userRepo, patHandler)
@@ -283,13 +283,14 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 	if oidcMgr != nil {
 		configuredProviders = oidcMgr.Providers()
 	}
-	settingsHandler := handler.NewSettingsHandler(settingsService, auditService, systemInfo, storageConfig, configuredProviders)
 	webdavHandler := handler.NewWebDAVHandler(operations, tree, cfg.Server.BaseURL)
 
+	fileTTLBackfill := repository.NewFileTTLBackfill(db)
 	jobRepo := repository.NewJobRepository(db.Pool)
 	jobRunner := jobs.NewRunner(jobRepo, logger, jobs.RunnerOptions{})
 	cleanup.JobRunner = jobRunner
 	jobHandler := handler.NewJobHandler(jobRunner, jobRepo)
+	settingsHandler := handler.NewSettingsHandler(settingsService, auditService, systemInfo, storageConfig, configuredProviders, fileTTLBackfill, jobRunner)
 
 	projectMW := middleware.NewProjectMiddleware(projectRepo, authorizer)
 	authMW := middleware.NewAuthenticator(jwtMgr, userRepo, patRepo, tokenRepo, cfg.Server.BaseURL)
@@ -325,6 +326,7 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 		Authenticator:       authMW,
 		JobRunner:           jobRunner,
 		Settings:            settingsService,
+		FileTTLBackfill:     fileTTLBackfill,
 		Limits:              limitsService,
 		StorageConfig:       storageConfig,
 		SystemInfo:          systemInfo,
@@ -604,6 +606,13 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 			Description: "Removes expired upload sessions and completion receipts",
 			Schedule:    "0 */5 * * * *",
 			Run:         uploadSessions.CleanupExpiredUploads,
+		},
+		{
+			ID:          repository.FileTTLBackfillJobID,
+			Description: "Applies the file lifetime cap to existing files on request",
+			Schedule:    "0 * * * * *",
+			QueuedOnly:  true,
+			Run:         fileTTLBackfill.Run,
 		},
 		jobs.NewTTLReaperJob(tree, settingsService.TrashRetentionDays, logger),
 		jobs.NewObjectReaperJob(objectDeletionRepo, storageMgr, logger),

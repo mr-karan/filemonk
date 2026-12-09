@@ -3,6 +3,7 @@ package files
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -17,6 +18,9 @@ func (o *Operations) CreateFolder(ctx context.Context, actor Actor, project *mod
 	}
 	if !ValidName(name) {
 		return nil, ErrInvalidName
+	}
+	if err := o.deps.Limits.ValidateTTLDays(ttl); err != nil {
+		return nil, err
 	}
 	if ttl != nil && *ttl <= 0 {
 		return nil, ErrInvalidTTL
@@ -57,7 +61,7 @@ func fileChangeActions(changes repository.FileChanges) []authorization.Action {
 	if changes.FolderID != nil {
 		actions = append(actions, authorization.ActionFileMove)
 	}
-	if changes.Metadata != nil || changes.ExpiresAt != nil || changes.ClearTTL {
+	if changes.Metadata != nil || changes.TTLDays != nil || changes.ExpiresAt != nil || changes.ClearTTL {
 		actions = append(actions, authorization.ActionFileMetadataEdit)
 	}
 	return actions
@@ -78,6 +82,21 @@ func (o *Operations) ChangeFile(ctx context.Context, actor Actor, project *model
 func (o *Operations) applyFileChanges(ctx context.Context, actor Actor, project *model.Project, previous *model.File, changes repository.FileChanges, move *repository.EntryMove, role string, actions []authorization.Action) (*model.File, error) {
 	if changes.Name != nil && !ValidName(*changes.Name) {
 		return nil, ErrInvalidName
+	}
+	if changes.TTLDays != nil {
+		if err := o.deps.Limits.ValidateTTLDays(changes.TTLDays); err != nil {
+			return nil, err
+		}
+		if *changes.TTLDays <= 0 {
+			return nil, ErrInvalidFileTTL
+		}
+		if changes.ExpiresAt != nil || changes.ClearTTL {
+			return nil, ErrConflictingFileExpiry
+		}
+		at := time.Now().UTC().AddDate(0, 0, *changes.TTLDays)
+		changes.ExpiresAt = &at
+	} else if err := o.deps.Limits.ValidateFileExpiry(changes.ExpiresAt, changes.ClearTTL); err != nil {
+		return nil, err
 	}
 	policy := o.UploadPolicy()
 	check := fileCheck(actor, actions[0], actions[1:]...)
@@ -154,6 +173,9 @@ func (o *Operations) applyFolderChanges(ctx context.Context, actor Actor, projec
 	if changes.Name != nil && !ValidName(*changes.Name) {
 		return nil, ErrInvalidName
 	}
+	if err := o.deps.Limits.ValidateTTLDays(changes.DefaultTTLDays); err != nil {
+		return nil, err
+	}
 	if !changes.ClearTTL && changes.DefaultTTLDays != nil && *changes.DefaultTTLDays <= 0 {
 		return nil, ErrInvalidTTL
 	}
@@ -228,7 +250,7 @@ func (o *Operations) Restore(ctx context.Context, actor Actor, project *model.Pr
 	if _, err := o.require(ctx, actor, resource, permission); err != nil {
 		return "", err
 	}
-	restored, err := o.deps.Tree.RestoreTrashEntry(ctx, project.ID, entry.ID, entry.Kind, func(ctx context.Context, access authorization.TxAccess) error {
+	restored, err := o.deps.Tree.RestoreTrashEntry(ctx, project.ID, entry.ID, entry.Kind, o.deps.Limits.FileExpiryLimit(), func(ctx context.Context, access authorization.TxAccess) error {
 		return mutationCheck(ctx, actor, authorization.ProjectResource(project.ID), access, permission)
 	})
 	if err != nil {

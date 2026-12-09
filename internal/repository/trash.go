@@ -176,15 +176,15 @@ type RestoredEntry struct {
 }
 
 // RestoreTrashEntry puts an entry back and reports its destination.
-func (r *TreeStore) RestoreTrashEntry(ctx context.Context, projectID, id uuid.UUID, kind model.ResourceType, check func(context.Context, authorization.TxAccess) error) (RestoredEntry, error) {
+func (r *TreeStore) RestoreTrashEntry(ctx context.Context, projectID, id uuid.UUID, kind model.ResourceType, expiryLimit *time.Time, check func(context.Context, authorization.TxAccess) error) (RestoredEntry, error) {
 	restored, err := mutateProject(ctx, r.db, projectID, true, func(m *projectMutation) (RestoredEntry, error) {
 		if err := check(ctx, &txAccess{queries: m.q}); err != nil {
 			return RestoredEntry{}, err
 		}
 		if kind == model.ResourceTypeFolder {
-			return m.restoreFolder(ctx, id)
+			return m.restoreFolder(ctx, id, expiryLimit)
 		}
-		return m.restoreFile(ctx, id)
+		return m.restoreFile(ctx, id, expiryLimit)
 	})
 	if errors.Is(err, ErrProjectNotFound) {
 		return RestoredEntry{}, ErrTrashEntryNotFound
@@ -192,7 +192,7 @@ func (r *TreeStore) RestoreTrashEntry(ctx context.Context, projectID, id uuid.UU
 	return restored, err
 }
 
-func (m *projectMutation) restoreFile(ctx context.Context, fileID uuid.UUID) (RestoredEntry, error) {
+func (m *projectMutation) restoreFile(ctx context.Context, fileID uuid.UUID, expiryLimit *time.Time) (RestoredEntry, error) {
 	projectID := m.projectID
 	row, err := m.q.GetTrashedFileForRestore(ctx, sqlc.GetTrashedFileForRestoreParams{ID: fileID, ProjectID: projectID})
 	if err != nil {
@@ -229,16 +229,15 @@ func (m *projectMutation) restoreFile(ctx context.Context, fileID uuid.UUID) (Re
 		return RestoredEntry{}, err
 	}
 
-	// Restoring an expired file clears its elapsed TTL so the next reaper pass
-	// does not immediately trash it again. A future TTL still applies.
-	if err := m.q.RestoreFile(ctx, sqlc.RestoreFileParams{ID: fileID, FolderID: folderID, Name: name}); err != nil {
+	// Give restored files a new expiry if the old one elapsed and a cap applies.
+	if err := m.q.RestoreFile(ctx, sqlc.RestoreFileParams{ID: fileID, FolderID: folderID, Name: name, ExpiryLimit: TimePtrToTimestamptz(expiryLimit)}); err != nil {
 		return RestoredEntry{}, fmt.Errorf("failed to restore file: %w", err)
 	}
 
 	return RestoredEntry{Name: name, Path: entryPath(parent.Path, name)}, nil
 }
 
-func (m *projectMutation) restoreFolder(ctx context.Context, folderID uuid.UUID) (RestoredEntry, error) {
+func (m *projectMutation) restoreFolder(ctx context.Context, folderID uuid.UUID, expiryLimit *time.Time) (RestoredEntry, error) {
 	projectID := m.projectID
 	row, err := m.q.GetTrashedFolderForRestore(ctx, sqlc.GetTrashedFolderForRestoreParams{ID: folderID, ProjectID: projectID})
 	if err != nil {
@@ -301,7 +300,7 @@ func (m *projectMutation) restoreFolder(ctx context.Context, folderID uuid.UUID)
 		return RestoredEntry{}, fmt.Errorf("failed to restore subtree: %w", err)
 	}
 
-	if _, err := m.q.RestoreFolderFiles(ctx, sqlc.RestoreFolderFilesParams{ID: folderID, DeletedAt: TimeToTimestamptz(deletedAt)}); err != nil {
+	if _, err := m.q.RestoreFolderFiles(ctx, sqlc.RestoreFolderFilesParams{ID: folderID, DeletedAt: TimeToTimestamptz(deletedAt), ExpiryLimit: TimePtrToTimestamptz(expiryLimit)}); err != nil {
 		return RestoredEntry{}, fmt.Errorf("failed to restore subtree contents: %w", err)
 	}
 

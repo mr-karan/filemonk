@@ -55,7 +55,7 @@ function folderActions({ basePath, createFolder, rename, recovery, removed }) {
 
 function projectFolderView({
   basePath, folderIDs, slug, folderID, userID, canUpload, canCreateFolders, replaceTargets, canDelete,
-  groups, memberRole, grantRole, shareExpiry, linksEnabled, ownerID,
+  groups, memberRole, grantRole, shareExpiry, linksEnabled, ownerID, maxTTLDays = 0,
 }) {
   const folderSet = new Set(folderIDs);
   const targetsByFolder = new Map([[folderID, new Map(replaceTargets?.map(target => [target.name, target]))]]);
@@ -125,6 +125,7 @@ function projectFolderView({
         const destination = up.folderID || folderID;
         const scope = { ...this.uploadScope, folderID: destination };
         const metadata = { folder_id: destination, conflict_policy: up.record?.conflictPolicy || up.conflictPolicy || this.uploadConflictPolicy };
+        if (up.ttlDays) metadata.ttl_days = up.ttlDays;
         if (metadata.conflict_policy === 'replace' && !up.record) {
           if (!targetsByFolder.has(destination)) {
             const listing = await api('uploadTargets', `${basePath}/folders/${destination}`, 'GET', null, { silent: true });
@@ -196,13 +197,14 @@ function projectFolderView({
 
       // Expiry. A folder carries a default lifetime in days for future
       // uploads; a file carries an absolute moment it will be deleted.
-      openExpiry(id, name, isFolder, ttlDays, expiresAt) {
-        this.expiryTarget = { id, name, isFolder, expiresAt: expiresAt || '' };
+      openExpiry(id, name, isFolder, ttlDays, expiresAt, canKeepExpiry) {
+        const folderDays = maxTTLDays && ttlDays > maxTTLDays ? maxTTLDays : ttlDays;
+        const customDays = maxTTLDays && folderDays && folderDays !== maxTTLDays &&
+          ![1, 7, 30, 90, 365].includes(folderDays) ? String(folderDays) : '';
+        this.expiryTarget = { id, name, isFolder, expiresAt, canKeepExpiry, customDays };
         this.expiryForm = {
-          // Folder lifetimes are day counts. A file keeps its exact absolute
-          // expiry until the user explicitly chooses another option or clears it.
-          days: isFolder ? (ttlDays ? String(ttlDays) : '') : (expiresAt ? 'current' : ''),
-          originalExpiresAt: expiresAt || '',
+          days: isFolder ? String(folderDays || '') :
+            (canKeepExpiry ? 'current' : String(maxTTLDays || '')),
         };
         this.$refs.expiryDialog.showModal();
       },
@@ -225,18 +227,16 @@ function projectFolderView({
             days ? { default_ttl_days: days } : { clear_ttl: true });
         } else {
           let body = { clear_ttl: true };
-          if (selected === 'current' && this.expiryForm.originalExpiresAt) {
-            body = { expires_at: this.expiryForm.originalExpiresAt };
+          if (selected === 'current') {
+            body = { expires_at: this.expiryTarget.expiresAt };
           } else if (days) {
-            const at = new Date();
-            at.setDate(at.getDate() + days);
-            body = { expires_at: at.toISOString() };
+            body = { ttl_days: days };
           }
           await api('expiry', `${basePath}/files/${id}/metadata`, 'PATCH', body);
         }
 
         this.$refs.expiryDialog.close();
-        u.reload(selected === 'current' || days ? 'Lifetime updated' : 'Lifetime removed');
+        u.reload(selected === 'current' || days || maxTTLDays ? 'Lifetime updated' : 'Lifetime removed');
       },
 
       async removeMany(ids) {

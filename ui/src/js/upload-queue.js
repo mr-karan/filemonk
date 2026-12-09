@@ -64,13 +64,14 @@ export function uploadQueue({ canUpload, waiting = 'Queued', working, onBatchSet
     },
 
     enqueueUploads(entries) {
+      const ttlDays = this.$refs?.uploadTTL?.value || '';
       for (const { file, folderID, relativeName } of entries) {
         const preflight = preflightUpload(file);
         const up = {
           id: ++nextID, name: relativeName || file.name, folderID, file: preflight.allowed ? file : null,
           progress: 0, state: preflight.allowed ? 'queued' : 'error',
           statusText: preflight.allowed ? waiting : preflight.statusText,
-          controller: null, record: null, conflictPolicy: '',
+          controller: null, record: null, conflictPolicy: '', ttlDays,
         };
         this.uploads.push(up);
         this.pendingUploads.push(up);

@@ -118,10 +118,12 @@ func (actor Actor) auditFacts() model.RequestFacts {
 }
 
 var (
-	ErrNoChanges   = errors.New("no changes requested")
-	ErrInvalidName = errors.New("invalid name")
-	ErrMissingName = errors.New("name is required")
-	ErrInvalidTTL  = errors.New("default_ttl_days must be greater than 0")
+	ErrNoChanges             = errors.New("no changes requested")
+	ErrInvalidName           = errors.New("invalid name")
+	ErrMissingName           = errors.New("name is required")
+	ErrInvalidTTL            = errors.New("default_ttl_days must be greater than 0")
+	ErrInvalidFileTTL        = errors.New("ttl_days must be greater than 0")
+	ErrConflictingFileExpiry = errors.New("ttl_days cannot be combined with expires_at or clear_ttl")
 )
 
 type FileTypeError struct {

@@ -3,6 +3,14 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 FileMonk uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Added
+
+- Instance-wide maximum file TTL in **Administration > Settings > Files**,
+  with a per-project preview and an audited job to apply the cap to existing
+  files.
+
 ## v0.1.2 - 2026-11-30
 
 ### Added

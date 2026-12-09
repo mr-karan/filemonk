@@ -367,7 +367,7 @@ func (v adminGroupView) EffectiveLimits() []limitRow {
 	if v.Limits.DefaultTTLDays > 0 {
 		ttl.Value = Pluralize(v.Limits.DefaultTTLDays, "day", "days")
 	}
-	if v.Group.DefaultTTLDays != nil {
+	if v.Group.DefaultTTLDays != nil && *v.Group.DefaultTTLDays == v.Limits.DefaultTTLDays {
 		ttl.Source = fromTeam
 	}
 
@@ -524,7 +524,8 @@ func (s *Server) AdminServiceAccountsPage(w http.ResponseWriter, r *http.Request
 
 type adminJobsView struct {
 	View
-	Jobs []model.JobStatus
+	Jobs                 []model.JobStatus
+	FileTTLBackfillJobID string
 }
 
 // AdminJobsPage shows the scheduled maintenance jobs and their health.
@@ -536,8 +537,9 @@ func (s *Server) AdminJobsPage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	data := adminJobsView{
-		View: s.page(r, "Background jobs", "admin.jobs"),
-		Jobs: list,
+		View:                 s.page(r, "Background jobs", "admin.jobs"),
+		Jobs:                 list,
+		FileTTLBackfillJobID: repository.FileTTLBackfillJobID,
 	}
 
 	s.render(w, r, "page-admin-jobs", data)
@@ -545,6 +547,8 @@ func (s *Server) AdminJobsPage(w http.ResponseWriter, r *http.Request) {
 
 type adminSettingsView struct {
 	View
+	FileTTLImpact       []repository.FileTTLImpact
+	FileTTLPreviewError bool
 	Settings            service.Settings
 	RegistrationEnabled bool
 	OIDCProviders       []auth.ProviderInfo
@@ -575,6 +579,15 @@ func (s *Server) renderSettings(w http.ResponseWriter, r *http.Request, title, p
 		RegistrationEnabled: s.deps.RegistrationEnabled,
 		OIDCProviders:       s.deps.OIDCProviders,
 		AdminHasIdentity:    view.User != nil && auth.UsableIdentity(view.User.OIDCIssuer, s.deps.OIDCProviders),
+	}
+
+	if pageID == "admin.settings.files" && data.Settings.MaxTTLDays > 0 {
+		impact, err := s.deps.FileTTLBackfill.Preview(r.Context(), data.Settings.MaxTTLDays)
+		if err != nil {
+			s.deps.Logger.ErrorContext(r.Context(), "failed to preview file lifetime update", "error", err)
+			data.FileTTLPreviewError = true
+		}
+		data.FileTTLImpact = impact
 	}
 
 	s.render(w, r, tpl, data)

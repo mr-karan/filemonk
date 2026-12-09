@@ -130,7 +130,7 @@ FOR UPDATE OF f;
 -- trash-exempt: The caller has locked the trashed file it is restoring.
 UPDATE files
 SET deleted_at = NULL, deleted_by = NULL, folder_id = $2, name = $3,
-    expires_at = CASE WHEN expires_at <= statement_timestamp() THEN NULL ELSE expires_at END,
+    expires_at = LEAST(CASE WHEN expires_at > statement_timestamp() THEN expires_at END, sqlc.narg(expiry_limit)::timestamptz),
     updated_at = NOW()
 WHERE id = $1;
 
@@ -193,7 +193,7 @@ WITH RECURSIVE subtree AS (
 )
 UPDATE files
 SET deleted_at = NULL, deleted_by = NULL,
-    expires_at = CASE WHEN expires_at <= statement_timestamp() THEN NULL ELSE expires_at END,
+    expires_at = LEAST(CASE WHEN expires_at > statement_timestamp() THEN expires_at END, sqlc.narg(expiry_limit)::timestamptz),
     updated_at = NOW()
 WHERE files.folder_id IN (SELECT id FROM subtree) AND files.deleted_at = $2;
 

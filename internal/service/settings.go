@@ -67,8 +67,10 @@ type Settings struct {
 	PasswordLoginEnabled bool `json:"password_login_enabled"`
 
 	// DefaultTTLDays applies to new files with no folder or upload TTL.
-	// 0 means files are kept indefinitely.
+	// 0 uses the instance maximum, or keeps files indefinitely without a maximum.
 	DefaultTTLDays int `json:"default_ttl_days"`
+	// MaxTTLDays bounds file expiry. 0 disables the cap.
+	MaxTTLDays int `json:"max_ttl_days"`
 	// TrashRetentionDays is how long a deleted file or folder stays
 	// restorable before the reaper destroys it and its objects. 0 keeps the
 	// trash forever, which also means its bytes are never reclaimed.
@@ -117,11 +119,17 @@ func (s *Settings) Validate() error {
 	if s.MaxFileSizeBytes > 0 && s.MaxFileSizeBytes < s.ChunkSizeBytes {
 		return fmt.Errorf("max file size must be at least the chunk size")
 	}
-	if s.ShareMaxExpiryDays < 0 || s.ShareDefaultExpiryDays < 0 || s.DefaultTTLDays < 0 || s.TrashRetentionDays < 0 {
+	if s.ShareMaxExpiryDays < 0 || s.ShareDefaultExpiryDays < 0 || s.DefaultTTLDays < 0 || s.MaxTTLDays < 0 || s.TrashRetentionDays < 0 {
 		return fmt.Errorf("day counts cannot be negative")
 	}
 	if s.ShareMaxExpiryDays > 0 && s.ShareDefaultExpiryDays > s.ShareMaxExpiryDays {
 		return fmt.Errorf("default share expiry cannot exceed the maximum")
+	}
+	if exceedsFileTTLRange(s.MaxTTLDays) {
+		return fmt.Errorf("maximum file lifetime would exceed year 9999")
+	}
+	if s.MaxTTLDays > 0 && s.DefaultTTLDays > s.MaxTTLDays {
+		return fmt.Errorf("default file lifetime cannot exceed the instance maximum of %d days", s.MaxTTLDays)
 	}
 	if err := s.normaliseDomains(); err != nil {
 		return err

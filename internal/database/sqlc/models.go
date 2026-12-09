@@ -383,6 +383,7 @@ type BackgroundJob struct {
 	UpdatedAt      pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
 	LeaseOwner     pgtype.UUID        `db:"lease_owner" json:"lease_owner"`
 	LeaseExpiresAt pgtype.Timestamptz `db:"lease_expires_at" json:"lease_expires_at"`
+	PendingPayload []byte             `db:"pending_payload" json:"pending_payload"`
 }
 
 type File struct {

@@ -169,24 +169,48 @@ Two windows, and they stack.
 A 7-day TTL with 30-day retention keeps the bytes for 37 days. The retention
 window is the undo, not part of the lifetime.
 
-### TTL precedence, resolved in one place
+### How FileMonk chooses a file lifetime
 
-`LimitsService.ExpiresAt` is the only code that decides when a new file
-expires. Most specific wins:
+FileMonk checks the upload first, then the nearest folder default, then the
+project's effective default. When several teams apply to a project, the
+shortest team default wins. When no team supplies a default, FileMonk uses the
+instance's `default_ttl_days`.
 
-1. The per-upload TTL, if the upload carried one
-2. The nearest ancestor folder's `default_ttl_days`
-3. The project's effective default: the project's own override, else the
-   owning team's policy (where several teams apply, the **most restrictive**
-   wins), else the instance-wide `default_ttl_days`
+An administrator can set `max_ttl_days` under **Administration > Settings >
+Files**. A positive value caps new files and new versions. FileMonk uses the
+cap when an inherited lifetime is unset, zero, or above the cap. Explicit
+file lifetimes of zero or above the cap return HTTP 400, as do requests to
+clear a file's expiry. You can still clear a folder or team override to
+inherit its lifetime.
 
-An explicit **0 anywhere in the chain means "keep indefinitely"** and stops
-the search. The value is stamped on the file row once, at creation. Changing
-a folder or team policy later affects only files uploaded afterwards.
+- TUS accepts `ttl_days` in `Upload-Metadata`.
+- Project uploads accept a `ttl_days` multipart field.
+- Shared-folder and public drop uploads always inherit a lifetime.
+- WebDAV `PUT` and `COPY` accept the `X-File-TTL-Days` header.
 
-Every upload path calls the same method, including TUS, single-request project
-uploads, WebDAV, share uploads, and public file drops, so folder and team
-retention rules apply consistently everywhere.
+Omit the field to inherit a lifetime. With the cap off, use `clear_ttl=true`
+in TUS metadata or the project upload form, or send `X-File-Clear-TTL: true` over
+WebDAV to create a file that stays live indefinitely. Cap changes take effect
+for TUS uploads when they publish, including uploads that started before the
+change.
+
+Versions share the expiry of their file. With the cap on, publishing a version
+shortens an expiry above the cap or assigns an expiry to a file without one.
+An explicit lifetime on a version upload can shorten the expiry further. Restoring a file from trash preserves a
+future expiry within the cap and gives other restored files the capped
+lifetime.
+
+### Apply the cap to existing files
+
+After you save a cap, **Administration > Settings > Files** estimates the number
+and current size of affected files by project. Select **Apply to existing
+files** to queue a job. The job shortens live file lifetimes that extend past
+the deadline and assigns that deadline to live files with no expiry. The
+deadline is set when you queue the job. Files in trash are skipped. The audit
+log records who queued the job, the cap, and the number of files updated.
+
+The regular TTL reaper moves those files to trash when they expire. Trash
+retention then determines when FileMonk deletes them permanently.
 
 ### The cost of `trash_retention_days: 0`
 

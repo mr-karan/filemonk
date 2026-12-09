@@ -131,7 +131,7 @@
 					{{ end }}
 					{{ if $e.CanEditTTL }}
 						<button type="button" role="menuitem" class="ghost"
-							@click="openExpiry({{ ToJSON $e.ID }}, {{ ToJSON $e.Name }}, {{ ToJSON $e.IsFolder }}, {{ ToJSON $e.TTLDays }}, {{ ToJSON $e.ExpiresAt }})"
+							@click="openExpiry({{ ToJSON $e.ID }}, {{ ToJSON $e.Name }}, {{ ToJSON $e.IsFolder }}, {{ ToJSON $e.TTLDays }}, {{ ToJSON $e.ExpiresAt }}, {{ CanKeepFileExpiry $e.ExpiresAt }})"
 							data-cy="btn-expiry">{{ Icon "clock" }} {{ if $e.IsFolder }}Set folder lifetime{{ else }}Set expiry{{ end }}</button>
 					{{ end }}
 

@@ -76,6 +76,7 @@ type UpdateFileRequest struct {
 	Name      *string     `json:"name,omitempty"`
 	FolderID  *uuid.UUID  `json:"folder_id,omitempty"`
 	Metadata  model.JSONB `json:"metadata,omitempty"`
+	TTLDays   *int        `json:"ttl_days,omitempty"`
 	ExpiresAt *time.Time  `json:"expires_at,omitempty"`
 	ClearTTL  bool        `json:"clear_ttl,omitempty"`
 }
@@ -126,7 +127,7 @@ func (h *FileHandler) update(w http.ResponseWriter, r *http.Request, mode fileUp
 
 	updated, err := h.operations.ChangeFile(r.Context(), requestActor(r, files.ProjectAccess), project, file.File, repository.FileChanges{
 		Name: req.Name, FolderID: req.FolderID, Metadata: req.Metadata,
-		ExpiresAt: req.ExpiresAt, ClearTTL: req.ClearTTL,
+		TTLDays: req.TTLDays, ExpiresAt: req.ExpiresAt, ClearTTL: req.ClearTTL,
 	})
 	if err != nil {
 		writeJSONFileError(w, err, "failed to update file")
@@ -136,15 +137,16 @@ func (h *FileHandler) update(w http.ResponseWriter, r *http.Request, mode fileUp
 }
 
 func validFileUpdateForMode(req UpdateFileRequest, mode fileUpdateMode) bool {
+	hasExpiryChange := req.TTLDays != nil || req.ExpiresAt != nil || req.ClearTTL
 	switch mode {
 	case fileUpdateName:
-		return req.Name != nil && req.FolderID == nil && req.Metadata == nil && req.ExpiresAt == nil && !req.ClearTTL
+		return req.Name != nil && req.FolderID == nil && req.Metadata == nil && !hasExpiryChange
 	case fileUpdateMove:
-		return req.Name == nil && req.FolderID != nil && req.Metadata == nil && req.ExpiresAt == nil && !req.ClearTTL
+		return req.Name == nil && req.FolderID != nil && req.Metadata == nil && !hasExpiryChange
 	case fileUpdateMetadata:
-		return req.Name == nil && req.FolderID == nil && (req.Metadata != nil || req.ExpiresAt != nil || req.ClearTTL)
+		return req.Name == nil && req.FolderID == nil && (req.Metadata != nil || hasExpiryChange)
 	case fileUpdateAll:
-		return req.Name != nil || req.FolderID != nil || req.Metadata != nil || req.ExpiresAt != nil || req.ClearTTL
+		return req.Name != nil || req.FolderID != nil || req.Metadata != nil || hasExpiryChange
 	default:
 		return false
 	}
