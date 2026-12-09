@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"sort"
 	"strings"
 	"sync"
@@ -115,6 +116,10 @@ func DefaultSettings() Settings {
 }
 
 func (s *Settings) Validate() error {
+	return s.validate(false)
+}
+
+func (s *Settings) validate(loadingStoredSettings bool) error {
 	if s.FileVersionLimit < 1 || s.FileVersionLimit > 100 {
 		return fmt.Errorf("file version limit must be between 1 and 100, including the current version")
 	}
@@ -149,7 +154,13 @@ func (s *Settings) Validate() error {
 		return fmt.Errorf("maximum personal file lifetime must fit between today and year 9999")
 	}
 	if capDays := s.FileTTLCap(true); capDays > 0 && s.PersonalDefaultTTLDays > capDays {
-		return fmt.Errorf("default personal file lifetime cannot exceed the effective maximum of %d days", capDays)
+		// Before personal caps, the instance maximum only restricted the
+		// personal default when personal workspaces were enabled.
+		exceedsPreviousCap := s.PersonalWorkspacesEnabled && s.MaxTTLDays > 0 && s.PersonalDefaultTTLDays > s.MaxTTLDays
+		if !loadingStoredSettings || exceedsPreviousCap {
+			return fmt.Errorf("default personal file lifetime cannot exceed the effective maximum of %d days", capDays)
+		}
+		s.PersonalDefaultTTLDays = capDays
 	}
 	if err := s.normaliseDomains(); err != nil {
 		return err
@@ -264,15 +275,17 @@ func (s *Settings) normaliseFileExtensions() error {
 // SettingsService reads and writes runtime settings, caching the current
 // value so callers on the request path don't hit the database.
 type SettingsService struct {
-	repo *repository.SettingsRepository
+	repo   *repository.SettingsRepository
+	logger *slog.Logger
 
-	reloadMu sync.Mutex
-	mu       sync.RWMutex
-	current  Settings
+	reloadMu            sync.Mutex
+	warnedPersonalClamp bool
+	mu                  sync.RWMutex
+	current             Settings
 }
 
-func NewSettingsService(ctx context.Context, repo *repository.SettingsRepository) (*SettingsService, error) {
-	s := &SettingsService{repo: repo, current: DefaultSettings()}
+func NewSettingsService(ctx context.Context, repo *repository.SettingsRepository, logger *slog.Logger) (*SettingsService, error) {
+	s := &SettingsService{repo: repo, logger: logger, current: DefaultSettings()}
 
 	if err := s.Reload(ctx); err != nil {
 		return nil, err
@@ -328,9 +341,14 @@ func (s *SettingsService) Reload(ctx context.Context) error {
 		}
 	}
 
-	// A stored value could predate a validation rule; clamp before publishing.
-	if err := settings.Validate(); err != nil {
+	storedPersonalDefault := settings.PersonalDefaultTTLDays
+	if err := settings.validate(true); err != nil {
 		return fmt.Errorf("stored settings are invalid: %w", err)
+	}
+	if settings.PersonalDefaultTTLDays != storedPersonalDefault && !s.warnedPersonalClamp {
+		s.logger.WarnContext(ctx, "clamped stored default personal file lifetime",
+			"stored_days", storedPersonalDefault, "effective_days", settings.PersonalDefaultTTLDays)
+		s.warnedPersonalClamp = true
 	}
 
 	s.mu.Lock()

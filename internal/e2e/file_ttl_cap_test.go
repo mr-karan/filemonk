@@ -28,6 +28,61 @@ const fileTTLCap = 10
 const fileTTLSettings = "/api/v1/admin/settings"
 const fileTTLBackfill = fileTTLSettings + "/file-ttl-backfill"
 
+func TestStoredPersonalDefaultLifetimeClamp(t *testing.T) {
+	env := testutil.NewTestEnv(t)
+	admin := env.CreateUser("admin@example.test", "Admin", true)
+	token := env.GetToken(admin)
+	saveWorkspaceSettings(t, env, token, map[string]any{"personal_workspaces_enabled": true})
+	project := openWorkspace(t, env, token)
+	root := env.GetRootFolder(&project)
+
+	fields := map[string]json.RawMessage{
+		"personal_workspaces_enabled": json.RawMessage("false"),
+		"max_ttl_days":                json.RawMessage("30"),
+		"personal_default_ttl_days":   json.RawMessage("90"),
+	}
+	assertStorageLimitError(t, env.Request(http.MethodPut, fileTTLSettings, fields, token),
+		http.StatusBadRequest, "default personal file lifetime cannot exceed the effective maximum of 30 days")
+	repo := repository.NewSettingsRepository(env.DB)
+	if err := repo.SetMany(t.Context(), fields, admin.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logs, nil))
+	settings, err := service.NewSettingsService(t.Context(), repo, logger)
+	if err != nil {
+		t.Fatalf("load stored settings: %v", err)
+	}
+	if got := settings.Get().PersonalDefaultTTLDays; got != 30 {
+		t.Fatalf("effective personal default = %d days, want 30", got)
+	}
+	if err := settings.Reload(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := logs.String(); strings.Count(got, "level=WARN") != 1 ||
+		!strings.Contains(got, "stored_days=90 effective_days=30") {
+		t.Fatalf("wanted one warning with the stored and effective lifetimes, got %q", got)
+	}
+	stored, err := repo.All(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(stored["personal_default_ttl_days"]); got != "90" {
+		t.Fatalf("stored personal default = %s days, want 90", got)
+	}
+	if err := env.Settings.Reload(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	const name = "inherited.txt"
+	started := time.Now().UTC()
+	req := fileTTLMultipart(t, "/api/v1/projects/"+project.Slug+"/files", token, name, "",
+		map[string]string{"folder_id": root.ID.String()})
+	env.AssertStatus(sendStorageRequest(env, req), http.StatusCreated)
+	assertFileTTL(t, storageTestFile(t, env, root.ID, name).ExpiresAt, started, 30)
+}
+
 func TestFileTTLCapAcrossUploadSurfaces(t *testing.T) {
 	env := testutil.NewTestEnv(t, func(cfg *config.Config) { cfg.RateLimit.AnonymousUploads = 100 })
 	admin := env.CreateUser("admin@example.com", "Admin", true)

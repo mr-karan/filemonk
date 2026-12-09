@@ -73,7 +73,9 @@ func (s *LimitsService) effectiveLimits(overrides repository.Limits) Limits {
 	if overrides.MaxFileSizeBytes != nil {
 		limits.MaxFileSizeBytes = *overrides.MaxFileSizeBytes
 	}
-	if overrides.DefaultTTLDays != nil {
+	if overrides.IsPersonal {
+		limits.DefaultTTLDays = instance.PersonalDefaultTTLDays
+	} else if overrides.DefaultTTLDays != nil {
 		limits.DefaultTTLDays = *overrides.DefaultTTLDays
 	}
 	limits.DefaultTTLDays = clampInheritedTTLDays(limits.DefaultTTLDays, limits.MaxTTLDays)
