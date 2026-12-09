@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/golang-migrate/migrate/v4"
+	_ "github.com/golang-migrate/migrate/v4/source/file"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -131,6 +133,73 @@ func freshDatabase(t *testing.T) string {
 	fresh := *u
 	fresh.Path = "/" + name
 	return fresh.String()
+}
+
+func TestPersonalWorkspaceUpgradeExpiresJoinedAccountInvites(t *testing.T) {
+	connStr := freshDatabase(t)
+	m, err := migrate.New("file://../database/migrations", connStr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = m.Close() }()
+	if err := m.Migrate(3); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err := repository.NewDB(t.Context(), connStr, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Pool.Exec(t.Context(), `
+		INSERT INTO users (email, name, password_hash, oidc_provider, oidc_subject, last_sign_in_at)
+		VALUES ('password@example.test', 'Password', 'existing-hash', NULL, NULL, NULL),
+		       ('oidc@example.test', 'OIDC', '', 'sso', 'oidc-subject', NULL),
+		       ('unlinked@example.test', 'Unlinked', '', NULL, NULL, NOW()),
+		       ('pending@example.test', 'Pending', '', NULL, NULL, NULL),
+		       ('reset@example.test', 'Reset', 'existing-hash', NULL, NULL, NULL)
+	`); err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		account string
+		purpose repository.TokenPurpose
+		wantErr error
+	}{
+		{"password", repository.PurposeInvite, repository.ErrInviteNotRedeemable},
+		{"oidc", repository.PurposeInvite, repository.ErrInviteNotRedeemable},
+		{"unlinked", repository.PurposeInvite, repository.ErrInviteNotRedeemable},
+		{"pending", repository.PurposeInvite, nil},
+		{"reset", repository.PurposePasswordReset, nil},
+	}
+	for _, tc := range cases {
+		token := tc.account + "-" + string(tc.purpose)
+		if _, err := db.Pool.Exec(t.Context(), `
+			INSERT INTO user_invites (user_id, token_hash, expires_at, purpose)
+			VALUES ((SELECT id FROM users WHERE email = $1), $2, NOW() + INTERVAL '1 hour', $3)
+		`, tc.account+"@example.test", repository.HashToken(token), tc.purpose); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := database.RunMigrations(slog.New(slog.DiscardHandler), connStr); err != nil {
+		t.Fatal(err)
+	}
+
+	users := repository.NewUserRepository(db, nil)
+	for _, tc := range cases {
+		token := tc.account + "-" + string(tc.purpose)
+		t.Run(token, func(t *testing.T) {
+			user, purpose, err := users.RedeemInvite(t.Context(), token, "replacement-hash")
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("redeeming token after upgrade returned %v, want %v", err, tc.wantErr)
+			}
+			if err == nil && (user == nil || user.Email != tc.account+"@example.test" || purpose != tc.purpose) {
+				t.Fatalf("redeeming token returned user %v and purpose %q", user, purpose)
+			}
+		})
+	}
 }
 
 func TestPersonalWorkspaceDowngradeRefusesWithoutHistory(t *testing.T) {

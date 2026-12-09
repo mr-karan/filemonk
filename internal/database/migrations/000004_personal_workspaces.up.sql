@@ -1,4 +1,15 @@
 ALTER TABLE users ADD COLUMN deactivated_at timestamptz;
+
+-- Retire pre-upgrade invite links for accounts that already joined (see User.HasJoined).
+UPDATE user_invites AS invite
+SET expires_at = NOW()
+FROM users AS account
+WHERE invite.user_id = account.id
+    AND invite.purpose = 'invite'
+    AND invite.redeemed_at IS NULL
+    AND invite.expires_at > NOW()
+    AND (account.password_hash <> '' OR account.oidc_provider IS NOT NULL OR account.last_sign_in_at IS NOT NULL);
+
 ALTER TABLE projects
     ADD COLUMN personal_owner_id uuid,
     ADD COLUMN personal_retired_at timestamptz,

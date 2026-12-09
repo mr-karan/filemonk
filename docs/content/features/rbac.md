@@ -175,6 +175,10 @@ the reset links it delivers.
 A grant to a team applies to current and future members. Anyone who can manage
 the team's membership can add themselves and gain the access the grant allows.
 
+An instance administrator can reissue a pending account's invite link and use
+it to access anything you share with that account. Share personal workspace
+files and folders with accounts that have joined.
+
 Deactivate an account from **Administration > Users** to freeze its personal
 workspace and suspend its grants and links. Reactivating the account restores
 access under the current sharing policy and expiry rules. Deleting the account

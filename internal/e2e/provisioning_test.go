@@ -14,9 +14,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
 	"github.com/mr-karan/filemonk/internal/testutil"
+	"github.com/mr-karan/filemonk/internal/testutil/oidcfake"
 )
 
 // The password the invited user chooses for themselves. Long enough to pass
@@ -333,6 +335,63 @@ func TestProvisioning_JoinedAccountResetWithoutSMTPDoesNotIssueToken(t *testing.
 	if count != 0 {
 		t.Errorf("the refused reset issued %d tokens", count)
 	}
+}
+
+func TestProvisioning_SSOAccountResetWithoutSMTPDoesNotExposeInvite(t *testing.T) {
+	fake := oidcfake.New(t)
+	env := newOIDCEnv(t, fake)
+	admin := env.CreateUser("reset-admin@example.test", "Admin", true)
+	adminToken := env.GetToken(admin)
+
+	provider, subject := "sso", "sso-user"
+	user := &model.User{
+		Email:        "sso-user@example.test",
+		Name:         "SSO User",
+		OIDCProvider: &provider,
+		OIDCIssuer:   &fake.Issuer,
+		OIDCSubject:  &subject,
+	}
+	if err := env.UserRepo.Create(t.Context(), user); err != nil {
+		t.Fatal(err)
+	}
+	if user.PasswordHash != "" || user.OIDCProvider == nil || user.LastSignInAt != nil {
+		t.Fatal("expected an account with only an SSO identity")
+	}
+
+	path := "/api/v1/users/" + user.ID.String()
+	assertNoInvite := func(t *testing.T) {
+		t.Helper()
+		rr := env.Request(http.MethodPost, path+"/invite", nil, adminToken)
+		if rr.Code != http.StatusConflict {
+			t.Fatalf("reissuing invite returned %d, want 409 without SMTP", rr.Code)
+		}
+		for _, key := range []string{"invite_token", "invite_url"} {
+			if strings.Contains(rr.Body.String(), strconv.Quote(key)) {
+				t.Errorf("response includes %s for a joined account", key)
+			}
+		}
+	}
+	t.Run("linked identity only", assertNoInvite)
+
+	t.Run("last sign-in only after unlink", func(t *testing.T) {
+		callback := ssoSignIn(t, env, fake, oidcfake.User{
+			Subject: subject, Email: user.Email, Name: user.Name, EmailVerified: true,
+		})
+		if callback.Code != http.StatusSeeOther || cookieValue(callback, middleware.SessionCookie) == "" {
+			t.Fatal("SSO callback did not establish a session")
+		}
+		if rr := env.Request(http.MethodDelete, path+"/identity", nil, adminToken); rr.Code != http.StatusNoContent {
+			t.Fatalf("unlinking identity returned %d, want 204", rr.Code)
+		}
+		stored, err := env.UserRepo.GetByID(t.Context(), user.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if stored == nil || stored.PasswordHash != "" || stored.OIDCProvider != nil || stored.LastSignInAt == nil {
+			t.Fatal("expected an account with only a recorded sign-in")
+		}
+		assertNoInvite(t)
+	})
 }
 
 // The token is a credential. It appears in the response that created it and
