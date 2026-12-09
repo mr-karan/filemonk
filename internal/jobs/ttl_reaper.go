@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/mr-karan/filemonk/internal/authorization"
 	"github.com/mr-karan/filemonk/internal/repository"
 )
 
@@ -95,10 +94,7 @@ func (j *ttlReaper) purgeExpiredTrash(ctx context.Context) (int, error) {
 				return purged, ctx.Err()
 			}
 
-			keys, err := j.tree.Purge(
-				ctx, entry.ProjectID, entry.ID, entry.Kind,
-				func(context.Context, authorization.TxAccess) error { return nil },
-			)
+			keys, err := j.tree.PurgeExpired(ctx, entry, cutoff)
 			if err != nil {
 				// Another purge may have taken it first — the API offers the same
 				// operation — which is not a failure of this pass.
@@ -118,7 +114,8 @@ func (j *ttlReaper) purgeExpiredTrash(ctx context.Context) (int, error) {
 
 			j.logger.Info("purged trash entry past retention",
 				"kind", entry.Kind,
-				"original_path", entry.OriginalPath,
+				"project_id", entry.ProjectID,
+				"id", entry.ID,
 				"deleted_at", entry.DeletedAt,
 				"objects", len(keys),
 			)

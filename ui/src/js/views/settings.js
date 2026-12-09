@@ -77,8 +77,11 @@ function settingsFilesForm(options) {
 
     async save() {
       const previousCap = this.saved.max_ttl_days;
+      const personalEnabled = this.saved.personal_workspaces_enabled;
       await base.save.call(this);
-      if (previousCap !== this.saved.max_ttl_days) u.reload('Settings saved');
+      if (previousCap !== this.saved.max_ttl_days || personalEnabled !== this.saved.personal_workspaces_enabled) {
+        u.reload('Settings saved');
+      }
     },
 
     async applyFileTTL(maxDays) {

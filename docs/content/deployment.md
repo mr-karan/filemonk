@@ -222,8 +222,9 @@ every account. The email domain allowlist is empty by default, which means
 invitations and existing SSO accounts are not restricted by domain, while
 non-empty lists are checked on invitations and on every SSO sign-in. For OIDC
 single sign-on, turning off password login, and break-glass recovery, see
-[Authentication](features/authentication.md). Without SMTP there is no
-self-service password reset. An administrator re-invites instead.
+[Authentication](features/authentication.md). Administrators can copy a new
+invitation link for a pending account. Joined accounts require SMTP for reset
+links. If SMTP is unavailable, use the [host CLI reset](features/authentication.md#password-recovery-without-smtp).
 
 ---
 
@@ -231,6 +232,11 @@ self-service password reset. An administrator re-invites instead.
 
 The baseline down migration drops the entire FileMonk schema and its data.
 Use it only to tear down a disposable database.
+
+Migration `000004_personal_workspaces` refuses to downgrade if a personal
+workspace has been created or an account is currently deactivated. Workspace
+history persists after purge. To return to an earlier release in either case,
+restore the backup you took before the upgrade.
 
 Before an upgrade, take a coordinated [backup](operations/backups.md) of
 PostgreSQL and file storage. To roll back a schema change, restore that

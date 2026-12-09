@@ -56,6 +56,8 @@ const (
 	AuditStorageLocationCreate      AuditAction = "storage.location.create"
 	AuditStorageLocationUpdate      AuditAction = "storage.location.update"
 	AuditUserCreate                 AuditAction = "user.create"
+	AuditUserDeactivate             AuditAction = "user.deactivate"
+	AuditUserReactivate             AuditAction = "user.reactivate"
 	AuditUserInvite                 AuditAction = "user.invite"
 	AuditUserInviteRedeem           AuditAction = "user.invite.redeem"
 	AuditUserOIDCDenied             AuditAction = "user.oidc.denied"
@@ -143,6 +145,8 @@ var auditLabels = map[AuditAction]string{
 	AuditStorageLocationCreate:      "Added storage location",
 	AuditStorageLocationUpdate:      "Updated storage location",
 	AuditUserCreate:                 "Created user",
+	AuditUserDeactivate:             "Deactivated user",
+	AuditUserReactivate:             "Reactivated user",
 	AuditUserInvite:                 "Invited user",
 	AuditUserInviteRedeem:           "Redeemed invitation",
 	AuditUserOIDCDenied:             "SSO sign-in denied",

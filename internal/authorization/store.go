@@ -12,6 +12,7 @@ import (
 // one principal and resource. A binding with no permissions remains visible so
 // the evaluator can distinguish it from no relationship at all.
 type EffectiveAccess struct {
+	Personal        bool
 	PermissionCodes []string
 	HasBinding      bool
 	// ShareRole identifies the strongest applicable grant for display and audit.

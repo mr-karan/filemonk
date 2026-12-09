@@ -18,7 +18,8 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, (
 RETURNING *;
 
 -- name: GetShareLinkByToken :one
-SELECT * FROM share_links WHERE token = $1;
+SELECT sl.* FROM share_links sl WHERE token = $1
+  AND NOT EXISTS (SELECT 1 FROM personal_workspace_status s WHERE s.project_id = sl.project_id AND NOT s.available);
 
 -- name: ListActiveShareLinksByProject :many
 SELECT * FROM share_links
@@ -33,6 +34,7 @@ UPDATE share_links
 SET download_count = download_count + 1
 WHERE id = $1
   AND is_active = TRUE
+  AND NOT EXISTS (SELECT 1 FROM personal_workspace_status s WHERE s.project_id = share_links.project_id AND NOT s.available)
   AND (expires_at IS NULL OR expires_at > clock_timestamp())
   AND (max_downloads IS NULL OR download_count < max_downloads)
 RETURNING id;

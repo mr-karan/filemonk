@@ -275,6 +275,17 @@ random secret of at least 32 characters.
 
 ---
 
+## My files
+
+To give each person a private workspace, go to **Administration > Settings >
+Files** and turn on **Enable My files**. The workspace is created when a
+person first opens **My files** in the sidebar. They can upload, use WebDAV,
+and share individual files or folders. Only the owner can browse the workspace.
+
+Turning the setting off hides the sidebar entry and stops new workspaces
+from being created. Owners can still find their existing space in **All
+projects**. See [Roles and access](features/rbac.md) for offboarding.
+
 ## Where to go next
 
 - [Configuration](configuration.md): every key, environment variable mapping,

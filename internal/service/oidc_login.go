@@ -90,6 +90,9 @@ func (s OIDCLogin) Resolve(ctx context.Context, facts model.RequestFacts, provid
 		return nil, err
 	}
 	if user != nil {
+		if user.DeactivatedAt != nil {
+			return deny(OIDCDenyNoAccount, uuid.Nil)
+		}
 		return user, nil
 	}
 
@@ -107,7 +110,7 @@ func (s OIDCLogin) Resolve(ctx context.Context, facts model.RequestFacts, provid
 		return nil, err
 	}
 	if existing != nil {
-		if existing.IsServiceAccount {
+		if existing.IsServiceAccount || existing.DeactivatedAt != nil {
 			return deny(OIDCDenyNoAccount, uuid.Nil)
 		}
 		if existing.OIDCSubject != nil {

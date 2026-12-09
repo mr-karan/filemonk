@@ -183,25 +183,29 @@ func (q *Queries) GetGroupsByIDs(ctx context.Context, ids []uuid.UUID) ([]Group,
 	return items, nil
 }
 
-const grantTeamProjectAccessWithRoleID = `-- name: GrantTeamProjectAccessWithRoleID :exec
+const grantTeamProjectAccessWithRoleID = `-- name: GrantTeamProjectAccessWithRoleID :execrows
 INSERT INTO team_project_access (group_id, project_id, role_id)
-VALUES ($1, $2, $3)
+SELECT $1, p.id, $2 FROM projects p
+WHERE p.id = $3 AND p.personal_owner_id IS NULL
 ON CONFLICT (group_id, project_id) DO UPDATE SET role_id = EXCLUDED.role_id
 `
 
 type GrantTeamProjectAccessWithRoleIDParams struct {
 	GroupID   uuid.UUID `db:"group_id" json:"group_id"`
-	ProjectID uuid.UUID `db:"project_id" json:"project_id"`
 	RoleID    uuid.UUID `db:"role_id" json:"role_id"`
+	ProjectID uuid.UUID `db:"project_id" json:"project_id"`
 }
 
-func (q *Queries) GrantTeamProjectAccessWithRoleID(ctx context.Context, arg GrantTeamProjectAccessWithRoleIDParams) error {
-	_, err := q.db.Exec(ctx, grantTeamProjectAccessWithRoleID, arg.GroupID, arg.ProjectID, arg.RoleID)
-	return err
+func (q *Queries) GrantTeamProjectAccessWithRoleID(ctx context.Context, arg GrantTeamProjectAccessWithRoleIDParams) (int64, error) {
+	result, err := q.db.Exec(ctx, grantTeamProjectAccessWithRoleID, arg.GroupID, arg.RoleID, arg.ProjectID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const listGroupMembers = `-- name: ListGroupMembers :many
-SELECT u.id, u.email, u.name, u.avatar_url, u.password_hash, u.oidc_provider, u.oidc_subject, u.is_admin, u.is_service_account, u.created_at, u.updated_at, u.last_sign_in_at, u.deleted_at, u.password_version, u.oidc_issuer
+SELECT u.id, u.email, u.name, u.avatar_url, u.password_hash, u.oidc_provider, u.oidc_subject, u.is_admin, u.is_service_account, u.created_at, u.updated_at, u.last_sign_in_at, u.deleted_at, u.password_version, u.oidc_issuer, u.deactivated_at
 FROM users u
 JOIN group_members gm ON u.id = gm.user_id
 WHERE gm.group_id = $1 AND u.deleted_at IS NULL
@@ -233,6 +237,7 @@ func (q *Queries) ListGroupMembers(ctx context.Context, groupID uuid.UUID) ([]Us
 			&i.DeletedAt,
 			&i.PasswordVersion,
 			&i.OidcIssuer,
+			&i.DeactivatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -245,7 +250,7 @@ func (q *Queries) ListGroupMembers(ctx context.Context, groupID uuid.UUID) ([]Us
 }
 
 const listGroupMembersForGroups = `-- name: ListGroupMembersForGroups :many
-SELECT gm.group_id, u.id, u.email, u.name, u.avatar_url, u.password_hash, u.oidc_provider, u.oidc_subject, u.is_admin, u.is_service_account, u.created_at, u.updated_at, u.last_sign_in_at, u.deleted_at, u.password_version, u.oidc_issuer
+SELECT gm.group_id, u.id, u.email, u.name, u.avatar_url, u.password_hash, u.oidc_provider, u.oidc_subject, u.is_admin, u.is_service_account, u.created_at, u.updated_at, u.last_sign_in_at, u.deleted_at, u.password_version, u.oidc_issuer, u.deactivated_at
 FROM users u
 JOIN group_members gm ON u.id = gm.user_id
 WHERE gm.group_id = ANY($1::uuid[]) AND u.deleted_at IS NULL
@@ -283,6 +288,7 @@ func (q *Queries) ListGroupMembersForGroups(ctx context.Context, dollar_1 []uuid
 			&i.User.DeletedAt,
 			&i.User.PasswordVersion,
 			&i.User.OidcIssuer,
+			&i.User.DeactivatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -379,12 +385,12 @@ func (q *Queries) ListGroupsByName(ctx context.Context, arg ListGroupsByNamePara
 }
 
 const listTeamProjects = `-- name: ListTeamProjects :many
-SELECT p.id, p.name, p.slug, p.description, p.owner_id, p.storage_backend, p.storage_quota_bytes, p.created_at, p.updated_at, p.owner_group_id, p.created_by_user_id, COALESCE(p.owner_group_id = $1::uuid, FALSE)::boolean AS owned,
+SELECT p.id, p.name, p.slug, p.description, p.owner_id, p.storage_backend, p.storage_quota_bytes, p.created_at, p.updated_at, p.owner_group_id, p.created_by_user_id, p.personal_owner_id, p.personal_retired_at, COALESCE(p.owner_group_id = $1::uuid, FALSE)::boolean AS owned,
        tpa.role_id, rr.slug AS role_slug, rr.display_name AS role_name
 FROM projects p
 LEFT JOIN team_project_access tpa ON tpa.project_id = p.id AND tpa.group_id = $1::uuid
 LEFT JOIN rbac_roles rr ON rr.id = tpa.role_id
-WHERE p.owner_group_id = $1::uuid OR tpa.group_id = $1::uuid
+WHERE p.personal_owner_id IS NULL AND (p.owner_group_id = $1::uuid OR tpa.group_id = $1::uuid)
 ORDER BY p.name
 `
 
@@ -417,6 +423,8 @@ func (q *Queries) ListTeamProjects(ctx context.Context, dollar_1 uuid.UUID) ([]L
 			&i.Project.UpdatedAt,
 			&i.Project.OwnerGroupID,
 			&i.Project.CreatedByUserID,
+			&i.Project.PersonalOwnerID,
+			&i.Project.PersonalRetiredAt,
 			&i.Owned,
 			&i.RoleID,
 			&i.RoleSlug,

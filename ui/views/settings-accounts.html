@@ -129,23 +129,20 @@
 					</td>
 				</tr>
 				<tr>
-					<th scope="row">Invitation lifetime</th>
+					<th scope="row">Invitation and admin reset lifetime</th>
 					<td>
 						<span class="mono">7 days</span>
 						<div class="entry-meta">
-							Single use. A handover can wait for the next working day; past that, issue
-							another from <a href="/admin/users">Users</a>.
+							Single use. Issue a fresh link from <a href="/admin/users">Users</a>.
 						</div>
 					</td>
 				</tr>
 				<tr>
-					<th scope="row">Password reset lifetime</th>
+					<th scope="row">Self-service reset lifetime</th>
 					<td>
 						<span class="mono">45 minutes</span>
 						<div class="entry-meta">
-							Shorter because a reset is something somebody is doing right now. Needs a
-							<a href="/admin/settings/mail">mail relay</a> &mdash; without one the sign-in page
-							does not offer a reset, and re-inviting is the way back in.
+							Password reset links require a <a href="/admin/settings/mail">mail relay</a>.
 						</div>
 					</td>
 				</tr>

@@ -35,7 +35,7 @@ func TestUploadReplacementAdmissionReportsAuthorizationFailure(t *testing.T) {
 	file := env.CreateFile(env.GetRootFolder(project), owner, "report.txt", []byte("original"))
 
 	logger := slog.New(slog.DiscardHandler)
-	authorizer := authorization.NewEvaluator(unavailableUploadAuthorization{})
+	authorizer := authorization.NewEvaluator(unavailableUploadAuthorization{}, env.AuthorizationRepo)
 	limits := service.NewLimitsService(env.ProjectRepo, env.Tree, env.Settings, logger)
 	operations := files.New(files.Dependencies{Tree: env.Tree, Authorizer: authorizer, Settings: env.Settings, Limits: limits})
 	upload := handler.NewUploadHandler(files.NewUploadSessions(operations, env.UploadRepo, 0, logger))

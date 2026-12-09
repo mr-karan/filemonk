@@ -295,7 +295,7 @@ func TestLastInstanceAdminCannotBeRemoved(t *testing.T) {
 	t.Run("deletion", func(t *testing.T) {
 		env := testutil.NewTestEnv(t)
 		admin := env.CreateUser("last-admin@example.com", "Admin", true)
-		err := env.UserRepo.Delete(t.Context(), admin.ID)
+		err := env.UserRepo.Delete(t.Context(), admin.ID, model.RequestFacts{})
 		if err == nil || errors.Is(err, repository.ErrUserNotFound) {
 			t.Errorf("deleting the last admin returned %v, want refusal", err)
 		}
@@ -303,7 +303,7 @@ func TestLastInstanceAdminCannotBeRemoved(t *testing.T) {
 			t.Fatalf("last admin did not survive deletion attempt: %+v, %v", current, err)
 		}
 		env.CreateUser("other-admin@example.com", "Other Admin", true)
-		if err := env.UserRepo.Delete(t.Context(), admin.ID); err != nil {
+		if err := env.UserRepo.Delete(t.Context(), admin.ID, model.RequestFacts{}); err != nil {
 			t.Fatalf("delete admin with another admin present: %v", err)
 		}
 	})

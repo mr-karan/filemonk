@@ -176,12 +176,21 @@ func TestOIDCSignInLinksInvitedAccount(t *testing.T) {
 	if stored.OIDCSubject == nil || *stored.OIDCSubject != "sub-sam" {
 		t.Errorf("OIDCSubject = %v, want sub-sam", stored.OIDCSubject)
 	}
+	if stored.PasswordHash != "" {
+		t.Fatal("expected an SSO-only account")
+	}
 
 	redeemRR := env.Request(http.MethodPost, "/api/v1/auth/invite/redeem", map[string]string{
 		"token":    inviteToken,
 		"password": "new-secure-password-123",
 	}, "")
 	env.AssertStatus(redeemRR, http.StatusBadRequest)
+
+	userPath := "/api/v1/users/" + stored.ID.String()
+	adminToken := env.GetToken(admin)
+	env.AssertStatus(env.Request(http.MethodPost, userPath+"/invite", nil, adminToken), http.StatusConflict)
+	env.AssertStatus(env.Request(http.MethodDelete, userPath+"/identity", nil, adminToken), http.StatusNoContent)
+	env.AssertStatus(env.Request(http.MethodPost, userPath+"/invite", nil, adminToken), http.StatusConflict)
 
 	env.AuditService.Stop()
 	links, _, err := env.AuditRepo.List(t.Context(), repository.AuditQuery{Action: string(model.AuditUserOIDCLink)})

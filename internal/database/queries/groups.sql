@@ -61,12 +61,13 @@ SELECT sqlc.embed(p), COALESCE(p.owner_group_id = $1::uuid, FALSE)::boolean AS o
 FROM projects p
 LEFT JOIN team_project_access tpa ON tpa.project_id = p.id AND tpa.group_id = $1::uuid
 LEFT JOIN rbac_roles rr ON rr.id = tpa.role_id
-WHERE p.owner_group_id = $1::uuid OR tpa.group_id = $1::uuid
+WHERE p.personal_owner_id IS NULL AND (p.owner_group_id = $1::uuid OR tpa.group_id = $1::uuid)
 ORDER BY p.name;
 
--- name: GrantTeamProjectAccessWithRoleID :exec
+-- name: GrantTeamProjectAccessWithRoleID :execrows
 INSERT INTO team_project_access (group_id, project_id, role_id)
-VALUES ($1, $2, $3)
+SELECT sqlc.arg(group_id), p.id, sqlc.arg(role_id) FROM projects p
+WHERE p.id = sqlc.arg(project_id) AND p.personal_owner_id IS NULL
 ON CONFLICT (group_id, project_id) DO UPDATE SET role_id = EXCLUDED.role_id;
 
 -- name: RevokeTeamProjectAccess :exec

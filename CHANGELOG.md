@@ -7,9 +7,22 @@ FileMonk uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Optional **My files** workspaces for human accounts, with private browsing,
+  per-workspace storage limits, sharing, and retention-aware offboarding.
+
 - Instance-wide maximum file TTL in **Administration > Settings > Files**,
   with a per-project preview and an audited job to apply the cap to existing
   files.
+
+### Changed
+
+- Administrator re-invites for joined accounts now send the reset link by email only.
+
+### Deployment
+
+- Migration `000004_personal_workspaces` makes the upgrade one-way once a
+  personal workspace has been created or while any account is deactivated.
+  Restore a pre-upgrade backup to return to an earlier release.
 
 ## v0.1.2 - 2026-11-30
 

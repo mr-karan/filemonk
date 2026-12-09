@@ -72,7 +72,7 @@
 											<a href="/p/{{ .Slug }}" role="menuitem" class="button ghost">{{ Icon "folder-open" }} Open</a>
 											<button type="button" role="menuitem" class="ghost"
 												@click="copyToClipboard('{{ .Slug }}')">{{ Icon "copy" }} Copy slug</button>
-											{{ if or $.IsAdmin .Perms.CanDeleteProject }}
+											{{ if .Perms.CanDeleteProject }}
 												<button type="button" role="menuitem" class="ghost" data-variant="danger"
 													data-cy="btn-delete-project"
 													@click="deleteProject({{ ToJSON .Slug }}, {{ ToJSON .Name }})">

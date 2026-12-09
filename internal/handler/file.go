@@ -56,11 +56,13 @@ func (h *FileHandler) Activity(w http.ResponseWriter, r *http.Request) {
 
 	limit, offset := pageParams(r, 20, 200)
 
+	user := middleware.GetUserFromContext(r.Context())
 	filter := repository.AuditQuery{ProjectID: &project.ID,
-		ResourceType: func() *string { s := "file"; return &s }(),
-		ResourceID:   &file.ID,
-		Limit:        limit,
-		Offset:       offset,
+		ResourceType:           func() *string { s := "file"; return &s }(),
+		ResourceID:             &file.ID,
+		Limit:                  limit,
+		Offset:                 offset,
+		IncludePersonalDetails: user != nil && project.PersonalOwnerID != nil && *project.PersonalOwnerID == user.ID,
 	}
 
 	logs, total, err := h.auditRepo.List(r.Context(), filter)

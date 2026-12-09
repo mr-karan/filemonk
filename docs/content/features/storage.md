@@ -200,6 +200,25 @@ An explicit lifetime on a version upload can shorten the expiry further. Restori
 future expiry within the cap and gives other restored files the capped
 lifetime.
 
+### Personal workspace limits
+
+In **Administration > Settings > Files**, set a quota and default lifetime
+for each personal workspace. `personal_quota_bytes` applies per workspace,
+with current files and retained versions counting toward the quota. A zero
+quota allows unlimited storage. Individual uploads use the instance's
+maximum file size.
+
+The default `personal_default_ttl_days` applies when the upload and folder
+supply no lifetime. A positive default must fit the instance
+`max_ttl_days` when personal workspaces are enabled. With an active cap, a
+zero default uses the cap, and inherited lifetimes are clamped to the cap.
+Without a cap, a zero default keeps files indefinitely. Existing workspaces
+continue to use these limits when creation is turned off.
+
+Deleting a personal workspace moves its files to trash. The project row is
+removed when the trash reaper purges the workspace. A zero
+`trash_retention_days` keeps the workspace in trash indefinitely.
+
 ### Apply the cap to existing files
 
 After you save a cap, **Administration > Settings > Files** estimates the number

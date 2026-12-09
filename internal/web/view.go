@@ -54,6 +54,7 @@ type View struct {
 	PageID string
 	// User is the authenticated user, nil on public pages.
 	User            *model.User
+	ShowMyFiles     bool
 	SidebarProjects []model.Project
 }
 

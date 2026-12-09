@@ -295,7 +295,7 @@ func (h *GroupHandler) GrantProject(w http.ResponseWriter, r *http.Request) {
 		InternalError(w, "failed to get project")
 		return
 	}
-	if project == nil {
+	if project == nil || project.PersonalOwnerID != nil {
 		NotFound(w, "project not found")
 		return
 	}

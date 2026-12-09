@@ -47,9 +47,14 @@ type User struct {
 	OIDCSubject      *string    `json:"-"`
 	IsAdmin          bool       `json:"is_admin"`
 	IsServiceAccount bool       `json:"is_service_account"`
+	DeactivatedAt    *time.Time `json:"deactivated_at,omitempty"`
 	LastSignInAt     *time.Time `json:"last_sign_in_at,omitempty"`
 	CreatedAt        time.Time  `json:"created_at"`
 	UpdatedAt        time.Time  `json:"updated_at"`
+}
+
+func (u User) HasJoined() bool {
+	return u.PasswordHash != "" || u.OIDCProvider != nil || u.LastSignInAt != nil
 }
 
 // Project is a named, isolated storage space.
@@ -70,6 +75,7 @@ type Project struct {
 	// CreatedByUserID preserves historical attribution by identifying the
 	// deleted account row.
 	CreatedByUserID *uuid.UUID `json:"created_by_user_id,omitempty"`
+	PersonalOwnerID *uuid.UUID `json:"personal_owner_id,omitempty"`
 	CreatedAt       time.Time  `json:"created_at"`
 	UpdatedAt       time.Time  `json:"updated_at"`
 }
@@ -318,10 +324,11 @@ type AuditLog struct {
 
 // AuditReferences describes live records resolved with the audit page.
 type AuditReferences struct {
-	ActorName    string
-	ActorEmail   string
-	ProjectSlug  string
-	ResourceName string
-	ResourcePath string
-	LocationID   string
+	ActorName        string
+	ActorEmail       string
+	ProjectSlug      string
+	ResourceName     string
+	ResourcePath     string
+	LocationID       string
+	PersonalRedacted bool
 }

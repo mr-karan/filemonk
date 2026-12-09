@@ -120,7 +120,7 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 	shareLinkRepo := repository.NewShareRepository(db)
 	settingsRepo := repository.NewSettingsRepository(db)
 	authorizationRepo := repository.NewAuthorizationRepository(db)
-	authorizer := authorization.NewEvaluator(authorizationRepo)
+	authorizer := authorization.NewEvaluator(authorizationRepo, authorizationRepo)
 
 	jwtMgr := auth.NewJWTManager(cfg.Auth.JWTSecret, cfg.Auth.AccessTokenExpiry, cfg.Auth.RefreshTokenExpiry)
 
@@ -302,7 +302,10 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 		oidcProviders = oidcMgr.Providers()
 	}
 
+	personalWorkspace := service.NewPersonalWorkspaceService(projectRepo, settingsService, storageMgr)
+	personalWorkspaceHandler := handler.NewPersonalWorkspaceHandler(personalWorkspace, projectRepo)
 	webServer, err := web.NewServer(web.Deps{
+		PersonalWorkspace:   personalWorkspace,
 		PasswordLogin:       passwordLogin,
 		Mail:                mailService,
 		Logger:              logger,
@@ -428,6 +431,13 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 			ordinary.Route("/service-accounts", func(r chi.Router) {
 				r.Use(requireAdmin)
 				serviceAccountHandler.RegisterRoutes(r)
+			})
+
+			ordinary.Post("/personal-workspace", personalWorkspaceHandler.Open)
+			ordinary.Route("/admin/personal-workspaces", func(r chi.Router) {
+				r.Use(requireAdmin)
+				r.Get("/", personalWorkspaceHandler.List)
+				r.Delete("/{id}", personalWorkspaceHandler.Delete)
 			})
 
 			ordinary.Route("/admin/jobs", func(r chi.Router) {

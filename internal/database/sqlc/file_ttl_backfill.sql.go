@@ -18,6 +18,7 @@ WITH candidates AS (
     FROM files f
     JOIN folders fo ON fo.id = f.folder_id
     WHERE f.deleted_at IS NULL AND fo.deleted_at IS NULL
+      AND NOT EXISTS (SELECT 1 FROM personal_workspace_status s WHERE s.project_id = fo.project_id AND s.frozen)
       AND f.id > $1::uuid
       AND (f.expires_at IS NULL
            OR (f.created_at <= $2::timestamptz
@@ -112,6 +113,7 @@ FROM files f
 JOIN folders fo ON fo.id = f.folder_id
 JOIN projects p ON p.id = fo.project_id
 WHERE f.deleted_at IS NULL AND fo.deleted_at IS NULL
+  AND NOT EXISTS (SELECT 1 FROM personal_workspace_status s WHERE s.project_id = fo.project_id AND s.frozen)
   AND (f.expires_at IS NULL OR f.expires_at > $1::timestamptz)
 GROUP BY p.id, p.name
 ORDER BY p.name, p.id

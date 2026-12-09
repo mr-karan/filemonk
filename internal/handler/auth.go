@@ -659,7 +659,7 @@ func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 	}
 
 	user, err := h.userRepo.GetByID(r.Context(), rotation.Stored.UserID)
-	if err != nil || user == nil {
+	if err != nil || user == nil || user.DeactivatedAt != nil {
 		if err == nil {
 			h.spendAttempt(r)
 			metrics.AuthAttempts.WithLabelValues("refresh", "failure").Inc()

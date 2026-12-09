@@ -177,7 +177,7 @@ func (q *Queries) GetReconciliationCursor(ctx context.Context, name string) (Get
 
 const listFilesForChecksumReconciliation = `-- name: ListFilesForChecksumReconciliation :many
 (
-SELECT f.id, f.id AS file_id, p.id AS project_id, f.name, f.storage_key, p.storage_backend, f.checksum_sha256, f.content_created_at AS created_at
+SELECT f.id, f.id AS file_id, p.id AS project_id, f.storage_key, p.storage_backend, f.checksum_sha256, f.content_created_at AS created_at
 FROM files f
 JOIN folders fo ON fo.id = f.folder_id JOIN projects p ON p.id = fo.project_id
 WHERE f.deleted_at IS NULL AND fo.deleted_at IS NULL
@@ -193,7 +193,7 @@ LIMIT $1
 )
 UNION ALL
 (
-SELECT v.id, f.id AS file_id, p.id AS project_id, v.name, v.storage_key, p.storage_backend, v.checksum_sha256, v.created_at AS created_at
+SELECT v.id, f.id AS file_id, p.id AS project_id, v.storage_key, p.storage_backend, v.checksum_sha256, v.created_at AS created_at
 FROM file_revisions v JOIN files f ON f.id = v.file_id
 JOIN folders fo ON fo.id = f.folder_id JOIN projects p ON p.id = fo.project_id
 WHERE f.deleted_at IS NULL AND fo.deleted_at IS NULL
@@ -223,7 +223,6 @@ type ListFilesForChecksumReconciliationRow struct {
 	ID             uuid.UUID      `db:"id" json:"id"`
 	FileID         uuid.UUID      `db:"file_id" json:"file_id"`
 	ProjectID      uuid.UUID      `db:"project_id" json:"project_id"`
-	Name           string         `db:"name" json:"name"`
 	StorageKey     string         `db:"storage_key" json:"storage_key"`
 	StorageBackend StorageBackend `db:"storage_backend" json:"storage_backend"`
 	ChecksumSha256 string         `db:"checksum_sha256" json:"checksum_sha256"`
@@ -249,7 +248,6 @@ func (q *Queries) ListFilesForChecksumReconciliation(ctx context.Context, arg Li
 			&i.ID,
 			&i.FileID,
 			&i.ProjectID,
-			&i.Name,
 			&i.StorageKey,
 			&i.StorageBackend,
 			&i.ChecksumSha256,
@@ -267,7 +265,7 @@ func (q *Queries) ListFilesForChecksumReconciliation(ctx context.Context, arg Li
 
 const listFilesForMissingObjectReconciliation = `-- name: ListFilesForMissingObjectReconciliation :many
 (
-SELECT f.id, f.id AS file_id, p.id AS project_id, f.name, f.storage_key, p.storage_backend, f.content_created_at AS created_at
+SELECT f.id, f.id AS file_id, p.id AS project_id, f.storage_key, p.storage_backend, f.content_created_at AS created_at
 FROM files f
 JOIN folders fo ON fo.id = f.folder_id JOIN projects p ON p.id = fo.project_id
 WHERE f.deleted_at IS NULL AND fo.deleted_at IS NULL
@@ -281,7 +279,7 @@ LIMIT $1
 )
 UNION ALL
 (
-SELECT v.id, f.id AS file_id, p.id AS project_id, v.name, v.storage_key, p.storage_backend, v.created_at AS created_at
+SELECT v.id, f.id AS file_id, p.id AS project_id, v.storage_key, p.storage_backend, v.created_at AS created_at
 FROM file_revisions v JOIN files f ON f.id = v.file_id
 JOIN folders fo ON fo.id = f.folder_id JOIN projects p ON p.id = fo.project_id
 WHERE f.deleted_at IS NULL AND fo.deleted_at IS NULL
@@ -308,7 +306,6 @@ type ListFilesForMissingObjectReconciliationRow struct {
 	ID             uuid.UUID      `db:"id" json:"id"`
 	FileID         uuid.UUID      `db:"file_id" json:"file_id"`
 	ProjectID      uuid.UUID      `db:"project_id" json:"project_id"`
-	Name           string         `db:"name" json:"name"`
 	StorageKey     string         `db:"storage_key" json:"storage_key"`
 	StorageBackend StorageBackend `db:"storage_backend" json:"storage_backend"`
 	CreatedAt      time.Time      `db:"created_at" json:"created_at"`
@@ -332,7 +329,6 @@ func (q *Queries) ListFilesForMissingObjectReconciliation(ctx context.Context, a
 			&i.ID,
 			&i.FileID,
 			&i.ProjectID,
-			&i.Name,
 			&i.StorageKey,
 			&i.StorageBackend,
 			&i.CreatedAt,

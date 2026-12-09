@@ -18,16 +18,21 @@ type AccessStore interface {
 	ResolveEffectiveProjectAccessFor(ctx context.Context, userID uuid.UUID, projectIDs []uuid.UUID) (map[uuid.UUID]EffectiveAccess, error)
 }
 
-type Evaluator struct {
-	access AccessStore
+type ProjectPrivacyStore interface {
+	IsPersonalWorkspace(ctx context.Context, projectID uuid.UUID) (bool, error)
 }
 
-func NewEvaluator(access AccessStore) *Evaluator {
-	return &Evaluator{access: access}
+type Evaluator struct {
+	access  AccessStore
+	privacy ProjectPrivacyStore
+}
+
+func NewEvaluator(access AccessStore, privacy ProjectPrivacyStore) *Evaluator {
+	return &Evaluator{access: access, privacy: privacy}
 }
 
 func (e *Evaluator) Require(ctx context.Context, principal Principal, action Action, resource Resource, additional ...Action) error {
-	_, err := require(ctx, principal, resource, e.resolve, false, action, additional...)
+	_, err := require(ctx, principal, resource, e.resolveProjectAccess(principal), false, action, additional...)
 	return err
 }
 
@@ -49,9 +54,6 @@ func require(ctx context.Context, principal Principal, resource Resource, resolv
 	if !resource.Valid() {
 		return EffectiveAccess{}, &DeniedError{Action: action, Resource: resource, Reason: DenialInvalidResource}
 	}
-	if principal.IsInstanceAdmin && !shared {
-		return EffectiveAccess{}, nil
-	}
 
 	var lookupID *uuid.UUID
 	if resource.Kind != ResourceProject {
@@ -61,6 +63,10 @@ func require(ctx context.Context, principal Principal, resource Resource, resolv
 	if err != nil {
 		return EffectiveAccess{}, fmt.Errorf("resolve effective access: %w", err)
 	}
+	if !shared && instanceAdminBypass(principal, access) {
+		return access, nil
+	}
+	access = suppressPersonalProjectPermissions(access)
 	if !access.HasBinding || (shared && access.ShareRole == "") {
 		return EffectiveAccess{}, &DeniedError{Action: action, Resource: resource, Reason: DenialNoBinding}
 	}
@@ -79,8 +85,27 @@ func (e *Evaluator) resolve(ctx context.Context, userID, projectID uuid.UUID, ki
 	return e.access.ResolveEffectiveAccess(ctx, userID, projectID, kind, resourceID)
 }
 
+// Regular projects need only a privacy lookup for instance administrators.
+func (e *Evaluator) resolveProjectAccess(principal Principal) resolveAccess {
+	if !principal.IsInstanceAdmin {
+		return e.resolve
+	}
+	return func(ctx context.Context, userID, projectID uuid.UUID, kind ResourceKind, resourceID *uuid.UUID) (EffectiveAccess, error) {
+		if e == nil || e.privacy == nil {
+			return EffectiveAccess{}, errors.New("project privacy store is required")
+		}
+		personal, err := e.privacy.IsPersonalWorkspace(ctx, projectID)
+		if err != nil || !personal {
+			return EffectiveAccess{}, err
+		}
+		access, err := e.resolve(ctx, userID, projectID, kind, resourceID)
+		access.Personal = true
+		return access, err
+	}
+}
+
 func (e *Evaluator) ProjectCapabilities(ctx context.Context, principal Principal, projectID uuid.UUID) (Capabilities, error) {
-	access, err := require(ctx, principal, ProjectResource(projectID), e.resolve, false, ActionProjectRead)
+	access, err := require(ctx, principal, ProjectResource(projectID), e.resolveProjectAccess(principal), false, ActionProjectRead)
 	if err != nil {
 		return Capabilities{}, err
 	}
@@ -88,30 +113,45 @@ func (e *Evaluator) ProjectCapabilities(ctx context.Context, principal Principal
 }
 
 func (e *Evaluator) ProjectListCapabilities(ctx context.Context, principal Principal, projectIDs []uuid.UUID) (map[uuid.UUID]Capabilities, error) {
-	var access map[uuid.UUID]EffectiveAccess
-	if !principal.IsInstanceAdmin {
-		var err error
-		access, err = e.access.ResolveEffectiveProjectAccessFor(ctx, principal.ID, projectIDs)
-		if err != nil {
-			return nil, fmt.Errorf("resolve project permissions: %w", err)
-		}
+	access, err := e.access.ResolveEffectiveProjectAccessFor(ctx, principal.ID, projectIDs)
+	if err != nil {
+		return nil, fmt.Errorf("resolve project permissions: %w", err)
 	}
 	capabilities := make(map[uuid.UUID]Capabilities, len(projectIDs))
 	for _, id := range projectIDs {
-		capabilities[id] = projectCapabilities(principal, access[id])
+		if resolved, ok := access[id]; ok {
+			capabilities[id] = projectCapabilities(principal, resolved)
+		}
 	}
 	return capabilities, nil
 }
 
+func instanceAdminBypass(principal Principal, access EffectiveAccess) bool {
+	return principal.IsInstanceAdmin && !access.Personal
+}
+
+func suppressPersonalProjectPermissions(access EffectiveAccess) EffectiveAccess {
+	if access.Personal {
+		access.PermissionCodes = slices.DeleteFunc(slices.Clone(access.PermissionCodes), func(code string) bool {
+			switch Action(code) {
+			case ActionProjectUpdate, ActionProjectDelete, ActionMemberManage:
+				return true
+			}
+			return false
+		})
+	}
+	return access
+}
+
 func projectCapabilities(principal Principal, access EffectiveAccess) Capabilities {
-	if principal.IsInstanceAdmin {
+	if instanceAdminBypass(principal, access) {
 		return ProjectAdminCapabilities()
 	}
-	return FromPermissionCodes(access.PermissionCodes)
+	return FromPermissionCodes(suppressPersonalProjectPermissions(access).PermissionCodes)
 }
 
 type ProjectLister interface {
-	ListAll(ctx context.Context, limit, offset int) ([]*model.Project, int, error)
+	ListAllFor(ctx context.Context, ownerID uuid.UUID, limit, offset int) ([]*model.Project, int, error)
 	ListByUser(ctx context.Context, userID uuid.UUID, limit, offset int) ([]*model.Project, int, error)
 }
 
@@ -120,7 +160,7 @@ func ListAccessibleProjects(ctx context.Context, projects ProjectLister, princip
 		return nil, 0, nil
 	}
 	if principal.IsInstanceAdmin {
-		return projects.ListAll(ctx, limit, offset)
+		return projects.ListAllFor(ctx, principal.ID, limit, offset)
 	}
 	return projects.ListByUser(ctx, principal.ID, limit, offset)
 }
@@ -130,13 +170,14 @@ func (e *Evaluator) CanAssignRole(ctx context.Context, principal Principal, proj
 	if !principal.Authenticated() {
 		return false, nil
 	}
-	if principal.IsInstanceAdmin {
-		return true, nil
-	}
-	access, err := e.resolve(ctx, principal.ID, projectID, ResourceProject, nil)
+	access, err := e.resolveProjectAccess(principal)(ctx, principal.ID, projectID, ResourceProject, nil)
 	if err != nil {
 		return false, fmt.Errorf("resolve role assigner permissions: %w", err)
 	}
+	if instanceAdminBypass(principal, access) {
+		return true, nil
+	}
+	access = suppressPersonalProjectPermissions(access)
 	for _, permission := range permissions {
 		if !slices.Contains(access.PermissionCodes, permission) {
 			return false, nil

@@ -65,6 +65,7 @@ JOIN folders fo ON fo.id = f.folder_id
 -- cannot.
 WHERE f.expires_at IS NOT NULL AND f.expires_at <= statement_timestamp()
   AND f.deleted_at IS NULL AND fo.deleted_at IS NULL
+  AND NOT EXISTS (SELECT 1 FROM personal_workspace_status s WHERE s.project_id = fo.project_id AND s.frozen)
 ORDER BY fo.project_id
 LIMIT sqlc.arg('limit');
 
@@ -83,6 +84,7 @@ WHERE id IN (
     WHERE fo.project_id = sqlc.arg('project_id')
       AND f.expires_at IS NOT NULL AND f.expires_at <= statement_timestamp()
       AND f.deleted_at IS NULL AND fo.deleted_at IS NULL
+      AND NOT EXISTS (SELECT 1 FROM personal_workspace_status s WHERE s.project_id = fo.project_id AND s.frozen)
     ORDER BY f.id
     LIMIT sqlc.arg('limit')
 );
@@ -229,6 +231,8 @@ DELETE FROM folders WHERE id = $1;
 SELECT 'folder' AS kind, fo.id, fo.deleted_at, fo.project_id, fo.path AS original_path
 FROM folders fo
 WHERE fo.deleted_at IS NOT NULL AND fo.deleted_at <= sqlc.arg('cutoff')
+  AND NOT EXISTS (SELECT 1 FROM personal_workspace_status s WHERE s.project_id = fo.project_id
+      AND (s.frozen OR (s.retired_at IS NOT NULL AND fo.parent_id IS NOT NULL)))
   AND (fo.deleted_at, fo.id, 'folder'::text) > (
       COALESCE(sqlc.narg('after_deleted_at')::timestamptz, '-infinity'),
       COALESCE(sqlc.narg('after_id')::uuid, '00000000-0000-0000-0000-000000000000'),
@@ -244,6 +248,8 @@ SELECT 'file', f.id, f.deleted_at, fo.project_id,
 FROM files f
 JOIN folders fo ON fo.id = f.folder_id
 WHERE f.deleted_at IS NOT NULL AND f.deleted_at <= sqlc.arg('cutoff')
+  AND NOT EXISTS (SELECT 1 FROM personal_workspace_status s WHERE s.project_id = fo.project_id
+      AND (s.frozen OR s.retired_at IS NOT NULL))
   AND (f.deleted_at, f.id, 'file'::text) > (
       COALESCE(sqlc.narg('after_deleted_at')::timestamptz, '-infinity'),
       COALESCE(sqlc.narg('after_id')::uuid, '00000000-0000-0000-0000-000000000000'),

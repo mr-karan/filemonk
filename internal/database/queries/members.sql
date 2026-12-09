@@ -1,6 +1,7 @@
 -- name: AddProjectMemberWithRoleID :one
 INSERT INTO project_members (project_id, user_id, role_id)
-VALUES ($1, $2, $3)
+SELECT p.id, sqlc.arg(user_id), sqlc.arg(role_id) FROM projects p
+WHERE p.id = sqlc.arg(project_id) AND p.personal_owner_id IS NULL
 RETURNING *;
 
 -- name: GetProjectMember :one

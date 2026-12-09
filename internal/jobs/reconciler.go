@@ -113,7 +113,7 @@ func (j *reconciler) checkChecksum(ctx context.Context, backend storage.Backend,
 		// Absent or unreachable is findMissingObjects' question, not this
 		// one. Reporting it here too would double-count the same file.
 		j.logger.Debug("could not read an object to verify it",
-			"file", c.FileID, "error", err)
+			"file_id", c.FileID, "project_id", c.ProjectID)
 		return false
 	}
 
@@ -122,7 +122,7 @@ func (j *reconciler) checkChecksum(ctx context.Context, backend storage.Backend,
 	_ = reader.Close()
 	if copyErr != nil {
 		j.logger.Debug("could not finish reading an object to verify it",
-			"file", c.FileID, "error", copyErr)
+			"file_id", c.FileID, "project_id", c.ProjectID)
 		return false
 	}
 
@@ -134,11 +134,6 @@ func (j *reconciler) checkChecksum(ctx context.Context, backend storage.Backend,
 	j.logger.Error("stored bytes do not match the checksum recorded at upload",
 		"file_id", c.FileID,
 		"project_id", c.ProjectID,
-		"name", c.Name,
-		"storage_key", c.StorageKey,
-		"recorded", c.ChecksumSHA256,
-		"actual", got,
-		"detail", "the file is corrupt or was overwritten; restore it from a backup",
 	)
 	return true
 }
@@ -161,7 +156,7 @@ func (j *reconciler) checkMissing(ctx context.Context, backend storage.Backend, 
 	exists, err := backend.Exists(ctx, ref.StorageKey)
 	if err != nil {
 		// An unavailable store gives no evidence that the object is missing.
-		j.logger.Debug("could not check object", "file", ref.FileID, "error", err)
+		j.logger.Debug("could not check object", "file_id", ref.FileID, "project_id", ref.ProjectID)
 		return false
 	}
 	if exists {
@@ -171,8 +166,6 @@ func (j *reconciler) checkMissing(ctx context.Context, backend storage.Backend, 
 	j.logger.Error("file row has no object in storage",
 		"file_id", ref.FileID,
 		"project_id", ref.ProjectID,
-		"name", ref.Name,
-		"storage_key", ref.StorageKey,
 	)
 	return true
 }

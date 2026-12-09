@@ -6,6 +6,9 @@
      stays about the work rather than about settings. */}}
 <nav aria-label="Main">
 	<ul>
+		{{ if .ShowMyFiles }}
+			<li><a href="/my-files" {{ IsNavSection $p (printf "project.my-files~%s" .User.ID) }} data-cy="nav-my-files">{{ Icon "folder" }} My files</a></li>
+		{{ end }}
 		<li>
 			<a href="/" {{ IsNav $p "projects" }} data-cy="nav-projects">
 				{{ Icon "folder" }} All projects

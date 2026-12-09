@@ -1,0 +1,36 @@
+{{ define "page-admin-personal-workspaces" }}
+{{ template "header" . }}
+<section x-data="personalWorkspacesView">
+	<header class="page-header"><h1>Personal workspaces</h1></header>
+	{{ template "admin-nav" . }}
+	<div class="card" data-cy="admin-personal-workspaces">
+		{{ if .Workspaces }}
+			<table>
+				<thead>
+					<tr><th>Owner</th><th>Status</th><th>Used</th><th>Quota</th><th>Files</th><th></th></tr>
+				</thead>
+				<tbody>
+					{{ range .Workspaces }}
+						<tr data-cy="personal-workspace-row" data-name="{{ .OwnerName }}">
+							<td><strong>{{ .OwnerName }}</strong><br><small>{{ .OwnerEmail }}</small></td>
+							<td>{{ if .RetiredAt }}In trash{{ else if .Frozen }}Frozen{{ else }}Active{{ end }}</td>
+							<td>{{ FormatBytes .StorageUsed }}</td>
+							<td>{{ if .QuotaBytes }}{{ FormatBytes .QuotaBytes }}{{ else }}Unlimited{{ end }}</td>
+							<td>{{ .FileCount }}</td>
+							<td>{{ if and (not .RetiredAt) (ne .OwnerID $.User.ID) }}
+								<button type="button" class="ghost small" data-variant="danger" data-cy="delete-personal-workspace"
+									@click="remove({{ ToJSON .ID }}, {{ ToJSON .OwnerName }})">Delete</button>
+							{{ end }}</td>
+						</tr>
+					{{ end }}
+				</tbody>
+			</table>
+		{{ else }}
+			<p>No personal workspaces</p>
+		{{ end }}
+	</div>
+	{{ template "pager" .Page }}
+</section>
+<script type="module" src="/static/js/views/personal-workspaces.js?v={{ AssetVersion }}" defer></script>
+{{ template "footer" . }}
+{{ end }}

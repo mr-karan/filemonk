@@ -126,6 +126,22 @@ Accounts** (`password_login_enabled`).
   `/reset` redirect to `/login`. Personal access tokens and WebDAV (which use
   PATs) are unaffected.
 
+### Password recovery without SMTP
+
+In **Administration > Users**, select **Reissue invitation** to copy a fresh
+invitation link for an account that has yet to join. For a joined account,
+**Email reset link** sends the link to the user's email address and requires SMTP.
+
+If SMTP is unavailable, set `FILEMONK_ADMIN_PASSWORD` to the new password in
+the CLI environment on the FileMonk host. Run the command that matches the
+account's current role.
+
+- For a member, run `filemonk-server -config config.huml -create-admin member@example.com -admin=false`.
+- For an administrator, run `filemonk-server -config config.huml -create-admin admin@example.com -admin=true`.
+
+The `-admin` flag sets the account's role. Omitting it grants administrator
+rights.
+
 ### Break-glass recovery
 
 If your identity provider is unavailable and password sign-in was turned off:

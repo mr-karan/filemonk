@@ -16,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/mr-karan/filemonk/internal/config"
 	"github.com/mr-karan/filemonk/internal/database/sqlc"
 	"github.com/mr-karan/filemonk/internal/handler"
 	"github.com/mr-karan/filemonk/internal/middleware"
@@ -192,4 +193,82 @@ func requestPasswordReset(t *testing.T, h *handler.AuthHandler, ip string, n int
 		t.Fatalf("request %d returned %d, want 202", n+1, rr.Code)
 	}
 	return rr.Body.String()
+}
+
+func TestPasswordResetSkipsDeactivatedAccountsBeforeCooldown(t *testing.T) {
+	env := testutil.NewTestEnv(t, func(cfg *config.Config) {
+		cfg.RateLimit.PasswordResets = 1
+	})
+	admin := env.CreateUser("reset-admin@example.test", "Admin", true)
+	user := env.CreateUser("reset-user@example.test", "User", false)
+	adminToken := env.GetToken(admin)
+	path := "/api/v1/users/" + user.ID.String() + "/activation"
+	setActive := func(active bool) {
+		t.Helper()
+		res := env.Request(http.MethodPut, path, map[string]bool{"active": active}, adminToken)
+		if res.Code != http.StatusOK {
+			t.Fatalf("set active=%t: status %d", active, res.Code)
+		}
+	}
+
+	addr, received := smtpSink(t)
+	host, portString, err := net.SplitHostPort(addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(portString)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repository.NewSMTPRepository(env.DB).Save(t.Context(), &repository.SMTPConfig{
+		Host: host, Port: port, FromAddress: "filemonk@example.test", TLSMode: repository.TLSNone,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	request := func(email string) string {
+		t.Helper()
+		res := env.Request(http.MethodPost, "/api/v1/auth/password-reset/request", map[string]string{"email": email}, "")
+		if res.Code != http.StatusAccepted {
+			t.Fatalf("password reset request returned %d, want 202", res.Code)
+		}
+		return res.Body.String()
+	}
+	tokenCount := func() int {
+		t.Helper()
+		var count int
+		if err := env.DB.Pool.QueryRow(t.Context(), `
+			SELECT count(*) FROM user_invites WHERE user_id = $1 AND purpose = 'password_reset'`, user.ID).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		return count
+	}
+
+	setActive(false)
+	if request(user.Email) != request(admin.Email) {
+		t.Error("password reset response changed for a deactivated account")
+	}
+	// The worker handles requests in order. Delivery to the admin proves it
+	// finished handling the deactivated user's request.
+	select {
+	case msg := <-received:
+		if !strings.Contains(msg, admin.Email) {
+			t.Fatal("the deactivated account received a password reset")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the active control account never received a password reset")
+	}
+	if count := tokenCount(); count != 0 {
+		t.Errorf("deactivated account has %d reset tokens, want 0", count)
+	}
+
+	setActive(true)
+	request(user.Email)
+	deadline := time.Now().Add(5 * time.Second)
+	for tokenCount() == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("deactivated request consumed the account's reset cooldown")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }

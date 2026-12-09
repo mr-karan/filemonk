@@ -29,10 +29,11 @@ func (q *Queries) CountAccessibleProjects(ctx context.Context, userID uuid.UUID)
 
 const countProjects = `-- name: CountProjects :one
 SELECT COUNT(*) FROM projects
+WHERE personal_owner_id IS NULL OR (personal_owner_id = $1::uuid AND personal_retired_at IS NULL)
 `
 
-func (q *Queries) CountProjects(ctx context.Context) (int64, error) {
-	row := q.db.QueryRow(ctx, countProjects)
+func (q *Queries) CountProjects(ctx context.Context, personalOwner pgtype.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countProjects, personalOwner)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -41,7 +42,7 @@ func (q *Queries) CountProjects(ctx context.Context) (int64, error) {
 const createProject = `-- name: CreateProject :one
 INSERT INTO projects (id, name, slug, description, owner_id, storage_backend, storage_quota_bytes, owner_group_id, created_by_user_id)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-RETURNING id, name, slug, description, owner_id, storage_backend, storage_quota_bytes, created_at, updated_at, owner_group_id, created_by_user_id
+RETURNING id, name, slug, description, owner_id, storage_backend, storage_quota_bytes, created_at, updated_at, owner_group_id, created_by_user_id, personal_owner_id, personal_retired_at
 `
 
 type CreateProjectParams struct {
@@ -81,21 +82,26 @@ func (q *Queries) CreateProject(ctx context.Context, arg CreateProjectParams) (P
 		&i.UpdatedAt,
 		&i.OwnerGroupID,
 		&i.CreatedByUserID,
+		&i.PersonalOwnerID,
+		&i.PersonalRetiredAt,
 	)
 	return i, err
 }
 
-const deleteProject = `-- name: DeleteProject :exec
-DELETE FROM projects WHERE id = $1
+const deleteProject = `-- name: DeleteProject :execrows
+DELETE FROM projects WHERE id = $1 AND personal_owner_id IS NULL
 `
 
-func (q *Queries) DeleteProject(ctx context.Context, id uuid.UUID) error {
-	_, err := q.db.Exec(ctx, deleteProject, id)
-	return err
+func (q *Queries) DeleteProject(ctx context.Context, id uuid.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteProject, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const getProjectByID = `-- name: GetProjectByID :one
-SELECT id, name, slug, description, owner_id, storage_backend, storage_quota_bytes, created_at, updated_at, owner_group_id, created_by_user_id FROM projects WHERE id = $1
+SELECT id, name, slug, description, owner_id, storage_backend, storage_quota_bytes, created_at, updated_at, owner_group_id, created_by_user_id, personal_owner_id, personal_retired_at FROM projects WHERE id = $1
 `
 
 func (q *Queries) GetProjectByID(ctx context.Context, id uuid.UUID) (Project, error) {
@@ -113,12 +119,14 @@ func (q *Queries) GetProjectByID(ctx context.Context, id uuid.UUID) (Project, er
 		&i.UpdatedAt,
 		&i.OwnerGroupID,
 		&i.CreatedByUserID,
+		&i.PersonalOwnerID,
+		&i.PersonalRetiredAt,
 	)
 	return i, err
 }
 
 const getProjectBySlug = `-- name: GetProjectBySlug :one
-SELECT id, name, slug, description, owner_id, storage_backend, storage_quota_bytes, created_at, updated_at, owner_group_id, created_by_user_id FROM projects WHERE slug = $1
+SELECT id, name, slug, description, owner_id, storage_backend, storage_quota_bytes, created_at, updated_at, owner_group_id, created_by_user_id, personal_owner_id, personal_retired_at FROM projects WHERE slug = $1
 `
 
 func (q *Queries) GetProjectBySlug(ctx context.Context, slug string) (Project, error) {
@@ -136,6 +144,8 @@ func (q *Queries) GetProjectBySlug(ctx context.Context, slug string) (Project, e
 		&i.UpdatedAt,
 		&i.OwnerGroupID,
 		&i.CreatedByUserID,
+		&i.PersonalOwnerID,
+		&i.PersonalRetiredAt,
 	)
 	return i, err
 }
@@ -171,7 +181,7 @@ func (q *Queries) GetProjectStorageBackend(ctx context.Context, id uuid.UUID) (S
 }
 
 const listAccessibleProjects = `-- name: ListAccessibleProjects :many
-SELECT p.id, p.name, p.slug, p.description, p.owner_id, p.storage_backend, p.storage_quota_bytes, p.created_at, p.updated_at, p.owner_group_id, p.created_by_user_id
+SELECT p.id, p.name, p.slug, p.description, p.owner_id, p.storage_backend, p.storage_quota_bytes, p.created_at, p.updated_at, p.owner_group_id, p.created_by_user_id, p.personal_owner_id, p.personal_retired_at
 FROM projects p
 WHERE EXISTS (
     SELECT 1 FROM user_project_bindings b WHERE b.project_id = p.id AND b.user_id = $1
@@ -207,6 +217,8 @@ func (q *Queries) ListAccessibleProjects(ctx context.Context, arg ListAccessible
 			&i.UpdatedAt,
 			&i.OwnerGroupID,
 			&i.CreatedByUserID,
+			&i.PersonalOwnerID,
+			&i.PersonalRetiredAt,
 		); err != nil {
 			return nil, err
 		}
@@ -219,7 +231,7 @@ func (q *Queries) ListAccessibleProjects(ctx context.Context, arg ListAccessible
 }
 
 const listAccessibleProjectsWithRoles = `-- name: ListAccessibleProjectsWithRoles :many
-SELECT p.id, p.name, p.slug, p.description, p.owner_id, p.storage_backend, p.storage_quota_bytes, p.created_at, p.updated_at, p.owner_group_id, p.created_by_user_id, selected.slug AS role, selected.display_name AS role_name
+SELECT p.id, p.name, p.slug, p.description, p.owner_id, p.storage_backend, p.storage_quota_bytes, p.created_at, p.updated_at, p.owner_group_id, p.created_by_user_id, p.personal_owner_id, p.personal_retired_at, selected.slug AS role, selected.display_name AS role_name
 FROM projects p
 JOIN LATERAL (
     SELECT rr.slug, rr.display_name
@@ -266,6 +278,8 @@ func (q *Queries) ListAccessibleProjectsWithRoles(ctx context.Context, arg ListA
 			&i.Project.UpdatedAt,
 			&i.Project.OwnerGroupID,
 			&i.Project.CreatedByUserID,
+			&i.Project.PersonalOwnerID,
+			&i.Project.PersonalRetiredAt,
 			&i.Role,
 			&i.RoleName,
 		); err != nil {
@@ -374,16 +388,19 @@ func (q *Queries) ListProjectStorageBackendSummary(ctx context.Context) ([]ListP
 }
 
 const listProjectsByName = `-- name: ListProjectsByName :many
-SELECT id, name, slug, description, owner_id, storage_backend, storage_quota_bytes, created_at, updated_at, owner_group_id, created_by_user_id FROM projects ORDER BY name LIMIT $1 OFFSET $2
+SELECT id, name, slug, description, owner_id, storage_backend, storage_quota_bytes, created_at, updated_at, owner_group_id, created_by_user_id, personal_owner_id, personal_retired_at FROM projects
+WHERE personal_owner_id IS NULL OR (personal_owner_id = $3::uuid AND personal_retired_at IS NULL)
+ORDER BY name, id LIMIT $1 OFFSET $2
 `
 
 type ListProjectsByNameParams struct {
-	Limit  int32 `db:"limit" json:"limit"`
-	Offset int32 `db:"offset" json:"offset"`
+	Limit         int32       `db:"limit" json:"limit"`
+	Offset        int32       `db:"offset" json:"offset"`
+	PersonalOwner pgtype.UUID `db:"personal_owner" json:"personal_owner"`
 }
 
 func (q *Queries) ListProjectsByName(ctx context.Context, arg ListProjectsByNameParams) ([]Project, error) {
-	rows, err := q.db.Query(ctx, listProjectsByName, arg.Limit, arg.Offset)
+	rows, err := q.db.Query(ctx, listProjectsByName, arg.Limit, arg.Offset, arg.PersonalOwner)
 	if err != nil {
 		return nil, err
 	}
@@ -403,6 +420,8 @@ func (q *Queries) ListProjectsByName(ctx context.Context, arg ListProjectsByName
 			&i.UpdatedAt,
 			&i.OwnerGroupID,
 			&i.CreatedByUserID,
+			&i.PersonalOwnerID,
+			&i.PersonalRetiredAt,
 		); err != nil {
 			return nil, err
 		}
@@ -479,8 +498,8 @@ func (q *Queries) ResolveProjectLimits(ctx context.Context, projectIds []uuid.UU
 const updateProject = `-- name: UpdateProject :one
 UPDATE projects
 SET name = $2, description = $3, storage_backend = $4, storage_quota_bytes = $5, owner_group_id = $6, updated_at = NOW()
-WHERE id = $1
-RETURNING id, name, slug, description, owner_id, storage_backend, storage_quota_bytes, created_at, updated_at, owner_group_id, created_by_user_id
+WHERE id = $1 AND personal_owner_id IS NULL
+RETURNING id, name, slug, description, owner_id, storage_backend, storage_quota_bytes, created_at, updated_at, owner_group_id, created_by_user_id, personal_owner_id, personal_retired_at
 `
 
 type UpdateProjectParams struct {
@@ -514,6 +533,8 @@ func (q *Queries) UpdateProject(ctx context.Context, arg UpdateProjectParams) (P
 		&i.UpdatedAt,
 		&i.OwnerGroupID,
 		&i.CreatedByUserID,
+		&i.PersonalOwnerID,
+		&i.PersonalRetiredAt,
 	)
 	return i, err
 }

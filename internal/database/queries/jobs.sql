@@ -79,7 +79,7 @@ WHERE name = $1;
 
 -- name: ListFilesForMissingObjectReconciliation :many
 (
-SELECT f.id, f.id AS file_id, p.id AS project_id, f.name, f.storage_key, p.storage_backend, f.content_created_at AS created_at
+SELECT f.id, f.id AS file_id, p.id AS project_id, f.storage_key, p.storage_backend, f.content_created_at AS created_at
 FROM files f
 JOIN folders fo ON fo.id = f.folder_id JOIN projects p ON p.id = fo.project_id
 WHERE f.deleted_at IS NULL AND fo.deleted_at IS NULL
@@ -93,7 +93,7 @@ LIMIT sqlc.arg('batch_size')
 )
 UNION ALL
 (
-SELECT v.id, f.id AS file_id, p.id AS project_id, v.name, v.storage_key, p.storage_backend, v.created_at AS created_at
+SELECT v.id, f.id AS file_id, p.id AS project_id, v.storage_key, p.storage_backend, v.created_at AS created_at
 FROM file_revisions v JOIN files f ON f.id = v.file_id
 JOIN folders fo ON fo.id = f.folder_id JOIN projects p ON p.id = fo.project_id
 WHERE f.deleted_at IS NULL AND fo.deleted_at IS NULL
@@ -110,7 +110,7 @@ LIMIT sqlc.arg('batch_size');
 
 -- name: ListFilesForChecksumReconciliation :many
 (
-SELECT f.id, f.id AS file_id, p.id AS project_id, f.name, f.storage_key, p.storage_backend, f.checksum_sha256, f.content_created_at AS created_at
+SELECT f.id, f.id AS file_id, p.id AS project_id, f.storage_key, p.storage_backend, f.checksum_sha256, f.content_created_at AS created_at
 FROM files f
 JOIN folders fo ON fo.id = f.folder_id JOIN projects p ON p.id = fo.project_id
 WHERE f.deleted_at IS NULL AND fo.deleted_at IS NULL
@@ -126,7 +126,7 @@ LIMIT sqlc.arg('batch_size')
 )
 UNION ALL
 (
-SELECT v.id, f.id AS file_id, p.id AS project_id, v.name, v.storage_key, p.storage_backend, v.checksum_sha256, v.created_at AS created_at
+SELECT v.id, f.id AS file_id, p.id AS project_id, v.storage_key, p.storage_backend, v.checksum_sha256, v.created_at AS created_at
 FROM file_revisions v JOIN files f ON f.id = v.file_id
 JOIN folders fo ON fo.id = f.folder_id JOIN projects p ON p.id = fo.project_id
 WHERE f.deleted_at IS NULL AND fo.deleted_at IS NULL

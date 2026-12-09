@@ -3,15 +3,22 @@ package e2e
 import (
 	"context"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/mail"
+	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
 	"github.com/mr-karan/filemonk/internal/testutil"
+	"github.com/mr-karan/filemonk/internal/testutil/oidcfake"
 )
 
 // The password the invited user chooses for themselves. Long enough to pass
@@ -216,7 +223,12 @@ func TestProvisioning_ReissuingRetiresThePreviousInvite(t *testing.T) {
 	if rr.Code != http.StatusCreated {
 		t.Fatalf("Expected 201 reissuing an invitation, got %d. Body: %s", rr.Code, rr.Body.String())
 	}
-	secondToken := env.ParseResponse(rr)["data"].(map[string]interface{})["invite_token"].(string)
+	data := env.ParseResponse(rr)["data"].(map[string]interface{})
+	secondToken := data["invite_token"].(string)
+	link, _ := data["invite_url"].(string)
+	if !strings.HasSuffix(link, "#"+secondToken) || data["emailed"] != false {
+		t.Fatal("pending account must receive a copyable link without SMTP")
+	}
 
 	if secondToken == firstToken {
 		t.Fatal("A reissued invitation must be a new token")
@@ -228,6 +240,158 @@ func TestProvisioning_ReissuingRetiresThePreviousInvite(t *testing.T) {
 	if rr := redeem(env, secondToken, invitedPassword); rr.Code != http.StatusOK {
 		t.Errorf("Expected the current invitation to be accepted, got %d. Body: %s", rr.Code, rr.Body.String())
 	}
+}
+
+func TestProvisioning_JoinedAccountResetIsEmailOnly(t *testing.T) {
+	env := testutil.NewTestEnv(t)
+	admin := env.CreateUser("reset-admin@example.test", "Admin", true)
+	user := env.CreateUser("reset-user@example.test", "User", false)
+	addr, received := smtpSink(t)
+	host, portText, err := net.SplitHostPort(addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repository.NewSMTPRepository(env.DB).Save(t.Context(), &repository.SMTPConfig{
+		Host: host, Port: port, FromAddress: "filemonk@example.test", TLSMode: repository.TLSNone,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	rr := env.Request(http.MethodPost, "/api/v1/users/"+user.ID.String()+"/invite", nil, env.GetToken(admin))
+	env.AssertStatus(rr, http.StatusOK)
+	data := env.ParseResponse(rr)["data"].(map[string]any)
+	for _, key := range []string{"invite_token", "invite_url"} {
+		if _, ok := data[key]; ok {
+			t.Errorf("response includes %s for a joined account", key)
+		}
+	}
+	if data["emailed"] != true {
+		t.Error("response did not confirm the email")
+	}
+
+	var token string
+	select {
+	case raw := <-received:
+		msg, err := mail.ReadMessage(strings.NewReader(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if to := msg.Header.Get("To"); to != "<"+user.Email+">" {
+			t.Errorf("reset email is addressed to %q, want %s", to, user.Email)
+		}
+		body, err := io.ReadAll(msg.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for word := range strings.FieldsSeq(string(body)) {
+			link, err := url.Parse(word)
+			if err == nil && link.Host == "localhost:8080" && link.Path == "/reset" {
+				token = link.Fragment
+			}
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("SMTP relay did not receive the reset email")
+	}
+	if token == "" || strings.Contains(rr.Body.String(), token) {
+		t.Fatal("reset link must contain a token that appears only in the email")
+	}
+	env.AssertStatus(redeem(env, token, invitedPassword), http.StatusOK)
+	env.AssertStatus(login(env, user.Email, invitedPassword), http.StatusOK)
+
+	env.AuditService.Stop()
+	entries, _, err := env.AuditRepo.List(t.Context(), repository.AuditQuery{
+		Action: string(model.AuditUserInvite), UserID: &admin.ID, ResourceID: &user.ID,
+	})
+	if err != nil || len(entries) != 1 || entries[0].Action != string(model.AuditUserInvite) {
+		t.Errorf("got %d reset issuance audit entries for the user, want 1: %v", len(entries), err)
+	}
+	// Closing the app drains its mail queue, so a second queued email would also arrive.
+	env.Close()
+	select {
+	case <-received:
+		t.Error("the relay received more than one reset email")
+	default:
+	}
+}
+
+func TestProvisioning_JoinedAccountResetWithoutSMTPDoesNotIssueToken(t *testing.T) {
+	env := testutil.NewTestEnv(t)
+	admin := env.CreateUser("reset-admin@example.test", "Admin", true)
+	user := env.CreateUser("reset-user@example.test", "User", false)
+
+	rr := env.Request(http.MethodPost, "/api/v1/users/"+user.ID.String()+"/invite", nil, env.GetToken(admin))
+	env.AssertStatus(rr, http.StatusConflict)
+	if !strings.Contains(rr.Body.String(), "FILEMONK_ADMIN_PASSWORD") || !strings.Contains(rr.Body.String(), "-create-admin") {
+		t.Error("the response does not tell the administrator how to reset the password on the host")
+	}
+	var count int
+	if err := env.DB.Pool.QueryRow(t.Context(), `SELECT count(*) FROM user_invites WHERE user_id = $1`, user.ID).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Errorf("the refused reset issued %d tokens", count)
+	}
+}
+
+func TestProvisioning_SSOAccountResetWithoutSMTPDoesNotExposeInvite(t *testing.T) {
+	fake := oidcfake.New(t)
+	env := newOIDCEnv(t, fake)
+	admin := env.CreateUser("reset-admin@example.test", "Admin", true)
+	adminToken := env.GetToken(admin)
+
+	provider, subject := "sso", "sso-user"
+	user := &model.User{
+		Email:        "sso-user@example.test",
+		Name:         "SSO User",
+		OIDCProvider: &provider,
+		OIDCIssuer:   &fake.Issuer,
+		OIDCSubject:  &subject,
+	}
+	if err := env.UserRepo.Create(t.Context(), user); err != nil {
+		t.Fatal(err)
+	}
+	if user.PasswordHash != "" || user.OIDCProvider == nil || user.LastSignInAt != nil {
+		t.Fatal("expected an account with only an SSO identity")
+	}
+
+	path := "/api/v1/users/" + user.ID.String()
+	assertNoInvite := func(t *testing.T) {
+		t.Helper()
+		rr := env.Request(http.MethodPost, path+"/invite", nil, adminToken)
+		if rr.Code != http.StatusConflict {
+			t.Fatalf("reissuing invite returned %d, want 409 without SMTP", rr.Code)
+		}
+		for _, key := range []string{"invite_token", "invite_url"} {
+			if strings.Contains(rr.Body.String(), strconv.Quote(key)) {
+				t.Errorf("response includes %s for a joined account", key)
+			}
+		}
+	}
+	t.Run("linked identity only", assertNoInvite)
+
+	t.Run("last sign-in only after unlink", func(t *testing.T) {
+		callback := ssoSignIn(t, env, fake, oidcfake.User{
+			Subject: subject, Email: user.Email, Name: user.Name, EmailVerified: true,
+		})
+		if callback.Code != http.StatusSeeOther || cookieValue(callback, middleware.SessionCookie) == "" {
+			t.Fatal("SSO callback did not establish a session")
+		}
+		if rr := env.Request(http.MethodDelete, path+"/identity", nil, adminToken); rr.Code != http.StatusNoContent {
+			t.Fatalf("unlinking identity returned %d, want 204", rr.Code)
+		}
+		stored, err := env.UserRepo.GetByID(t.Context(), user.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if stored == nil || stored.PasswordHash != "" || stored.OIDCProvider != nil || stored.LastSignInAt == nil {
+			t.Fatal("expected an account with only a recorded sign-in")
+		}
+		assertNoInvite(t)
+	})
 }
 
 // The token is a credential. It appears in the response that created it and

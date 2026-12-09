@@ -273,7 +273,7 @@ follow their share grants on `/api/v1/shared` routes.
 | PUT | `/users/me/password` | User signed in with a local password | Changes the local password. Returns `204` |
 | GET | `/users/search?q=` | Any user | By name or email, for pickers |
 | GET/POST | `/users` · GET/PATCH/DELETE `/users/{id}` | Instance admin | POST also issues an invite token. Demoting or deleting the last active instance admin returns `409` |
-| POST | `/users/{id}/invite` | Instance admin | New invite, also the password-reset path |
+| POST | `/users/{id}/invite` | Instance admin | Returns `201` with an invitation link for pending accounts, or `200` after emailing a reset link to a joined account. Returns `409` for deactivated accounts or when a joined account needs SMTP |
 | DELETE | `/users/{id}/identity` | Instance admin | Unlinks a user's SSO identity so a new verified sign-in can relink. Returns `204` (or `404` when none is linked) |
 | GET/POST | `/tokens` · DELETE `/tokens/{id}` | Any user | Own PATs only |
 | GET/POST/PATCH/DELETE | `/service-accounts…` | Instance admin | Includes `POST /service-accounts/{id}/tokens` |

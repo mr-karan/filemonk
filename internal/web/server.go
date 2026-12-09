@@ -3,6 +3,7 @@ package web
 import (
 	"log/slog"
 	"net/http"
+	"slices"
 
 	"github.com/go-chi/chi/v5"
 
@@ -48,6 +49,7 @@ type Deps struct {
 	AuditRepo           *repository.AuditRepository
 	JobRunner           *jobs.Runner
 	Settings            *service.SettingsService
+	PersonalWorkspace   *service.PersonalWorkspaceService
 	FileTTLBackfill     *repository.FileTTLBackfill
 	Limits              *service.LimitsService
 	StorageConfig       *service.StorageConfigService
@@ -100,6 +102,7 @@ func (s *Server) Routes() http.Handler {
 		r.Use(s.deps.Authenticator.SessionAuth(false))
 
 		r.Get("/", s.ProjectsPage)
+		r.Get("/my-files", s.PersonalWorkspacePage)
 		r.Get("/shared", s.SharedPage)
 		r.Get("/shared/folders/{folderID}", s.SharedFolderPage)
 		r.Get("/account", s.AccountPage)
@@ -123,6 +126,7 @@ func (s *Server) Routes() http.Handler {
 			r.Get("/groups/{id}", s.AdminGroupPage)
 			r.Get("/service-accounts", s.AdminServiceAccountsPage)
 			r.Get("/projects", s.AdminProjectsPage)
+			r.Get("/personal-workspaces", s.AdminPersonalWorkspacesPage)
 			r.Get("/roles", s.AdminRolesPage)
 			// Settings is a section with pages inside it. The bare path
 			// redirects rather than rendering, so there is one URL per subject
@@ -170,7 +174,10 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, name string, dat
 
 func (s *Server) page(r *http.Request, title, pageID string) View {
 	user := middleware.GetUserFromContext(r.Context())
-	return View{Title: title, PageID: pageID, User: user, SidebarProjects: s.sidebarProjects(r, user)}
+	return View{
+		Title: title, PageID: pageID, User: user, SidebarProjects: s.sidebarProjects(r, user),
+		ShowMyFiles: s.deps.PersonalWorkspace.ShowNavigation(user),
+	}
 }
 
 func (s *Server) projectPage(r *http.Request, title, pageID string, project *model.Project, capabilities authorization.Capabilities) ProjectView {
@@ -184,13 +191,18 @@ func (s *Server) sidebarProjects(r *http.Request, user *model.User) []model.Proj
 		return nil
 	}
 
-	projects, _, err := authorization.ListAccessibleProjects(r.Context(), s.deps.ProjectRepo, authorization.PrincipalFromUser(user), 20, 0)
+	const sidebarLimit = 20
+	// The project list may include one personal workspace.
+	projects, _, err := authorization.ListAccessibleProjects(r.Context(), s.deps.ProjectRepo, authorization.PrincipalFromUser(user), sidebarLimit+1, 0)
 	if err != nil {
 		s.deps.Logger.Warn("failed to list projects for sidebar", "error", err)
 		return nil
 	}
 
-	return derefAll(projects)
+	projects = slices.DeleteFunc(projects, func(project *model.Project) bool {
+		return project.PersonalOwnerID != nil
+	})
+	return derefAll(projects[:min(sidebarLimit, len(projects))])
 }
 
 // derefAll flattens a slice of pointers for template use, where a nil entry

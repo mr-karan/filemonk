@@ -75,10 +75,6 @@
 					Sign in
 				</button>
 
-				{{/* Only when a relay exists. Offering a reset that cannot be
-				     delivered sends somebody to wait for a mail that will never
-				     arrive; where mail is not configured, an administrator
-				     re-inviting is the way back in and they should ask. */}}
 				{{ if .PasswordResetAvailable }}
 					<div class="align-center" style="margin-top: var(--space-4);">
 						<button type="button" class="ghost small" @click="openReset" data-cy="btn-forgot">
@@ -122,8 +118,7 @@
 							<div x-text="resetMessage"></div>
 						</div>
 						<p class="section-hint">
-							Nothing arriving? It may have been filtered, or there may be no account on
-							this address &mdash; we do not say which. Ask an administrator to re-invite you.
+							Check your spam folder. If the email does not arrive, contact an administrator.
 						</p>
 					</div>
 
