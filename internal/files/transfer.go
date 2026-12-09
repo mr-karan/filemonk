@@ -152,7 +152,7 @@ func (o *Operations) Copy(ctx context.Context, actor Actor, project *model.Proje
 		return TransferResult{}, err
 	}
 
-	if err := o.deps.Limits.ValidateTTLDays(ttl); err != nil {
+	if err := o.deps.Limits.ValidateProjectTTLDays(project, ttl); err != nil {
 		return TransferResult{}, err
 	}
 
@@ -194,7 +194,7 @@ func (o *Operations) replaceFromFile(ctx context.Context, actor Actor, project *
 		method, action = "MOVE", model.AuditFileMove
 	}
 	return o.replace(ctx, actor, project, replacement{
-		fileID: destination.ID, expected: destination.RevisionID, folderID: destination.FolderID, ttl: ttl,
+		fileID: destination.ID, expected: destination.RevisionID, ttl: ttl,
 		next:      &model.File{SizeBytes: source.SizeBytes, MimeType: source.MimeType, ChecksumSHA256: source.ChecksumSHA256, UploadedBy: actor.Principal.ID},
 		sourceKey: source.StorageKey, move: move, action: action,
 		metadata: model.JSONB{"source_file_id": source.ID, "method": method, "from": sourcePath},

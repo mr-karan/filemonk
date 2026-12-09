@@ -28,6 +28,61 @@ const fileTTLCap = 10
 const fileTTLSettings = "/api/v1/admin/settings"
 const fileTTLBackfill = fileTTLSettings + "/file-ttl-backfill"
 
+func TestStoredPersonalDefaultLifetimeClamp(t *testing.T) {
+	env := testutil.NewTestEnv(t)
+	admin := env.CreateUser("admin@example.test", "Admin", true)
+	token := env.GetToken(admin)
+	saveWorkspaceSettings(t, env, token, map[string]any{"personal_workspaces_enabled": true})
+	project := openWorkspace(t, env, token)
+	root := env.GetRootFolder(&project)
+
+	fields := map[string]json.RawMessage{
+		"personal_workspaces_enabled": json.RawMessage("false"),
+		"max_ttl_days":                json.RawMessage("30"),
+		"personal_default_ttl_days":   json.RawMessage("90"),
+	}
+	assertStorageLimitError(t, env.Request(http.MethodPut, fileTTLSettings, fields, token),
+		http.StatusBadRequest, "default personal file lifetime cannot exceed the effective maximum of 30 days")
+	repo := repository.NewSettingsRepository(env.DB)
+	if err := repo.SetMany(t.Context(), fields, admin.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logs, nil))
+	settings, err := service.NewSettingsService(t.Context(), repo, logger)
+	if err != nil {
+		t.Fatalf("load stored settings: %v", err)
+	}
+	if got := settings.Get().PersonalDefaultTTLDays; got != 30 {
+		t.Fatalf("effective personal default = %d days, want 30", got)
+	}
+	if err := settings.Reload(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := logs.String(); strings.Count(got, "level=WARN") != 1 ||
+		!strings.Contains(got, "stored_days=90 effective_days=30") {
+		t.Fatalf("wanted one warning with the stored and effective lifetimes, got %q", got)
+	}
+	stored, err := repo.All(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(stored["personal_default_ttl_days"]); got != "90" {
+		t.Fatalf("stored personal default = %s days, want 90", got)
+	}
+	if err := env.Settings.Reload(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	const name = "inherited.txt"
+	started := time.Now().UTC()
+	req := fileTTLMultipart(t, "/api/v1/projects/"+project.Slug+"/files", token, name, "",
+		map[string]string{"folder_id": root.ID.String()})
+	env.AssertStatus(sendStorageRequest(env, req), http.StatusCreated)
+	assertFileTTL(t, storageTestFile(t, env, root.ID, name).ExpiresAt, started, 30)
+}
+
 func TestFileTTLCapAcrossUploadSurfaces(t *testing.T) {
 	env := testutil.NewTestEnv(t, func(cfg *config.Config) { cfg.RateLimit.AnonymousUploads = 100 })
 	admin := env.CreateUser("admin@example.com", "Admin", true)
@@ -508,7 +563,7 @@ func TestFileTTLBackfillPreviewApplyAndRerun(t *testing.T) {
 	env.Router.ServeHTTP(rendered, page)
 	env.AssertStatus(rendered, http.StatusOK)
 	for _, want := range []string{`data-cy="max-ttl-days"`, `data-cy="apply-file-ttl"`,
-		`x-show="form.default_ttl_days || form.max_ttl_days"`, "Live estimates", project.Name, other.Name} {
+		`x-show="form.default_ttl_days || form.max_ttl_days"`, "Deadlines are based on when the job is queued", project.Name, other.Name} {
 		if !strings.Contains(rendered.Body.String(), want) {
 			t.Errorf("server-rendered preview is missing %q", want)
 		}
@@ -584,6 +639,103 @@ func TestFileTTLBackfillPreviewApplyAndRerun(t *testing.T) {
 		if file == short && (expiry == nil || !expiry.Equal(early)) || file != short && expiry != nil {
 			t.Errorf("unexpected expiry for %s: %v", file.Name, expiry)
 		}
+	}
+}
+
+func TestFileTTLBackfillAppliesPersonalCap(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		instance int
+		personal int
+	}{
+		{"personal only", 0, 3},
+		{"both caps", 8, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := testutil.NewTestEnv(t)
+			admin := env.CreateUser("admin@example.test", "Admin", true)
+			token := env.GetToken(admin)
+			saveWorkspaceSettings(t, env, token, map[string]any{"personal_workspaces_enabled": true})
+			personal := openWorkspace(t, env, token)
+			project := env.CreateProject(admin, "Regular project", "regular")
+			personalFile := env.CreateFile(env.GetRootFolder(&personal), admin, "personal.txt", []byte("personal"))
+			regularFile := env.CreateFile(env.GetRootFolder(project), admin, "regular.txt", []byte("regular"))
+			settings := map[string]int{"max_ttl_days": tc.instance, "personal_max_ttl_days": tc.personal}
+			env.AssertStatus(env.Request(http.MethodPut, fileTTLSettings, settings, token), http.StatusOK)
+			env.AssertStatus(env.Request(http.MethodPost, fileTTLBackfill, map[string]int{
+				"max_ttl_days": tc.instance, "personal_max_ttl_days": tc.personal + 1,
+			}, token), http.StatusConflict)
+
+			res := env.Request(http.MethodGet, fileTTLBackfill, nil, token)
+			env.AssertStatus(res, http.StatusOK)
+			var preview struct {
+				Data struct {
+					Projects []repository.FileTTLImpact
+				}
+			}
+			if err := json.Unmarshal(res.Body.Bytes(), &preview); err != nil {
+				t.Fatal(err)
+			}
+			wantProjects := 1
+			if tc.instance > 0 {
+				wantProjects++
+			}
+			if len(preview.Data.Projects) != wantProjects || (wantProjects == 1 && preview.Data.Projects[0].ProjectID != personal.ID) {
+				t.Fatalf("unexpected preview: %+v", preview.Data.Projects)
+			}
+			page := workspaceSession(env, "/admin/settings/files", token)
+			env.AssertStatus(page, http.StatusOK)
+			if !strings.Contains(page.Body.String(), `data-cy="apply-file-ttl"`) {
+				t.Fatal("settings page does not offer to apply the personal cap")
+			}
+
+			started := time.Now().UTC()
+			for _, affected := range []int{wantProjects, 0} {
+				env.AssertStatus(env.Request(http.MethodPost, fileTTLBackfill, settings, token), http.StatusAccepted)
+				// The endpoint starts the job asynchronously. Wait for its
+				// audited completion before checking the files or queuing again.
+				wantRuns := 1
+				if affected == 0 {
+					wantRuns = 2
+				}
+				deadline := time.Now().Add(5 * time.Second)
+				for {
+					logs, _, err := env.AuditRepo.List(t.Context(), repository.AuditQuery{Action: string(model.AuditSettingsFileTTLApply)})
+					if err != nil {
+						t.Fatal(err)
+					}
+					if len(logs) == wantRuns {
+						if fmt.Sprint(logs[0].Metadata["rows_affected"]) != strconv.Itoa(affected) ||
+							fmt.Sprint(logs[0].Metadata["personal_cap_days"]) != strconv.Itoa(tc.personal) {
+							t.Fatalf("wrong backfill audit: %+v", logs[0])
+						}
+						var completed int
+						if err := env.DB.Pool.QueryRow(t.Context(), `SELECT run_count FROM background_jobs
+							WHERE id = $1 AND lease_owner IS NULL`, repository.FileTTLBackfillJobID).Scan(&completed); err == nil && completed == wantRuns {
+							break
+						}
+					}
+					if time.Now().After(deadline) {
+						t.Fatalf("backfill run %d did not finish", wantRuns)
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+			}
+			getExpiry := func(file *model.File) *time.Time {
+				t.Helper()
+				var expiry *time.Time
+				if err := env.DB.Pool.QueryRow(t.Context(), "SELECT expires_at FROM files WHERE id = $1", file.ID).Scan(&expiry); err != nil {
+					t.Fatal(err)
+				}
+				return expiry
+			}
+			assertFileTTL(t, getExpiry(personalFile), started, tc.personal)
+			if expiry := getExpiry(regularFile); tc.instance > 0 {
+				assertFileTTL(t, expiry, started, tc.instance)
+			} else if expiry != nil {
+				t.Fatalf("uncapped project file gained an expiry: %s", expiry)
+			}
+		})
 	}
 }
 

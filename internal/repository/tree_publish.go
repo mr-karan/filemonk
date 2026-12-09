@@ -16,7 +16,6 @@ import (
 	"github.com/mr-karan/filemonk/internal/model"
 )
 
-var ErrQuotaExceeded = errors.New("storage quota exceeded")
 var ErrRevisionConflict = errors.New("file version changed; reload the file before replacing it")
 
 // CreateFileWithinQuota expects the object to be registered in the deletion queue.
@@ -47,41 +46,13 @@ type uploadPublication struct {
 	facts        model.RequestFacts
 }
 
-// lockProjectQuota takes the project row lock that serializes every write
-// charging quota and returns the effective limit, nil when unlimited.
-func lockProjectQuota(ctx context.Context, q *sqlc.Queries, projectID uuid.UUID) (*int64, error) {
-	quota, err := q.LockProjectQuota(ctx, projectID)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, ErrProjectNotFound
-		}
-		return nil, fmt.Errorf("locking project quota: %w", err)
-	}
-	if !quota.HasStorageQuotaBytes {
-		return nil, nil
-	}
-	return &quota.StorageQuotaBytes, nil
-}
-
-func (m *projectMutation) checkQuota(ctx context.Context, incoming int64) error {
-	if m.quota == nil {
-		return nil
-	}
-	used, err := m.q.StorageUsedForProject(ctx, m.projectID)
-	if err != nil {
-		return fmt.Errorf("reading project storage usage: %w", err)
-	}
-	if incoming > *m.quota-used {
-		return ErrQuotaExceeded
-	}
-	return nil
-}
-
 func (r *TreeStore) createFileWithinQuota(ctx context.Context, projectID uuid.UUID, file *model.File, upload *uploadPublication, destination authorization.FolderMutationCheck, replacement *EntryMove, policy model.UploadConflictPolicy) error {
 	return r.db.mutateProject(ctx, projectID, true, func(m *projectMutation) error {
 		queries := m.q
 		var replaceID, expected *uuid.UUID
+		reservation := uploadReservation{objectKey: &file.StorageKey}
 		if upload != nil {
+			reservation.uploadID = &upload.id
 			staged, err := queries.LockCompletedUploadForPublication(ctx, sqlc.LockCompletedUploadForPublicationParams{ID: upload.id, LeaseToken: UUIDToNullable(&upload.lease)})
 			if err != nil {
 				if errors.Is(err, pgx.ErrNoRows) {
@@ -94,7 +65,7 @@ func (r *TreeStore) createFileWithinQuota(ctx context.Context, projectID uuid.UU
 			replaceID, expected = NullableToUUIDPtr(staged.ReplaceFileID), NullableToUUIDPtr(staged.ExpectedRevisionID)
 		}
 		if replaceID != nil {
-			if err := m.replaceContent(ctx, *replaceID, *expected, file, upload.versionLimit, upload.target, upload.facts); err != nil {
+			if err := m.replaceContent(ctx, *replaceID, *expected, file, upload.versionLimit, nil, upload.target, upload.facts, reservation); err != nil {
 				return err
 			}
 		} else {
@@ -107,10 +78,17 @@ func (r *TreeStore) createFileWithinQuota(ctx context.Context, projectID uuid.UU
 			if err := m.checkFolder(ctx, locked, destination); err != nil {
 				return err
 			}
-			if replacement != nil {
+			write := WriteQuotaReservation{}
+			if replacement != nil && replacement.Replacement != nil {
 				if replacement.ParentPath != locked.Path {
 					return ErrMovePathChanged
 				}
+				write.RemoveEntry = &replacement.Replacement.ID
+			}
+			if _, err := m.checkWriteQuota(ctx, file.UploadedBy, file.SizeBytes, write, reservation); err != nil {
+				return err
+			}
+			if replacement != nil {
 				if err := replacement.replace(ctx, m); err != nil {
 					return err
 				}
@@ -120,9 +98,6 @@ func (r *TreeStore) createFileWithinQuota(ctx context.Context, projectID uuid.UU
 				return err
 			}
 			file.Name = name
-			if err := m.checkQuota(ctx, file.SizeBytes); err != nil {
-				return err
-			}
 			if err := r.createFile(ctx, queries, file); err != nil {
 				return err
 			}
@@ -165,6 +140,7 @@ func (r *TreeStore) ReplaceFileByMove(ctx context.Context, projectID uuid.UUID, 
 func (r *TreeStore) replaceFileContentWithinQuota(ctx context.Context, projectID, fileID uuid.UUID, next *model.File, expected uuid.UUID, versionLimit int, source *model.File, target, sourceCheck authorization.FileMutationCheck, facts model.RequestFacts) error {
 	return r.db.mutateProject(ctx, projectID, true, func(m *projectMutation) error {
 		queries := m.q
+		var removeEntry *uuid.UUID
 		if source != nil {
 			// A MOVE deletes the source. Its original folder can also move out of the
 			// caller's reach while the bytes are being copied.
@@ -172,6 +148,12 @@ func (r *TreeStore) replaceFileContentWithinQuota(ctx context.Context, projectID
 				return err
 			}
 
+			removeEntry = &source.ID
+		}
+		if err := m.replaceContent(ctx, fileID, expected, next, versionLimit, removeEntry, target, facts, uploadReservation{objectKey: &next.StorageKey}); err != nil {
+			return err
+		}
+		if source != nil {
 			rows, err := queries.TrashRevisionMoveSource(ctx, sqlc.TrashRevisionMoveSourceParams{ID: source.ID, RevisionID: source.RevisionID, FolderID: source.FolderID, Name: source.Name, ProjectID: projectID, DeletedBy: UUIDToNullable(&next.UploadedBy)})
 			if err != nil {
 				return fmt.Errorf("trashing moved version source: %w", err)
@@ -180,9 +162,6 @@ func (r *TreeStore) replaceFileContentWithinQuota(ctx context.Context, projectID
 				return ErrRevisionConflict
 			}
 		}
-		if err := m.replaceContent(ctx, fileID, expected, next, versionLimit, target, facts); err != nil {
-			return err
-		}
 		if err := claimObjectForPublication(ctx, queries, projectID, next.StorageKey); err != nil {
 			return err
 		}
@@ -190,7 +169,7 @@ func (r *TreeStore) replaceFileContentWithinQuota(ctx context.Context, projectID
 	})
 }
 
-func (m *projectMutation) replaceContent(ctx context.Context, fileID, expected uuid.UUID, next *model.File, versionLimit int, target authorization.FileMutationCheck, facts model.RequestFacts) error {
+func (m *projectMutation) replaceContent(ctx context.Context, fileID, expected uuid.UUID, next *model.File, versionLimit int, removeEntry *uuid.UUID, target authorization.FileMutationCheck, facts model.RequestFacts, reservation uploadReservation) error {
 	queries := m.q
 	current, err := queries.LockCurrentFileRevision(ctx, sqlc.LockCurrentFileRevisionParams{ID: fileID, ProjectID: m.projectID})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -212,6 +191,13 @@ func (m *projectMutation) replaceContent(ctx context.Context, fileID, expected u
 	if next.FolderID != uuid.Nil && (next.FolderID != current.FolderID || next.Name != current.Name) {
 		return ErrRevisionConflict
 	}
+	write := WriteQuotaReservation{
+		Revision:    &RevisionReservation{FileID: fileID, ExpectedRevisionID: expected, VersionLimit: versionLimit},
+		RemoveEntry: removeEntry,
+	}
+	if _, err := m.checkWriteQuota(ctx, next.UploadedBy, next.SizeBytes, write, reservation); err != nil {
+		return err
+	}
 	if err := queries.RetainCurrentFileRevision(ctx, fileID); err != nil {
 		return fmt.Errorf("retaining previous version: %w", err)
 	}
@@ -232,7 +218,7 @@ func (m *projectMutation) replaceContent(ctx context.Context, fileID, expected u
 	if err := queries.PruneFileRevisions(ctx, sqlc.PruneFileRevisionsParams{FileID: fileID, Retained: int64(max(0, versionLimit-1))}); err != nil {
 		return fmt.Errorf("pruning old versions: %w", err)
 	}
-	return m.checkQuota(ctx, 0)
+	return nil
 }
 
 func (r *TreeStore) createFile(ctx context.Context, q *sqlc.Queries, file *model.File) error {

@@ -90,6 +90,34 @@ func (r *IncompleteUploadRepository) CommitBlock(ctx context.Context, id, lease 
 	defer func() { _ = tx.Rollback(ctx) }()
 	queries := r.db.Queries.WithTx(tx)
 	token := UUIDToNullable(&lease)
+	hold, err := queries.LockUploadQuotaReservation(ctx, sqlc.LockUploadQuotaReservationParams{ID: id, LeaseToken: token})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrOffsetConflict
+	}
+	if err != nil {
+		return fmt.Errorf("locking upload reservation: %w", err)
+	}
+	if hold.QuotaReservedBytes > 0 {
+		// Serialize progress with competing quota checks. A session that
+		// resumes after its reservation expired must reclaim the capacity.
+		m := projectMutation{q: queries}
+		if err := m.lockQuotaOwners(ctx, []uuid.UUID{hold.UploadedBy}); err != nil {
+			return err
+		}
+		expired, err := queries.UploadQuotaReservationExpired(ctx, id)
+		if err != nil {
+			return fmt.Errorf("checking upload reservation expiry: %w", err)
+		}
+		if expired {
+			left, limited, err := m.userQuotaRemaining(ctx, hold.UploadedBy, uploadReservation{uploadID: &id})
+			if err != nil {
+				return err
+			}
+			if quotaShortfall(hold.QuotaReservedBytes, left, limited) > 0 {
+				return ErrUserQuotaExceeded
+			}
+		}
+	}
 	n, err := queries.AdvanceStagedUploadOffset(ctx, sqlc.AdvanceStagedUploadOffsetParams{
 		ID: id, LeaseToken: token, ExpectedOffset: expected, NewOffset: block.Offset + block.Size, ChecksumState: checksum,
 	})

@@ -36,21 +36,23 @@ const (
 
 // User is a registered account (human or service account).
 type User struct {
-	ID               uuid.UUID  `json:"id"`
-	Email            string     `json:"email"`
-	Name             string     `json:"name"`
-	AvatarURL        *string    `json:"avatar_url,omitempty"`
-	PasswordHash     string     `json:"-"`
-	PasswordVersion  int64      `json:"-"`
-	OIDCProvider     *string    `json:"-"`
-	OIDCIssuer       *string    `json:"-"`
-	OIDCSubject      *string    `json:"-"`
-	IsAdmin          bool       `json:"is_admin"`
-	IsServiceAccount bool       `json:"is_service_account"`
-	DeactivatedAt    *time.Time `json:"deactivated_at,omitempty"`
-	LastSignInAt     *time.Time `json:"last_sign_in_at,omitempty"`
-	CreatedAt        time.Time  `json:"created_at"`
-	UpdatedAt        time.Time  `json:"updated_at"`
+	ID                 uuid.UUID  `json:"id"`
+	Email              string     `json:"email"`
+	Name               string     `json:"name"`
+	AvatarURL          *string    `json:"avatar_url,omitempty"`
+	PasswordHash       string     `json:"-"`
+	PasswordVersion    int64      `json:"-"`
+	OIDCProvider       *string    `json:"-"`
+	OIDCIssuer         *string    `json:"-"`
+	OIDCSubject        *string    `json:"-"`
+	IsAdmin            bool       `json:"is_admin"`
+	IsServiceAccount   bool       `json:"is_service_account"`
+	StorageQuotaBytes  *int64     `json:"-"`
+	PersonalQuotaBytes *int64     `json:"-"`
+	DeactivatedAt      *time.Time `json:"deactivated_at,omitempty"`
+	LastSignInAt       *time.Time `json:"last_sign_in_at,omitempty"`
+	CreatedAt          time.Time  `json:"created_at"`
+	UpdatedAt          time.Time  `json:"updated_at"`
 }
 
 func (u User) HasJoined() bool {
@@ -68,6 +70,7 @@ type Project struct {
 	// StorageQuotaBytes is this project's own override. Nil means the limit
 	// comes from its team, or from the instance; see Limits.
 	StorageQuotaBytes *int64 `json:"storage_quota_bytes,omitempty"`
+	DefaultTTLDays    *int   `json:"default_ttl_days,omitempty"`
 	// OwnerGroupID is the team accountable for the project: it supplies the
 	// limits and it cannot be deleted while it still owns anything. Nil for a
 	// project nobody has assigned to a team yet.

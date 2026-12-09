@@ -21,7 +21,7 @@ func NewIncompleteUploadRepository(db *DB) *IncompleteUploadRepository {
 	return &IncompleteUploadRepository{db: db}
 }
 
-func (r *IncompleteUploadRepository) Create(ctx context.Context, upload *model.IncompleteUpload) error {
+func (r *IncompleteUploadRepository) Create(ctx context.Context, upload *model.IncompleteUpload, versionLimit int) error {
 	if upload.ConflictPolicy == "" {
 		upload.ConflictPolicy = model.UploadConflictError
 	}
@@ -29,29 +29,45 @@ func (r *IncompleteUploadRepository) Create(ctx context.Context, upload *model.I
 		upload.ID = NewUUID()
 	}
 
-	result, err := r.db.Queries.CreateIncompleteUpload(ctx, sqlc.CreateIncompleteUploadParams{
-		ID:                 upload.ID,
-		ProjectID:          upload.ProjectID,
-		FolderID:           upload.FolderID,
-		Filename:           upload.Filename,
-		SizeBytes:          upload.SizeBytes,
-		OffsetBytes:        upload.OffsetBytes,
-		MimeType:           upload.MimeType,
-		StorageKey:         upload.StorageKey,
-		ChecksumState:      upload.ChecksumState,
-		TtlDays:            IntPtrToInt32(upload.TTLDays),
-		UploadedBy:         upload.UploadedBy,
-		ConflictPolicy:     string(upload.ConflictPolicy),
-		ReplaceFileID:      UUIDToNullable(upload.ReplaceFileID),
-		ExpectedRevisionID: UUIDToNullable(upload.ExpectedRevisionID),
-	})
-	if err != nil {
-		return fmt.Errorf("failed to create incomplete upload: %w", err)
-	}
-	upload.CreatedAt = TimestamptzToTime(result.CreatedAt)
-	upload.UpdatedAt = TimestamptzToTime(result.UpdatedAt)
+	return r.db.mutateProject(ctx, upload.ProjectID, true, func(m *projectMutation) error {
+		var revision *RevisionReservation
+		if upload.ReplaceFileID != nil {
+			if upload.ExpectedRevisionID == nil {
+				return ErrRevisionConflict
+			}
+			revision = &RevisionReservation{
+				FileID: *upload.ReplaceFileID, ExpectedRevisionID: *upload.ExpectedRevisionID, VersionLimit: versionLimit,
+			}
+		}
+		reserved, err := m.checkWriteQuota(ctx, upload.UploadedBy, upload.SizeBytes, WriteQuotaReservation{Revision: revision}, uploadReservation{})
+		if err != nil {
+			return err
+		}
+		result, err := m.q.CreateIncompleteUpload(ctx, sqlc.CreateIncompleteUploadParams{
+			ID:                 upload.ID,
+			ProjectID:          upload.ProjectID,
+			FolderID:           upload.FolderID,
+			Filename:           upload.Filename,
+			SizeBytes:          upload.SizeBytes,
+			OffsetBytes:        upload.OffsetBytes,
+			MimeType:           upload.MimeType,
+			StorageKey:         upload.StorageKey,
+			ChecksumState:      upload.ChecksumState,
+			TtlDays:            IntPtrToInt32(upload.TTLDays),
+			UploadedBy:         upload.UploadedBy,
+			ConflictPolicy:     string(upload.ConflictPolicy),
+			ReplaceFileID:      UUIDToNullable(upload.ReplaceFileID),
+			ExpectedRevisionID: UUIDToNullable(upload.ExpectedRevisionID),
+			QuotaReservedBytes: reserved,
+		})
+		if err != nil {
+			return fmt.Errorf("failed to create incomplete upload: %w", err)
+		}
+		upload.CreatedAt = TimestamptzToTime(result.CreatedAt)
+		upload.UpdatedAt = TimestamptzToTime(result.UpdatedAt)
 
-	return nil
+		return nil
+	})
 }
 
 func (r *IncompleteUploadRepository) GetByID(ctx context.Context, id uuid.UUID) (*model.IncompleteUpload, error) {
@@ -144,6 +160,14 @@ func (r *IncompleteUploadRepository) ReleaseLease(ctx context.Context, id, token
 		return fmt.Errorf("failed to release upload lease: %w", err)
 	}
 	return nil
+}
+
+// ReleaseReservation leaves the session available to report the publication
+// error and fences cleanup against a successor that acquired the lease.
+func (r *IncompleteUploadRepository) ReleaseReservation(ctx context.Context, id, token uuid.UUID) error {
+	return r.db.Queries.ReleaseIncompleteUploadReservation(ctx, sqlc.ReleaseIncompleteUploadReservationParams{
+		ID: id, LeaseToken: UUIDToNullable(&token),
+	})
 }
 
 // Delete removes an incomplete upload record. Its staged blocks cascade and

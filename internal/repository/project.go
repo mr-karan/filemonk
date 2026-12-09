@@ -86,6 +86,7 @@ func createProjectOn(ctx context.Context, queries *sqlc.Queries, project *model.
 		OwnerID:           project.OwnerID,
 		StorageBackend:    sqlc.StorageBackend(project.StorageBackend),
 		StorageQuotaBytes: project.StorageQuotaBytes,
+		DefaultTtlDays:    IntPtrToInt32(project.DefaultTTLDays),
 		OwnerGroupID:      UUIDToNullable(project.OwnerGroupID),
 		CreatedByUserID:   UUIDToNullable(project.CreatedByUserID),
 	})
@@ -98,6 +99,7 @@ func createProjectOn(ctx context.Context, queries *sqlc.Queries, project *model.
 
 	project.CreatedAt = TimestamptzToTime(result.CreatedAt)
 	project.UpdatedAt = TimestamptzToTime(result.UpdatedAt)
+	project.DefaultTTLDays = Int32PtrToInt(result.DefaultTtlDays)
 	return nil
 }
 
@@ -124,12 +126,18 @@ func (r *ProjectRepository) GetBySlug(ctx context.Context, slug string) (*model.
 }
 
 func (r *ProjectRepository) Update(ctx context.Context, project *model.Project) error {
+	return r.UpdateSettings(ctx, project, false)
+}
+
+func (r *ProjectRepository) UpdateSettings(ctx context.Context, project *model.Project, setDefaultTTL bool) error {
 	result, err := r.db.Queries.UpdateProject(ctx, sqlc.UpdateProjectParams{
 		ID:                project.ID,
 		Name:              project.Name,
 		Description:       project.Description,
 		StorageBackend:    sqlc.StorageBackend(project.StorageBackend),
 		StorageQuotaBytes: project.StorageQuotaBytes,
+		SetDefaultTtl:     setDefaultTTL,
+		DefaultTtlDays:    IntPtrToInt32(project.DefaultTTLDays),
 		OwnerGroupID:      UUIDToNullable(project.OwnerGroupID),
 	})
 	if err != nil {
@@ -140,6 +148,7 @@ func (r *ProjectRepository) Update(ctx context.Context, project *model.Project) 
 	}
 
 	project.UpdatedAt = TimestamptzToTime(result.UpdatedAt)
+	project.DefaultTTLDays = Int32PtrToInt(result.DefaultTtlDays)
 	return nil
 }
 

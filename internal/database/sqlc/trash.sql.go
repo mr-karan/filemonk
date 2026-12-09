@@ -61,9 +61,8 @@ func (q *Queries) GetTrashEntry(ctx context.Context, arg GetTrashEntryParams) (G
 }
 
 const getTrashedFileForRestore = `-- name: GetTrashedFileForRestore :one
-SELECT f.name, f.folder_id, (fo.deleted_at IS NOT NULL)::boolean AS folder_deleted, usage.size_bytes
+SELECT f.name, f.folder_id, (fo.deleted_at IS NOT NULL)::boolean AS folder_deleted
 FROM files f
-JOIN file_storage_usage usage ON usage.id = f.id
 JOIN folders fo ON fo.id = f.folder_id
 WHERE f.id = $1 AND fo.project_id = $2 AND f.deleted_at IS NOT NULL
 FOR UPDATE OF f
@@ -78,19 +77,13 @@ type GetTrashedFileForRestoreRow struct {
 	Name          string    `db:"name" json:"name"`
 	FolderID      uuid.UUID `db:"folder_id" json:"folder_id"`
 	FolderDeleted bool      `db:"folder_deleted" json:"folder_deleted"`
-	SizeBytes     int64     `db:"size_bytes" json:"size_bytes"`
 }
 
 // trash-exempt: Restore needs the trashed file and the current state of its original folder.
 func (q *Queries) GetTrashedFileForRestore(ctx context.Context, arg GetTrashedFileForRestoreParams) (GetTrashedFileForRestoreRow, error) {
 	row := q.db.QueryRow(ctx, getTrashedFileForRestore, arg.ID, arg.ProjectID)
 	var i GetTrashedFileForRestoreRow
-	err := row.Scan(
-		&i.Name,
-		&i.FolderID,
-		&i.FolderDeleted,
-		&i.SizeBytes,
-	)
+	err := row.Scan(&i.Name, &i.FolderID, &i.FolderDeleted)
 	return i, err
 }
 
@@ -459,6 +452,37 @@ func (q *Queries) RestoreFile(ctx context.Context, arg RestoreFileParams) error 
 	return err
 }
 
+const restoreFileIncomingSizes = `-- name: RestoreFileIncomingSizes :many
+SELECT uploaded_by, SUM(size_bytes)::bigint AS size_bytes
+FROM file_revision_storage WHERE file_id = $1
+GROUP BY uploaded_by
+`
+
+type RestoreFileIncomingSizesRow struct {
+	UploadedBy uuid.UUID `db:"uploaded_by" json:"uploaded_by"`
+	SizeBytes  int64     `db:"size_bytes" json:"size_bytes"`
+}
+
+func (q *Queries) RestoreFileIncomingSizes(ctx context.Context, fileID uuid.UUID) ([]RestoreFileIncomingSizesRow, error) {
+	rows, err := q.db.Query(ctx, restoreFileIncomingSizes, fileID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []RestoreFileIncomingSizesRow{}
+	for rows.Next() {
+		var i RestoreFileIncomingSizesRow
+		if err := rows.Scan(&i.UploadedBy, &i.SizeBytes); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const restoreFolder = `-- name: RestoreFolder :exec
 UPDATE folders
 SET deleted_at = NULL, deleted_by = NULL,
@@ -512,29 +536,48 @@ func (q *Queries) RestoreFolderFiles(ctx context.Context, arg RestoreFolderFiles
 	return result.RowsAffected(), nil
 }
 
-const restoreFolderIncomingSize = `-- name: RestoreFolderIncomingSize :one
+const restoreFolderIncomingSizes = `-- name: RestoreFolderIncomingSizes :many
 WITH RECURSIVE subtree AS (
     SELECT folders.id FROM folders WHERE folders.id = $1
     UNION ALL
     SELECT f.id FROM folders f JOIN subtree s ON f.parent_id = s.id
 )
-SELECT COALESCE(SUM(usage.size_bytes), 0)::bigint
+SELECT v.uploaded_by, SUM(v.size_bytes)::bigint AS size_bytes
 FROM files f
-JOIN file_storage_usage usage ON usage.id = f.id
+JOIN file_revision_storage v ON v.file_id = f.id
 WHERE f.folder_id IN (SELECT id FROM subtree) AND f.deleted_at = $2
+GROUP BY v.uploaded_by
 `
 
-type RestoreFolderIncomingSizeParams struct {
+type RestoreFolderIncomingSizesParams struct {
 	ID        uuid.UUID          `db:"id" json:"id"`
 	DeletedAt pgtype.Timestamptz `db:"deleted_at" json:"deleted_at"`
 }
 
+type RestoreFolderIncomingSizesRow struct {
+	UploadedBy uuid.UUID `db:"uploaded_by" json:"uploaded_by"`
+	SizeBytes  int64     `db:"size_bytes" json:"size_bytes"`
+}
+
 // trash-exempt: Quota must account for trashed files whose deletion stamp matches this restore.
-func (q *Queries) RestoreFolderIncomingSize(ctx context.Context, arg RestoreFolderIncomingSizeParams) (int64, error) {
-	row := q.db.QueryRow(ctx, restoreFolderIncomingSize, arg.ID, arg.DeletedAt)
-	var column_1 int64
-	err := row.Scan(&column_1)
-	return column_1, err
+func (q *Queries) RestoreFolderIncomingSizes(ctx context.Context, arg RestoreFolderIncomingSizesParams) ([]RestoreFolderIncomingSizesRow, error) {
+	rows, err := q.db.Query(ctx, restoreFolderIncomingSizes, arg.ID, arg.DeletedAt)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []RestoreFolderIncomingSizesRow{}
+	for rows.Next() {
+		var i RestoreFolderIncomingSizesRow
+		if err := rows.Scan(&i.UploadedBy, &i.SizeBytes); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const restoreFolderSubtree = `-- name: RestoreFolderSubtree :execrows

@@ -89,7 +89,7 @@
 											value="{{ .PercentUsed }}"
 											aria-label="{{ .PercentUsed }}% of quota used"></meter>
 										{{ if .InheritedQuota }}
-											<span class="entry-meta" data-cy="inherited-quota">From the team</span>
+											<span class="entry-meta" data-cy="inherited-quota">{{ if .PersonalOwnerID }}Workspace quota{{ else if .QuotaFromTeam }}From the team{{ else }}Instance default{{ end }}</span>
 										{{ end }}
 									</div>
 								{{ else }}
@@ -106,6 +106,7 @@
 											slug: {{ ToJSON .Slug }},
 											name: {{ ToJSON .Name }},
 											quota: {{ ToJSON .StorageQuotaBytes }},
+										lifetime: {{ ToJSON .DefaultTTLDays }},
 											used: {{ ToJSON (FormatBytes .StorageUsed) }},
 											files: {{ ToJSON .FileCount }},
 											backend: {{ ToJSON .StorageBackend }},
@@ -177,6 +178,13 @@
 						Uploads that would take the project past this are refused. Lowering it below current
 						usage does not delete anything — it just stops further uploads.
 					</small>
+				</label>
+
+				<label data-field>
+					Default file lifetime (days)
+					<input type="number" x-model="lifetime" min="1" {{ with MaxFileTTLDays }}max="{{ . }}"{{ end }}
+						placeholder="Inherited" data-cy="admin-project-default-ttl" />
+					<small data-hint>Leave blank to inherit the team or instance default.</small>
 				</label>
 
 				<label data-field>

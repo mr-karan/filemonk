@@ -12,11 +12,13 @@ function component({ teams }) {
     target: { slug: '', name: '', quota: null, used: '', files: 0, team: null },
     quotaValue: '',
     quotaUnit: 'GiB',
+    lifetime: '',
     team: '',
 
     openEdit(project) {
       this.target = project;
       this.team = project.team || '';
+      this.lifetime = project.lifetime == null ? '' : String(project.lifetime);
 
       if (project.quota !== null) {
         const { value, unit } = u.bytesToBestUnit(project.quota);
@@ -41,6 +43,11 @@ function component({ teams }) {
         // old value. Refuse loudly instead of saving something else.
         u.toast('A quota can be changed but not removed. Enter a new size.', 'danger', 6000);
         return;
+      }
+
+      const lifetime = this.lifetime === '' ? null : Number(this.lifetime);
+      if (lifetime !== this.target.lifetime) {
+        body.default_ttl_days = lifetime;
       }
 
       if (this.team !== (this.target.team || '')) {

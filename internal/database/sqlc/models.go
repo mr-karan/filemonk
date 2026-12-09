@@ -422,6 +422,13 @@ type FileRevision struct {
 	CreatedAt      time.Time `db:"created_at" json:"created_at"`
 }
 
+type FileRevisionStorage struct {
+	FileID         uuid.UUID `db:"file_id" json:"file_id"`
+	RevisionNumber int64     `db:"revision_number" json:"revision_number"`
+	UploadedBy     uuid.UUID `db:"uploaded_by" json:"uploaded_by"`
+	SizeBytes      int64     `db:"size_bytes" json:"size_bytes"`
+}
+
 type FileStorageUsage struct {
 	ID        uuid.UUID `db:"id" json:"id"`
 	SizeBytes int64     `db:"size_bytes" json:"size_bytes"`
@@ -478,6 +485,7 @@ type IncompleteUpload struct {
 	ConflictPolicy     string             `db:"conflict_policy" json:"conflict_policy"`
 	ReplaceFileID      pgtype.UUID        `db:"replace_file_id" json:"replace_file_id"`
 	ExpectedRevisionID pgtype.UUID        `db:"expected_revision_id" json:"expected_revision_id"`
+	QuotaReservedBytes int64              `db:"quota_reserved_bytes" json:"quota_reserved_bytes"`
 }
 
 type JobRun struct {
@@ -493,13 +501,15 @@ type JobRun struct {
 }
 
 type PendingObjectDeletion struct {
-	ID             uuid.UUID `db:"id" json:"id"`
-	StorageKey     string    `db:"storage_key" json:"storage_key"`
-	StorageBackend string    `db:"storage_backend" json:"storage_backend"`
-	DeleteAfter    time.Time `db:"delete_after" json:"delete_after"`
-	Attempts       int32     `db:"attempts" json:"attempts"`
-	LastError      *string   `db:"last_error" json:"last_error"`
-	CreatedAt      time.Time `db:"created_at" json:"created_at"`
+	ID                 uuid.UUID   `db:"id" json:"id"`
+	StorageKey         string      `db:"storage_key" json:"storage_key"`
+	StorageBackend     string      `db:"storage_backend" json:"storage_backend"`
+	DeleteAfter        time.Time   `db:"delete_after" json:"delete_after"`
+	Attempts           int32       `db:"attempts" json:"attempts"`
+	LastError          *string     `db:"last_error" json:"last_error"`
+	CreatedAt          time.Time   `db:"created_at" json:"created_at"`
+	QuotaUserID        pgtype.UUID `db:"quota_user_id" json:"quota_user_id"`
+	QuotaReservedBytes int64       `db:"quota_reserved_bytes" json:"quota_reserved_bytes"`
 }
 
 type PersonalAccessToken struct {
@@ -541,6 +551,7 @@ type Project struct {
 	CreatedByUserID   pgtype.UUID        `db:"created_by_user_id" json:"created_by_user_id"`
 	PersonalOwnerID   pgtype.UUID        `db:"personal_owner_id" json:"personal_owner_id"`
 	PersonalRetiredAt pgtype.Timestamptz `db:"personal_retired_at" json:"personal_retired_at"`
+	DefaultTtlDays    *int32             `db:"default_ttl_days" json:"default_ttl_days"`
 }
 
 type ProjectMember struct {
@@ -711,22 +722,24 @@ type UploadReceipt struct {
 }
 
 type User struct {
-	ID               uuid.UUID          `db:"id" json:"id"`
-	Email            string             `db:"email" json:"email"`
-	Name             string             `db:"name" json:"name"`
-	AvatarUrl        *string            `db:"avatar_url" json:"avatar_url"`
-	PasswordHash     string             `db:"password_hash" json:"password_hash"`
-	OidcProvider     *string            `db:"oidc_provider" json:"oidc_provider"`
-	OidcSubject      *string            `db:"oidc_subject" json:"oidc_subject"`
-	IsAdmin          bool               `db:"is_admin" json:"is_admin"`
-	IsServiceAccount bool               `db:"is_service_account" json:"is_service_account"`
-	CreatedAt        pgtype.Timestamptz `db:"created_at" json:"created_at"`
-	UpdatedAt        pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
-	LastSignInAt     pgtype.Timestamptz `db:"last_sign_in_at" json:"last_sign_in_at"`
-	DeletedAt        pgtype.Timestamptz `db:"deleted_at" json:"deleted_at"`
-	PasswordVersion  int64              `db:"password_version" json:"password_version"`
-	OidcIssuer       *string            `db:"oidc_issuer" json:"oidc_issuer"`
-	DeactivatedAt    pgtype.Timestamptz `db:"deactivated_at" json:"deactivated_at"`
+	ID                 uuid.UUID          `db:"id" json:"id"`
+	Email              string             `db:"email" json:"email"`
+	Name               string             `db:"name" json:"name"`
+	AvatarUrl          *string            `db:"avatar_url" json:"avatar_url"`
+	PasswordHash       string             `db:"password_hash" json:"password_hash"`
+	OidcProvider       *string            `db:"oidc_provider" json:"oidc_provider"`
+	OidcSubject        *string            `db:"oidc_subject" json:"oidc_subject"`
+	IsAdmin            bool               `db:"is_admin" json:"is_admin"`
+	IsServiceAccount   bool               `db:"is_service_account" json:"is_service_account"`
+	CreatedAt          pgtype.Timestamptz `db:"created_at" json:"created_at"`
+	UpdatedAt          pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
+	LastSignInAt       pgtype.Timestamptz `db:"last_sign_in_at" json:"last_sign_in_at"`
+	DeletedAt          pgtype.Timestamptz `db:"deleted_at" json:"deleted_at"`
+	PasswordVersion    int64              `db:"password_version" json:"password_version"`
+	OidcIssuer         *string            `db:"oidc_issuer" json:"oidc_issuer"`
+	DeactivatedAt      pgtype.Timestamptz `db:"deactivated_at" json:"deactivated_at"`
+	StorageQuotaBytes  *int64             `db:"storage_quota_bytes" json:"storage_quota_bytes"`
+	PersonalQuotaBytes *int64             `db:"personal_quota_bytes" json:"personal_quota_bytes"`
 }
 
 type UserGrantBinding struct {

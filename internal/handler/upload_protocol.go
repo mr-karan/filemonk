@@ -75,6 +75,9 @@ func checkPatchHeaders(w http.ResponseWriter, r *http.Request, expectedOffset in
 }
 
 func respondUploadPublicationError(w http.ResponseWriter, r *http.Request, err error) {
+	if files.TerminalUploadError(err) {
+		w.Header().Set("Upload-Failed", "true")
+	}
 	if writeTUSPublicationError(w, err) {
 		return
 	}

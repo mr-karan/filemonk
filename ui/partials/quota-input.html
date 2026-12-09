@@ -1,0 +1,22 @@
+{{ define "quota-units" }}
+<option value="B" {{ if eq . "B" }}selected{{ end }}>B</option>
+<option value="KiB" {{ if eq . "KiB" }}selected{{ end }}>KiB</option>
+<option value="MiB" {{ if eq . "MiB" }}selected{{ end }}>MiB</option>
+<option value="GiB" {{ if eq . "GiB" }}selected{{ end }}>GiB</option>
+<option value="TiB" {{ if eq . "TiB" }}selected{{ end }}>TiB</option>
+{{ end }}
+
+{{ define "settings-quota-input" }}
+{{- $quota := QuotaInput .Bytes -}}
+<div data-field>
+	<label for="{{ .ID }}">{{ .Label }}</label>
+	<div class="hstack gap-2">
+		<input id="{{ .ID }}" type="number" x-model="{{ .Model }}_value" value="{{ $quota.Value }}"
+			min="0" step="any" required data-cy="{{ .ID }}" />
+		<select x-model="{{ .Model }}_unit" aria-label="{{ .Label }} unit" data-cy="{{ .ID }}-unit">
+			{{ template "quota-units" $quota.Unit }}
+		</select>
+	</div>
+	<small data-hint>{{ .Hint }}</small>
+</div>
+{{ end }}

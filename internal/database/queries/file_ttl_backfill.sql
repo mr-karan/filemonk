@@ -1,35 +1,45 @@
--- name: FileTTLBackfillSchedule :one
-SELECT now()::timestamptz AS cutoff,
-       (now() + sqlc.arg(cap_days)::int * interval '24 hours')::timestamptz AS deadline;
+-- name: FileTTLBackfillCutoff :one
+SELECT statement_timestamp()::timestamptz;
 
 -- name: PreviewFileTTLBackfill :many
 SELECT p.id AS project_id, p.name AS project_name, count(*) AS file_count, sum(f.size_bytes)::bigint AS size_bytes
 FROM files f
 JOIN folders fo ON fo.id = f.folder_id
 JOIN projects p ON p.id = fo.project_id
+CROSS JOIN LATERAL (
+    SELECT sqlc.arg(cutoff)::timestamptz + NULLIF(CASE WHEN p.personal_owner_id IS NULL
+        THEN sqlc.arg(cap_days)::integer ELSE sqlc.arg(personal_cap_days)::integer END, 0) * interval '24 hours' AS deadline
+) d
 WHERE f.deleted_at IS NULL AND fo.deleted_at IS NULL
   AND NOT EXISTS (SELECT 1 FROM personal_workspace_status s WHERE s.project_id = fo.project_id AND s.frozen)
-  AND (f.expires_at IS NULL OR f.expires_at > sqlc.arg(deadline)::timestamptz)
+  AND d.deadline IS NOT NULL
+  AND (f.expires_at IS NULL OR f.expires_at > d.deadline)
 GROUP BY p.id, p.name
 ORDER BY p.name, p.id;
 
 -- name: ApplyFileTTLBackfillBatch :many
 WITH candidates AS (
-    SELECT f.id
+    SELECT f.id, d.deadline
     FROM files f
     JOIN folders fo ON fo.id = f.folder_id
+    JOIN projects p ON p.id = fo.project_id
+    CROSS JOIN LATERAL (
+        SELECT sqlc.arg(cutoff)::timestamptz + NULLIF(CASE WHEN p.personal_owner_id IS NULL
+            THEN sqlc.arg(cap_days)::integer ELSE sqlc.arg(personal_cap_days)::integer END, 0) * interval '24 hours' AS deadline
+    ) d
     WHERE f.deleted_at IS NULL AND fo.deleted_at IS NULL
       AND NOT EXISTS (SELECT 1 FROM personal_workspace_status s WHERE s.project_id = fo.project_id AND s.frozen)
       AND f.id > sqlc.arg(after_id)::uuid
+      AND d.deadline IS NOT NULL
       AND (f.expires_at IS NULL
            OR (f.created_at <= sqlc.arg(cutoff)::timestamptz
-               AND f.expires_at > sqlc.arg(deadline)::timestamptz))
+               AND f.expires_at > d.deadline))
     ORDER BY f.id
     LIMIT sqlc.arg(batch_size)
     FOR UPDATE OF f
 ), changed AS (
     UPDATE files f
-    SET expires_at = sqlc.arg(deadline)::timestamptz, updated_at = statement_timestamp()
+    SET expires_at = c.deadline, updated_at = statement_timestamp()
     FROM candidates c
     WHERE f.id = c.id AND f.deleted_at IS NULL
     RETURNING f.id

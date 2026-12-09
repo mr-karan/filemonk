@@ -185,7 +185,7 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 	auditService := service.NewAuditService(auditRepo, logger)
 	cleanup.AuditService = auditService
 
-	settingsService, err := service.NewSettingsService(ctx, settingsRepo)
+	settingsService, err := service.NewSettingsService(ctx, settingsRepo, logger)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load settings: %w", err)
 	}
@@ -214,7 +214,7 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 
 	const uploadTTL = 24 * time.Hour
 
-	projectHandler := handler.NewProjectHandler(projectRepo, userRepo, groupRepo, auditService, storageMgr)
+	projectHandler := handler.NewProjectHandler(projectRepo, userRepo, groupRepo, auditService, storageMgr, limitsService)
 	memberHandler := handler.NewMemberHandler(memberRepo, userRepo, auditService, authorizationRepo, authorizer)
 	folderHandler := handler.NewFolderHandler(operations, tree)
 	fileHandler := handler.NewFileHandler(operations, tree, auditRepo)

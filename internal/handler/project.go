@@ -23,6 +23,7 @@ type ProjectHandler struct {
 	userRepo     *repository.UserRepository
 	groupRepo    *repository.GroupRepository
 	auditService *service.AuditService
+	limits       *service.LimitsService
 	storage      *storage.Manager
 }
 
@@ -32,6 +33,7 @@ func NewProjectHandler(
 	groupRepo *repository.GroupRepository,
 	auditService *service.AuditService,
 	storageManager *storage.Manager,
+	limits *service.LimitsService,
 ) *ProjectHandler {
 	return &ProjectHandler{
 		projectRepo:  projectRepo,
@@ -39,6 +41,7 @@ func NewProjectHandler(
 		groupRepo:    groupRepo,
 		auditService: auditService,
 		storage:      storageManager,
+		limits:       limits,
 	}
 }
 
@@ -115,6 +118,7 @@ type CreateProjectRequest struct {
 	Description       string               `json:"description,omitempty"`
 	StorageBackend    model.StorageBackend `json:"storage_backend,omitempty"`
 	StorageQuotaBytes *int64               `json:"storage_quota_bytes,omitempty"`
+	DefaultTTLDays    *int                 `json:"default_ttl_days,omitempty"`
 }
 
 func (h *ProjectHandler) Create(w http.ResponseWriter, r *http.Request) {
@@ -184,6 +188,14 @@ func (h *ProjectHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !h.validProjectLifetime(w, req.DefaultTTLDays) {
+		return
+	}
+	if req.StorageQuotaBytes != nil && !user.IsAdmin {
+		Forbidden(w, "instance administrator access is required to set a project's quota")
+		return
+	}
+
 	project := &model.Project{
 		Name:              req.Name,
 		Slug:              req.Slug,
@@ -191,6 +203,7 @@ func (h *ProjectHandler) Create(w http.ResponseWriter, r *http.Request) {
 		OwnerID:           user.ID,
 		StorageBackend:    req.StorageBackend,
 		StorageQuotaBytes: req.StorageQuotaBytes,
+		DefaultTTLDays:    req.DefaultTTLDays,
 		// User deletion keeps this UUID pointing at the deleted account row so
 		// historical ownership remains attributed.
 		CreatedByUserID: &user.ID,
@@ -245,6 +258,7 @@ type UpdateProjectRequest struct {
 	Description       *string               `json:"description,omitempty"`
 	StorageBackend    *model.StorageBackend `json:"storage_backend,omitempty"`
 	StorageQuotaBytes *int64                `json:"storage_quota_bytes,omitempty"`
+	DefaultTTLDays    nullableLimit[int]    `json:"default_ttl_days"`
 	// OwnerGroupID transfers the project to another team. Sent as the empty
 	// UUID to leave it with no team at all.
 	OwnerGroupID *uuid.UUID `json:"owner_group_id,omitempty"`
@@ -278,6 +292,17 @@ func (h *ProjectHandler) Update(w http.ResponseWriter, r *http.Request) {
 			Forbidden(w, "instance administrator access is required to change a project's quota or owning team")
 			return
 		}
+	}
+
+	if req.DefaultTTLDays.provided {
+		if project.PersonalOwnerID != nil {
+			Forbidden(w, "personal workspace lifetime is configured by the instance administrator")
+			return
+		}
+		if !h.validProjectLifetime(w, req.DefaultTTLDays.value) {
+			return
+		}
+		project.DefaultTTLDays = req.DefaultTTLDays.value
 	}
 
 	if req.Name != nil {
@@ -314,7 +339,7 @@ func (h *ProjectHandler) Update(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if err := h.projectRepo.Update(r.Context(), project); err != nil {
+	if err := h.projectRepo.UpdateSettings(r.Context(), project, req.DefaultTTLDays.provided); err != nil {
 		InternalError(w, "failed to update project")
 		return
 	}
@@ -397,6 +422,18 @@ func isValidSlug(slug string) bool {
 // an outage — nothing could be uploaded and the reason would be invisible on
 // every page that shows the quota as a number. Anyone meaning "unlimited" omits
 // the field.
+func (h *ProjectHandler) validProjectLifetime(w http.ResponseWriter, days *int) bool {
+	if err := h.limits.ValidateTTLDays(days); err != nil {
+		BadRequest(w, err.Error())
+		return false
+	}
+	if days != nil && *days <= 0 {
+		BadRequest(w, "default file lifetime must be greater than zero")
+		return false
+	}
+	return true
+}
+
 func validPositiveLimit(v *int64) bool {
 	return v == nil || *v > 0
 }

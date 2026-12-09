@@ -432,7 +432,7 @@ func (h *WebDAVHandler) handlePut(w http.ResponseWriter, r *http.Request) {
 	ct := davContentType(filename, r.Header.Get("Content-Type"))
 	body := &countingReader{Reader: r.Body}
 	defer func() { metrics.WebDAVBytesIn.AddInt64(body.read) }()
-	ttl, err := h.operations.ParseUploadTTL(r.Header.Get("X-File-TTL-Days"), r.Header.Get("X-File-Clear-TTL") == "true")
+	ttl, err := h.operations.ParseUploadTTL(project, r.Header.Get("X-File-TTL-Days"), r.Header.Get("X-File-Clear-TTL") == "true")
 	if err != nil {
 		h.writeDAVFileError(w, r, err)
 		return
@@ -565,7 +565,7 @@ func (h *WebDAVHandler) handleTransfer(w http.ResponseWriter, r *http.Request) {
 	actor := davActor(r)
 	var result files.TransferResult
 	if r.Method == "COPY" {
-		ttl, ttlErr := h.operations.ParseUploadTTL(r.Header.Get("X-File-TTL-Days"), r.Header.Get("X-File-Clear-TTL") == "true")
+		ttl, ttlErr := h.operations.ParseUploadTTL(project, r.Header.Get("X-File-TTL-Days"), r.Header.Get("X-File-Clear-TTL") == "true")
 		if ttlErr != nil {
 			h.writeDAVFileError(w, r, ttlErr)
 			return

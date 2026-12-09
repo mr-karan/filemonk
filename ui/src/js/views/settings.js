@@ -32,6 +32,8 @@ function formBase({ settings, fields, toForm = value => ({ ...value }), toPayloa
   };
 }
 
+const storageQuotaFields = ['default_project_quota_bytes', 'user_quota_bytes', 'personal_quota_bytes'];
+
 function settingsFilesForm(options) {
   const base = formBase({
     ...options,
@@ -40,6 +42,10 @@ function settingsFilesForm(options) {
       const extensions = settings.allowed_file_extensions ?? [];
       return {
         ...settings,
+        ...Object.fromEntries(storageQuotaFields.flatMap(key => {
+          const { value, unit } = u.storageQuotaInput(settings[key] ?? 0);
+          return [[`${key}_value`, value], [`${key}_unit`, unit]];
+        })),
         maxFileSizeGiB: Math.round((maxBytes / u.BYTE_UNITS.GiB) * 100) / 100,
         maxFileSizeUnlimited: maxBytes === 0,
         chunkSizeMiB: Math.round(Number(settings.chunk_size_bytes || 0) / u.BYTE_UNITS.MiB),
@@ -60,8 +66,12 @@ function settingsFilesForm(options) {
         return null;
       }
 
+      const quotas = Object.fromEntries(storageQuotaFields.map(key => [
+        key, u.bytesFromUnit(form[`${key}_value`], form[`${key}_unit`]) ?? 0,
+      ]));
       return {
         ...fields,
+        ...quotas,
         max_file_size_bytes: form.maxFileSizeUnlimited ? 0 : Math.round(maxFileSize * u.BYTE_UNITS.GiB),
         chunk_size_bytes: Math.round(form.chunkSizeMiB * u.BYTE_UNITS.MiB),
         allowed_file_extensions: form.restrictFileTypes ? extensions : [],
@@ -75,18 +85,25 @@ function settingsFilesForm(options) {
       return cap ? Math.min(days || cap, cap) : days;
     },
 
+    get personalLifetimeCap() {
+      const { max_ttl_days: global, personal_max_ttl_days: personal } = this.form;
+      return global && personal ? Math.min(global, personal) : global || personal;
+    },
+
     async save() {
       const previousCap = this.saved.max_ttl_days;
+      const previousPersonalCap = this.saved.personal_max_ttl_days;
       const personalEnabled = this.saved.personal_workspaces_enabled;
       await base.save.call(this);
-      if (previousCap !== this.saved.max_ttl_days || personalEnabled !== this.saved.personal_workspaces_enabled) {
+      if (previousCap !== this.saved.max_ttl_days || previousPersonalCap !== this.saved.personal_max_ttl_days
+        || personalEnabled !== this.saved.personal_workspaces_enabled) {
         u.reload('Settings saved');
       }
     },
 
-    async applyFileTTL(maxDays) {
-      if (!await u.confirm(`Apply the ${maxDays}-day cap to eligible files?`, 'Apply')) return;
-      await api('fileTTL', '/admin/settings/file-ttl-backfill', 'POST', { max_ttl_days: maxDays });
+    async applyFileTTL(maxDays, personalMaxDays) {
+      if (!await u.confirm('Apply the saved lifetime caps to existing files?', 'Apply')) return;
+      await api('fileTTL', '/admin/settings/file-ttl-backfill', 'POST', { max_ttl_days: maxDays, personal_max_ttl_days: personalMaxDays });
       u.reload('File lifetime update queued');
     },
   });

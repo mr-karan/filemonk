@@ -1,6 +1,6 @@
 -- name: CreateProject :one
-INSERT INTO projects (id, name, slug, description, owner_id, storage_backend, storage_quota_bytes, owner_group_id, created_by_user_id)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+INSERT INTO projects (id, name, slug, description, owner_id, storage_backend, storage_quota_bytes, owner_group_id, created_by_user_id, default_ttl_days)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 RETURNING *;
 
 -- name: GetProjectByID :one
@@ -11,7 +11,8 @@ SELECT * FROM projects WHERE slug = $1;
 
 -- name: UpdateProject :one
 UPDATE projects
-SET name = $2, description = $3, storage_backend = $4, storage_quota_bytes = $5, owner_group_id = $6, updated_at = NOW()
+SET name = $2, description = $3, storage_backend = $4, storage_quota_bytes = $5, owner_group_id = $6, updated_at = NOW(),
+    default_ttl_days = CASE WHEN sqlc.arg(set_default_ttl)::boolean THEN sqlc.narg(default_ttl_days) ELSE default_ttl_days END
 WHERE id = $1 AND personal_owner_id IS NULL
 RETURNING *;
 
@@ -89,9 +90,15 @@ FROM projects
 GROUP BY storage_backend;
 
 -- name: ResolveProjectLimits :many
-SELECT p.id,
+SELECT p.id, (p.personal_owner_id IS NOT NULL)::boolean AS is_personal,
        COALESCE(l.storage_quota_bytes, 0)::bigint AS storage_quota_bytes,
        (l.storage_quota_bytes IS NOT NULL)::boolean AS has_storage_quota_bytes,
+       (p.personal_owner_id IS NULL AND p.storage_quota_bytes IS NULL AND EXISTS (
+           SELECT 1 FROM groups g WHERE g.storage_quota_bytes IS NOT NULL
+             AND (g.id = p.owner_group_id OR EXISTS (
+                 SELECT 1 FROM team_project_access tpa WHERE tpa.project_id = p.id AND tpa.group_id = g.id
+             ))
+       ))::boolean AS quota_from_team,
        COALESCE(l.max_file_size_bytes, 0)::bigint AS max_file_size_bytes,
        (l.max_file_size_bytes IS NOT NULL)::boolean AS has_max_file_size_bytes,
        COALESCE(l.default_ttl_days, 0)::integer AS default_ttl_days,

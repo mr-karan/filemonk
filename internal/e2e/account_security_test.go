@@ -596,7 +596,7 @@ func TestDeletedAccountMutationsReturnNotFound(t *testing.T) {
 	}
 
 	user.Name = "Should Not Persist"
-	if err := env.UserRepo.Update(ctx, user); !errors.Is(err, repository.ErrUserNotFound) {
+	if err := env.UserRepo.Update(ctx, user, repository.UserQuotaChanges{}); !errors.Is(err, repository.ErrUserNotFound) {
 		t.Fatalf("Update error = %v, want ErrUserNotFound", err)
 	}
 }

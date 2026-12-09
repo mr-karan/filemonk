@@ -276,7 +276,7 @@ func TestAdminPasswordResetActuallyResets(t *testing.T) {
 
 	user.Name = "Renamed"
 	user.PasswordHash = ""
-	if err := env.UserRepo.Update(t.Context(), user); err != nil {
+	if err := env.UserRepo.Update(t.Context(), user, repository.UserQuotaChanges{}); err != nil {
 		t.Fatalf("Update failed: %v", err)
 	}
 	env.AssertStatus(login(env, user.Email, newPassword), http.StatusOK)

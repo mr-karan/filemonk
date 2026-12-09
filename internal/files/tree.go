@@ -19,7 +19,7 @@ func (o *Operations) CreateFolder(ctx context.Context, actor Actor, project *mod
 	if !ValidName(name) {
 		return nil, ErrInvalidName
 	}
-	if err := o.deps.Limits.ValidateTTLDays(ttl); err != nil {
+	if err := o.deps.Limits.ValidateProjectTTLDays(project, ttl); err != nil {
 		return nil, err
 	}
 	if ttl != nil && *ttl <= 0 {
@@ -84,7 +84,7 @@ func (o *Operations) applyFileChanges(ctx context.Context, actor Actor, project 
 		return nil, ErrInvalidName
 	}
 	if changes.TTLDays != nil {
-		if err := o.deps.Limits.ValidateTTLDays(changes.TTLDays); err != nil {
+		if err := o.deps.Limits.ValidateProjectTTLDays(project, changes.TTLDays); err != nil {
 			return nil, err
 		}
 		if *changes.TTLDays <= 0 {
@@ -95,7 +95,7 @@ func (o *Operations) applyFileChanges(ctx context.Context, actor Actor, project 
 		}
 		at := time.Now().UTC().AddDate(0, 0, *changes.TTLDays)
 		changes.ExpiresAt = &at
-	} else if err := o.deps.Limits.ValidateFileExpiry(changes.ExpiresAt, changes.ClearTTL); err != nil {
+	} else if err := o.deps.Limits.ValidateFileExpiry(project, changes.ExpiresAt, changes.ClearTTL); err != nil {
 		return nil, err
 	}
 	policy := o.UploadPolicy()
@@ -173,7 +173,7 @@ func (o *Operations) applyFolderChanges(ctx context.Context, actor Actor, projec
 	if changes.Name != nil && !ValidName(*changes.Name) {
 		return nil, ErrInvalidName
 	}
-	if err := o.deps.Limits.ValidateTTLDays(changes.DefaultTTLDays); err != nil {
+	if err := o.deps.Limits.ValidateProjectTTLDays(project, changes.DefaultTTLDays); err != nil {
 		return nil, err
 	}
 	if !changes.ClearTTL && changes.DefaultTTLDays != nil && *changes.DefaultTTLDays <= 0 {
@@ -250,7 +250,7 @@ func (o *Operations) Restore(ctx context.Context, actor Actor, project *model.Pr
 	if _, err := o.require(ctx, actor, resource, permission); err != nil {
 		return "", err
 	}
-	restored, err := o.deps.Tree.RestoreTrashEntry(ctx, project.ID, entry.ID, entry.Kind, o.deps.Limits.FileExpiryLimit(), func(ctx context.Context, access authorization.TxAccess) error {
+	restored, err := o.deps.Tree.RestoreTrashEntry(ctx, project.ID, entry.ID, entry.Kind, o.deps.Limits.FileExpiryLimit(project), func(ctx context.Context, access authorization.TxAccess) error {
 		return mutationCheck(ctx, actor, authorization.ProjectResource(project.ID), access, permission)
 	})
 	if err != nil {

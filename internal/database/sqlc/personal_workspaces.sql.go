@@ -56,11 +56,11 @@ WITH created AS (
     WHERE u.id = $3 AND u.deleted_at IS NULL AND u.deactivated_at IS NULL
       AND NOT u.is_service_account
       AND (SELECT value = 'true'::jsonb FROM settings WHERE key = 'personal_workspaces_enabled')
-    RETURNING id, name, slug, description, owner_id, storage_backend, storage_quota_bytes, created_at, updated_at, owner_group_id, created_by_user_id, personal_owner_id, personal_retired_at
+    RETURNING id, name, slug, description, owner_id, storage_backend, storage_quota_bytes, created_at, updated_at, owner_group_id, created_by_user_id, personal_owner_id, personal_retired_at, default_ttl_days
 ), recorded AS (
     INSERT INTO personal_workspace_history (project_id) SELECT id FROM created
 )
-SELECT id, name, slug, description, owner_id, storage_backend, storage_quota_bytes, created_at, updated_at, owner_group_id, created_by_user_id, personal_owner_id, personal_retired_at FROM created
+SELECT id, name, slug, description, owner_id, storage_backend, storage_quota_bytes, created_at, updated_at, owner_group_id, created_by_user_id, personal_owner_id, personal_retired_at, default_ttl_days FROM created
 `
 
 type CreatePersonalWorkspaceParams struct {
@@ -83,6 +83,7 @@ type CreatePersonalWorkspaceRow struct {
 	CreatedByUserID   pgtype.UUID        `db:"created_by_user_id" json:"created_by_user_id"`
 	PersonalOwnerID   pgtype.UUID        `db:"personal_owner_id" json:"personal_owner_id"`
 	PersonalRetiredAt pgtype.Timestamptz `db:"personal_retired_at" json:"personal_retired_at"`
+	DefaultTtlDays    *int32             `db:"default_ttl_days" json:"default_ttl_days"`
 }
 
 func (q *Queries) CreatePersonalWorkspace(ctx context.Context, arg CreatePersonalWorkspaceParams) (CreatePersonalWorkspaceRow, error) {
@@ -102,6 +103,7 @@ func (q *Queries) CreatePersonalWorkspace(ctx context.Context, arg CreatePersona
 		&i.CreatedByUserID,
 		&i.PersonalOwnerID,
 		&i.PersonalRetiredAt,
+		&i.DefaultTtlDays,
 	)
 	return i, err
 }
@@ -118,7 +120,7 @@ func (q *Queries) DeletePurgedPersonalWorkspace(ctx context.Context, id uuid.UUI
 }
 
 const getPersonalWorkspace = `-- name: GetPersonalWorkspace :one
-SELECT id, name, slug, description, owner_id, storage_backend, storage_quota_bytes, created_at, updated_at, owner_group_id, created_by_user_id, personal_owner_id, personal_retired_at FROM projects WHERE personal_owner_id = $1
+SELECT id, name, slug, description, owner_id, storage_backend, storage_quota_bytes, created_at, updated_at, owner_group_id, created_by_user_id, personal_owner_id, personal_retired_at, default_ttl_days FROM projects WHERE personal_owner_id = $1
 `
 
 func (q *Queries) GetPersonalWorkspace(ctx context.Context, personalOwnerID pgtype.UUID) (Project, error) {
@@ -138,6 +140,7 @@ func (q *Queries) GetPersonalWorkspace(ctx context.Context, personalOwnerID pgty
 		&i.CreatedByUserID,
 		&i.PersonalOwnerID,
 		&i.PersonalRetiredAt,
+		&i.DefaultTtlDays,
 	)
 	return i, err
 }

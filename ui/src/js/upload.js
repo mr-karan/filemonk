@@ -14,8 +14,9 @@ const PUBLISH_POLL_MS = 2000;
 const PUBLISH_DEADLINE_MS = 60 * 60 * 1000;
 
 const CONFLICT_MESSAGES = {
-  revision_conflict: 'The file version changed. Cancel this upload, refresh the files, and select the replacement again.',
+  revision_conflict: 'The file version changed. Refresh the files and select the replacement again.',
   upload_skipped: 'Skipped because the name exists',
+  filename_conflict: 'A file or folder with that name already exists.',
 };
 
 // Chunk size is a browser transfer preference, independent of storage blocks.
@@ -23,6 +24,10 @@ const FALLBACK_CHUNK_SIZE = 5 * 1024 * 1024;
 function chunkSize() {
   const configured = config.limits?.chunkSize;
   return typeof configured === 'number' && configured > 0 ? configured : FALLBACK_CHUNK_SIZE;
+}
+
+function isTerminalTransferError(err) {
+  return err.terminal || Object.hasOwn(CONFLICT_MESSAGES, err.code) || [403, 413, 415, 422, 507].includes(err.status);
 }
 
 export function preflightUpload(file) {
@@ -63,6 +68,9 @@ function fallbackMessage(status, fallback) {
   }
   if (status === 415) {
     return 'This file type is not allowed.';
+  }
+  if (status === 507) {
+    return 'Storage quota exceeded.';
   }
   if (status >= 500) {
     return 'The upload service hit a problem. Try again in a moment.';
@@ -106,6 +114,7 @@ function sendChunk(url, offset, blob, onProgress, signal, onName) {
     xhr.addEventListener('load', () => {
       if (xhr.status < 200 || xhr.status >= 300) {
         const error = uploadError(xhr.responseText, xhr.status, 'Upload failed', xhr.getResponseHeader('Content-Type'));
+        error.terminal = xhr.getResponseHeader('Upload-Failed') === 'true';
         error.sessionExpired = xhr.status === 401 && xhr.getResponseHeader('X-FileMonk-Session') === 'expired';
         reject(error);
         return;
@@ -157,8 +166,13 @@ async function getOffset(url, fileSize, signal, onName) {
     fallback: 'Could not resume the upload',
     errorFromResponse(response) {
       const conflict = response.headers.get('Upload-Conflict');
-      if (!Object.hasOwn(CONFLICT_MESSAGES, conflict)) return null;
-      return Object.assign(new Error(CONFLICT_MESSAGES[conflict]), { code: conflict });
+      if (Object.hasOwn(CONFLICT_MESSAGES, conflict)) {
+        return Object.assign(new Error(CONFLICT_MESSAGES[conflict]), { code: conflict });
+      }
+      if (response.headers.get('Upload-Failed') === 'true') {
+        return Object.assign(uploadError('', response.status), { terminal: true });
+      }
+      return null;
     },
   });
   reportUploadName(resp.headers.get('Upload-Filename'), onName);
@@ -297,7 +311,7 @@ async function transferFile({ endpoint, file, metadata = {}, onProgress = () => 
         ));
         recoveries = 0;
       } catch (err) {
-        if (signal?.aborted || ['upload_cancelled', 'upload_skipped', 'filename_conflict', 'revision_conflict'].includes(err?.code) || recoveries >= 2
+        if (signal?.aborted || err.code === 'upload_cancelled' || isTerminalTransferError(err) || recoveries >= 2
           || (err.status && ![409, 423, 429, 500, 502, 503, 504].includes(err.status))) {
           throw err;
         }
@@ -314,18 +328,17 @@ async function transferFile({ endpoint, file, metadata = {}, onProgress = () => 
     onProgress(100);
     return { outcome: 'uploaded', name: finalName };
   } catch (err) {
-    if (err.code === 'upload_skipped') {
+    const gone = [404, 410].includes(err.status);
+    if (gone || isTerminalTransferError(err)) {
       finished = true;
-      await terminateUpload(location);
+      if (!gone) await terminateUpload(location).catch(() => {});
       forgetUpload(record);
-      return { outcome: 'skipped', name: file.name };
-    }
-    // A failed response may follow a committed write. Keep the session until
-    // HEAD proves completion or the user explicitly cancels it.
-    if ([404, 410].includes(err.status)) {
-      forgetUpload(record);
-      err.code = 'upload_session_gone';
-      err.message = 'This upload expired or is unavailable. Start a new upload.';
+      onSession(null, true);
+      if (err.code === 'upload_skipped') return { outcome: 'skipped', name: file.name };
+      if (gone) {
+        err.code = 'upload_session_gone';
+        err.message = 'This upload expired or is unavailable. Start a new upload.';
+      }
     }
     throw err;
   }

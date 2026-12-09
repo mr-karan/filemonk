@@ -317,7 +317,7 @@ func TestLastInstanceAdminCannotBeRemoved(t *testing.T) {
 			go func() {
 				<-start
 				admin.IsAdmin = false
-				done <- env.UserRepo.Update(t.Context(), admin)
+				done <- env.UserRepo.Update(t.Context(), admin, repository.UserQuotaChanges{})
 			}()
 		}
 		close(start)

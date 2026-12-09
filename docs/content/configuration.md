@@ -59,15 +59,20 @@ project quota. See [Architecture](architecture.md) for how versions are stored.
 with a 5 MiB floor. The server stages each `PATCH` as its own block regardless
 of size, so other TUS clients can send any chunk size.
 
-## Runtime file lifetime settings
+## Runtime storage and lifetime settings
 
 Set these database-backed values under **Administration > Settings > Files**
 or through `PUT /api/v1/admin/settings`.
 
 | Key | Default | Effect |
 |---|---|---|
-| `default_ttl_days` | `0` | Lifetime inherited when the upload, folder, and team supply none. Zero keeps files indefinitely when the cap is off. A positive default must fit within an active cap. |
+| `default_ttl_days` | `0` | Lifetime inherited when the upload, folder, project, and teams supply none. Zero keeps files indefinitely when the cap is off. A positive default must fit within an active cap. |
 | `max_ttl_days` | `0` | Maximum lifetime for new files and new versions in days. Zero turns the cap off. |
+| `default_project_quota_bytes` | `0` | Quota for regular projects without a project or team quota. Zero allows unlimited storage. |
+| `user_quota_bytes` | `0` | Quota across all projects for accounts without a user override. Zero allows unlimited storage. |
+| `personal_quota_bytes` | `0` | Personal workspace quota for owners without a workspace override. Zero allows unlimited storage. |
+| `personal_default_ttl_days` | `0` | Default personal workspace lifetime. Zero uses the effective cap when set and otherwise keeps files indefinitely. |
+| `personal_max_ttl_days` | `0` | Personal workspace lifetime cap. With both caps set, the shorter cap applies. Zero uses `max_ttl_days`. |
 | `trash_retention_days` | `30` | Days that deleted and expired files remain recoverable. Zero retains trash indefinitely. |
 
 The settings page previews existing files affected by the saved cap. Select

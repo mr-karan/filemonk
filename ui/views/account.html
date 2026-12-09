@@ -12,6 +12,11 @@
 		</div>
 	</header>
 
+	<article class="card page-content" data-cy="account-storage">
+		<header><h2>Storage</h2></header>
+		<p>{{ FormatBytes .Storage.StorageUsed }} used · {{ if .Storage.EffectiveStorageQuotaBytes }}{{ FormatBytes .Storage.EffectiveStorageQuotaBytes }} quota{{ else }}Unlimited{{ end }}</p>
+	</article>
+
 	<article class="card page-content" x-data="accountView">
 		<header><h2>Password</h2></header>
 		{{ if .User.PasswordHash }}

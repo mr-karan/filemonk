@@ -4,44 +4,53 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"time"
 
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
-	"github.com/mr-karan/filemonk/internal/storage"
 )
 
-func putAndPublishObject(ctx context.Context, deletions *repository.ObjectDeletionRepository, backend storage.Backend, kind model.StorageBackend, file *model.File, body io.Reader, publish func(context.Context) error) error {
-	return writeAndPublishObject(ctx, deletions, kind, file.StorageKey, func(ctx context.Context) error {
+func (o *Operations) writeObject(ctx context.Context, project *model.Project, file *model.File, body io.Reader, sourceKey string, reservation repository.WriteQuotaReservation, publish func(context.Context) error) error {
+	deletions := o.deps.Deletions
+	backend := o.deps.Storage.GetBackendForProject(project)
+	reserve := func(ctx context.Context) error {
+		return deletions.ReserveWrite(ctx, project, file, reservation)
+	}
+	write := func(ctx context.Context) error {
+		if body == nil {
+			if err := backend.Copy(ctx, sourceKey, file.StorageKey); err != nil {
+				return fmt.Errorf("copying object: %w", err)
+			}
+			return nil
+		}
 		hasher := sha256.New()
 		if err := backend.Put(ctx, file.StorageKey, io.TeeReader(body, hasher), file.SizeBytes, file.MimeType); err != nil {
 			return fmt.Errorf("storing object: %w", err)
 		}
 		file.ChecksumSHA256 = hex.EncodeToString(hasher.Sum(nil))
 		return nil
-	}, publish)
-}
-
-func copyAndPublishObject(ctx context.Context, deletions *repository.ObjectDeletionRepository, backend storage.Backend, kind model.StorageBackend, source, key string, publish func(context.Context) error) error {
-	return writeAndPublishObject(ctx, deletions, kind, key, func(ctx context.Context) error {
-		if err := backend.Copy(ctx, source, key); err != nil {
-			return fmt.Errorf("copying object: %w", err)
+	}
+	err := writeAndPublishObject(ctx, deletions, project.StorageBackend, file.StorageKey, reserve, write, publish)
+	if err != nil {
+		if releaseErr := deletions.ReleaseWrite(ctx, project.StorageBackend, file.StorageKey); releaseErr != nil {
+			return errors.Join(err, fmt.Errorf("releasing object quota reservation: %w", releaseErr))
 		}
-		return nil
-	}, publish)
+	}
+	return err
 }
 
 // publish must claim the queued object in the transaction that references it.
 // Every other outcome leaves the queue entry for the object reaper.
-func writeAndPublishObject(ctx context.Context, deletions *repository.ObjectDeletionRepository, kind model.StorageBackend, key string, write, publish func(context.Context) error) error {
+func writeAndPublishObject(ctx context.Context, deletions *repository.ObjectDeletionRepository, kind model.StorageBackend, key string, reserve, write, publish func(context.Context) error) error {
 	grace, err := deletions.Grace(ctx)
 	if err != nil {
 		return err
 	}
-	if err := deletions.Enqueue(ctx, kind, []string{key}); err != nil {
-		return fmt.Errorf("registering object before write: %w", err)
+	if err := reserve(ctx); err != nil {
+		return err
 	}
 
 	ctx, cancel := context.WithCancelCause(ctx)

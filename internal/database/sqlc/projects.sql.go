@@ -40,9 +40,9 @@ func (q *Queries) CountProjects(ctx context.Context, personalOwner pgtype.UUID) 
 }
 
 const createProject = `-- name: CreateProject :one
-INSERT INTO projects (id, name, slug, description, owner_id, storage_backend, storage_quota_bytes, owner_group_id, created_by_user_id)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-RETURNING id, name, slug, description, owner_id, storage_backend, storage_quota_bytes, created_at, updated_at, owner_group_id, created_by_user_id, personal_owner_id, personal_retired_at
+INSERT INTO projects (id, name, slug, description, owner_id, storage_backend, storage_quota_bytes, owner_group_id, created_by_user_id, default_ttl_days)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+RETURNING id, name, slug, description, owner_id, storage_backend, storage_quota_bytes, created_at, updated_at, owner_group_id, created_by_user_id, personal_owner_id, personal_retired_at, default_ttl_days
 `
 
 type CreateProjectParams struct {
@@ -55,6 +55,7 @@ type CreateProjectParams struct {
 	StorageQuotaBytes *int64         `db:"storage_quota_bytes" json:"storage_quota_bytes"`
 	OwnerGroupID      pgtype.UUID    `db:"owner_group_id" json:"owner_group_id"`
 	CreatedByUserID   pgtype.UUID    `db:"created_by_user_id" json:"created_by_user_id"`
+	DefaultTtlDays    *int32         `db:"default_ttl_days" json:"default_ttl_days"`
 }
 
 func (q *Queries) CreateProject(ctx context.Context, arg CreateProjectParams) (Project, error) {
@@ -68,6 +69,7 @@ func (q *Queries) CreateProject(ctx context.Context, arg CreateProjectParams) (P
 		arg.StorageQuotaBytes,
 		arg.OwnerGroupID,
 		arg.CreatedByUserID,
+		arg.DefaultTtlDays,
 	)
 	var i Project
 	err := row.Scan(
@@ -84,6 +86,7 @@ func (q *Queries) CreateProject(ctx context.Context, arg CreateProjectParams) (P
 		&i.CreatedByUserID,
 		&i.PersonalOwnerID,
 		&i.PersonalRetiredAt,
+		&i.DefaultTtlDays,
 	)
 	return i, err
 }
@@ -101,7 +104,7 @@ func (q *Queries) DeleteProject(ctx context.Context, id uuid.UUID) (int64, error
 }
 
 const getProjectByID = `-- name: GetProjectByID :one
-SELECT id, name, slug, description, owner_id, storage_backend, storage_quota_bytes, created_at, updated_at, owner_group_id, created_by_user_id, personal_owner_id, personal_retired_at FROM projects WHERE id = $1
+SELECT id, name, slug, description, owner_id, storage_backend, storage_quota_bytes, created_at, updated_at, owner_group_id, created_by_user_id, personal_owner_id, personal_retired_at, default_ttl_days FROM projects WHERE id = $1
 `
 
 func (q *Queries) GetProjectByID(ctx context.Context, id uuid.UUID) (Project, error) {
@@ -121,12 +124,13 @@ func (q *Queries) GetProjectByID(ctx context.Context, id uuid.UUID) (Project, er
 		&i.CreatedByUserID,
 		&i.PersonalOwnerID,
 		&i.PersonalRetiredAt,
+		&i.DefaultTtlDays,
 	)
 	return i, err
 }
 
 const getProjectBySlug = `-- name: GetProjectBySlug :one
-SELECT id, name, slug, description, owner_id, storage_backend, storage_quota_bytes, created_at, updated_at, owner_group_id, created_by_user_id, personal_owner_id, personal_retired_at FROM projects WHERE slug = $1
+SELECT id, name, slug, description, owner_id, storage_backend, storage_quota_bytes, created_at, updated_at, owner_group_id, created_by_user_id, personal_owner_id, personal_retired_at, default_ttl_days FROM projects WHERE slug = $1
 `
 
 func (q *Queries) GetProjectBySlug(ctx context.Context, slug string) (Project, error) {
@@ -146,6 +150,7 @@ func (q *Queries) GetProjectBySlug(ctx context.Context, slug string) (Project, e
 		&i.CreatedByUserID,
 		&i.PersonalOwnerID,
 		&i.PersonalRetiredAt,
+		&i.DefaultTtlDays,
 	)
 	return i, err
 }
@@ -181,7 +186,7 @@ func (q *Queries) GetProjectStorageBackend(ctx context.Context, id uuid.UUID) (S
 }
 
 const listAccessibleProjects = `-- name: ListAccessibleProjects :many
-SELECT p.id, p.name, p.slug, p.description, p.owner_id, p.storage_backend, p.storage_quota_bytes, p.created_at, p.updated_at, p.owner_group_id, p.created_by_user_id, p.personal_owner_id, p.personal_retired_at
+SELECT p.id, p.name, p.slug, p.description, p.owner_id, p.storage_backend, p.storage_quota_bytes, p.created_at, p.updated_at, p.owner_group_id, p.created_by_user_id, p.personal_owner_id, p.personal_retired_at, p.default_ttl_days
 FROM projects p
 WHERE EXISTS (
     SELECT 1 FROM user_project_bindings b WHERE b.project_id = p.id AND b.user_id = $1
@@ -219,6 +224,7 @@ func (q *Queries) ListAccessibleProjects(ctx context.Context, arg ListAccessible
 			&i.CreatedByUserID,
 			&i.PersonalOwnerID,
 			&i.PersonalRetiredAt,
+			&i.DefaultTtlDays,
 		); err != nil {
 			return nil, err
 		}
@@ -231,7 +237,7 @@ func (q *Queries) ListAccessibleProjects(ctx context.Context, arg ListAccessible
 }
 
 const listAccessibleProjectsWithRoles = `-- name: ListAccessibleProjectsWithRoles :many
-SELECT p.id, p.name, p.slug, p.description, p.owner_id, p.storage_backend, p.storage_quota_bytes, p.created_at, p.updated_at, p.owner_group_id, p.created_by_user_id, p.personal_owner_id, p.personal_retired_at, selected.slug AS role, selected.display_name AS role_name
+SELECT p.id, p.name, p.slug, p.description, p.owner_id, p.storage_backend, p.storage_quota_bytes, p.created_at, p.updated_at, p.owner_group_id, p.created_by_user_id, p.personal_owner_id, p.personal_retired_at, p.default_ttl_days, selected.slug AS role, selected.display_name AS role_name
 FROM projects p
 JOIN LATERAL (
     SELECT rr.slug, rr.display_name
@@ -280,6 +286,7 @@ func (q *Queries) ListAccessibleProjectsWithRoles(ctx context.Context, arg ListA
 			&i.Project.CreatedByUserID,
 			&i.Project.PersonalOwnerID,
 			&i.Project.PersonalRetiredAt,
+			&i.Project.DefaultTtlDays,
 			&i.Role,
 			&i.RoleName,
 		); err != nil {
@@ -388,7 +395,7 @@ func (q *Queries) ListProjectStorageBackendSummary(ctx context.Context) ([]ListP
 }
 
 const listProjectsByName = `-- name: ListProjectsByName :many
-SELECT id, name, slug, description, owner_id, storage_backend, storage_quota_bytes, created_at, updated_at, owner_group_id, created_by_user_id, personal_owner_id, personal_retired_at FROM projects
+SELECT id, name, slug, description, owner_id, storage_backend, storage_quota_bytes, created_at, updated_at, owner_group_id, created_by_user_id, personal_owner_id, personal_retired_at, default_ttl_days FROM projects
 WHERE personal_owner_id IS NULL OR (personal_owner_id = $3::uuid AND personal_retired_at IS NULL)
 ORDER BY name, id LIMIT $1 OFFSET $2
 `
@@ -422,6 +429,7 @@ func (q *Queries) ListProjectsByName(ctx context.Context, arg ListProjectsByName
 			&i.CreatedByUserID,
 			&i.PersonalOwnerID,
 			&i.PersonalRetiredAt,
+			&i.DefaultTtlDays,
 		); err != nil {
 			return nil, err
 		}
@@ -445,9 +453,15 @@ func (q *Queries) LockProjectStorageBackend(ctx context.Context, id uuid.UUID) (
 }
 
 const resolveProjectLimits = `-- name: ResolveProjectLimits :many
-SELECT p.id,
+SELECT p.id, (p.personal_owner_id IS NOT NULL)::boolean AS is_personal,
        COALESCE(l.storage_quota_bytes, 0)::bigint AS storage_quota_bytes,
        (l.storage_quota_bytes IS NOT NULL)::boolean AS has_storage_quota_bytes,
+       (p.personal_owner_id IS NULL AND p.storage_quota_bytes IS NULL AND EXISTS (
+           SELECT 1 FROM groups g WHERE g.storage_quota_bytes IS NOT NULL
+             AND (g.id = p.owner_group_id OR EXISTS (
+                 SELECT 1 FROM team_project_access tpa WHERE tpa.project_id = p.id AND tpa.group_id = g.id
+             ))
+       ))::boolean AS quota_from_team,
        COALESCE(l.max_file_size_bytes, 0)::bigint AS max_file_size_bytes,
        (l.max_file_size_bytes IS NOT NULL)::boolean AS has_max_file_size_bytes,
        COALESCE(l.default_ttl_days, 0)::integer AS default_ttl_days,
@@ -459,8 +473,10 @@ WHERE p.id = ANY($1::uuid[])
 
 type ResolveProjectLimitsRow struct {
 	ID                   uuid.UUID `db:"id" json:"id"`
+	IsPersonal           bool      `db:"is_personal" json:"is_personal"`
 	StorageQuotaBytes    int64     `db:"storage_quota_bytes" json:"storage_quota_bytes"`
 	HasStorageQuotaBytes bool      `db:"has_storage_quota_bytes" json:"has_storage_quota_bytes"`
+	QuotaFromTeam        bool      `db:"quota_from_team" json:"quota_from_team"`
 	MaxFileSizeBytes     int64     `db:"max_file_size_bytes" json:"max_file_size_bytes"`
 	HasMaxFileSizeBytes  bool      `db:"has_max_file_size_bytes" json:"has_max_file_size_bytes"`
 	DefaultTtlDays       int32     `db:"default_ttl_days" json:"default_ttl_days"`
@@ -478,8 +494,10 @@ func (q *Queries) ResolveProjectLimits(ctx context.Context, projectIds []uuid.UU
 		var i ResolveProjectLimitsRow
 		if err := rows.Scan(
 			&i.ID,
+			&i.IsPersonal,
 			&i.StorageQuotaBytes,
 			&i.HasStorageQuotaBytes,
+			&i.QuotaFromTeam,
 			&i.MaxFileSizeBytes,
 			&i.HasMaxFileSizeBytes,
 			&i.DefaultTtlDays,
@@ -497,9 +515,10 @@ func (q *Queries) ResolveProjectLimits(ctx context.Context, projectIds []uuid.UU
 
 const updateProject = `-- name: UpdateProject :one
 UPDATE projects
-SET name = $2, description = $3, storage_backend = $4, storage_quota_bytes = $5, owner_group_id = $6, updated_at = NOW()
+SET name = $2, description = $3, storage_backend = $4, storage_quota_bytes = $5, owner_group_id = $6, updated_at = NOW(),
+    default_ttl_days = CASE WHEN $7::boolean THEN $8 ELSE default_ttl_days END
 WHERE id = $1 AND personal_owner_id IS NULL
-RETURNING id, name, slug, description, owner_id, storage_backend, storage_quota_bytes, created_at, updated_at, owner_group_id, created_by_user_id, personal_owner_id, personal_retired_at
+RETURNING id, name, slug, description, owner_id, storage_backend, storage_quota_bytes, created_at, updated_at, owner_group_id, created_by_user_id, personal_owner_id, personal_retired_at, default_ttl_days
 `
 
 type UpdateProjectParams struct {
@@ -509,6 +528,8 @@ type UpdateProjectParams struct {
 	StorageBackend    StorageBackend `db:"storage_backend" json:"storage_backend"`
 	StorageQuotaBytes *int64         `db:"storage_quota_bytes" json:"storage_quota_bytes"`
 	OwnerGroupID      pgtype.UUID    `db:"owner_group_id" json:"owner_group_id"`
+	SetDefaultTtl     bool           `db:"set_default_ttl" json:"set_default_ttl"`
+	DefaultTtlDays    *int32         `db:"default_ttl_days" json:"default_ttl_days"`
 }
 
 func (q *Queries) UpdateProject(ctx context.Context, arg UpdateProjectParams) (Project, error) {
@@ -519,6 +540,8 @@ func (q *Queries) UpdateProject(ctx context.Context, arg UpdateProjectParams) (P
 		arg.StorageBackend,
 		arg.StorageQuotaBytes,
 		arg.OwnerGroupID,
+		arg.SetDefaultTtl,
+		arg.DefaultTtlDays,
 	)
 	var i Project
 	err := row.Scan(
@@ -535,6 +558,7 @@ func (q *Queries) UpdateProject(ctx context.Context, arg UpdateProjectParams) (P
 		&i.CreatedByUserID,
 		&i.PersonalOwnerID,
 		&i.PersonalRetiredAt,
+		&i.DefaultTtlDays,
 	)
 	return i, err
 }

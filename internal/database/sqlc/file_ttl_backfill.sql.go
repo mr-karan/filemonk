@@ -14,21 +14,27 @@ import (
 
 const applyFileTTLBackfillBatch = `-- name: ApplyFileTTLBackfillBatch :many
 WITH candidates AS (
-    SELECT f.id
+    SELECT f.id, d.deadline
     FROM files f
     JOIN folders fo ON fo.id = f.folder_id
+    JOIN projects p ON p.id = fo.project_id
+    CROSS JOIN LATERAL (
+        SELECT $1::timestamptz + NULLIF(CASE WHEN p.personal_owner_id IS NULL
+            THEN $2::integer ELSE $3::integer END, 0) * interval '24 hours' AS deadline
+    ) d
     WHERE f.deleted_at IS NULL AND fo.deleted_at IS NULL
       AND NOT EXISTS (SELECT 1 FROM personal_workspace_status s WHERE s.project_id = fo.project_id AND s.frozen)
-      AND f.id > $1::uuid
+      AND f.id > $4::uuid
+      AND d.deadline IS NOT NULL
       AND (f.expires_at IS NULL
-           OR (f.created_at <= $2::timestamptz
-               AND f.expires_at > $3::timestamptz))
+           OR (f.created_at <= $1::timestamptz
+               AND f.expires_at > d.deadline))
     ORDER BY f.id
-    LIMIT $4
+    LIMIT $5
     FOR UPDATE OF f
 ), changed AS (
     UPDATE files f
-    SET expires_at = $3::timestamptz, updated_at = statement_timestamp()
+    SET expires_at = c.deadline, updated_at = statement_timestamp()
     FROM candidates c
     WHERE f.id = c.id AND f.deleted_at IS NULL
     RETURNING f.id
@@ -37,17 +43,19 @@ SELECT id FROM changed ORDER BY id
 `
 
 type ApplyFileTTLBackfillBatchParams struct {
-	AfterID   uuid.UUID `db:"after_id" json:"after_id"`
-	Cutoff    time.Time `db:"cutoff" json:"cutoff"`
-	Deadline  time.Time `db:"deadline" json:"deadline"`
-	BatchSize int32     `db:"batch_size" json:"batch_size"`
+	Cutoff          time.Time `db:"cutoff" json:"cutoff"`
+	CapDays         int32     `db:"cap_days" json:"cap_days"`
+	PersonalCapDays int32     `db:"personal_cap_days" json:"personal_cap_days"`
+	AfterID         uuid.UUID `db:"after_id" json:"after_id"`
+	BatchSize       int32     `db:"batch_size" json:"batch_size"`
 }
 
 func (q *Queries) ApplyFileTTLBackfillBatch(ctx context.Context, arg ApplyFileTTLBackfillBatchParams) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, applyFileTTLBackfillBatch,
-		arg.AfterID,
 		arg.Cutoff,
-		arg.Deadline,
+		arg.CapDays,
+		arg.PersonalCapDays,
+		arg.AfterID,
 		arg.BatchSize,
 	)
 	if err != nil {
@@ -68,21 +76,15 @@ func (q *Queries) ApplyFileTTLBackfillBatch(ctx context.Context, arg ApplyFileTT
 	return items, nil
 }
 
-const fileTTLBackfillSchedule = `-- name: FileTTLBackfillSchedule :one
-SELECT now()::timestamptz AS cutoff,
-       (now() + $1::int * interval '24 hours')::timestamptz AS deadline
+const fileTTLBackfillCutoff = `-- name: FileTTLBackfillCutoff :one
+SELECT statement_timestamp()::timestamptz
 `
 
-type FileTTLBackfillScheduleRow struct {
-	Cutoff   time.Time `db:"cutoff" json:"cutoff"`
-	Deadline time.Time `db:"deadline" json:"deadline"`
-}
-
-func (q *Queries) FileTTLBackfillSchedule(ctx context.Context, capDays int32) (FileTTLBackfillScheduleRow, error) {
-	row := q.db.QueryRow(ctx, fileTTLBackfillSchedule, capDays)
-	var i FileTTLBackfillScheduleRow
-	err := row.Scan(&i.Cutoff, &i.Deadline)
-	return i, err
+func (q *Queries) FileTTLBackfillCutoff(ctx context.Context) (time.Time, error) {
+	row := q.db.QueryRow(ctx, fileTTLBackfillCutoff)
+	var column_1 time.Time
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const lockBackfillAuditUser = `-- name: LockBackfillAuditUser :one
@@ -112,12 +114,23 @@ SELECT p.id AS project_id, p.name AS project_name, count(*) AS file_count, sum(f
 FROM files f
 JOIN folders fo ON fo.id = f.folder_id
 JOIN projects p ON p.id = fo.project_id
+CROSS JOIN LATERAL (
+    SELECT $1::timestamptz + NULLIF(CASE WHEN p.personal_owner_id IS NULL
+        THEN $2::integer ELSE $3::integer END, 0) * interval '24 hours' AS deadline
+) d
 WHERE f.deleted_at IS NULL AND fo.deleted_at IS NULL
   AND NOT EXISTS (SELECT 1 FROM personal_workspace_status s WHERE s.project_id = fo.project_id AND s.frozen)
-  AND (f.expires_at IS NULL OR f.expires_at > $1::timestamptz)
+  AND d.deadline IS NOT NULL
+  AND (f.expires_at IS NULL OR f.expires_at > d.deadline)
 GROUP BY p.id, p.name
 ORDER BY p.name, p.id
 `
+
+type PreviewFileTTLBackfillParams struct {
+	Cutoff          time.Time `db:"cutoff" json:"cutoff"`
+	CapDays         int32     `db:"cap_days" json:"cap_days"`
+	PersonalCapDays int32     `db:"personal_cap_days" json:"personal_cap_days"`
+}
 
 type PreviewFileTTLBackfillRow struct {
 	ProjectID   uuid.UUID `db:"project_id" json:"project_id"`
@@ -126,8 +139,8 @@ type PreviewFileTTLBackfillRow struct {
 	SizeBytes   int64     `db:"size_bytes" json:"size_bytes"`
 }
 
-func (q *Queries) PreviewFileTTLBackfill(ctx context.Context, deadline time.Time) ([]PreviewFileTTLBackfillRow, error) {
-	rows, err := q.db.Query(ctx, previewFileTTLBackfill, deadline)
+func (q *Queries) PreviewFileTTLBackfill(ctx context.Context, arg PreviewFileTTLBackfillParams) ([]PreviewFileTTLBackfillRow, error) {
+	rows, err := q.db.Query(ctx, previewFileTTLBackfill, arg.Cutoff, arg.CapDays, arg.PersonalCapDays)
 	if err != nil {
 		return nil, err
 	}

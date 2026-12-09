@@ -21,6 +21,7 @@ type Limits struct {
 	StorageQuotaBytes int64
 	MaxFileSizeBytes  int64
 	DefaultTTLDays    int
+	MaxTTLDays        int
 }
 
 // LimitsService answers "what limit applies here" for the four tiers:
@@ -62,17 +63,22 @@ func (s *LimitsService) effectiveLimits(overrides repository.Limits) Limits {
 	limits := Limits{
 		MaxFileSizeBytes: instance.MaxFileSizeBytes,
 		DefaultTTLDays:   instance.DefaultTTLDays,
+		MaxTTLDays:       instance.FileTTLCap(overrides.IsPersonal),
 	}
 	if overrides.StorageQuotaBytes != nil {
 		limits.StorageQuotaBytes = *overrides.StorageQuotaBytes
+	} else if !overrides.IsPersonal {
+		limits.StorageQuotaBytes = instance.DefaultProjectQuotaBytes
 	}
 	if overrides.MaxFileSizeBytes != nil {
 		limits.MaxFileSizeBytes = *overrides.MaxFileSizeBytes
 	}
-	if overrides.DefaultTTLDays != nil {
+	if overrides.IsPersonal {
+		limits.DefaultTTLDays = instance.PersonalDefaultTTLDays
+	} else if overrides.DefaultTTLDays != nil {
 		limits.DefaultTTLDays = *overrides.DefaultTTLDays
 	}
-	limits.DefaultTTLDays = clampInheritedTTLDays(limits.DefaultTTLDays, instance.MaxTTLDays)
+	limits.DefaultTTLDays = clampInheritedTTLDays(limits.DefaultTTLDays, limits.MaxTTLDays)
 	return limits
 }
 
@@ -95,7 +101,7 @@ type FileTTLCapError struct {
 }
 
 func (e *FileTTLCapError) Error() string {
-	return fmt.Sprintf("files must expire within the instance maximum of %d days", e.Days)
+	return fmt.Sprintf("files must expire within %d days", e.Days)
 }
 
 func (s *LimitsService) ValidateTTLDays(days *int) error {
@@ -112,16 +118,20 @@ func validateTTLDays(days *int, capDays int) error {
 	return nil
 }
 
-func (s *LimitsService) ValidateFileExpiry(expiry *time.Time, clear bool) error {
-	capDays := s.settings.Get().MaxTTLDays
+func (s *LimitsService) ValidateProjectTTLDays(project *model.Project, days *int) error {
+	return validateTTLDays(days, s.settings.Get().FileTTLCap(project.PersonalOwnerID != nil))
+}
+
+func (s *LimitsService) ValidateFileExpiry(project *model.Project, expiry *time.Time, clear bool) error {
+	capDays := s.settings.Get().FileTTLCap(project.PersonalOwnerID != nil)
 	if capDays > 0 && (clear || (expiry != nil && expiry.After(time.Now().UTC().AddDate(0, 0, capDays)))) {
 		return &FileTTLCapError{Days: capDays}
 	}
 	return nil
 }
 
-func (s *LimitsService) FileExpiryLimit() *time.Time {
-	capDays := s.settings.Get().MaxTTLDays
+func (s *LimitsService) FileExpiryLimit(project *model.Project) *time.Time {
+	capDays := s.settings.Get().FileTTLCap(project.PersonalOwnerID != nil)
 	if capDays == 0 {
 		return nil
 	}
@@ -131,17 +141,18 @@ func (s *LimitsService) FileExpiryLimit() *time.Time {
 
 // ExpiresAt resolves the upload TTL, nearest folder default, then the
 // project's effective default. Inherited values fall within the instance cap.
-func (s *LimitsService) ExpiresAt(ctx context.Context, projectID, folderID uuid.UUID, uploadTTLDays *int) (*time.Time, error) {
-	return s.expiresAt(ctx, projectID, folderID, uploadTTLDays, s.settings.Get().MaxTTLDays)
+func (s *LimitsService) ExpiresAt(ctx context.Context, project *model.Project, folderID uuid.UUID, uploadTTLDays *int) (*time.Time, error) {
+	capDays := s.settings.Get().FileTTLCap(project.PersonalOwnerID != nil)
+	return s.expiresAt(ctx, project.ID, folderID, uploadTTLDays, capDays)
 }
 
 // RevisionExpiresAt supplies a deadline that can only shorten a file's
 // existing expiry. Without a cap, versions keep the file's original expiry.
-func (s *LimitsService) RevisionExpiresAt(_ context.Context, _, _ uuid.UUID, uploadTTLDays *int) (*time.Time, error) {
+func (s *LimitsService) RevisionExpiresAt(project *model.Project, uploadTTLDays *int) (*time.Time, error) {
 	if uploadTTLDays == nil {
-		return s.FileExpiryLimit(), nil
+		return s.FileExpiryLimit(project), nil
 	}
-	capDays := s.settings.Get().MaxTTLDays
+	capDays := s.settings.Get().FileTTLCap(project.PersonalOwnerID != nil)
 	if err := validateTTLDays(uploadTTLDays, capDays); err != nil || capDays == 0 {
 		return nil, err
 	}
@@ -173,7 +184,7 @@ func (s *LimitsService) expiresAt(ctx context.Context, projectID, folderID uuid.
 	}
 
 	if days == nil || (capDays == 0 && *days <= 0) {
-		d := s.ForProject(ctx, projectID).DefaultTTLDays
+		d := clampInheritedTTLDays(s.ForProject(ctx, projectID).DefaultTTLDays, capDays)
 		days = &d
 	}
 	if *days <= 0 {

@@ -1,5 +1,7 @@
 {{ define "folder-table" }}
 {{- $project := eq .Viewer.Surface "project" -}}
+{{- $maxTTL := 0 -}}
+{{- if ne .Viewer.Surface "public" }}{{ $maxTTL = .MaxTTLDays }}{{ end -}}
 <table>
 			<thead>
 				<tr>
@@ -18,7 +20,7 @@
 			</thead>
 			<tbody>
 				{{ range .Entries }}
-					{{ template "entry-row" dict "Entry" . "Surface" $.Viewer.Surface }}
+					{{ template "entry-row" dict "Entry" . "Surface" $.Viewer.Surface "MaxTTLDays" $maxTTL }}
 				{{ end }}
 			</tbody>
 		</table>

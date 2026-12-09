@@ -125,6 +125,7 @@ type replaceTarget struct {
 
 type folderView struct {
 	ProjectView
+	MaxTTLDays     int
 	Viewer         listing.Viewer
 	Role           model.Role
 	ProjectName    string
@@ -250,6 +251,7 @@ func (s *Server) BrowserPage(w http.ResponseWriter, r *http.Request) {
 
 	data := folderView{
 		Viewer:         viewer,
+		MaxTTLDays:     s.deps.Settings.Get().FileTTLCap(project.PersonalOwnerID != nil),
 		ProjectView:    s.projectPage(r, project.Name, "project."+project.Slug, project, capabilities),
 		Folder:         folder,
 		Crumbs:         crumbs,

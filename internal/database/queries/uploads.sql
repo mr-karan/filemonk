@@ -1,13 +1,13 @@
 -- name: CreateIncompleteUpload :one
 INSERT INTO incomplete_uploads (
     id, project_id, folder_id, filename, size_bytes, offset_bytes, mime_type,
-    storage_key, checksum_state, ttl_days, uploaded_by, conflict_policy, replace_file_id, expected_revision_id
+    storage_key, checksum_state, ttl_days, uploaded_by, conflict_policy, replace_file_id, expected_revision_id, quota_reserved_bytes
 )
 VALUES (
     sqlc.arg(id), sqlc.arg(project_id), sqlc.arg(folder_id), sqlc.arg(filename),
     sqlc.arg(size_bytes), sqlc.arg(offset_bytes), sqlc.arg(mime_type), sqlc.arg(storage_key),
     sqlc.arg(checksum_state), sqlc.arg(ttl_days), sqlc.arg(uploaded_by),
-    sqlc.arg(conflict_policy), sqlc.narg(replace_file_id), sqlc.narg(expected_revision_id)
+    sqlc.arg(conflict_policy), sqlc.narg(replace_file_id), sqlc.narg(expected_revision_id), sqlc.arg(quota_reserved_bytes)
 )
 RETURNING created_at, updated_at;
 
@@ -27,6 +27,10 @@ SELECT EXISTS (SELECT 1 FROM incomplete_uploads WHERE id = sqlc.arg(id));
 -- name: ReleaseIncompleteUploadLease :exec
 UPDATE incomplete_uploads
 SET lease_token = NULL, lease_expires_at = NULL
+WHERE id = sqlc.arg(id) AND lease_token = sqlc.arg(lease_token);
+
+-- name: ReleaseIncompleteUploadReservation :exec
+UPDATE incomplete_uploads SET quota_reserved_bytes = 0
 WHERE id = sqlc.arg(id) AND lease_token = sqlc.arg(lease_token);
 
 -- name: DeleteIncompleteUpload :execrows
@@ -71,6 +75,15 @@ INSERT INTO upload_blocks (storage_key, upload_id, block_offset, size_bytes, sto
 SELECT sqlc.arg(storage_key), id, sqlc.arg(block_offset), sqlc.arg(size_bytes), sqlc.arg(storage_backend)
 FROM incomplete_uploads
 WHERE id = sqlc.arg(id) AND lease_token = sqlc.arg(lease_token) AND lease_expires_at > NOW();
+
+-- name: LockUploadQuotaReservation :one
+SELECT uploaded_by, quota_reserved_bytes FROM incomplete_uploads
+WHERE id = sqlc.arg(id) AND lease_token = sqlc.arg(lease_token) AND lease_expires_at > NOW()
+FOR UPDATE;
+
+-- name: UploadQuotaReservationExpired :one
+SELECT updated_at <= statement_timestamp() - upload_quota_reservation_ttl()
+FROM incomplete_uploads WHERE id = $1;
 
 -- name: AdvanceStagedUploadOffset :execrows
 UPDATE incomplete_uploads

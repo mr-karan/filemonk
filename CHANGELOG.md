@@ -3,6 +3,19 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 FileMonk uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Added
+
+- Optional storage quotas per user and a default quota for regular projects.
+  Administrators can override a user's quota and personal workspace quota.
+- Project default file lifetimes and a separate maximum lifetime for personal
+  workspaces.
+
+### Changed
+
+- `POST /projects` returns HTTP 403 when a non-admin supplies `storage_quota_bytes`.
+
 ## v0.1.3 - 2026-12-09
 
 ### Added

@@ -289,7 +289,14 @@ func (r *UserRepository) CreateServiceAccount(ctx context.Context, name, email s
 	return user, nil
 }
 
-func (r *UserRepository) Update(ctx context.Context, user *model.User) error {
+type UserQuotaChanges struct {
+	SetStorageQuota    bool
+	StorageQuotaBytes  *int64
+	SetPersonalQuota   bool
+	PersonalQuotaBytes *int64
+}
+
+func (r *UserRepository) Update(ctx context.Context, user *model.User, quotas UserQuotaChanges) error {
 	tx, queries, err := r.db.BeginTx(ctx)
 	if err != nil {
 		return err
@@ -305,7 +312,16 @@ func (r *UserRepository) Update(ctx context.Context, user *model.User) error {
 		}
 	}
 
-	row, err := queries.UpdateUser(ctx, sqlc.UpdateUserParams{ID: user.ID, Name: user.Name, AvatarUrl: user.AvatarURL, IsAdmin: user.IsAdmin})
+	if quotas.SetStorageQuota {
+		if err := queries.LockUserStorageQuotas(ctx, []uuid.UUID{user.ID}); err != nil {
+			return fmt.Errorf("locking user storage quota: %w", err)
+		}
+	}
+	row, err := queries.UpdateUser(ctx, sqlc.UpdateUserParams{
+		ID: user.ID, Name: user.Name, AvatarUrl: user.AvatarURL, IsAdmin: user.IsAdmin,
+		SetStorageQuota: quotas.SetStorageQuota, StorageQuotaBytes: quotas.StorageQuotaBytes,
+		SetPersonalQuota: quotas.SetPersonalQuota, PersonalQuotaBytes: quotas.PersonalQuotaBytes,
+	})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrUserNotFound
