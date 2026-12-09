@@ -34,25 +34,27 @@ type FileTTLImpact struct {
 }
 
 type fileTTLBackfillRequest struct {
-	ID       uuid.UUID
-	CapDays  int
-	Cutoff   time.Time
-	Deadline time.Time
-	Actor    model.RequestFacts
-	AfterID  uuid.UUID
-	Affected int
+	ID              uuid.UUID
+	CapDays         int
+	PersonalCapDays *int
+	Cutoff          time.Time
+	Actor           model.RequestFacts
+	AfterID         uuid.UUID
+	Affected        int
 }
 
-func (r *FileTTLBackfill) Preview(ctx context.Context, capDays int) ([]FileTTLImpact, error) {
+func (r *FileTTLBackfill) Preview(ctx context.Context, capDays, personalCapDays int) ([]FileTTLImpact, error) {
 	impact := []FileTTLImpact{}
-	if capDays == 0 {
+	if capDays == 0 && personalCapDays == 0 {
 		return impact, nil
 	}
-	schedule, err := r.schedule(ctx, capDays)
+	cutoff, err := r.cutoff(ctx)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := r.db.Queries.PreviewFileTTLBackfill(ctx, schedule.Deadline)
+	rows, err := r.db.Queries.PreviewFileTTLBackfill(ctx, sqlc.PreviewFileTTLBackfillParams{
+		Cutoff: cutoff, CapDays: int32(capDays), PersonalCapDays: int32(personalCapDays),
+	})
 	if err != nil {
 		return nil, fmt.Errorf("previewing file lifetime update: %w", err)
 	}
@@ -62,13 +64,13 @@ func (r *FileTTLBackfill) Preview(ctx context.Context, capDays int) ([]FileTTLIm
 	return impact, nil
 }
 
-func (r *FileTTLBackfill) Queue(ctx context.Context, capDays int, actor model.RequestFacts) error {
-	schedule, err := r.schedule(ctx, capDays)
+func (r *FileTTLBackfill) Queue(ctx context.Context, capDays, personalCapDays int, actor model.RequestFacts) error {
+	cutoff, err := r.cutoff(ctx)
 	if err != nil {
 		return err
 	}
 	payload, err := json.Marshal(fileTTLBackfillRequest{
-		ID: NewUUID(), CapDays: capDays, Cutoff: schedule.Cutoff, Deadline: schedule.Deadline, Actor: actor,
+		ID: NewUUID(), CapDays: capDays, PersonalCapDays: &personalCapDays, Cutoff: cutoff, Actor: actor,
 	})
 	if err != nil {
 		return fmt.Errorf("encoding file lifetime update: %w", err)
@@ -83,12 +85,12 @@ func (r *FileTTLBackfill) Queue(ctx context.Context, capDays int, actor model.Re
 	return nil
 }
 
-func (r *FileTTLBackfill) schedule(ctx context.Context, capDays int) (sqlc.FileTTLBackfillScheduleRow, error) {
-	schedule, err := r.db.Queries.FileTTLBackfillSchedule(ctx, int32(capDays))
+func (r *FileTTLBackfill) cutoff(ctx context.Context) (time.Time, error) {
+	cutoff, err := r.db.Queries.FileTTLBackfillCutoff(ctx)
 	if err != nil {
-		return schedule, fmt.Errorf("calculating file lifetime update deadline: %w", err)
+		return cutoff, fmt.Errorf("reading file lifetime update cutoff: %w", err)
 	}
-	return schedule, nil
+	return cutoff, nil
 }
 
 func (r *FileTTLBackfill) Run(ctx context.Context) (int, error) {
@@ -123,8 +125,14 @@ func (r *FileTTLBackfill) applyBatch(ctx context.Context, previous *fileTTLBackf
 		return true, nil
 	}
 
+	// Requests queued before personal caps used the same deadline for all projects.
+	personalCapDays := request.CapDays
+	if request.PersonalCapDays != nil {
+		personalCapDays = *request.PersonalCapDays
+	}
 	ids, err := q.ApplyFileTTLBackfillBatch(ctx, sqlc.ApplyFileTTLBackfillBatchParams{
-		AfterID: request.AfterID, Cutoff: request.Cutoff, Deadline: request.Deadline, BatchSize: 500,
+		AfterID: request.AfterID, Cutoff: request.Cutoff, CapDays: int32(request.CapDays),
+		PersonalCapDays: int32(personalCapDays), BatchSize: 500,
 	})
 	if err != nil {
 		return false, fmt.Errorf("updating existing file lifetimes: %w", err)
@@ -132,7 +140,7 @@ func (r *FileTTLBackfill) applyBatch(ctx context.Context, previous *fileTTLBackf
 	done := len(ids) == 0
 	payload = nil
 	if done {
-		if err := auditFileTTLBackfill(ctx, q, request); err != nil {
+		if err := auditFileTTLBackfill(ctx, q, request, personalCapDays); err != nil {
 			return false, err
 		}
 	} else {
@@ -153,7 +161,7 @@ func (r *FileTTLBackfill) applyBatch(ctx context.Context, previous *fileTTLBackf
 	return done, nil
 }
 
-func auditFileTTLBackfill(ctx context.Context, q *sqlc.Queries, request fileTTLBackfillRequest) error {
+func auditFileTTLBackfill(ctx context.Context, q *sqlc.Queries, request fileTTLBackfillRequest, personalCapDays int) error {
 	actor := request.Actor
 	if actor.UserID != nil {
 		if _, err := q.LockBackfillAuditUser(ctx, *actor.UserID); err != nil {
@@ -166,6 +174,6 @@ func auditFileTTLBackfill(ctx context.Context, q *sqlc.Queries, request fileTTLB
 	return createAuditBatch(ctx, q, []*model.AuditLog{{
 		ID: request.ID, UserID: actor.UserID, ActorLabel: actor.ActorLabel, IPAddress: actor.IPAddress, UserAgent: actor.UserAgent,
 		Action: string(model.AuditSettingsFileTTLApply), ResourceType: "settings",
-		Metadata: model.JSONB{"name": "Existing file lifetimes", "max_ttl_days": request.CapDays, "rows_affected": request.Affected},
+		Metadata: model.JSONB{"name": "Existing file lifetimes", "max_ttl_days": request.CapDays, "personal_cap_days": personalCapDays, "rows_affected": request.Affected},
 	}})
 }

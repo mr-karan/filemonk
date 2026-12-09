@@ -59,6 +59,7 @@ func (s *Server) SharedFolderPage(w http.ResponseWriter, r *http.Request) {
 
 	data := folderView{
 		Viewer:      viewer,
+		MaxTTLDays:  s.deps.Settings.Get().FileTTLCap(project.PersonalOwnerID != nil),
 		ProjectView: ProjectView{View: s.page(r, folder.Name, "shared"), Perms: access.Capabilities},
 		Folder:      folder,
 		ProjectName: project.Name,

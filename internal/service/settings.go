@@ -84,9 +84,13 @@ type Settings struct {
 	TrashRetentionDays int `json:"trash_retention_days"`
 	FileVersionLimit   int `json:"file_version_limit"`
 
+	DefaultProjectQuotaBytes int64 `json:"default_project_quota_bytes"`
+	UserQuotaBytes           int64 `json:"user_quota_bytes"`
+
 	PersonalWorkspacesEnabled bool  `json:"personal_workspaces_enabled"`
 	PersonalQuotaBytes        int64 `json:"personal_quota_bytes"`
 	PersonalDefaultTTLDays    int   `json:"personal_default_ttl_days"`
+	PersonalMaxTTLDays        int   `json:"personal_max_ttl_days"`
 }
 
 // DefaultSettings is the starting configuration, and the fallback for any
@@ -135,14 +139,17 @@ func (s *Settings) Validate() error {
 	if s.MaxTTLDays > 0 && s.DefaultTTLDays > s.MaxTTLDays {
 		return fmt.Errorf("default file lifetime cannot exceed the instance maximum of %d days", s.MaxTTLDays)
 	}
-	if s.PersonalQuotaBytes < 0 {
-		return fmt.Errorf("personal workspace quota cannot be negative")
+	if s.DefaultProjectQuotaBytes < 0 || s.UserQuotaBytes < 0 || s.PersonalQuotaBytes < 0 {
+		return fmt.Errorf("storage quotas cannot be negative")
 	}
 	if s.PersonalDefaultTTLDays < 0 || exceedsFileTTLRange(s.PersonalDefaultTTLDays) {
 		return fmt.Errorf("personal file lifetime must fit between today and year 9999")
 	}
-	if s.PersonalWorkspacesEnabled && s.MaxTTLDays > 0 && s.PersonalDefaultTTLDays > s.MaxTTLDays {
-		return fmt.Errorf("personal file lifetime cannot exceed the instance maximum of %d days", s.MaxTTLDays)
+	if s.PersonalMaxTTLDays < 0 || exceedsFileTTLRange(s.PersonalMaxTTLDays) {
+		return fmt.Errorf("maximum personal file lifetime must fit between today and year 9999")
+	}
+	if capDays := s.FileTTLCap(true); capDays > 0 && s.PersonalDefaultTTLDays > capDays {
+		return fmt.Errorf("default personal file lifetime cannot exceed the effective maximum of %d days", capDays)
 	}
 	if err := s.normaliseDomains(); err != nil {
 		return err
@@ -151,6 +158,14 @@ func (s *Settings) Validate() error {
 		return err
 	}
 	return nil
+}
+
+// FileTTLCap returns the smaller configured maximum for personal workspaces.
+func (s Settings) FileTTLCap(personal bool) int {
+	if personal && s.PersonalMaxTTLDays > 0 && (s.MaxTTLDays == 0 || s.PersonalMaxTTLDays < s.MaxTTLDays) {
+		return s.PersonalMaxTTLDays
+	}
+	return s.MaxTTLDays
 }
 
 // normaliseDomains reduces the allowlist to bare, lowercase, unique domains.

@@ -42,7 +42,7 @@ func TestUploadOffsetIsCompareAndSwap(t *testing.T) {
 			StorageKey:  "offsets/resumable.bin",
 			UploadedBy:  owner.ID,
 		}
-		if err := env.UploadRepo.Create(ctx, upload); err != nil {
+		if err := env.UploadRepo.Create(ctx, upload, env.Settings.Get().FileVersionLimit); err != nil {
 			t.Fatalf("failed to create upload: %v", err)
 		}
 		return upload

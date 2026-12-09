@@ -9,26 +9,140 @@ import (
 	"context"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const lockProjectQuota = `-- name: LockProjectQuota :one
-SELECT COALESCE(l.storage_quota_bytes, 0)::bigint AS storage_quota_bytes,
-       (l.storage_quota_bytes IS NOT NULL)::boolean AS has_storage_quota_bytes
-FROM projects p
-CROSS JOIN LATERAL project_limits(p.id) l
-WHERE p.id = $1
-FOR UPDATE OF p
+const entryRemovalQuotaCredit = `-- name: EntryRemovalQuotaCredit :one
+WITH RECURSIVE subtree AS (
+    SELECT fo.id FROM folders fo
+    WHERE fo.id = $3 AND fo.project_id = $2 AND fo.deleted_at IS NULL
+    UNION ALL
+    SELECT fo.id FROM folders fo JOIN subtree s ON fo.parent_id = s.id
+    WHERE fo.deleted_at IS NULL
+)
+SELECT COALESCE(SUM(v.size_bytes), 0)::bigint AS project_credit,
+       COALESCE(SUM(v.size_bytes) FILTER (WHERE v.uploaded_by = $1::uuid), 0)::bigint AS user_credit
+FROM files f JOIN folders fo ON fo.id = f.folder_id
+JOIN file_revision_storage v ON v.file_id = f.id
+WHERE fo.project_id = $2 AND f.deleted_at IS NULL
+  AND (f.id = $3 OR f.folder_id IN (SELECT id FROM subtree))
 `
 
-type LockProjectQuotaRow struct {
-	StorageQuotaBytes    int64 `db:"storage_quota_bytes" json:"storage_quota_bytes"`
-	HasStorageQuotaBytes bool  `db:"has_storage_quota_bytes" json:"has_storage_quota_bytes"`
+type EntryRemovalQuotaCreditParams struct {
+	UserID    uuid.UUID `db:"user_id" json:"user_id"`
+	ProjectID uuid.UUID `db:"project_id" json:"project_id"`
+	EntryID   uuid.UUID `db:"entry_id" json:"entry_id"`
 }
 
-func (q *Queries) LockProjectQuota(ctx context.Context, projectID uuid.UUID) (LockProjectQuotaRow, error) {
-	row := q.db.QueryRow(ctx, lockProjectQuota, projectID)
-	var i LockProjectQuotaRow
-	err := row.Scan(&i.StorageQuotaBytes, &i.HasStorageQuotaBytes)
+type EntryRemovalQuotaCreditRow struct {
+	ProjectCredit int64 `db:"project_credit" json:"project_credit"`
+	UserCredit    int64 `db:"user_credit" json:"user_credit"`
+}
+
+func (q *Queries) EntryRemovalQuotaCredit(ctx context.Context, arg EntryRemovalQuotaCreditParams) (EntryRemovalQuotaCreditRow, error) {
+	row := q.db.QueryRow(ctx, entryRemovalQuotaCredit, arg.UserID, arg.ProjectID, arg.EntryID)
+	var i EntryRemovalQuotaCreditRow
+	err := row.Scan(&i.ProjectCredit, &i.UserCredit)
+	return i, err
+}
+
+const lockUserStorageQuotas = `-- name: LockUserStorageQuotas :exec
+SELECT lock_user_storage_quotas($1::uuid[])
+`
+
+func (q *Queries) LockUserStorageQuotas(ctx context.Context, userIds []uuid.UUID) error {
+	_, err := q.db.Exec(ctx, lockUserStorageQuotas, userIds)
+	return err
+}
+
+const projectQuota = `-- name: ProjectQuota :one
+SELECT COALESCE(l.storage_quota_bytes, 0)::bigint AS storage_quota_bytes
+FROM project_limits($1::uuid) l
+`
+
+func (q *Queries) ProjectQuota(ctx context.Context, projectID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, projectQuota, projectID)
+	var storage_quota_bytes int64
+	err := row.Scan(&storage_quota_bytes)
+	return storage_quota_bytes, err
+}
+
+const releaseObjectWriteReservation = `-- name: ReleaseObjectWriteReservation :exec
+UPDATE pending_object_deletions SET quota_user_id = NULL, quota_reserved_bytes = 0
+WHERE storage_backend = $1 AND storage_key = $2 AND quota_user_id IS NOT NULL
+`
+
+type ReleaseObjectWriteReservationParams struct {
+	StorageBackend string `db:"storage_backend" json:"storage_backend"`
+	StorageKey     string `db:"storage_key" json:"storage_key"`
+}
+
+func (q *Queries) ReleaseObjectWriteReservation(ctx context.Context, arg ReleaseObjectWriteReservationParams) error {
+	_, err := q.db.Exec(ctx, releaseObjectWriteReservation, arg.StorageBackend, arg.StorageKey)
+	return err
+}
+
+const reserveObjectWrite = `-- name: ReserveObjectWrite :exec
+INSERT INTO pending_object_deletions (storage_key, storage_backend, delete_after, quota_user_id, quota_reserved_bytes)
+VALUES ($1, $2, clock_timestamp() + object_deletion_grace(),
+        $3, $4)
+`
+
+type ReserveObjectWriteParams struct {
+	StorageKey         string      `db:"storage_key" json:"storage_key"`
+	StorageBackend     string      `db:"storage_backend" json:"storage_backend"`
+	QuotaUserID        pgtype.UUID `db:"quota_user_id" json:"quota_user_id"`
+	QuotaReservedBytes int64       `db:"quota_reserved_bytes" json:"quota_reserved_bytes"`
+}
+
+func (q *Queries) ReserveObjectWrite(ctx context.Context, arg ReserveObjectWriteParams) error {
+	_, err := q.db.Exec(ctx, reserveObjectWrite,
+		arg.StorageKey,
+		arg.StorageBackend,
+		arg.QuotaUserID,
+		arg.QuotaReservedBytes,
+	)
+	return err
+}
+
+const revisionQuotaReservation = `-- name: RevisionQuotaReservation :one
+SELECT COALESCE(SUM(pruned.size_bytes), 0)::bigint AS project_credit,
+       COALESCE(SUM(pruned.size_bytes) FILTER (WHERE pruned.uploaded_by = $1::uuid), 0)::bigint AS user_credit
+FROM files f JOIN folders fo ON fo.id = f.folder_id
+LEFT JOIN LATERAL (
+    SELECT v.size_bytes, v.uploaded_by FROM file_revision_storage v
+    WHERE v.file_id = f.id
+    ORDER BY v.revision_number DESC OFFSET GREATEST($2::integer - 1, 0)
+) pruned ON TRUE
+WHERE f.id = $3 AND fo.project_id = $4
+  AND f.deleted_at IS NULL AND fo.deleted_at IS NULL
+  AND f.revision_id = $5
+GROUP BY f.id
+`
+
+type RevisionQuotaReservationParams struct {
+	UserID             uuid.UUID `db:"user_id" json:"user_id"`
+	VersionLimit       int32     `db:"version_limit" json:"version_limit"`
+	FileID             uuid.UUID `db:"file_id" json:"file_id"`
+	ProjectID          uuid.UUID `db:"project_id" json:"project_id"`
+	ExpectedRevisionID uuid.UUID `db:"expected_revision_id" json:"expected_revision_id"`
+}
+
+type RevisionQuotaReservationRow struct {
+	ProjectCredit int64 `db:"project_credit" json:"project_credit"`
+	UserCredit    int64 `db:"user_credit" json:"user_credit"`
+}
+
+func (q *Queries) RevisionQuotaReservation(ctx context.Context, arg RevisionQuotaReservationParams) (RevisionQuotaReservationRow, error) {
+	row := q.db.QueryRow(ctx, revisionQuotaReservation,
+		arg.UserID,
+		arg.VersionLimit,
+		arg.FileID,
+		arg.ProjectID,
+		arg.ExpectedRevisionID,
+	)
+	var i RevisionQuotaReservationRow
+	err := row.Scan(&i.ProjectCredit, &i.UserCredit)
 	return i, err
 }
 
@@ -42,4 +156,66 @@ func (q *Queries) StorageUsedForProject(ctx context.Context, projectID uuid.UUID
 	var storage_used int64
 	err := row.Scan(&storage_used)
 	return storage_used, err
+}
+
+const userStorageCommittedAndReserved = `-- name: UserStorageCommittedAndReserved :one
+SELECT (user_storage_used($1::uuid) + user_storage_reserved(
+    $1::uuid, $2::text, $3::uuid
+))::bigint AS storage_used
+`
+
+type UserStorageCommittedAndReservedParams struct {
+	UserID    uuid.UUID   `db:"user_id" json:"user_id"`
+	ObjectKey *string     `db:"object_key" json:"object_key"`
+	UploadID  pgtype.UUID `db:"upload_id" json:"upload_id"`
+}
+
+func (q *Queries) UserStorageCommittedAndReserved(ctx context.Context, arg UserStorageCommittedAndReservedParams) (int64, error) {
+	row := q.db.QueryRow(ctx, userStorageCommittedAndReserved, arg.UserID, arg.ObjectKey, arg.UploadID)
+	var storage_used int64
+	err := row.Scan(&storage_used)
+	return storage_used, err
+}
+
+const userStorageQuota = `-- name: UserStorageQuota :one
+SELECT user_storage_quota($1::uuid)::bigint AS storage_quota_bytes
+`
+
+func (q *Queries) UserStorageQuota(ctx context.Context, userID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, userStorageQuota, userID)
+	var storage_quota_bytes int64
+	err := row.Scan(&storage_quota_bytes)
+	return storage_quota_bytes, err
+}
+
+const userStorageStats = `-- name: UserStorageStats :many
+SELECT u.id, (user_storage_used(u.id) + user_storage_reserved(u.id, NULL, NULL))::bigint AS storage_used,
+       user_storage_quota(u.id)::bigint AS effective_storage_quota_bytes
+FROM users u WHERE u.id = ANY($1::uuid[])
+`
+
+type UserStorageStatsRow struct {
+	ID                         uuid.UUID `db:"id" json:"id"`
+	StorageUsed                int64     `db:"storage_used" json:"storage_used"`
+	EffectiveStorageQuotaBytes int64     `db:"effective_storage_quota_bytes" json:"effective_storage_quota_bytes"`
+}
+
+func (q *Queries) UserStorageStats(ctx context.Context, userIds []uuid.UUID) ([]UserStorageStatsRow, error) {
+	rows, err := q.db.Query(ctx, userStorageStats, userIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []UserStorageStatsRow{}
+	for rows.Next() {
+		var i UserStorageStatsRow
+		if err := rows.Scan(&i.ID, &i.StorageUsed, &i.EffectiveStorageQuotaBytes); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

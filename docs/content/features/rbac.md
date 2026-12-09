@@ -129,12 +129,12 @@ The last active instance administrator must keep their role and stay active.
 An attempt to demote, deactivate, or delete them returns `409`, including
 when two requests race.
 
-Beyond the whole admin surface (user and team management, service accounts,
-jobs, settings, the `/admin` pages), two checks that look like project powers
-are instance-admin only: changing a project's `storage_quota_bytes` or
-`owner_group_id`. The reason matches the limit rule below: both are ways
-*out* of a team's quota, and the people a quota constrains are exactly the
-people who would use them.
+Instance administrators set user storage quota overrides and personal workspace
+quota overrides under **Administration > Users**. They also control a regular
+project's `storage_quota_bytes` and `owner_group_id`. A user with
+`project.update` can set or clear a regular project's default file lifetime
+in **Project settings**. Personal workspaces use the personal lifetime settings
+under **Administration > Settings > Files**.
 
 A project's storage backend is not part of this exception, because it is not
 a project-admin power either. No caller, instance admin included, can change
@@ -242,25 +242,9 @@ Resolving limits most permissively would make every limit escapable, because
 anyone over quota could be added to a second group. A user who needs more
 capacity asks an administrator to raise the limit.
 
-Resolution, most specific first:
-
-```text
-project's own storage_quota_bytes override   (instance-admin only to set)
-  → its teams, most restrictive where they disagree
-    → instance settings (/admin/settings)
-      → built-in defaults
-```
-
-Only the quota has a project-level override. File size and TTL come from teams
-or the instance (plus a per-folder TTL default for expiry, see
-[Storage & retention](storage.md) for the full ladder).
-
-The number a page shows is a read for display. The quota an insert is actually
-held to is resolved a second time **inside the insert's transaction, under the
-project's row lock** (`CreateFileWithinQuota`), so concurrent writers cannot
-each approve against a stale total. Team quotas are enforced on every write
-surface: API, WebDAV, and uploads through a share grant, where the bytes
-count against the project's quota and the file is attributed to the grantee.
+See [Limit precedence](storage.md#limit-precedence) for how project, team,
+and instance values resolve. FileMonk checks the quotas again inside the
+publication transaction. This keeps concurrent uploads within both limits.
 
 ---
 

@@ -15,7 +15,7 @@ import (
 type projectMutation struct {
 	q         *sqlc.Queries
 	projectID uuid.UUID
-	quota     *int64
+	quota     int64
 }
 
 // LockProjectMutation takes the project's tree lock for the life of tx.
@@ -41,9 +41,15 @@ func mutateProject[T any](ctx context.Context, db *DB, projectID uuid.UUID, lock
 	}
 	m := &projectMutation{q: q, projectID: projectID}
 	if lockQuota {
-		m.quota, err = lockProjectQuota(ctx, q, projectID)
+		if _, err := q.LockProjectStorageBackend(ctx, projectID); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return zero, ErrProjectNotFound
+			}
+			return zero, fmt.Errorf("locking project quota: %w", err)
+		}
+		m.quota, err = q.ProjectQuota(ctx, projectID)
 		if err != nil {
-			return zero, err
+			return zero, fmt.Errorf("reading project quota: %w", err)
 		}
 	}
 	result, err := fn(m)

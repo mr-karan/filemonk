@@ -2,13 +2,14 @@
 {{ template "header" . }}
 {{- $p := .Project -}}
 {{- $project := eq .Viewer.Surface "project" -}}
+{{- $personal := $p.PersonalOwnerID -}}
 {{- $perms := .Perms -}}
 {{- $canUpload := and $perms.CanUpload (not .SearchActive) -}}
 {{- $canUploadFolder := and $project $canUpload $perms.CanCreateFolders -}}
 {{- $pRoles := .ProjectRoles -}}
 {{- $share := SharePolicy -}}
 {{- $upload := UploadPolicy -}}
-{{- $maxTTL := MaxFileTTLDays -}}
+{{- $maxTTL := .MaxTTLDays -}}
 
 <section
 	x-data="{{ if $project }}projectFolderView{{ else }}sharedFolderView{{ end }}({
@@ -78,7 +79,7 @@
 			{{ if $canUploadFolder }}
 				{{ template "folder-upload-action" false }}
 			{{ end }}
-			{{ if and $project (or $perms.CanViewAuditLogs $perms.CanManageMembers $perms.CanCreateFolders $perms.CanViewTrash) }}
+			{{ if and $project (or $perms.CanUpdateProject $perms.CanViewAuditLogs $perms.CanManageMembers $perms.CanCreateFolders $perms.CanViewTrash) }}
 				<ot-dropdown class="folder-more">
 					<button type="button" class="outline" popovertarget="folder-more-menu" aria-haspopup="menu" aria-expanded="false" data-cy="btn-folder-more">More</button>
 					<menu id="folder-more-menu" popover role="menu" aria-label="More folder actions">
@@ -95,7 +96,7 @@
 						{{ template "upload-conflict-options" $perms.CanDeleteFiles }}
 					</select>
 				</label>
-				{{ template "upload-ttl" $maxTTL }}
+				{{ template "upload-ttl" dict "Days" $maxTTL "Personal" $personal }}
 				{{ end }}
 				<input type="file" x-ref="fileInput" multiple hidden accept="{{ UploadAccept $upload }}" @change="enqueue([...$event.target.files]); $event.target.value = ''" data-cy="upload-input" />
 				{{ if $canUploadFolder }}
@@ -224,6 +225,25 @@
 		{{ template "share-dialog" dict "Roles" .ShareRoles "Policy" $share }}
 	{{ end }}
 
+	{{ if and $project $perms.CanUpdateProject }}
+		<dialog x-ref="projectSettings" closedby="any" data-cy="project-settings">
+			<form @submit.prevent="saveProjectLifetime">
+				<header><h3>Project settings</h3></header>
+				<label data-field>
+					Default file lifetime (days)
+					<input type="number" name="days" value="{{ with $p.DefaultTTLDays }}{{ . }}{{ end }}"
+						min="1" {{ if $maxTTL }}max="{{ $maxTTL }}"{{ end }} placeholder="Inherited" data-cy="project-default-ttl" />
+					<small data-hint>Leave blank to inherit the team or instance default.</small>
+				</label>
+				<footer class="hstack justify-end gap-2">
+					<button type="button" class="outline" @click="$refs.projectSettings.close()">Cancel</button>
+					<button type="submit" data-spinner="small" :aria-busy="isLoading('projectLifetime')"
+						:disabled="isLoading('projectLifetime')" data-cy="save-project-settings">Save</button>
+				</footer>
+			</form>
+		</dialog>
+	{{ end }}
+
 	{{ if $perms.CanManageMembers }}
 		{{/* Project membership. Members are fetched when the dialog opens, so
 		     the page doesn't carry the roster for the many visits that never
@@ -324,7 +344,7 @@
 								<option :value="expiryTarget.customDays" x-text="`${expiryTarget.customDays} days`"></option>
 							</template>
 						</select>
-						{{ if $maxTTL }}<small data-hint>Instance maximum is {{ Pluralize $maxTTL "day" "days" }}.</small>{{ end }}
+						{{ if $maxTTL }}<small data-hint>{{ if $personal }}Maximum lifetime{{ else }}Instance maximum{{ end }} is {{ Pluralize $maxTTL "day" "days" }}.</small>{{ end }}
 					</label>
 				</div>
 				<footer class="hstack justify-end gap-2">
@@ -397,6 +417,10 @@
 
 {{ define "folder-secondary-actions" }}
 {{- $perms := .Page.Perms -}}
+{{- if and .Project $perms.CanUpdateProject }}
+	<button type="button" @click="$refs.projectSettings.showModal()" {{ template "folder-action-style" .Mobile }}
+		data-cy="{{ if .Mobile }}more-{{ end }}btn-project-settings">Project settings</button>
+{{- end }}
 {{- if and .Project $perms.CanViewAuditLogs }}
 	<a href="/p/{{ .Page.Project.Slug }}/audit" {{ template "folder-action-style" .Mobile }} data-cy="{{ if .Mobile }}more-{{ end }}btn-project-audit">{{ Icon "clock" }} Audit log</a>
 {{- end }}

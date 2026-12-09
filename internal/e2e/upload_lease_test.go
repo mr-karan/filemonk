@@ -48,7 +48,7 @@ func TestUploadLeaseSerializesChunks(t *testing.T) {
 			StorageKey:  "leases/leased.bin",
 			UploadedBy:  owner.ID,
 		}
-		if err := env.UploadRepo.Create(ctx, upload); err != nil {
+		if err := env.UploadRepo.Create(ctx, upload, env.Settings.Get().FileVersionLimit); err != nil {
 			t.Fatalf("failed to create upload: %v", err)
 		}
 		return upload

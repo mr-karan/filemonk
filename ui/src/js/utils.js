@@ -239,7 +239,7 @@ export function niceDate(iso) {
 // Distinct from formatBytes above, which is for *display* and mirrors the
 // server's FormatBytes. These are for form fields that round-trip a value the
 // user typed, so they must not lose precision to a friendly rendering.
-export const BYTE_UNITS = { MiB: 1024 ** 2, GiB: 1024 ** 3, TiB: 1024 ** 4 };
+export const BYTE_UNITS = { B: 1, KiB: 1024, MiB: 1024 ** 2, GiB: 1024 ** 3, TiB: 1024 ** 4 };
 
 // bytesToUnit renders a byte count in a fixed unit, for a form whose unit is
 // part of the label. An unset value gives an empty field, which is not the same
@@ -258,6 +258,14 @@ export function bytesToBestUnit(bytes) {
     }
   }
   return { value: Math.round((bytes / BYTE_UNITS.MiB) * 100) / 100, unit: 'MiB' };
+}
+
+export function storageQuotaInput(bytes) {
+  for (const unit of ['TiB', 'GiB', 'MiB', 'KiB']) {
+    const scale = BYTE_UNITS[unit];
+    if (bytes >= scale && bytes % scale === 0) return { value: bytes / scale, unit };
+  }
+  return bytes ? { value: bytes, unit: 'B' } : { value: bytes ?? '', unit: 'GiB' };
 }
 
 // bytesFromUnit converts a typed value back to bytes, or null when the field

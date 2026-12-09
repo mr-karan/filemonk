@@ -3,7 +3,7 @@
 
 <section x-data="settingsFilesForm({
 		settings: {{ ToJSON .Settings }},
-		fields: ['allow_extensionless_files', 'default_ttl_days', 'max_ttl_days', 'trash_retention_days', 'file_version_limit', 'personal_workspaces_enabled', 'personal_quota_bytes', 'personal_default_ttl_days']
+		fields: ['allow_extensionless_files', 'default_ttl_days', 'max_ttl_days', 'trash_retention_days', 'file_version_limit', 'personal_workspaces_enabled', 'personal_default_ttl_days', 'personal_max_ttl_days']
 	})">
 	{{ template "settings-header" . }}
 
@@ -133,10 +133,8 @@
 				</template>
 			</p>
 
-			<p class="section-hint">
-				Per-project storage quotas live on the <a href="/admin/projects">Projects</a> page,
-				next to each project's usage.
-			</p>
+			{{ template "settings-quota-input" dict "ID" "default-project-quota" "Label" "Default project quota" "Model" "form.default_project_quota_bytes" "Bytes" .Settings.DefaultProjectQuotaBytes "Hint" "Applies to regular projects without a project or team quota. 0 allows unlimited storage." }}
+			{{ template "settings-quota-input" dict "ID" "default-user-quota" "Label" "Default user quota" "Model" "form.user_quota_bytes" "Bytes" .Settings.UserQuotaBytes "Hint" "Applies across all projects. 0 allows unlimited storage." }}
 		</article>
 
 		<article class="card settings-section">
@@ -147,30 +145,31 @@
 				Enable My files
 				<small data-hint>Turning this off hides My files. Owners can still open existing spaces from All projects.</small>
 			</label>
-			<label data-field>
-				Quota per workspace (bytes)
-				<input type="number" x-model.number="form.personal_quota_bytes" value="{{ .Settings.PersonalQuotaBytes }}"
-					min="0" required data-cy="personal-quota-bytes" />
-				<small data-hint>0 allows unlimited storage.</small>
-			</label>
+			{{ template "settings-quota-input" dict "ID" "personal-quota-bytes" "Label" "Quota per workspace" "Model" "form.personal_quota_bytes" "Bytes" .Settings.PersonalQuotaBytes "Hint" "0 allows unlimited storage." }}
 			<label data-field>
 				Default personal file lifetime (days)
 				<input type="number" x-model.number="form.personal_default_ttl_days" value="{{ .Settings.PersonalDefaultTTLDays }}"
-					min="0" required data-cy="personal-default-ttl" />
-				<small data-hint>0 uses the instance maximum if configured and otherwise keeps files indefinitely.</small>
+					min="0" :max="personalLifetimeCap || null" {{ with .Settings.FileTTLCap true }}max="{{ . }}"{{ end }} required data-cy="personal-default-ttl" />
+				<small data-hint>0 uses the effective maximum when set and otherwise keeps files indefinitely.</small>
+			</label>
+			<label data-field>
+				Maximum personal file lifetime (days)
+				<input type="number" x-model.number="form.personal_max_ttl_days" value="{{ .Settings.PersonalMaxTTLDays }}"
+					min="0" required data-cy="personal-max-ttl" />
+				<small data-hint>0 uses the instance maximum. When both are set, the shorter maximum applies.</small>
 			</label>
 		</article>
 		{{ template "settings-savebar" . }}
 	</form>
-	{{ if .Settings.MaxTTLDays }}
+	{{ if .Settings.FileTTLCap true }}
 	<article class="card settings-section" data-cy="file-ttl-preview">
 		<header>
-			<h2 class="card-title">Apply the {{ .Settings.MaxTTLDays }}-day cap to existing files</h2>
+			<h2 class="card-title">Apply lifetime caps to existing files</h2>
 		</header>
 		{{ if .FileTTLPreviewError }}
 		<p>The file lifetime preview is unavailable. Reload this page to try again.</p>
 		{{ else if .FileTTLImpact }}
-		<p>Live estimates by project. The job calculates its deadline when queued.</p>
+		<p>Deadlines are based on when the job is queued.</p>
 		<table>
 			<thead><tr><th>Project</th><th>Files</th><th>Size</th></tr></thead>
 			<tbody>
@@ -179,10 +178,10 @@
 				{{ end }}
 			</tbody>
 		</table>
-		<button type="button" @click="applyFileTTL({{ .Settings.MaxTTLDays }})" :disabled="isLoading('fileTTL')"
+		<button type="button" @click="applyFileTTL({{ .Settings.MaxTTLDays }}, {{ .Settings.PersonalMaxTTLDays }})" :disabled="isLoading('fileTTL')"
 			data-cy="apply-file-ttl">Apply to existing files</button>
 		{{ else }}
-		<p>All live files are within the cap.</p>
+		<p>All live files are within their lifetime caps.</p>
 		{{ end }}
 		<a href="/admin/jobs">Background jobs</a>
 	</article>

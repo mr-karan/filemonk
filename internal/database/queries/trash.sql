@@ -121,9 +121,8 @@ WHERE files.folder_id IN (SELECT id FROM subtree) AND files.deleted_at IS NULL;
 
 -- name: GetTrashedFileForRestore :one
 -- trash-exempt: Restore needs the trashed file and the current state of its original folder.
-SELECT f.name, f.folder_id, (fo.deleted_at IS NOT NULL)::boolean AS folder_deleted, usage.size_bytes
+SELECT f.name, f.folder_id, (fo.deleted_at IS NOT NULL)::boolean AS folder_deleted
 FROM files f
-JOIN file_storage_usage usage ON usage.id = f.id
 JOIN folders fo ON fo.id = f.folder_id
 WHERE f.id = $1 AND fo.project_id = $2 AND f.deleted_at IS NOT NULL
 FOR UPDATE OF f;
@@ -145,17 +144,23 @@ LEFT JOIN folders p ON p.id = fo.parent_id
 WHERE fo.id = $1 AND fo.project_id = $2 AND fo.deleted_at IS NOT NULL
 FOR UPDATE OF fo;
 
--- name: RestoreFolderIncomingSize :one
+-- name: RestoreFileIncomingSizes :many
+SELECT uploaded_by, SUM(size_bytes)::bigint AS size_bytes
+FROM file_revision_storage WHERE file_id = $1
+GROUP BY uploaded_by;
+
+-- name: RestoreFolderIncomingSizes :many
 -- trash-exempt: Quota must account for trashed files whose deletion stamp matches this restore.
 WITH RECURSIVE subtree AS (
     SELECT folders.id FROM folders WHERE folders.id = $1
     UNION ALL
     SELECT f.id FROM folders f JOIN subtree s ON f.parent_id = s.id
 )
-SELECT COALESCE(SUM(usage.size_bytes), 0)::bigint
+SELECT v.uploaded_by, SUM(v.size_bytes)::bigint AS size_bytes
 FROM files f
-JOIN file_storage_usage usage ON usage.id = f.id
-WHERE f.folder_id IN (SELECT id FROM subtree) AND f.deleted_at = $2;
+JOIN file_revision_storage v ON v.file_id = f.id
+WHERE f.folder_id IN (SELECT id FROM subtree) AND f.deleted_at = $2
+GROUP BY v.uploaded_by;
 
 -- name: RestoreFolder :exec
 -- trash-exempt: The caller has locked the trashed folder it is restoring.

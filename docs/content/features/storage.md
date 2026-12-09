@@ -169,50 +169,64 @@ Two windows, and they stack.
 A 7-day TTL with 30-day retention keeps the bytes for 37 days. The retention
 window is the undo, not part of the lifetime.
 
-### How FileMonk chooses a file lifetime
+### Limit precedence
 
-FileMonk checks the upload first, then the nearest folder default, then the
-project's effective default. When several teams apply to a project, the
-shortest team default wins. When no team supplies a default, FileMonk uses the
-instance's `default_ttl_days`.
+FileMonk takes the first configured value in each row, in the order shown.
+A zero instance quota allows unlimited storage.
 
-An administrator can set `max_ttl_days` under **Administration > Settings >
-Files**. A positive value caps new files and new versions. FileMonk uses the
-cap when an inherited lifetime is unset, zero, or above the cap. Explicit
-file lifetimes of zero or above the cap return HTTP 400, as do requests to
-clear a file's expiry. You can still clear a folder or team override to
-inherit its lifetime.
+| Limit | Order |
+|---|---|
+| Regular project quota | Project override → smallest quota across its teams → instance `default_project_quota_bytes` |
+| Personal workspace quota | Owner's `personal_quota_bytes` override → instance `personal_quota_bytes` |
+| User quota across all projects | User's `storage_quota_bytes` override → instance `user_quota_bytes` |
+| Maximum size of one upload | Smallest value across the project's teams → instance `max_file_size_bytes`. Personal workspaces use the instance value. |
+| Default lifetime in a regular project | Explicit upload lifetime → nearest folder default → project default → shortest team default → instance `default_ttl_days` |
+| Default lifetime in a personal workspace | Explicit upload lifetime → nearest folder default → instance `personal_default_ttl_days` |
+| Maximum file lifetime | Instance `max_ttl_days` in regular projects. Personal workspaces use the lower nonzero value of `personal_max_ttl_days` and `max_ttl_days`. |
+| Trash retention | Instance `trash_retention_days`. Zero retains trash indefinitely. |
 
-- TUS accepts `ttl_days` in `Upload-Metadata`.
-- Project uploads accept a `ttl_days` multipart field.
-- Shared-folder and public drop uploads always inherit a lifetime.
-- WebDAV `PUT` and `COPY` accept the `X-File-TTL-Days` header.
+An upload must fit both the project or workspace quota and the user quota.
+Both count the current and retained versions of live files. Each version
+counts toward the account that uploaded it. A public upload counts toward
+the link creator's quota. Restoring an entry from trash charges each
+version back to its uploader.
 
-Omit the field to inherit a lifetime. With the cap off, use `clear_ttl=true`
-in TUS metadata or the project upload form, or send `X-File-Clear-TTL: true` over
-WebDAV to create a file that stays live indefinitely. Cap changes take effect
-for TUS uploads when they publish, including uploads that started before the
-change.
+TUS reserves user quota when an upload starts. The reservation expires
+after one hour without upload progress, or when publication fails permanently.
+If you resume after the reservation expires, FileMonk checks available quota
+again. Projects check available quota when an upload starts and when it publishes.
+You can delete files or make a replacement that reduces usage while over quota.
 
-Versions share the expiry of their file. With the cap on, publishing a version
-shortens an expiry above the cap or assigns an expiry to a file without one.
-An explicit lifetime on a version upload can shorten the expiry further. Restoring a file from trash preserves a
-future expiry within the cap and gives other restored files the capped
-lifetime.
+View user usage, including active reservations, on **Account**. Instance
+administrators can view usage and set or clear quota overrides under
+**Administration > Users**.
+
+With a maximum set, FileMonk uses the cap when the inherited lifetime is
+unset, zero, or longer than the cap. An explicit lifetime of zero or above
+the cap returns HTTP 400. Clearing a file's expiry also returns HTTP 400.
+Clearing a folder, project, or team default restores inheritance.
+
+TUS accepts `ttl_days` in `Upload-Metadata`. Project multipart uploads
+accept a `ttl_days` field. WebDAV PUT and COPY accept the
+`X-File-TTL-Days` header. Omit the lifetime to inherit it. With the cap off,
+send `clear_ttl=true` in TUS metadata or the project multipart form, or
+`X-File-Clear-TTL: true` over WebDAV to keep a new file indefinitely. TUS
+checks the current cap again at publication.
+
+Shared-folder and public drop uploads always inherit their lifetime.
+The project's effective maximum applies when a cap is set.
+
+Versions share the expiry of their file. When a cap applies, publishing a
+version can shorten the expiry or assign one to a file without an expiry.
+An explicit lifetime can shorten it further. Restoring a file from trash
+preserves a future expiry within the cap and gives other restored files
+the capped lifetime.
 
 ### Personal workspace limits
 
-In **Administration > Settings > Files**, set a quota and default lifetime
-for each personal workspace. `personal_quota_bytes` applies per workspace,
-with current files and retained versions counting toward the quota. A zero
-quota allows unlimited storage. Individual uploads use the instance's
-maximum file size.
-
-The default `personal_default_ttl_days` applies when the upload and folder
-supply no lifetime. A positive default must fit the instance
-`max_ttl_days` when personal workspaces are enabled. With an active cap, a
-zero default uses the cap, and inherited lifetimes are clamped to the cap.
-Without a cap, a zero default keeps files indefinitely. Existing workspaces
+Use **Administration > Settings > Files** to set the default workspace
+quota, default lifetime, and maximum lifetime. A positive personal
+default must fit the effective personal cap. Existing workspaces
 continue to use these limits when creation is turned off.
 
 Deleting a personal workspace moves its files to trash. The project row is
@@ -224,9 +238,11 @@ removed when the trash reaper purges the workspace. A zero
 After you save a cap, **Administration > Settings > Files** estimates the number
 and current size of affected files by project. Select **Apply to existing
 files** to queue a job. The job shortens live file lifetimes that extend past
-the deadline and assigns that deadline to live files with no expiry. The
-deadline is set when you queue the job. Files in trash are skipped. The audit
-log records who queued the job, the cap, and the number of files updated.
+the deadline and assigns that deadline to live files with no expiry.
+The job uses each project's effective cap and the time it was queued to
+calculate the deadline. The job skips projects without a cap and files in
+the trash. The audit log records who queued the job, the caps, and the
+number of files updated.
 
 The regular TTL reaper moves those files to trash when they expire. Trash
 retention then determines when FileMonk deletes them permanently.

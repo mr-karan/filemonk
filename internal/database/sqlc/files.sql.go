@@ -15,7 +15,8 @@ import (
 const createFile = `-- name: CreateFile :one
 
 INSERT INTO files (id, folder_id, name, size_bytes, mime_type, storage_key, checksum_sha256, metadata, expires_at, uploaded_by)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+VALUES ($1, $2, $3, $4, $5,
+        $6, $7, $8, $9, $10)
 RETURNING id, folder_id, name, size_bytes, mime_type, storage_key, checksum_sha256, metadata, expires_at, uploaded_by, created_at, updated_at, deleted_at, deleted_by, revision_id, revision_number, content_created_at
 `
 
@@ -217,7 +218,7 @@ func (q *Queries) GetFileForMutationForUpdate(ctx context.Context, id uuid.UUID)
 }
 
 const getFileWithProject = `-- name: GetFileWithProject :one
-SELECT f.id, f.folder_id, f.name, f.size_bytes, f.mime_type, f.storage_key, f.checksum_sha256, f.metadata, f.expires_at, f.uploaded_by, f.created_at, f.updated_at, f.deleted_at, f.deleted_by, f.revision_id, f.revision_number, f.content_created_at, p.id, p.name, p.slug, p.description, p.owner_id, p.storage_backend, p.storage_quota_bytes, p.created_at, p.updated_at, p.owner_group_id, p.created_by_user_id, p.personal_owner_id, p.personal_retired_at, fo.path AS folder_path
+SELECT f.id, f.folder_id, f.name, f.size_bytes, f.mime_type, f.storage_key, f.checksum_sha256, f.metadata, f.expires_at, f.uploaded_by, f.created_at, f.updated_at, f.deleted_at, f.deleted_by, f.revision_id, f.revision_number, f.content_created_at, p.id, p.name, p.slug, p.description, p.owner_id, p.storage_backend, p.storage_quota_bytes, p.created_at, p.updated_at, p.owner_group_id, p.created_by_user_id, p.personal_owner_id, p.personal_retired_at, p.default_ttl_days, fo.path AS folder_path
 FROM files f
 JOIN folders fo ON f.folder_id = fo.id
 JOIN projects p ON fo.project_id = p.id
@@ -266,6 +267,7 @@ func (q *Queries) GetFileWithProject(ctx context.Context, id uuid.UUID) (GetFile
 		&i.Project.CreatedByUserID,
 		&i.Project.PersonalOwnerID,
 		&i.Project.PersonalRetiredAt,
+		&i.Project.DefaultTtlDays,
 		&i.FolderPath,
 	)
 	return i, err

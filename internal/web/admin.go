@@ -22,9 +22,14 @@ import (
 	"github.com/mr-karan/filemonk/internal/service"
 )
 
+type adminUserRow struct {
+	*model.User
+	repository.UserStorageStats
+}
+
 type adminUsersView struct {
 	View
-	Users          []model.User
+	Users          []adminUserRow
 	Total          int
 	Query          string
 	Page           pageNav
@@ -42,9 +47,23 @@ func (s *Server) AdminUsersPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	ids := make([]uuid.UUID, len(users))
+	for i, user := range users {
+		ids[i] = user.ID
+	}
+	stats, err := s.deps.UserRepo.StorageStats(r.Context(), ids)
+	if err != nil {
+		s.handleError(w, r, err)
+		return
+	}
+	rows := make([]adminUserRow, len(users))
+	for i, user := range users {
+		rows[i] = adminUserRow{User: user, UserStorageStats: stats[user.ID]}
+	}
+
 	data := adminUsersView{
 		View:           s.page(r, "Users", "admin.users"),
-		Users:          derefAll(users),
+		Users:          rows,
 		Total:          total,
 		Query:          query,
 		Page:           makePageNav(r, page, total, pageSize),
@@ -95,6 +114,7 @@ type adminProjectRow struct {
 	// of its own is not necessarily unlimited, and an administrator reading
 	// "no quota" off this page would be wrong about that.
 	EffectiveQuota *int64
+	QuotaFromTeam  bool
 }
 
 func (row adminProjectRow) InheritedQuota() bool {
@@ -203,6 +223,7 @@ func (s *Server) AdminProjectsPage(w http.ResponseWriter, r *http.Request) {
 
 		if l, ok := limits[p.ID]; ok {
 			row.EffectiveQuota = l.StorageQuotaBytes
+			row.QuotaFromTeam = l.QuotaFromTeam
 		} else {
 			row.EffectiveQuota = p.StorageQuotaBytes
 		}
@@ -581,8 +602,8 @@ func (s *Server) renderSettings(w http.ResponseWriter, r *http.Request, title, p
 		AdminHasIdentity:    view.User != nil && auth.UsableIdentity(view.User.OIDCIssuer, s.deps.OIDCProviders),
 	}
 
-	if pageID == "admin.settings.files" && data.Settings.MaxTTLDays > 0 {
-		impact, err := s.deps.FileTTLBackfill.Preview(r.Context(), data.Settings.MaxTTLDays)
+	if pageID == "admin.settings.files" && data.Settings.FileTTLCap(true) > 0 {
+		impact, err := s.deps.FileTTLBackfill.Preview(r.Context(), data.Settings.MaxTTLDays, data.Settings.FileTTLCap(true))
 		if err != nil {
 			s.deps.Logger.ErrorContext(r.Context(), "failed to preview file lifetime update", "error", err)
 			data.FileTTLPreviewError = true

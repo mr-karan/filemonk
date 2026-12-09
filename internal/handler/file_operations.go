@@ -73,6 +73,7 @@ var (
 		{repository.ErrUploadSkipped, operationError{http.StatusConflict, "upload_skipped", filenameConflict.message}},
 		{repository.ErrOffsetConflict, operationError{http.StatusConflict, "", "upload lease changed; check the offset before resuming"}},
 		{repository.ErrUploadFolderGone, operationError{http.StatusConflict, "", "the destination folder no longer exists"}},
+		{repository.ErrUserQuotaExceeded, operationError{http.StatusInsufficientStorage, "", repository.ErrUserQuotaExceeded.Error()}},
 		{repository.ErrQuotaExceeded, operationError{http.StatusInsufficientStorage, "", repository.ErrQuotaExceeded.Error()}},
 		{repository.ErrFileNameNotAllowed, fileTypeFailure},
 		{authorization.ErrFolderIsGrantRoot, operationError{http.StatusForbidden, "", "a folder shared with you cannot be deleted; ask its owner"}},

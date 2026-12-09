@@ -83,13 +83,13 @@ func (q *Queries) CommitUploadBlock(ctx context.Context, arg CommitUploadBlockPa
 const createIncompleteUpload = `-- name: CreateIncompleteUpload :one
 INSERT INTO incomplete_uploads (
     id, project_id, folder_id, filename, size_bytes, offset_bytes, mime_type,
-    storage_key, checksum_state, ttl_days, uploaded_by, conflict_policy, replace_file_id, expected_revision_id
+    storage_key, checksum_state, ttl_days, uploaded_by, conflict_policy, replace_file_id, expected_revision_id, quota_reserved_bytes
 )
 VALUES (
     $1, $2, $3, $4,
     $5, $6, $7, $8,
     $9, $10, $11,
-    $12, $13, $14
+    $12, $13, $14, $15
 )
 RETURNING created_at, updated_at
 `
@@ -109,6 +109,7 @@ type CreateIncompleteUploadParams struct {
 	ConflictPolicy     string      `db:"conflict_policy" json:"conflict_policy"`
 	ReplaceFileID      pgtype.UUID `db:"replace_file_id" json:"replace_file_id"`
 	ExpectedRevisionID pgtype.UUID `db:"expected_revision_id" json:"expected_revision_id"`
+	QuotaReservedBytes int64       `db:"quota_reserved_bytes" json:"quota_reserved_bytes"`
 }
 
 type CreateIncompleteUploadRow struct {
@@ -132,6 +133,7 @@ func (q *Queries) CreateIncompleteUpload(ctx context.Context, arg CreateIncomple
 		arg.ConflictPolicy,
 		arg.ReplaceFileID,
 		arg.ExpectedRevisionID,
+		arg.QuotaReservedBytes,
 	)
 	var i CreateIncompleteUploadRow
 	err := row.Scan(&i.CreatedAt, &i.UpdatedAt)
@@ -242,7 +244,7 @@ func (q *Queries) GetCommittedUploadBlock(ctx context.Context, arg GetCommittedU
 }
 
 const getIncompleteUploadByID = `-- name: GetIncompleteUploadByID :one
-SELECT id, project_id, folder_id, filename, size_bytes, offset_bytes, mime_type, storage_key, checksum_state, ttl_days, uploaded_by, created_at, updated_at, lease_token, lease_expires_at, conflict_policy, replace_file_id, expected_revision_id FROM incomplete_uploads WHERE id = $1
+SELECT id, project_id, folder_id, filename, size_bytes, offset_bytes, mime_type, storage_key, checksum_state, ttl_days, uploaded_by, created_at, updated_at, lease_token, lease_expires_at, conflict_policy, replace_file_id, expected_revision_id, quota_reserved_bytes FROM incomplete_uploads WHERE id = $1
 `
 
 func (q *Queries) GetIncompleteUploadByID(ctx context.Context, id uuid.UUID) (IncompleteUpload, error) {
@@ -267,6 +269,7 @@ func (q *Queries) GetIncompleteUploadByID(ctx context.Context, id uuid.UUID) (In
 		&i.ConflictPolicy,
 		&i.ReplaceFileID,
 		&i.ExpectedRevisionID,
+		&i.QuotaReservedBytes,
 	)
 	return i, err
 }
@@ -361,6 +364,29 @@ func (q *Queries) ListEntryNamesLike(ctx context.Context, arg ListEntryNamesLike
 	return items, nil
 }
 
+const lockUploadQuotaReservation = `-- name: LockUploadQuotaReservation :one
+SELECT uploaded_by, quota_reserved_bytes FROM incomplete_uploads
+WHERE id = $1 AND lease_token = $2 AND lease_expires_at > NOW()
+FOR UPDATE
+`
+
+type LockUploadQuotaReservationParams struct {
+	ID         uuid.UUID   `db:"id" json:"id"`
+	LeaseToken pgtype.UUID `db:"lease_token" json:"lease_token"`
+}
+
+type LockUploadQuotaReservationRow struct {
+	UploadedBy         uuid.UUID `db:"uploaded_by" json:"uploaded_by"`
+	QuotaReservedBytes int64     `db:"quota_reserved_bytes" json:"quota_reserved_bytes"`
+}
+
+func (q *Queries) LockUploadQuotaReservation(ctx context.Context, arg LockUploadQuotaReservationParams) (LockUploadQuotaReservationRow, error) {
+	row := q.db.QueryRow(ctx, lockUploadQuotaReservation, arg.ID, arg.LeaseToken)
+	var i LockUploadQuotaReservationRow
+	err := row.Scan(&i.UploadedBy, &i.QuotaReservedBytes)
+	return i, err
+}
+
 const registerUploadBlock = `-- name: RegisterUploadBlock :execrows
 INSERT INTO upload_blocks (storage_key, upload_id, block_offset, size_bytes, storage_backend)
 SELECT $1, id, $2, $3, $4
@@ -408,6 +434,21 @@ func (q *Queries) ReleaseIncompleteUploadLease(ctx context.Context, arg ReleaseI
 	return err
 }
 
+const releaseIncompleteUploadReservation = `-- name: ReleaseIncompleteUploadReservation :exec
+UPDATE incomplete_uploads SET quota_reserved_bytes = 0
+WHERE id = $1 AND lease_token = $2
+`
+
+type ReleaseIncompleteUploadReservationParams struct {
+	ID         uuid.UUID   `db:"id" json:"id"`
+	LeaseToken pgtype.UUID `db:"lease_token" json:"lease_token"`
+}
+
+func (q *Queries) ReleaseIncompleteUploadReservation(ctx context.Context, arg ReleaseIncompleteUploadReservationParams) error {
+	_, err := q.db.Exec(ctx, releaseIncompleteUploadReservation, arg.ID, arg.LeaseToken)
+	return err
+}
+
 const renewIncompleteUploadLease = `-- name: RenewIncompleteUploadLease :execrows
 UPDATE incomplete_uploads
 SET lease_expires_at = NOW() + $1::interval
@@ -426,4 +467,16 @@ func (q *Queries) RenewIncompleteUploadLease(ctx context.Context, arg RenewIncom
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const uploadQuotaReservationExpired = `-- name: UploadQuotaReservationExpired :one
+SELECT updated_at <= statement_timestamp() - upload_quota_reservation_ttl()
+FROM incomplete_uploads WHERE id = $1
+`
+
+func (q *Queries) UploadQuotaReservationExpired(ctx context.Context, id uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, uploadQuotaReservationExpired, id)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
 }

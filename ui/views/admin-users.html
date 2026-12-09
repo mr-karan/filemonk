@@ -49,6 +49,7 @@
 						<th>{{ template "sort-label" dict "Key" "type" "Label" "Type" "Page" .Page }}</th>
 						<th class="hide-md">{{ template "sort-label" dict "Key" "created" "Label" "Created" "Page" .Page }}</th>
 						<th class="hide-sm">{{ template "sort-label" dict "Key" "signed" "Label" "Last signed in" "Page" .Page }}</th>
+						<th>Storage</th>
 						<th class="actions"><span class="sr-only">Actions</span></th>
 					</tr>
 				</thead>
@@ -100,14 +101,21 @@
 							<td class="hide-sm num" title="{{ NiceDateTime .LastSignInAt }}">
 								{{ if .LastSignInAt }}{{ TimeAgo .LastSignInAt }}{{ else }}Never{{ end }}
 							</td>
+							<td class="num" data-cy="user-storage">
+								{{ FormatBytes .StorageUsed }} / {{ if .EffectiveStorageQuotaBytes }}{{ FormatBytes .EffectiveStorageQuotaBytes }}{{ else }}Unlimited{{ end }}
+							</td>
 							<td class="actions">
-								{{ if not .IsServiceAccount }}
-									<div class="row-actions">
-										<ot-dropdown>
-											<button popovertarget="user-menu-{{ .ID }}" type="button" class="ghost small" aria-label="Actions for {{ .Name }}" data-cy="btn-user-actions">
-												{{ Icon "more-vertical" }}
+								<div class="row-actions">
+									<ot-dropdown>
+										<button popovertarget="user-menu-{{ .ID }}" type="button" class="ghost small" aria-label="Actions for {{ .Name }}" data-cy="btn-user-actions">
+											{{ Icon "more-vertical" }}
+										</button>
+										<menu popover id="user-menu-{{ .ID }}">
+											<button type="button" role="menuitem" class="ghost" data-cy="btn-user-quotas"
+												@click="openQuotas({{ ToJSON .ID }}, {{ ToJSON .Name }}, {{ ToJSON .StorageQuotaBytes }}, {{ ToJSON .PersonalQuotaBytes }}, {{ .IsServiceAccount }})">
+												Storage quotas
 											</button>
-											<menu popover id="user-menu-{{ .ID }}">
+											{{ if not .IsServiceAccount }}
 												<button type="button" role="menuitem" class="ghost" data-cy="btn-reissue-invite"
 													@click="reissue({{ ToJSON .ID }}, {{ ToJSON .Name }}, {{ .HasJoined }})">
 													{{ Icon "mail" }} {{ if .HasJoined }}Email reset link{{ else }}Reissue invitation{{ end }}
@@ -139,16 +147,16 @@
 														{{ Icon "trash-2" }} Delete user
 													</button>
 												{{ end }}
-											</menu>
-										</ot-dropdown>
-									</div>
-								{{ end }}
+											{{ end }}
+										</menu>
+									</ot-dropdown>
+								</div>
 							</td>
 						</tr>
 					{{ end }}
 					{{ if eq .Page.Pages 1 }}
 					<tr class="table-no-matches" data-table-skip x-cloak x-show="matches === 0">
-						<td colspan="6">
+						<td colspan="7">
 							No user matches this filter.
 							<button type="button" class="ghost small" @click="resetFilters()">Clear</button>
 						</td>
@@ -179,6 +187,40 @@
 	{{ end }}
 	</div>
 
+
+	<dialog x-ref="quotaDialog" closedby="any" data-cy="user-quota-dialog">
+		<form @submit.prevent="saveQuotas">
+			<header><h3>Storage quotas for “<span x-text="quotaUser.name"></span>”</h3></header>
+			<div data-field>
+				<label for="user-quota-override">User quota</label>
+				<div class="hstack gap-2">
+					<input id="user-quota-override" type="number" x-model="storageQuota.value" min="0" step="any"
+						placeholder="Inherited" data-cy="user-quota-override" />
+					<select x-model="storageQuota.unit" aria-label="User quota unit" data-cy="user-quota-unit">
+						{{ template "quota-units" "GiB" }}
+					</select>
+				</div>
+			</div>
+			<template x-if="!quotaUser.isServiceAccount">
+				<div data-field>
+					<label for="personal-quota-override">Personal workspace quota</label>
+					<div class="hstack gap-2">
+						<input id="personal-quota-override" type="number" x-model="personalQuota.value" min="0" step="any"
+							placeholder="Inherited" data-cy="personal-quota-override" />
+						<select x-model="personalQuota.unit" aria-label="Personal workspace quota unit" data-cy="personal-quota-unit">
+							{{ template "quota-units" "GiB" }}
+						</select>
+					</div>
+				</div>
+			</template>
+			<p>Leave a quota blank to use the instance setting.</p>
+			<footer class="hstack justify-end gap-2">
+				<button type="button" class="outline" @click="$refs.quotaDialog.close()">Cancel</button>
+				<button type="submit" data-spinner="small" :aria-busy="isLoading('userQuotas')"
+					:disabled="isLoading('userQuotas')" data-cy="save-user-quotas">Save</button>
+			</footer>
+		</form>
+	</dialog>
 
 	<dialog x-ref="dialog" closedby="any">
 		<form @submit.prevent="submitNew">

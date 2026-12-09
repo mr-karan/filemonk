@@ -86,13 +86,17 @@ func (r *TreeStore) TrashFile(ctx context.Context, projectID, fileID, userID uui
 	})
 }
 
-// Trash frees quota immediately. Restoring must enforce the same quota as
-// an upload so a member cannot delete, refill, and restore past their limit.
-func (m *projectMutation) checkRestoreFitsQuota(ctx context.Context, incoming int64) error {
-	if incoming <= 0 {
-		return nil
+func (m *projectMutation) checkRestoreQuota(ctx context.Context, charges []quotaCharge) error {
+	var incoming int64
+	owners := make([]uuid.UUID, 0, len(charges))
+	for _, charge := range charges {
+		incoming += charge.bytes
+		owners = append(owners, charge.userID)
 	}
-	return m.checkQuota(ctx, incoming)
+	if err := m.lockQuotaOwners(ctx, owners); err != nil {
+		return err
+	}
+	return m.checkStorageQuotas(ctx, charges, incoming, uploadReservation{})
 }
 
 // TrashExpired gives TTL-expired files the full trash retention window. It
@@ -201,9 +205,16 @@ func (m *projectMutation) restoreFile(ctx context.Context, fileID uuid.UUID, exp
 		}
 		return RestoredEntry{}, fmt.Errorf("failed to load trashed file: %w", err)
 	}
-	name, folderID, folderDeleted, sizeBytes := row.Name, row.FolderID, row.FolderDeleted, row.SizeBytes
-
-	if err := m.checkRestoreFitsQuota(ctx, sizeBytes); err != nil {
+	name, folderID, folderDeleted := row.Name, row.FolderID, row.FolderDeleted
+	sizes, err := m.q.RestoreFileIncomingSizes(ctx, fileID)
+	if err != nil {
+		return RestoredEntry{}, fmt.Errorf("failed to size the restore: %w", err)
+	}
+	charges := make([]quotaCharge, 0, len(sizes))
+	for _, size := range sizes {
+		charges = append(charges, quotaCharge{userID: size.UploadedBy, bytes: size.SizeBytes})
+	}
+	if err := m.checkRestoreQuota(ctx, charges); err != nil {
 		return RestoredEntry{}, err
 	}
 
@@ -252,14 +263,15 @@ func (m *projectMutation) restoreFolder(ctx context.Context, folderID uuid.UUID,
 	// Everything the restore would bring back, which is what the quota has to
 	// account for. Only rows trashed in the same act come back; a file trashed
 	// separately stays its own entry and is not restored here.
-	var incoming int64
-	incoming64, err := m.q.RestoreFolderIncomingSize(ctx, sqlc.RestoreFolderIncomingSizeParams{ID: folderID, DeletedAt: TimeToTimestamptz(deletedAt)})
-	incoming = incoming64
+	sizes, err := m.q.RestoreFolderIncomingSizes(ctx, sqlc.RestoreFolderIncomingSizesParams{ID: folderID, DeletedAt: TimeToTimestamptz(deletedAt)})
 	if err != nil {
 		return RestoredEntry{}, fmt.Errorf("failed to size the restore: %w", err)
 	}
-
-	if err := m.checkRestoreFitsQuota(ctx, incoming); err != nil {
+	charges := make([]quotaCharge, 0, len(sizes))
+	for _, size := range sizes {
+		charges = append(charges, quotaCharge{userID: size.UploadedBy, bytes: size.SizeBytes})
+	}
+	if err := m.checkRestoreQuota(ctx, charges); err != nil {
 		return RestoredEntry{}, err
 	}
 

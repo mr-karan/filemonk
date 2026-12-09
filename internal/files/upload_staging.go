@@ -18,6 +18,7 @@ import (
 	"github.com/mr-karan/filemonk/internal/metrics"
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
+	"github.com/mr-karan/filemonk/internal/service"
 	"github.com/mr-karan/filemonk/internal/storage"
 )
 
@@ -76,6 +77,9 @@ func (u *UploadSession) Stage(ctx context.Context, body io.Reader, length int64)
 				return &UploadSessionError{Issue: UploadFailed, Message: "failed to save upload checksum", Cause: err}
 			}
 			if err := s.repo.CommitBlock(ctx, upload.ID, lease, upload.OffsetBytes, block, state); err != nil {
+				if errors.Is(err, repository.ErrUserQuotaExceeded) {
+					return err
+				}
 				return &UploadSessionError{Issue: UploadConflict, Message: "upload offset changed", Cause: err}
 			}
 			upload.OffsetBytes = block.Offset + block.Size
@@ -195,6 +199,28 @@ func (o *Operations) authorizeReplacement(ctx context.Context, actor Actor, proj
 	return err
 }
 
+// TerminalUploadError reports whether the client must start a new upload.
+func TerminalUploadError(err error) bool {
+	_, capped := errors.AsType[*service.FileTTLCapError](err)
+	return capped || authorization.IsDenied(err) || repository.IsUniqueViolation(err) ||
+		errors.Is(err, ErrReplacementForbidden) || errors.Is(err, service.ErrFileTTLRange) ||
+		errors.Is(err, repository.ErrFileNameNotAllowed) || errors.Is(err, repository.ErrProjectNotFound) ||
+		errors.Is(err, repository.ErrUploadFolderGone) || errors.Is(err, repository.ErrUploadNameConflict) ||
+		errors.Is(err, repository.ErrUploadSkipped) || errors.Is(err, repository.ErrRevisionConflict) ||
+		errors.Is(err, repository.ErrQuotaExceeded) || errors.Is(err, repository.ErrUserQuotaExceeded)
+}
+
+func (s *UploadSessions) releaseFailedReservation(ctx context.Context, uploadID, lease uuid.UUID, err error) {
+	if !TerminalUploadError(err) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := s.repo.ReleaseReservation(ctx, uploadID, lease); err != nil {
+		s.logger.Error("failed to release upload reservation", "upload", uploadID, "error", err)
+	}
+}
+
 func (s *UploadSessions) publishStaged(ctx context.Context, actor Actor, project *model.Project, upload *model.IncompleteUpload, lease uuid.UUID) (*model.File, error) {
 	hasher, err := checksumHasher(upload.ChecksumState)
 	if err != nil {
@@ -202,7 +228,7 @@ func (s *UploadSessions) publishStaged(ctx context.Context, actor Actor, project
 	}
 	checksum := hex.EncodeToString(hasher.Sum(nil))
 	o := s.ops
-	if err := o.deps.Limits.ValidateTTLDays(upload.TTLDays); err != nil {
+	if err := o.deps.Limits.ValidateProjectTTLDays(project, upload.TTLDays); err != nil {
 		return nil, err
 	}
 	if err := o.validateUploadType(upload.Filename); err != nil {
@@ -210,9 +236,6 @@ func (s *UploadSessions) publishStaged(ctx context.Context, actor Actor, project
 	}
 	if upload.ReplaceFileID == nil {
 		if _, err := o.deps.Tree.PlanUploadName(ctx, upload.FolderID, upload.Filename, upload.ConflictPolicy); err != nil {
-			return nil, err
-		}
-		if err := o.CheckUploadQuota(ctx, project, upload.SizeBytes); err != nil {
 			return nil, err
 		}
 	}
@@ -232,11 +255,12 @@ func (s *UploadSessions) publishStaged(ctx context.Context, actor Actor, project
 	if hex.EncodeToString(verified.Sum(nil)) != checksum {
 		return nil, errors.New("staged upload checksum mismatch")
 	}
-	resolveExpiry := o.deps.Limits.ExpiresAt
-	if upload.ReplaceFileID != nil {
-		resolveExpiry = o.deps.Limits.RevisionExpiresAt
+	var expiresAt *time.Time
+	if upload.ReplaceFileID == nil {
+		expiresAt, err = o.deps.Limits.ExpiresAt(ctx, project, upload.FolderID, upload.TTLDays)
+	} else {
+		expiresAt, err = o.deps.Limits.RevisionExpiresAt(project, upload.TTLDays)
 	}
-	expiresAt, err := resolveExpiry(ctx, project.ID, upload.FolderID, upload.TTLDays)
 	if err != nil {
 		return nil, err
 	}
@@ -292,6 +316,7 @@ func (u *UploadSession) Publish(ctx context.Context) (*model.File, error) {
 		u.lease = lease
 	}
 	if err := s.ops.authorizeReplacement(ctx, u.actor, u.project.ID, u.IncompleteUpload); err != nil {
+		s.releaseFailedReservation(ctx, u.ID, u.lease, err)
 		u.Release()
 		return nil, err
 	}
@@ -306,6 +331,7 @@ func (u *UploadSession) Publish(ctx context.Context) (*model.File, error) {
 		defer cancel()
 		pub.file, pub.err = s.publishStaged(ctx, u.actor, u.project, u.IncompleteUpload, lease)
 		if pub.err != nil {
+			s.releaseFailedReservation(ctx, u.ID, lease, pub.err)
 			s.logger.Debug("failed to publish staged upload", "upload", u.ID, "error", pub.err)
 		}
 		_ = s.repo.ReleaseLease(context.Background(), u.ID, lease)

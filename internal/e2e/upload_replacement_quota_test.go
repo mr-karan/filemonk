@@ -15,11 +15,13 @@ func TestTUSReplacementQuotaAfterPruning(t *testing.T) {
 		name          string
 		quotaAtCreate int
 		size          int
-		want          int
+		wantCreate    int
+		wantPublish   int
 	}{
-		{"quota in effect at creation", 100, 80, http.StatusNoContent},
-		{"quota reduced before publication", 200, 80, http.StatusNoContent},
-		{"replacement exceeds quota after pruning", 100, 101, http.StatusInsufficientStorage},
+		{"quota in effect at creation", 100, 80, http.StatusCreated, http.StatusNoContent},
+		{"quota reduced before publication", 200, 80, http.StatusCreated, http.StatusNoContent},
+		{"replacement exceeds quota at creation", 100, 101, http.StatusInsufficientStorage, 0},
+		{"replacement exceeds quota at publication", 200, 101, http.StatusCreated, http.StatusInsufficientStorage},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			env := testutil.NewTestEnv(t)
@@ -56,14 +58,13 @@ func TestTUSReplacementQuotaAfterPruning(t *testing.T) {
 			create.Header.Set("Upload-Metadata", tusMetadata(map[string]string{
 				"filename": file.Name, "conflict_policy": "replace", "replace_file_id": file.ID.String(), "expected_revision_id": file.RevisionID.String(),
 			}))
-			location := request(create, http.StatusCreated).Header().Get("Location")
-			setQuota(100)
-			patch := httptest.NewRequest(http.MethodPatch, location, strings.NewReader(strings.Repeat("y", tc.size)))
-			patch.Header.Set("Upload-Offset", "0")
-			patch.Header.Set("Content-Type", "application/offset+octet-stream")
-			published := request(patch, tc.want)
-			if tc.want == http.StatusNoContent && published.Header().Get("X-File-Id") != file.ID.String() {
-				t.Fatal("replacement did not publish under the original file ID")
+			location := request(create, tc.wantCreate).Header().Get("Location")
+			if tc.wantCreate == http.StatusCreated {
+				setQuota(100)
+				published := request(limitTUSPatch(location, token, 0, strings.Repeat("y", tc.size)), tc.wantPublish)
+				if tc.wantPublish == http.StatusNoContent && published.Header().Get("X-File-Id") != file.ID.String() {
+					t.Fatal("replacement did not publish under the original file ID")
+				}
 			}
 			used, err := env.ProjectRepo.GetStorageUsed(t.Context(), project.ID)
 			if err != nil || used != 80 {

@@ -55,6 +55,9 @@ func TestObjectWriteKeepsPublicationContextLiveAfterClaim(t *testing.T) {
 		deletions := repository.NewObjectDeletionRepository(db)
 
 		err := writeAndPublishObject(t.Context(), deletions, model.StorageBackendLocal, "object",
+			func(ctx context.Context) error {
+				return deletions.Enqueue(ctx, model.StorageBackendLocal, []string{"object"})
+			},
 			func(context.Context) error { return nil },
 			func(ctx context.Context) error {
 				close(claimed)

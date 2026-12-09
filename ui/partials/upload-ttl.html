@@ -1,12 +1,12 @@
 {{ define "upload-ttl" }}
-{{ if . }}
+{{ if .Days }}
 <label data-field>
 	File lifetime
 	<select x-ref="uploadTTL" data-cy="upload-ttl">
 		<option value="">Use inherited lifetime</option>
-		{{ range FileExpiryOptions . }}<option value="{{ .Value }}">{{ .Label }}</option>{{ end }}
+		{{ range FileExpiryOptions .Days }}<option value="{{ .Value }}">{{ .Label }}</option>{{ end }}
 	</select>
-	<small data-hint>Instance maximum is {{ Pluralize . "day" "days" }}.</small>
+	<small data-hint>{{ if .Personal }}Maximum lifetime{{ else }}Instance maximum{{ end }} is {{ Pluralize .Days "day" "days" }}.</small>
 </label>
 {{ end }}
 {{ end }}

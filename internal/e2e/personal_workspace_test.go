@@ -377,7 +377,9 @@ func TestPersonalWorkspaceUploadLifetimes(t *testing.T) {
 	shorter := upload(path+"/files", ownerToken, name, "2", fields)
 	assertFileTTL(t, shorter.ExpiresAt, started, 2)
 
-	saveWorkspaceSettings(t, env, adminToken, map[string]any{"personal_workspaces_enabled": false, "max_ttl_days": 2})
+	saveWorkspaceSettings(t, env, adminToken, map[string]any{
+		"personal_workspaces_enabled": false, "max_ttl_days": 2, "personal_default_ttl_days": 2,
+	})
 	started = time.Now().UTC()
 	sharedFile := upload("/api/v1/shared/folders/"+folder.ID.String()+"/files", guestToken, "shared.txt", "1", nil)
 	assertFileTTL(t, sharedFile.ExpiresAt, started, 2)

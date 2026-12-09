@@ -139,7 +139,7 @@ func TestReadOnlyPATCannotAccessTUS(t *testing.T) {
 		ProjectID: project.ID, FolderID: root.ID, Filename: "ready.txt",
 		StorageKey: "tus-pat/ready.txt", UploadedBy: owner.ID,
 	}
-	if err := env.UploadRepo.Create(t.Context(), upload); err != nil {
+	if err := env.UploadRepo.Create(t.Context(), upload, env.Settings.Get().FileVersionLimit); err != nil {
 		t.Fatal(err)
 	}
 	_, readOnly, err := env.PATRepo.Create(t.Context(), owner.ID, "read only", nil, model.PATScope{ProjectID: &project.ID, ReadOnly: true})

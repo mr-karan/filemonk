@@ -59,7 +59,7 @@ func (h *FileHandler) UploadFile(w http.ResponseWriter, r *http.Request) {
 	if mimeType == "" {
 		mimeType = "application/octet-stream"
 	}
-	ttl, err := h.operations.ParseUploadTTL(r.PostFormValue("ttl_days"), r.PostFormValue("clear_ttl") == "true")
+	ttl, err := h.operations.ParseUploadTTL(project, r.PostFormValue("ttl_days"), r.PostFormValue("clear_ttl") == "true")
 	if err != nil {
 		writeJSONUploadError(w, err, "invalid file lifetime")
 		return

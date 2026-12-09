@@ -78,7 +78,7 @@ func createAdmin(logger *slog.Logger, email, name string, isAdmin bool) error {
 		}
 
 		existing.IsAdmin = isAdmin
-		if err := users.Update(ctx, existing); err != nil {
+		if err := users.Update(ctx, existing, repository.UserQuotaChanges{}); err != nil {
 			return fmt.Errorf("failed to update user: %w", err)
 		}
 

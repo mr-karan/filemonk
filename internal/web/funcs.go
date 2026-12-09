@@ -36,8 +36,7 @@ func (r *Renderer) funcs() template.FuncMap {
 		"UploadPolicy":      r.settings.UploadPolicy,
 		"MaxFileTTLDays":    func() int { return r.settings.Get().MaxTTLDays },
 		"FileExpiryOptions": fileExpiryOptions,
-		"CanKeepFileExpiry": func(at *time.Time) bool {
-			capDays := r.settings.Get().MaxTTLDays
+		"CanKeepFileExpiry": func(at *time.Time, capDays int) bool {
 			return at != nil && (capDays == 0 || !at.After(time.Now().UTC().AddDate(0, 0, capDays)))
 		},
 		"UploadAccept": func(p service.UploadPolicy) string { return strings.Join(p.AllowedExtensions, ",") },
@@ -74,6 +73,7 @@ func (r *Renderer) funcs() template.FuncMap {
 		},
 
 		"FormatBytes":  FormatBytes,
+		"QuotaInput":   quotaInput,
 		"NiceDate":     NiceDate,
 		"NiceDateTime": NiceDateTime,
 		"SortDate":     SortDate,
@@ -117,6 +117,23 @@ func Default(fallback, value string) string {
 		return fallback
 	}
 	return value
+}
+
+type storageQuotaInput struct {
+	Value int64
+	Unit  string
+}
+
+func quotaInput(bytes int64) storageQuotaInput {
+	for _, unit := range []storageQuotaInput{{1 << 40, "TiB"}, {1 << 30, "GiB"}, {1 << 20, "MiB"}, {1 << 10, "KiB"}} {
+		if bytes >= unit.Value && bytes%unit.Value == 0 {
+			return storageQuotaInput{bytes / unit.Value, unit.Unit}
+		}
+	}
+	if bytes == 0 {
+		return storageQuotaInput{0, "GiB"}
+	}
+	return storageQuotaInput{bytes, "B"}
 }
 
 // FormatBytes mirrors formatBytes in ui/src/js/utils.js so both displays agree.

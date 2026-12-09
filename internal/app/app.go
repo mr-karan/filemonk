@@ -214,7 +214,7 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 
 	const uploadTTL = 24 * time.Hour
 
-	projectHandler := handler.NewProjectHandler(projectRepo, userRepo, groupRepo, auditService, storageMgr)
+	projectHandler := handler.NewProjectHandler(projectRepo, userRepo, groupRepo, auditService, storageMgr, limitsService)
 	memberHandler := handler.NewMemberHandler(memberRepo, userRepo, auditService, authorizationRepo, authorizer)
 	folderHandler := handler.NewFolderHandler(operations, tree)
 	fileHandler := handler.NewFileHandler(operations, tree, auditRepo)

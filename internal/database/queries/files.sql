@@ -6,7 +6,8 @@
 
 -- name: CreateFile :one
 INSERT INTO files (id, folder_id, name, size_bytes, mime_type, storage_key, checksum_sha256, metadata, expires_at, uploaded_by)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+VALUES (sqlc.arg(id), sqlc.arg(folder_id), sqlc.arg(name), sqlc.arg(size_bytes), sqlc.arg(mime_type),
+        sqlc.arg(storage_key), sqlc.arg(checksum_sha256), sqlc.narg(metadata), sqlc.narg(expires_at), sqlc.arg(uploaded_by))
 RETURNING *;
 
 -- name: GetFileByID :one

@@ -14,6 +14,8 @@ type Limits struct {
 	StorageQuotaBytes *int64
 	MaxFileSizeBytes  *int64
 	DefaultTTLDays    *int
+	IsPersonal        bool
+	QuotaFromTeam     bool
 }
 
 // ResolveLimitsFor applies the strictest team limit to each project.
@@ -27,7 +29,7 @@ func (r *ProjectRepository) ResolveLimitsFor(ctx context.Context, projectIDs []u
 		return nil, fmt.Errorf("failed to resolve project limits: %w", err)
 	}
 	for _, row := range rows {
-		limits := Limits{}
+		limits := Limits{IsPersonal: row.IsPersonal, QuotaFromTeam: row.QuotaFromTeam}
 		if row.HasStorageQuotaBytes {
 			value := row.StorageQuotaBytes
 			limits.StorageQuotaBytes = &value

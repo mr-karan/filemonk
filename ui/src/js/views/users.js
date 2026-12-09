@@ -4,6 +4,25 @@ import * as u from '../utils.js';
 function component(inviteBase) {
   return {
     form: { name: '', email: '', is_admin: false },
+    quotaUser: {},
+    storageQuota: u.storageQuotaInput(null),
+    personalQuota: u.storageQuotaInput(null),
+
+    openQuotas(id, name, storage, personal, isServiceAccount) {
+      this.quotaUser = { id, name, isServiceAccount };
+      this.storageQuota = u.storageQuotaInput(storage);
+      this.personalQuota = u.storageQuotaInput(personal);
+      this.$refs.quotaDialog.showModal();
+    },
+
+    async saveQuotas() {
+      const body = { storage_quota_bytes: u.bytesFromUnit(this.storageQuota.value, this.storageQuota.unit) };
+      if (!this.quotaUser.isServiceAccount) {
+        body.personal_quota_bytes = u.bytesFromUnit(this.personalQuota.value, this.personalQuota.unit);
+      }
+      await api('userQuotas', `/users/${this.quotaUser.id}`, 'PATCH', body);
+      u.reload('Storage quotas saved');
+    },
 
     // The invitation token lives only in this component between the server's
     // reply and the Done button — it is never persisted or logged, because

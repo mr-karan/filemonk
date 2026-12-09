@@ -145,35 +145,38 @@ func (h *SettingsHandler) Update(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *SettingsHandler) PreviewFileTTL(w http.ResponseWriter, r *http.Request) {
-	capDays := h.settings.Get().MaxTTLDays
-	impact, err := h.fileTTL.Preview(r.Context(), capDays)
+	settings := h.settings.Get()
+	impact, err := h.fileTTL.Preview(r.Context(), settings.MaxTTLDays, settings.FileTTLCap(true))
 	if err != nil {
 		slog.ErrorContext(r.Context(), "failed to preview file lifetime update", "error", err)
 		InternalError(w, "failed to preview file lifetime update")
 		return
 	}
-	Success(w, map[string]any{"max_ttl_days": capDays, "projects": impact})
+	Success(w, map[string]any{
+		"max_ttl_days": settings.MaxTTLDays, "personal_max_ttl_days": settings.PersonalMaxTTLDays, "projects": impact,
+	})
 }
 
 func (h *SettingsHandler) ApplyFileTTL(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	var in struct {
-		MaxTTLDays int `json:"max_ttl_days"`
+		MaxTTLDays         int `json:"max_ttl_days"`
+		PersonalMaxTTLDays int `json:"personal_max_ttl_days"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		BadRequest(w, "invalid request body")
 		return
 	}
-	capDays := h.settings.Get().MaxTTLDays
-	if capDays == 0 {
+	settings := h.settings.Get()
+	if settings.FileTTLCap(true) == 0 {
 		BadRequest(w, "set a maximum file lifetime before applying it")
 		return
 	}
-	if in.MaxTTLDays != capDays {
+	if in.MaxTTLDays != settings.MaxTTLDays || in.PersonalMaxTTLDays != settings.PersonalMaxTTLDays {
 		Conflict(w, "the maximum file lifetime changed. Refresh the preview and try again.")
 		return
 	}
-	if err := h.fileTTL.Queue(ctx, capDays, middleware.RequestFacts(ctx)); err != nil {
+	if err := h.fileTTL.Queue(ctx, settings.MaxTTLDays, settings.FileTTLCap(true), middleware.RequestFacts(ctx)); err != nil {
 		if errors.Is(err, repository.ErrFileTTLBackfillUnavailable) {
 			Conflict(w, err.Error())
 			return

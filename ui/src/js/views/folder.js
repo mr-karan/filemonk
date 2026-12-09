@@ -79,6 +79,12 @@ function projectFolderView({
       expiryTarget: { id: null, name: '', isFolder: false },
       expiryForm: { days: '' },
 
+      async saveProjectLifetime(event) {
+        const days = new FormData(event.currentTarget).get('days');
+        await api('projectLifetime', basePath, 'PATCH', { default_ttl_days: days === '' ? null : Number(days) });
+        u.reload('Project settings saved');
+      },
+
       searchUploaders: [],
       searchUploadersLoaded: false,
       async loadSearchUploaders(open) {

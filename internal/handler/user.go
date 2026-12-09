@@ -55,7 +55,20 @@ func (h *UserHandler) List(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	Paginated(w, users, total, limit, offset)
+	ids := make([]uuid.UUID, len(users))
+	for i, user := range users {
+		ids[i] = user.ID
+	}
+	stats, err := h.userRepo.StorageStats(r.Context(), ids)
+	if err != nil {
+		InternalError(w, "failed to get user storage usage")
+		return
+	}
+	results := make([]userWithStorage, len(users))
+	for i, user := range users {
+		results[i] = withUserStorage(user, stats[user.ID])
+	}
+	Paginated(w, results, total, limit, offset)
 }
 
 func (h *UserHandler) Search(w http.ResponseWriter, r *http.Request) {
@@ -322,7 +335,7 @@ func (h *UserHandler) GetMe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	Success(w, user)
+	h.respondWithStorage(w, r, user)
 }
 
 func (h *UserHandler) Get(w http.ResponseWriter, r *http.Request) {
@@ -343,12 +356,14 @@ func (h *UserHandler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	Success(w, user)
+	h.respondWithStorage(w, r, user)
 }
 
 type UpdateUserRequest struct {
-	Name    *string `json:"name,omitempty"`
-	IsAdmin *bool   `json:"is_admin,omitempty"`
+	Name               *string              `json:"name,omitempty"`
+	IsAdmin            *bool                `json:"is_admin,omitempty"`
+	StorageQuotaBytes  nullableLimit[int64] `json:"storage_quota_bytes"`
+	PersonalQuotaBytes nullableLimit[int64] `json:"personal_quota_bytes"`
 }
 
 func (h *UserHandler) Update(w http.ResponseWriter, r *http.Request) {
@@ -382,7 +397,14 @@ func (h *UserHandler) Update(w http.ResponseWriter, r *http.Request) {
 		user.IsAdmin = *req.IsAdmin
 	}
 
-	if err := h.userRepo.Update(r.Context(), user); err != nil {
+	if !validPositiveLimit(req.StorageQuotaBytes.value) || !validPositiveLimit(req.PersonalQuotaBytes.value) {
+		BadRequest(w, "storage quotas must be greater than zero or null to inherit")
+		return
+	}
+	if err := h.userRepo.Update(r.Context(), user, repository.UserQuotaChanges{
+		SetStorageQuota: req.StorageQuotaBytes.provided, StorageQuotaBytes: req.StorageQuotaBytes.value,
+		SetPersonalQuota: req.PersonalQuotaBytes.provided, PersonalQuotaBytes: req.PersonalQuotaBytes.value,
+	}); err != nil {
 		if errors.Is(err, repository.ErrLastInstanceAdmin) {
 			Conflict(w, err.Error())
 			return
@@ -395,7 +417,30 @@ func (h *UserHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	Success(w, user)
+	h.respondWithStorage(w, r, user)
+}
+
+type userWithStorage struct {
+	*model.User
+	repository.UserStorageStats
+	StorageQuotaBytes  *int64 `json:"storage_quota_bytes"`
+	PersonalQuotaBytes *int64 `json:"personal_quota_bytes"`
+}
+
+func withUserStorage(user *model.User, stats repository.UserStorageStats) userWithStorage {
+	return userWithStorage{
+		User: user, UserStorageStats: stats,
+		StorageQuotaBytes: user.StorageQuotaBytes, PersonalQuotaBytes: user.PersonalQuotaBytes,
+	}
+}
+
+func (h *UserHandler) respondWithStorage(w http.ResponseWriter, r *http.Request, user *model.User) {
+	stats, err := h.userRepo.StorageStats(r.Context(), []uuid.UUID{user.ID})
+	if err != nil {
+		InternalError(w, "failed to get user storage usage")
+		return
+	}
+	Success(w, withUserStorage(user, stats[user.ID]))
 }
 
 func (h *UserHandler) Delete(w http.ResponseWriter, r *http.Request) {

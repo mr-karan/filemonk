@@ -184,7 +184,7 @@ paths:
   /api/v1/admin/settings/file-ttl-backfill:
     get:
       operationId: previewFileTTLBackfill
-      summary: Preview the live files affected by the saved file lifetime cap
+      summary: Preview the live files affected by the saved file lifetime caps
       responses:
         '200':
           description: Live estimates of affected file counts and current bytes by project
@@ -197,6 +197,7 @@ paths:
                     type: object
                     properties:
                       max_ttl_days: { type: integer, minimum: 0 }
+                      personal_max_ttl_days: { type: integer, minimum: 0 }
                       projects:
                         type: array
                         items:
@@ -209,7 +210,7 @@ paths:
         'default': { $ref: '#/components/responses/Error' }
     post:
       operationId: applyFileTTLBackfill
-      summary: Queue an update to apply the saved file lifetime cap to live files
+      summary: Queue an update to apply the saved file lifetime caps to live files
       requestBody:
         required: true
         content:
@@ -218,7 +219,8 @@ paths:
               type: object
               required: [max_ttl_days]
               properties:
-                max_ttl_days: { type: integer, minimum: 1, description: The cap shown in the preview }
+                max_ttl_days: { type: integer, minimum: 0, description: The instance cap shown in the preview }
+                personal_max_ttl_days: { type: integer, minimum: 0, description: The personal cap shown in the preview. Defaults to zero. }
       responses:
         '202':
           description: Existing file lifetime update queued
@@ -678,9 +680,11 @@ paths:
                 slug: { type: string }
                 description: { type: string }
                 storage_backend: { type: string }
-                storage_quota_bytes: { type: integer }
+                storage_quota_bytes: { type: integer, format: int64, minimum: 1, description: Instance administrator only }
+                default_ttl_days: { type: [integer, "null"], minimum: 1, description: Default lifetime in days. Null inherits the team or instance default. }
       responses:
         '201': { $ref: '#/components/responses/Created' }
+        '403': { description: Project creation or setting a storage quota is forbidden }
         'default': { $ref: '#/components/responses/Error' }
   /api/v1/projects/{slug}:
     parameters:
@@ -695,11 +699,19 @@ paths:
       operationId: getProjectsBySlug
       summary: Get a project and its storage usage
       responses:
-        '200': { $ref: '#/components/responses/JSON' }
+        '200':
+          description: Project and storage usage
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: '#/components/schemas/Project' }
         'default': { $ref: '#/components/responses/Error' }
     patch:
       operationId: patchProjectsBySlug
       summary: Update a project
+      description: The default lifetime must fit within the instance maximum. Requires project.update. Personal workspaces inherit their own lifetime settings.
       requestBody:
         required: true
         content:
@@ -710,10 +722,12 @@ paths:
                 name: { type: string }
                 description: { type: string }
                 storage_backend: { type: string }
-                storage_quota_bytes: { type: integer }
+                storage_quota_bytes: { type: integer, format: int64, minimum: 1, description: Instance administrator only }
+                default_ttl_days: { type: [integer, "null"], minimum: 1, description: Default lifetime in days. Null inherits the team or instance default. }
                 owner_group_id: { type: string, format: uuid }
       responses:
         '200': { $ref: '#/components/responses/JSON' }
+        '400': { description: Invalid settings or default lifetime exceeds the instance maximum }
         'default': { $ref: '#/components/responses/Error' }
   /api/v1/projects/{slug}/audit:
     parameters:
@@ -763,7 +777,7 @@ paths:
         '409': { $ref: '#/components/responses/UploadConflict' }
         '413': { description: Upload exceeds the effective size limit }
         '415': { description: File type is forbidden by the upload policy }
-        '507': { description: Project storage quota exceeded }
+        '507': { description: Project or user storage quota exceeded }
         'default': { $ref: '#/components/responses/Error' }
   /api/v1/projects/{slug}/files/{id}:
     parameters:
@@ -932,6 +946,7 @@ paths:
                 expected_revision_id: { type: string, format: uuid }
       responses:
         '200': { $ref: '#/components/responses/File' }
+        '507': { description: Project or user storage quota exceeded }
         'default': { $ref: '#/components/responses/Error' }
   /api/v1/projects/{slug}/folders:
     parameters:
@@ -1280,6 +1295,7 @@ paths:
             Location: { schema: { type: string } }
             X-File-Id: { schema: { type: string, format: uuid } }
         '400': { description: Invalid upload metadata or file lifetime }
+        '507': { description: Project or user storage quota exceeded }
         default: { description: Upload request failed }
   /api/v1/projects/{slug}/upload/{id}:
     parameters:
@@ -1340,6 +1356,7 @@ paths:
             Tus-Resumable: { schema: { type: string, const: '1.0.0' } }
             Upload-Offset: { schema: { type: integer } }
             X-File-Id: { schema: { type: string, format: uuid } }
+        '507': { description: Project or user storage quota exceeded }
         default: { description: Upload request failed }
   /api/v1/s/{token}:
     parameters:
@@ -1417,6 +1434,7 @@ paths:
     post:
       operationId: postSByTokenUpload
       summary: Upload to a public file-drop folder
+      description: The upload inherits its lifetime and counts toward the link creator’s user quota.
       security:
         - {}
         - shareUnlockCookie: []
@@ -1424,6 +1442,8 @@ paths:
       requestBody: { $ref: '#/components/requestBodies/MultipartFile' }
       responses:
         '201': { $ref: '#/components/responses/Created' }
+        '400': { description: Invalid multipart form }
+        '507': { description: Project or user storage quota exceeded }
         'default': { $ref: '#/components/responses/Error' }
   /api/v1/s/{token}/verify:
     parameters:
@@ -1626,9 +1646,12 @@ paths:
     post:
       operationId: postSharedFoldersByIdFiles
       summary: Upload a file through a folder grant
+      description: The upload inherits its lifetime.
       requestBody: { $ref: '#/components/requestBodies/MultipartFile' }
       responses:
         '201': { $ref: '#/components/responses/FileCreated' }
+        '400': { description: Invalid multipart form }
+        '507': { description: Project or user storage quota exceeded }
         'default': { $ref: '#/components/responses/Error' }
   /api/v1/shared/folders/{id}/folders:
     parameters:
@@ -1682,12 +1705,25 @@ paths:
   /api/v1/users:
     get:
       operationId: getUsers
-      summary: List users
+      summary: List users and their storage usage and quotas
       parameters:
         - { name: limit, in: query, schema: { type: integer } }
         - { name: offset, in: query, schema: { type: integer } }
       responses:
-        '200': { $ref: '#/components/responses/Paginated' }
+        '200':
+          description: A page of users and their storage totals
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      data: { type: array, items: { $ref: '#/components/schemas/UserWithStorage' } }
+                      total: { type: integer }
+                      limit: { type: integer }
+                      offset: { type: integer }
         'default': { $ref: '#/components/responses/Error' }
     post:
       operationId: postUsers
@@ -1709,9 +1745,9 @@ paths:
   /api/v1/users/me:
     get:
       operationId: getUsersMe
-      summary: Get the current user
+      summary: Get the current user and their storage usage and quota
       responses:
-        '200': { $ref: '#/components/responses/JSON' }
+        '200': { $ref: '#/components/responses/UserWithStorage' }
         'default': { $ref: '#/components/responses/Error' }
   /api/v1/users/me/password:
     put:
@@ -1759,11 +1795,11 @@ paths:
       operationId: getUsersById
       summary: Get a user
       responses:
-        '200': { $ref: '#/components/responses/JSON' }
+        '200': { $ref: '#/components/responses/UserWithStorage' }
         'default': { $ref: '#/components/responses/Error' }
     patch:
       operationId: patchUsersById
-      summary: Update a user's name or administrator status
+      summary: Update a user's profile or quota overrides
       requestBody:
         required: true
         content:
@@ -1773,8 +1809,10 @@ paths:
               properties:
                 name: { type: string }
                 is_admin: { type: boolean }
+                storage_quota_bytes: { type: [integer, "null"], format: int64, minimum: 1, description: Override the user quota. Null inherits the instance default. }
+                personal_quota_bytes: { type: [integer, "null"], format: int64, minimum: 1, description: Override the personal workspace quota. Null inherits the instance default. }
       responses:
-        '200': { $ref: '#/components/responses/JSON' }
+        '200': { $ref: '#/components/responses/UserWithStorage' }
         'default': { $ref: '#/components/responses/Error' }
   /api/v1/users/{id}/activation:
     parameters:
@@ -1947,6 +1985,14 @@ components:
                   current revision of an existing file and requires file.delete on it.
                   A folder with the same name cannot be replaced.
   responses:
+    UserWithStorage:
+      description: User and their storage usage
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              data: { $ref: '#/components/schemas/UserWithStorage' }
     AdminSettings:
       description: Runtime settings
       content:
@@ -2058,6 +2104,26 @@ components:
         '*/*':
           schema: { type: string, format: binary }
   schemas:
+    UserWithStorage:
+      type: object
+      required: [id, email, name, storage_used, effective_storage_quota_bytes, storage_quota_bytes, personal_quota_bytes]
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string, format: email }
+        name: { type: string }
+        storage_used: { type: integer, format: int64, minimum: 0, description: "Live files, retained versions, and active reservations in bytes." }
+        effective_storage_quota_bytes: { type: integer, format: int64, minimum: 0, description: User quota in bytes. Zero means unlimited. }
+        storage_quota_bytes: { type: [integer, "null"], format: int64, minimum: 1, description: User quota override. }
+        personal_quota_bytes: { type: [integer, "null"], format: int64, minimum: 1, description: Personal workspace quota override. }
+    Project:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        slug: { type: string }
+        storage_used: { type: integer, format: int64 }
+        storage_quota_bytes: { type: integer, format: int64, minimum: 1, description: Project quota override. }
+        default_ttl_days: { type: integer, minimum: 1, description: Project lifetime override. }
     AdminSettings:
       type: object
       additionalProperties: true
@@ -2066,12 +2132,29 @@ components:
           type: integer
           minimum: 0
           default: 0
-          description: Default file lifetime when an upload, folder, and team supply none. A positive default must fit within an active cap.
+          description: Default file lifetime when an upload, folder, project, and team supply none. A positive default must fit within an active cap.
         max_ttl_days:
           type: integer
           minimum: 0
           default: 0
           description: Instance-wide maximum file lifetime in days. Zero disables the cap.
+        default_project_quota_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+          default: 0
+          description: Default storage quota for regular projects without a project or team quota.
+        user_quota_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+          default: 0
+          description: Default storage quota per user across all projects. Zero means unlimited.
+        personal_max_ttl_days:
+          type: integer
+          minimum: 0
+          default: 0
+          description: Personal workspace lifetime maximum. The lower nonzero instance or personal maximum applies.
         personal_workspaces_enabled:
           type: boolean
           default: false
@@ -2086,7 +2169,7 @@ components:
           type: integer
           minimum: 0
           default: 0
-          description: Default personal file lifetime. Zero uses the maximum when configured or keeps files indefinitely. A positive default must fit within an active maximum when personal workspaces are enabled.
+          description: Default personal file lifetime. Zero uses the maximum when configured or keeps files indefinitely. A positive default must fit within the effective personal maximum.
     PersonalWorkspace:
       type: object
       required: [id, name, slug, owner_id, personal_owner_id, storage_backend]

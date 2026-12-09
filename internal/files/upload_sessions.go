@@ -150,7 +150,7 @@ func (s *UploadSessions) Start(ctx context.Context, actor Actor, project *model.
 	if err != nil {
 		return nil, "", err
 	}
-	ttl, err := s.ops.ParseUploadTTL(input.TTLDays, input.ClearTTL)
+	ttl, err := s.ops.ParseUploadTTL(project, input.TTLDays, input.ClearTTL)
 	if err != nil {
 		return nil, "", err
 	}
@@ -175,12 +175,10 @@ func (s *UploadSessions) Start(ctx context.Context, actor Actor, project *model.
 			return nil, "", err
 		}
 	}
-	if upload.ReplaceFileID == nil {
-		if err := s.ops.CheckUploadQuota(ctx, project, upload.SizeBytes); err != nil {
+	if err := s.repo.Create(ctx, upload, s.ops.deps.Settings.Get().FileVersionLimit); err != nil {
+		if errors.Is(err, repository.ErrQuotaExceeded) || errors.Is(err, repository.ErrUserQuotaExceeded) || errors.Is(err, repository.ErrRevisionConflict) {
 			return nil, plannedName, err
 		}
-	}
-	if err := s.repo.Create(ctx, upload); err != nil {
 		return nil, plannedName, &UploadSessionError{Issue: UploadStateUnavailable, Message: "failed to create upload", Cause: err}
 	}
 	s.active.Store(upload.ID, struct{}{})
