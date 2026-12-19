@@ -14,7 +14,7 @@
   "dependencies": {
     "@knadh/oat": "1.1.0",
     "alpinejs": "3.17.6",
-    "markdown-it": "15.0.3",
+    "markdown-it": "15.1.0",
     "papaparse": "5.7.1"
   },
   "devDependencies": {
