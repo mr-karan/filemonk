@@ -21,7 +21,7 @@ repository. For the release Compose file, download the script into the directory
 that holds `docker-compose.yml` and `.env`. Use the tag of the release you run:
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/mr-karan/filemonk/v0.2.0/scripts/backup.sh
+curl -fsSLO https://raw.githubusercontent.com/mr-karan/filemonk/v0.3.0/scripts/backup.sh
 bash backup.sh /var/backups/filemonk
 ```
 

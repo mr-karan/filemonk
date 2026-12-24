@@ -3,13 +3,19 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 FileMonk uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## v0.3.0 - 2026-12-24
+
+This release changes the database (migration 7). Take a backup before you
+upgrade. If a mail relay is configured, the new optional emails start on for
+everyone.
 
 ### Added
 
-- Password changes and completed resets now send a security notice.
-- **Account** lets you turn off email about project membership, direct shares,
-  file drops, expiring access tokens and project storage limits.
+- Email when somebody adds you to a project, shares a file or folder with you,
+  or sends files to your file drop, when your access token expires within
+  7 days, and when a project you administer reaches 90% of its storage. Each
+  person can turn these off under **Account**.
+- Email when your password changes.
 - `just mail-preview DIR` writes HTML and plain-text samples for every email.
 - Instance administrators can issue, list, and revoke individual service
   account tokens under **Administration > Service accounts**. The form
