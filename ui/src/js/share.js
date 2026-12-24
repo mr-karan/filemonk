@@ -69,7 +69,7 @@ export function shareMixin({ slug, groups, defaultRole, expiry, linksEnabled }) 
     },
 
     subjectDetail(grant) {
-      return grant.subject.type === 'group' ? 'Group' : grant.subject.user?.email || '';
+      return grant.subject.type === 'group' ? 'Team' : grant.subject.user?.email || '';
     },
 
     linkURL(link) {
@@ -195,7 +195,7 @@ export function shareMixin({ slug, groups, defaultRole, expiry, linksEnabled }) 
     },
 
     async revokeLink(link) {
-      if (!(await u.confirm('Revoke this link? Anyone holding it loses access immediately.', 'Revoke'))) {
+      if (!(await u.confirm({ title: 'Revoke this link?', detail: 'It stops working immediately.', action: 'Revoke' }))) {
         return;
       }
 

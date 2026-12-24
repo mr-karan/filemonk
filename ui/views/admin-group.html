@@ -9,17 +9,12 @@
 	})">
 	<header class="page-header">
 		<div>
-			<h1 class="page-title">{{ .Group.Name }}</h1>
-			<p class="page-subtitle">
-				{{ with .Group.Description }}{{ . }}{{ else }}
-					A team: its members reach its projects, and its projects inherit its limits.
-				{{ end }}
-			</p>
-		</div>
-		<div class="page-actions">
-			<a href="/admin/groups" class="button outline" data-cy="back-to-groups">
-				{{ Icon "arrow-left" }} All teams
-			</a>
+			<nav class="breadcrumb" aria-label="Breadcrumb">
+				<a href="/admin/groups" data-cy="back-to-groups">Teams</a>
+				<span class="sep">{{ Icon "chevron-right" }}</span>
+				<h1 class="page-title" aria-current="page">{{ .Group.Name }}</h1>
+			</nav>
+			{{ with .Group.Description }}<p class="page-subtitle">{{ . }}</p>{{ end }}
 		</div>
 	</header>
 
@@ -29,16 +24,11 @@
 		{{/* Limits first: it is the question a team page is usually opened to
 		     answer, and the source column is the half people get wrong. */}}
 		<article class="card settings-section">
-			<header class="hstack justify-between">
-				<div>
-					<h2 class="card-title">{{ Icon "database" }} Limits</h2>
-					<p class="section-hint">
-						What this team hands down. A project can still be stricter — its own override, or
-						another team it is shared with, whichever is tightest.
-					</p>
-				</div>
-				<button type="button" class="outline small" @click="openLimits" data-cy="btn-edit-limits">
-					{{ Icon "pencil" }} Edit
+			<header>
+				<h2 class="card-title">Limits</h2>
+				<p class="section-hint">Apply to every project this team owns or reaches. The lowest limit wins.</p>
+				<button type="button" class="outline small mt-4" @click="openLimits" data-cy="btn-edit-limits">
+					{{ Icon "pencil" }} Edit limits
 				</button>
 			</header>
 
@@ -57,8 +47,7 @@
 
 		<article class="card settings-section">
 			<header>
-				<h2 class="card-title">{{ Icon "users" }} Members <span>({{ len .Members }})</span></h2>
-				<p class="section-hint">Everyone here reaches every project below.</p>
+				<h2 class="card-title">Members <span>({{ len .Members }})</span></h2>
 			</header>
 
 			{{ if .Members }}
@@ -76,11 +65,11 @@
 					{{ end }}
 				</ul>
 			{{ else }}
-				<p class="text-light">Nobody is in this team yet.</p>
+				<p class="text-light">No members yet.</p>
 			{{ end }}
 
-			<div class="hstack gap-2 mt-4">
-				<label data-field style="flex: 1;">
+			<div class="add-row">
+				<label data-field>
 					Add a member
 					<input type="search" x-model="userSearch" @input.debounce.250ms="searchUsers" placeholder="Search name or email" aria-label="Search users" />
 					<select x-model="addUserID" data-cy="add-member-select">
@@ -99,15 +88,10 @@
 
 		<article class="card settings-section">
 			<header>
-				<h2 class="card-title">{{ Icon "folder" }} Projects <span>({{ len .TeamProjects }})</span></h2>
-				<p class="section-hint">
-					{{ if .OwnedCount }}
-						Owns {{ Pluralize .OwnedCount "project" "projects" }}. Those have to be transferred
-						before this team can be deleted.
-					{{ else }}
-						This team owns nothing, so it can be deleted at any time.
-					{{ end }}
-				</p>
+				<h2 class="card-title">Projects <span>({{ len .TeamProjects }})</span></h2>
+				{{ if .OwnedCount }}
+					<p class="section-hint">Transfer the {{ Pluralize .OwnedCount "project" "projects" }} it owns before you delete this team.</p>
+				{{ end }}
 			</header>
 
 			{{ if .TeamProjects }}
@@ -115,7 +99,7 @@
 					<thead>
 						<tr>
 							<th>Project</th>
-							<th>Relationship</th>
+							<th>Access</th>
 							<th class="actions"><span class="sr-only">Actions</span></th>
 						</tr>
 					</thead>
@@ -128,10 +112,10 @@
 								</td>
 								<td>
 									{{ if .Owned }}
-										<span class="badge" data-cy="owns">{{ Icon "shield-check" }} Owns</span>
+										<span class="badge" data-variant="secondary" data-cy="owns">Owner</span>
 									{{ end }}
 									{{ if .Role }}
-										<span class="badge outline" data-cy="access-role">{{ .RoleName }} access</span>
+										<span data-cy="access-role">{{ .RoleName }}</span>
 									{{ end }}
 								</td>
 								<td class="actions">
@@ -139,7 +123,7 @@
 										<button type="button" class="ghost small" data-variant="danger"
 											@click="revoke({{ ToJSON .Project.ID }}, {{ ToJSON .Project.Name }})"
 											data-cy="btn-revoke">
-											{{ Icon "x" }} Revoke access
+											Remove access
 										</button>
 									{{ end }}
 								</td>
@@ -148,12 +132,12 @@
 					</tbody>
 				</table>
 			{{ else }}
-				<p class="text-light">This team cannot reach any project yet.</p>
+				<p class="text-light">No projects yet.</p>
 			{{ end }}
 
-			<div class="hstack gap-2 mt-4">
-				<label data-field style="flex: 1;">
-					Grant access to a project
+			<div class="add-row">
+				<label data-field>
+					Give access to a project
 					<select x-model="grantProjectID" data-cy="grant-project-select">
 						<option value="">Choose a project…</option>
 						<template x-for="p in projects" :key="p.id">
@@ -161,7 +145,7 @@
 						</template>
 					</select>
 				</label>
-				<label data-field style="max-width: 10rem;">
+				<label data-field>
 					Role
 					<select x-model="grantRoleValue" data-cy="grant-role-select">
 						{{ template "role-options" .ProjectRoles }}
@@ -169,7 +153,7 @@
 				</label>
 				<button type="button" :disabled="!grantProjectID || isLoading('team')" @click="grant"
 					data-spinner="small" :aria-busy="isLoading('team')" data-cy="btn-grant-project">
-					{{ Icon "plus" }} Grant
+					Add
 				</button>
 			</div>
 		</article>
@@ -184,43 +168,35 @@
 			<div>
 				<label data-field>
 					Storage quota
-					<div class="hstack gap-2">
-						<input type="number" x-model="limits.quotaGiB" min="0" step="any" style="max-width: 8rem;"
-							placeholder="none" data-cy="limit-quota" />
+					<div class="input-unit">
+						<input type="number" x-model="limits.quotaGiB" min="0" step="any" placeholder="None" data-cy="limit-quota" />
 						<span class="text-light">GiB</span>
 					</div>
 					<small data-hint>
-						Total bytes across every project this team owns or reaches. Leave empty to say nothing
-						and let the project or the instance decide.
+						Per project.
 					</small>
 				</label>
 
 				<label data-field>
-					Largest single upload
-					<div class="hstack gap-2">
-						<input type="number" x-model="limits.maxFileGiB" min="0" step="any" style="max-width: 8rem;"
-							placeholder="none" data-cy="limit-max-file" />
+					Maximum file size
+					<div class="input-unit">
+						<input type="number" x-model="limits.maxFileGiB" min="0" step="any" placeholder="None" data-cy="limit-max-file" />
 						<span class="text-light">GiB</span>
 					</div>
 				</label>
 
 				<label data-field>
-					Retention
-					<div class="hstack gap-2">
-						<input type="number" x-model="limits.ttlDays" {{ with MaxFileTTLDays }}min="1" max="{{ . }}"{{ else }}min="0"{{ end }} step="1" style="max-width: 8rem;"
-							placeholder="{{ if MaxFileTTLDays }}Inherited{{ else }}none{{ end }}" data-cy="limit-ttl" />
+					File lifetime
+					<div class="input-unit">
+						<input type="number" x-model="limits.ttlDays" {{ with MaxFileTTLDays }}min="1" max="{{ . }}"{{ else }}min="0"{{ end }} step="1"
+							placeholder="None" data-cy="limit-ttl" />
 						<span class="text-light">days</span>
 					</div>
 					<small data-hint>
-						How long a new file in these projects is kept. Empty leaves it to the instance setting.
+						Leave a limit empty to use the instance setting.
 						{{ with MaxFileTTLDays }}Instance maximum is {{ Pluralize . "day" "days" }}.{{ end }}
 					</small>
 				</label>
-
-				<p class="text-light" style="font-size: var(--text-7);">
-					Where two teams can reach the same project and disagree, the tighter limit applies.
-					Adding somebody to another team can never loosen one.
-				</p>
 			</div>
 			<footer class="hstack justify-end gap-2">
 				<button type="button" class="outline" @click="$refs.limitsDialog.close()">Cancel</button>

@@ -1,26 +1,29 @@
 {{ define "page-account" }}
 {{ template "header" . }}
 
-<section class="account-page">
+<section>
 	<header class="page-header">
 		<div>
 			<h1 class="page-title">Account</h1>
-			<p class="page-subtitle">{{ .User.Name }} · {{ .User.Email }}</p>
+			<p class="page-subtitle entry-wrap">{{ .User.Name }} · {{ .User.Email }}</p>
 		</div>
 		<div class="page-actions">
 			<a href="/tokens" class="button outline" data-cy="account-tokens">{{ Icon "key-round" }} Access tokens</a>
 		</div>
 	</header>
 
-	<article class="card page-content" data-cy="account-storage">
-		<header><h2>Storage</h2></header>
-		<p>{{ FormatBytes .Storage.StorageUsed }} used · {{ if .Storage.EffectiveStorageQuotaBytes }}{{ FormatBytes .Storage.EffectiveStorageQuotaBytes }} quota{{ else }}Unlimited{{ end }}</p>
+	<div class="settings">
+	<article class="card settings-section" data-cy="account-storage">
+		<header><h2 class="card-title">Storage</h2></header>
+		<p>{{ FormatBytes .Storage.StorageUsed }} used{{ if .Storage.EffectiveStorageQuotaBytes }} of {{ FormatBytes .Storage.EffectiveStorageQuotaBytes }}{{ end }}</p>
 	</article>
 
-	<article class="card page-content" x-data="accountView">
-		<header><h2>Password</h2></header>
+	<article class="card settings-section" x-data="accountView">
+		<header>
+			<h2 class="card-title">Password</h2>
+			{{ if .User.PasswordHash }}<p class="section-hint">Changing it signs you out on other devices.</p>{{ end }}
+		</header>
 		{{ if .User.PasswordHash }}
-			<p>Changing your password signs you out on other devices.</p>
 			<form method="post" @submit.prevent="changePassword" data-cy="password-form">
 				<label data-field>
 					Current password
@@ -40,9 +43,10 @@
 				</button>
 			</form>
 		{{ else }}
-			<p>You sign in through your identity provider. Manage your password there.</p>
+			<p>Your identity provider manages your password.</p>
 		{{ end }}
 	</article>
+	</div>
 </section>
 
 <script type="module" src="/static/js/views/account.js?v={{ AssetVersion }}" defer></script>

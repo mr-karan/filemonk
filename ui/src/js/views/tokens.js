@@ -69,10 +69,11 @@ function component(accountID) {
     },
 
     async revoke(id, name) {
-      if (!(await u.confirm(
-        `Revoke “${name}”? Anything using this token will stop working immediately.`,
-        'Revoke',
-      ))) {
+      if (!(await u.confirm({
+        title: `Revoke “${name}”?`,
+        detail: 'Anything that uses it stops working immediately.',
+        action: 'Revoke',
+      }))) {
         return;
       }
 

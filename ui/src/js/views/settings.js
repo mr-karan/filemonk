@@ -80,11 +80,6 @@ function settingsFilesForm(options) {
   });
 
   return mixin(base, {
-    get defaultLifetimeDays() {
-      const { default_ttl_days: days, max_ttl_days: cap } = this.form;
-      return cap ? Math.min(days || cap, cap) : days;
-    },
-
     get personalLifetimeCap() {
       const { max_ttl_days: global, personal_max_ttl_days: personal } = this.form;
       return global && personal ? Math.min(global, personal) : global || personal;
@@ -102,7 +97,7 @@ function settingsFilesForm(options) {
     },
 
     async applyFileTTL(maxDays, personalMaxDays) {
-      if (!await u.confirm('Apply the saved lifetime caps to existing files?', 'Apply')) return;
+      if (!await u.confirm({ title: 'Apply the maximum lifetime to existing files?', detail: 'It counts from today.', action: 'Apply' })) return;
       await api('fileTTL', '/admin/settings/file-ttl-backfill', 'POST', { max_ttl_days: maxDays, personal_max_ttl_days: personalMaxDays });
       u.reload('File lifetime update queued');
     },
@@ -215,11 +210,11 @@ function mail(smtp, testTo) {
     },
 
     async deleteSMTP() {
-      if (!(await u.confirm(
-        'Remove the mail relay? Invitations keep working as copyable links, but nothing will be '
-        + 'delivered by mail and the sign-in page will stop offering a password reset.',
-        'Remove',
-      ))) return;
+      if (!(await u.confirm({
+        title: 'Remove the mail relay?',
+        detail: 'FileMonk stops sending email, and people cannot reset their own password.',
+        action: 'Remove',
+      }))) return;
 
       await api('smtp', '/admin/settings/smtp', 'DELETE');
       this.smtpPassword = '';

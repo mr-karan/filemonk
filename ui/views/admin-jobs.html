@@ -3,10 +3,7 @@
 
 <section x-data="jobsView">
 	<header class="page-header">
-		<div>
-			<h1 class="page-title">Background jobs <span>({{ len .Jobs }})</span></h1>
-			<p class="page-subtitle">Scheduled maintenance: expiring files, token cleanup and run-history pruning.</p>
-		</div>
+		<h1 class="page-title">Background jobs <span>({{ len .Jobs }})</span></h1>
 		<div class="page-actions">
 			<button type="button" class="outline" @click="window.location.reload()" aria-label="Refresh jobs">
 				{{ Icon "refresh-cw" }} Refresh
@@ -17,11 +14,11 @@
 	{{ template "admin-nav" . }}
 
 	{{ if .Jobs }}
-		<div class="card page-content has-table job-list" x-data="table({ sort: 'name' })">
+		<div class="card page-content has-table job-list" x-data="table({ sort: 'title' })">
 			<table>
 				<thead>
 					<tr>
-						<th><button type="button" data-sort="name" @click="sortBy('name')">Job</button></th>
+						<th><button type="button" data-sort="title" @click="sortBy('title')">Job</button></th>
 						<th><button type="button" data-sort="state" @click="sortBy('state')">State</button></th>
 						<th class="hide-sm"><button type="button" data-sort="schedule" @click="sortBy('schedule')">Schedule</button></th>
 						<th class="hide-md"><button type="button" data-sort="lastrun" @click="sortBy('lastrun')">Last run</button></th>
@@ -35,6 +32,7 @@
 						<tr data-cy="job-row"
 							data-search="{{ .ID }} {{ .Description }}"
 							data-name="{{ .ID }}"
+							data-title="{{ .Description }}"
 							data-state="{{ if not .Enabled }}disabled{{ else if eq .Status "running" }}running{{ else if .LastError }}failing{{ else }}healthy{{ end }}"
 							data-schedule="{{ .Schedule }}"
 							data-lastrun="{{ SortDate .LastRunAt }}"
@@ -42,10 +40,9 @@
 							data-runs="{{ .RunCount }}">
 							<td>
 								<div class="entry">
-									<span class="entry-icon">{{ Icon "activity" }}</span>
 									<div>
-										<div class="entry-name mono">{{ .ID }}</div>
-										<div class="entry-meta">{{ .Description }}</div>
+										<div class="entry-name">{{ .Description }}</div>
+										<div class="entry-meta mono">{{ .ID }}</div>
 										{{ with .LastError }}
 											<div role="alert" data-variant="error" class="entry-meta mono">{{ . }}</div>
 										{{ end }}
@@ -56,38 +53,33 @@
 								{{ if not .Enabled }}
 									<span class="badge" data-variant="secondary">Disabled</span>
 								{{ else if eq .Status "running" }}
-									<span class="badge" data-variant="warning">{{ Icon "loader-circle" }} Running</span>
+									<span class="badge" data-variant="warning">Running</span>
 								{{ else if .LastError }}
-									<span class="badge" data-variant="danger" title="{{ .LastError }}">{{ Icon "alert-triangle" }} Failing</span>
+									<span class="badge" data-variant="danger" title="{{ .LastError }}">Failing</span>
 								{{ else }}
-									<span class="badge" data-variant="success">{{ Icon "check" }} Healthy</span>
+									<span class="badge" data-variant="success">Healthy</span>
 								{{ end }}
 							</td>
 							<td class="hide-sm">
-								{{ if eq .ScheduleHuman .Schedule }}
-									<div class="mono">{{ .Schedule }}</div>
-								{{ else }}
-									<div>{{ .ScheduleHuman }}</div>
-									<div class="entry-meta mono">{{ .Schedule }}</div>
-								{{ end }}
+								{{ if eq .ID $.FileTTLBackfillJobID }}On request{{ else if eq .ScheduleHuman .Schedule }}<span class="mono">{{ .Schedule }}</span>{{ else }}<span title="{{ .Schedule }}">{{ .ScheduleHuman }}</span>{{ end }}
 							</td>
 							<td class="hide-md num" title="{{ NiceDateTime .LastRunAt }}">
 								{{ if .LastRunAt }}{{ TimeAgo .LastRunAt }}{{ else }}Never{{ end }}
 							</td>
 							<td class="hide-md num" title="{{ NiceDateTime .NextRunAt }}">
-								{{ if .NextRunAt }}{{ NiceDateTime .NextRunAt }}{{ else }}—{{ end }}
+								{{ if .NextRunAt }}{{ TimeUntil .NextRunAt }}{{ else }}—{{ end }}
 							</td>
 							<td class="hide-sm align-right num">
-								{{ .RunCount }}{{ if gt .FailCount 0 }} <span style="color: var(--danger);">/ {{ .FailCount }} failed</span>{{ end }}
+								{{ .RunCount }}{{ if gt .FailCount 0 }} <span class="text-danger">({{ .FailCount }} failed)</span>{{ end }}
 							</td>
 							<td class="actions">
 								{{ if eq .ID $.FileTTLBackfillJobID }}
-								<a href="/admin/settings/files">Queue from Files settings</a>
+								<a class="button ghost small" href="/admin/settings/files">Open settings</a>
 								{{ else }}
 								<div class="row-actions">
 									<button type="button" class="ghost small" @click="runNow({{ ToJSON .ID }})"
 										:disabled="isLoading('jobs')" data-cy="btn-run-now">
-										{{ Icon "refresh-cw" }} Run now
+										Run now
 									</button>
 								</div>
 								{{ end }}
@@ -103,7 +95,7 @@
 			<div class="empty">
 				{{ Icon "activity" }}
 				<h2>No jobs registered</h2>
-				<p>Background jobs are registered at startup. If this is empty, none were configured.</p>
+				<p>Jobs are registered when the server starts.</p>
 			</div>
 		</div>
 	{{ end }}

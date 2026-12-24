@@ -17,10 +17,11 @@ function component() {
     },
 
     async remove(id, name) {
-      if (!(await u.confirm(
-        `Delete the service account “${name}”? Its tokens stop working immediately.`,
-        'Delete',
-      ))) {
+      if (!(await u.confirm({
+        title: `Delete “${name}”?`,
+        detail: 'Its tokens stop working immediately.',
+        action: 'Delete',
+      }))) {
         return;
       }
 

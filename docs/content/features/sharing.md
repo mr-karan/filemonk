@@ -61,7 +61,7 @@ unavailable" page. Nobody can tell from it whether a link ever existed.
 
 ## Collect files with a file drop
 
-![A file-drop page titled Send files, which tells visitors they cannot see what is already in the folder](../screenshots/18-file-drop.png){ width="960" height="840" }
+![A file-drop page titled Send files, which says only people with access to the folder can see what is sent](../screenshots/18-file-drop.png){ width="960" height="840" }
 
 A file drop is a link to a folder that only accepts uploads. Visitors cannot list
 or download anything, including their own upload.
@@ -126,7 +126,7 @@ Administrators set these under **Administration > Settings > Sharing**.
 | Setting | Default | Effect |
 |---|---|---|
 | **Allow public share links** | On | When off, nobody can create a link, and existing links stop working. |
-| **Require a password on every link** | Off | When on, existing links without a password stop working too. |
+| **Require a password** | Off | When on, existing links without a password stop working too. |
 | **Allow file-drop links** | Off | When turned off again, existing file drops stop accepting files. |
 | **Default expiry** | 7 days | What the dialog selects. `0` means never. |
 | **Maximum expiry** | No maximum | A longer request is shortened to this. |

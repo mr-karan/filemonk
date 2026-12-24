@@ -10,7 +10,12 @@ function component({ slug, userID, fileID, folderID, name, revisionID }) {
     progress: 0,
     status: '',
     async restore(sourceID) {
-      if (!await u.confirm('Restore this version? This creates a new current version and applies the version retention limit.')) return;
+      if (!await u.confirm({
+        title: 'Restore this version?',
+        detail: 'It becomes the current version, and the others stay in the history.',
+        action: 'Restore',
+        variant: 'primary',
+      })) return;
       this.busy = true;
       try {
         await api('versions', `/projects/${slug}/files/${fileID}/revisions/${sourceID}/restore`, 'POST', { expected_revision_id: revisionID });

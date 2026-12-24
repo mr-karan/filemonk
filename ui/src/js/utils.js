@@ -93,7 +93,7 @@ export function describeError(err) {
   if (status >= 500) {
     return {
       title: 'Server error',
-      message: message || 'The server hit a problem. Please try again in a moment.',
+      message: message || 'The server hit a problem. Try again in a moment.',
     };
   }
 
@@ -112,10 +112,10 @@ export function toastError(err) {
 
 // Promise-based confirm backed by the <dialog> template in base.html, so
 // confirmations look like the rest of the app instead of a browser chrome box.
-export function confirm(message = 'Are you sure?', okLabel = 'Confirm', variant = 'danger') {
+export function confirm({ title, detail = '', action, variant = 'danger' }) {
   const tpl = document.getElementById('confirm-dialog-template');
   if (!tpl) {
-    return Promise.resolve(window.confirm(message));
+    return Promise.resolve(window.confirm([title, detail].filter(Boolean).join(' ')));
   }
 
   return new Promise((resolve) => {
@@ -123,8 +123,11 @@ export function confirm(message = 'Are you sure?', okLabel = 'Confirm', variant 
     const btnOk = dialog.querySelector('[data-confirm-ok]');
     const btnCancel = dialog.querySelector('[data-confirm-cancel]');
 
-    dialog.querySelector('[data-confirm-message]').textContent = message;
-    btnOk.textContent = okLabel;
+    dialog.querySelector('[data-confirm-title]').textContent = title;
+    const body = dialog.querySelector('[data-confirm-detail]');
+    body.textContent = detail;
+    body.hidden = !detail;
+    btnOk.textContent = action;
     btnOk.dataset.variant = variant;
 
     let settled = false;
@@ -229,7 +232,7 @@ export function niceDate(iso) {
   const d = new Date(iso);
   return Number.isNaN(d.getTime())
     ? ''
-    : d.toLocaleDateString(undefined, { day: '2-digit', month: 'short', year: 'numeric' });
+    : d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
 }
 
 // Binary units for the quota and size fields. Powers of 1024, matching how the

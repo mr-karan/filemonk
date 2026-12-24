@@ -14,7 +14,7 @@
 			<form @submit.prevent="addGrant" class="mb-4">
 				<div class="form-row">
 					<label data-field>
-						Person or group
+						Person or team
 						<input type="search" :value="userQuery"
 							@input.debounce.250ms="onUserSearch($event.target.value)"
 							placeholder="Search by name or email" data-cy="grant-search" />
@@ -25,13 +25,12 @@
 									<option :value="`user:${u.id}`" x-text="`${u.name} (${u.email})`"></option>
 								</template>
 							</optgroup>
-							<optgroup label="Groups" x-show="grantableGroups.length > 0">
+							<optgroup label="Teams" x-show="grantableGroups.length > 0">
 								<template x-for="g in grantableGroups" :key="g.id">
 									<option :value="`group:${g.id}`" x-text="g.name"></option>
 								</template>
 							</optgroup>
 						</select>
-						<small data-hint>Type at least two characters to find people.</small>
 					</label>
 
 					<label data-field>
@@ -39,9 +38,6 @@
 						<select x-model="grantForm.roleValue" data-cy="grant-role">
 							{{ template "role-options" .Roles }}
 						</select>
-						<small data-hint>
-							This role applies only to the selected file or folder, not the rest of the project.
-						</small>
 					</label>
 				</div>
 
@@ -92,7 +88,7 @@
 						<label data-field>
 							Password {{ if not .Policy.RequirePassword }}<small data-hint>Optional</small>{{ end }}
 							<input type="password" x-model="linkForm.password" autocomplete="new-password"
-								{{ if .Policy.RequirePassword }}required placeholder="Required by your administrator"{{ else }}placeholder="No password"{{ end }}
+								{{ if .Policy.RequirePassword }}required placeholder="Required"{{ else }}placeholder="No password"{{ end }}
 								data-cy="link-password" />
 						</label>
 
@@ -109,18 +105,14 @@
 						<label data-field>
 							<input type="checkbox" role="switch" x-model="linkForm.allowUpload" data-cy="link-allow-upload" />
 							Accept uploads (file drop)
-							<small data-hint>
-								Anyone with the link can add files to this folder. They cannot see what is
-								already in it, or what anyone else has uploaded.
-							</small>
+							<small data-hint>People with the link can add files but cannot see what is in the folder.</small>
 						</label>
 					</template>
 					{{ end }}
 
 					<label data-field>
 						Download limit <small data-hint>Optional</small>
-						<input type="number" x-model="linkForm.maxDownloads" min="1" placeholder="Unlimited"
-							style="max-width: 10rem;" />
+						<input type="number" x-model="linkForm.maxDownloads" min="1" placeholder="Unlimited" class="short" />
 					</label>
 
 					<button type="submit" data-spinner="small"
@@ -130,7 +122,7 @@
 				</form>
 
 				<template x-if="links.length === 0">
-					<p class="text-light">No links yet. Anyone with a link can download this without signing in.</p>
+					<p class="text-light">Anyone with a link can download this without signing in.</p>
 				</template>
 
 				<ul class="unstyled share-list" x-show="links.length > 0">

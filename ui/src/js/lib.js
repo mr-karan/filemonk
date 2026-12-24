@@ -21,10 +21,11 @@ export function mixin(...parts) {
 }
 
 export async function deleteProject(slug, name) {
-  if (!(await confirm(
-    `Delete “${name}”? Every file, folder, share link, and membership in this project will be permanently removed.`,
-    'Delete project', 'danger',
-  ))) {
+  if (!(await confirm({
+    title: `Delete “${name}”?`,
+    detail: 'Its files, folders and share links are deleted for good.',
+    action: 'Delete project',
+  }))) {
     return;
   }
 

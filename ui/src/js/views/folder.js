@@ -41,8 +41,7 @@ function folderActions({ basePath, createFolder, rename, recovery, removed }) {
 
     async remove(id, name, isFolder) {
       const nameToDelete = isFolder ? `the folder “${name}” and everything inside it` : `“${name}”`;
-      const warning = `Delete ${nameToDelete}? ${recovery}`;
-      if (!(await u.confirm(warning, 'Delete'))) {
+      if (!(await u.confirm({ title: `Delete ${nameToDelete}?`, detail: recovery, action: 'Delete' }))) {
         return;
       }
 
@@ -184,7 +183,7 @@ function projectFolderView({
         window.addEventListener('storage', this.onRecoveryRemoved);
         if (this.canUpload) {
           this.uploads = savedUploads(this.uploadScope).map(record => ({
-            id: record.key, name: record.name, record, file: null, progress: 0,
+            id: record.key, name: record.name, fileName: record.name, record, file: null, progress: 0,
             destinationName: typeof record.destinationName === 'string' ? record.destinationName : record.name,
             state: 'paused', statusText: 'Interrupted. Reselect the original file to resume.', controller: null,
           }));
@@ -219,7 +218,7 @@ function projectFolderView({
           signal: up.controller.signal,
           onSession: (record, persisted) => {
             up.record = record;
-            if (!persisted) u.toast('Browser storage is unavailable. Keep this page open to resume this upload.', 'warning');
+            if (!persisted) u.toast('Keep this page open. This upload cannot resume if you close it.', 'warning');
           },
           onProgress: (pct) => {
             up.progress = pct;
@@ -285,7 +284,7 @@ function projectFolderView({
           return '';
         }
         const date = new Date(this.expiryTarget.expiresAt);
-        return Number.isNaN(date.getTime()) ? this.expiryTarget.expiresAt : date.toLocaleString();
+        return Number.isNaN(date.getTime()) ? this.expiryTarget.expiresAt : date.toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' });
       },
 
       async submitExpiry() {
@@ -316,7 +315,7 @@ function projectFolderView({
         }
 
         const label = ids.length === 1 ? '1 item' : `${ids.length} items`;
-        if (!(await u.confirm(`Delete ${label}? You can restore them from the trash.`, 'Delete'))) {
+        if (!(await u.confirm({ title: `Delete ${label}?`, detail: `You can restore ${ids.length === 1 ? 'it' : 'them'} from the trash.`, action: 'Delete' }))) {
           return;
         }
 

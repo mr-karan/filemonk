@@ -57,7 +57,7 @@ function component({ group, members, projects, grantRole }) {
     },
 
     async removeMember(id, name) {
-      if (!(await u.confirm(`Remove ${name} from this team? They lose access to its projects.`, 'Remove'))) {
+      if (!(await u.confirm({ title: `Remove ${name} from this team?`, detail: 'They lose the access it gave them.', action: 'Remove' }))) {
         return;
       }
 
@@ -75,10 +75,11 @@ function component({ group, members, projects, grantRole }) {
     },
 
     async revoke(projectID, name) {
-      if (!(await u.confirm(
-        `Revoke this team's access to “${name}”? Members keep any access they hold directly.`,
-        'Revoke',
-      ))) {
+      if (!(await u.confirm({
+        title: `Remove this team's access to “${name}”?`,
+        detail: 'Members keep access they have another way.',
+        action: 'Remove access',
+      }))) {
         return;
       }
 

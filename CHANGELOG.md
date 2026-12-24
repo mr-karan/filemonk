@@ -30,6 +30,15 @@ FileMonk uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
   expiry** sets a different time for one batch.
 - Search filters offer choices for file type, size, and uploader in place of
   free text, and each active filter can be removed on its own.
+- Every page and dialog has a cleaner layout and shorter text. Settings group
+  each topic beside its fields, tables show fewer columns, and pages work on a
+  phone.
+- Groups are called teams everywhere in the web interface. The API keeps
+  `groups`.
+- Inviting somebody shows a link to send in place of a bare token.
+- Audit log labels and background jobs are in plain words, such as "Deleted
+  file for good" and "Frees storage from deleted files". Action names in the
+  API and in exports are unchanged.
 
 ### Security
 
@@ -38,6 +47,7 @@ FileMonk uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- The ZIP preview showed each file in a very tall row.
 - A share link downloaded once says "1 download" instead of "1 downloads".
 - Expired access tokens now show **Expired** and have no revoke action.
 - WebDAV could hide an edit or let a stale save overwrite it when two versions

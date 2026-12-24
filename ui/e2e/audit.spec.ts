@@ -20,7 +20,7 @@ test('expands audit details by pointer and keyboard on desktop and mobile', asyn
     await expect(upload).toContainText('Uploaded')
     await upload.click()
     await expect(projectDetails).toBeVisible()
-    await expect(projectDetails.getByText('TUS', { exact: true })).toBeVisible()
+    await expect(projectDetails.getByText('Resumable upload', { exact: true })).toBeVisible()
 
     await page.setViewportSize({ width: 390, height: 844 })
     await page.goto('/admin/audit?action=file&project=' + encodeURIComponent(project))

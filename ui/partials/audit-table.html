@@ -1,12 +1,13 @@
 {{ define "audit-table" }}
+{{- $one := eq .RowHook "project-audit-row" -}}
 <div class="card page-content has-table">
 	<table class="audit-table" data-cy="audit-table">
 		<thead><tr>
 			<th scope="col" class="audit-wide">When</th>
 			<th scope="col">Action</th>
 			<th scope="col">Resource</th>
-			<th scope="col" class="audit-wide">Project</th>
-			<th scope="col">Actor</th>
+			{{ if not $one }}<th scope="col" class="audit-wide">Project</th>{{ end }}
+			<th scope="col">Person</th>
 			<th scope="col" class="audit-wide">Source</th>
 		</tr></thead>
 		{{ range .Rows }}
@@ -28,7 +29,7 @@
 					{{ if .Current.PersonalRedacted }}<span class="audit-subline audit-compact">Personal workspace</span>
 					{{ else }}{{ with .ProjectLabel }}<span class="audit-subline audit-compact">{{ . }}</span>{{ end }}{{ end }}
 				</td>
-				<td class="audit-wide">{{ template "audit-project-label" . }}</td>
+				{{ if not $one }}<td class="audit-wide">{{ template "audit-project-label" . }}</td>{{ end }}
 				<td>
 					{{ Default (Default "Anonymous" .ActorLabel) .ActorName }}
 					{{ if and .ActorName .ActorEmail }}<span class="audit-subline audit-wide">{{ .ActorEmail }}</span>{{ end }}
@@ -44,7 +45,7 @@
 						<div><dt>Action</dt><dd>{{ .Label }} <code>{{ .Action }}</code></dd></div>
 						<div><dt>Timestamp (UTC)</dt><dd><time datetime="{{ .Timestamp }}">{{ .Timestamp }}</time></dd></div>
 						<div data-audit-local-row hidden><dt>Local time</dt><dd><time datetime="{{ .Timestamp }}" data-audit-local></time></dd></div>
-						<div><dt>Actor</dt><dd>
+						<div><dt>Person</dt><dd>
 							{{ $actor := Default (Default "Anonymous" .ActorLabel) .ActorName }}
 							{{ if .ActorURL }}<a href="{{ .ActorURL }}">{{ $actor }}</a>{{ else }}{{ $actor }}{{ end }}
 							{{ if and .ActorEmail (ne $actor .ActorEmail) }}<span class="audit-subline">{{ .ActorEmail }}</span>{{ end }}

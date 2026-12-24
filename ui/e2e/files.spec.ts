@@ -234,7 +234,7 @@ test.describe('Expiry', () => {
 
     await page.locator('tr[data-name="perishable.txt"] .row-actions > ot-dropdown > button').click()
     await page.click('tr[data-name="perishable.txt"] [data-cy="btn-expiry"]')
-    await expect(page.locator('dialog[open]')).toContainText('moved to the trash')
+    await expect(page.locator('dialog[open]')).toContainText('moves to the trash')
     await page.selectOption('[data-cy="expiry-days"]', '7')
     await page.click('[data-cy="btn-save-expiry"]')
 
@@ -246,7 +246,7 @@ test.describe('Expiry', () => {
     await row.locator('.row-actions > ot-dropdown > button').click()
     await page.click('tr[data-name="perishable.txt"] [data-cy="btn-expiry"]')
     await expect(page.locator('[data-cy="expiry-days"]')).toHaveValue('current')
-    await expect(page.locator('dialog[open]')).toContainText('Expires')
+    await expect(page.locator('dialog[open]')).toContainText('Keep current expiry (')
     await page.click('[data-cy="btn-save-expiry"]')
     await expect(row).toContainText('Expires', { timeout: 15_000 })
 

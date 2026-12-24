@@ -40,7 +40,7 @@ test('server filters survive navigation and can be cleared individually', async 
     await page.locator('[data-cy="search-filters-toggle"]').click()
     await page.locator('[data-cy="search-min-size"]').selectOption({ label: '1 MB' })
     await page.locator('[data-cy="search-apply"]').click()
-    await expect(page.getByText('No entries match these filters on this page.', { exact: false })).toBeVisible()
+    await expect(page.getByText('Nothing on this page matches these filters.', { exact: false })).toBeVisible()
     await page.locator('[data-cy="search-clear-all"]').click()
     await expect(page.locator('tbody tr[data-name]')).toHaveCount(2)
     const response = await page.goto(`/p/${slug}?min_size=20&max_size=1`)

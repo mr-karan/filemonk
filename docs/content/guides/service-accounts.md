@@ -38,7 +38,7 @@ Both the role and the token must permit the operation.
 
 1. Under **Administration > Service accounts**, select **Manage tokens** for
    `Release reporter`.
-2. Select **Issue token**. Give the token a name you can recognize during
+2. Select **New token**. Give the token a name you can recognize during
    rotation, such as `Release notes March`.
 3. Enter `reports` in **Project slug**. Find the slug after `/p/` in the
    project's URL. Choose **All projects** only if the job needs access to

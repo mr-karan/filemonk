@@ -11,8 +11,7 @@
 	<form class="settings" @submit.prevent="save">
 		<article class="card settings-section">
 			<header>
-				<h2 class="card-title">{{ Icon "upload" }} Uploads</h2>
-				<p class="section-hint">How much may arrive, and in what pieces.</p>
+				<h2 class="card-title">Uploads</h2>
 			</header>
 
 			<div data-field class="field-stack">
@@ -20,35 +19,31 @@
 				<label class="switch-row">
 					<input type="checkbox" role="switch" x-model="form.maxFileSizeUnlimited"
 						{{ if eq .Settings.MaxFileSizeBytes 0 }}checked{{ end }} data-cy="max-file-size-unlimited" />
-					No maximum (unlimited)
+					No maximum
 				</label>
-				<div class="hstack gap-2">
+				<div class="input-unit">
 					<input type="number" x-model.number="form.maxFileSizeGiB" min="0.5" step="0.5"
 						:disabled="form.maxFileSizeUnlimited" {{ if eq .Settings.MaxFileSizeBytes 0 }}disabled{{ end }}
-						:required="!form.maxFileSizeUnlimited" aria-label="Maximum file size in GiB" style="max-width: 8rem;"
+						:required="!form.maxFileSizeUnlimited" aria-label="Maximum file size in GiB"
 						data-cy="max-file-size" />
 					<span class="text-light">GiB</span>
 				</div>
-				<small data-hint>Largest single upload accepted. Select "No maximum (unlimited)" to allow uploads of any size.</small>
 			</div>
 
 			<label data-field>
 				Upload chunk size
-				<div class="hstack gap-2">
-					<input type="number" x-model.number="form.chunkSizeMiB" min="5" step="1" style="max-width: 8rem;"
+				<div class="input-unit">
+					<input type="number" x-model.number="form.chunkSizeMiB" min="5" step="1"
 						data-cy="chunk-size" />
 					<span class="text-light">MiB</span>
 				</div>
-				<small data-hint>
-					Browser upload size per request (minimum setting: 5 MiB).
-					Other TUS clients can use different PATCH sizes. Larger browser chunks mean fewer round trips.
-				</small>
+				<small data-hint>Lower it if a proxy in front of FileMonk rejects large requests. At least 5 MiB.</small>
 			</label>
 
 			<label data-field>
 				<input type="checkbox" role="switch" x-model="form.restrictFileTypes" {{ if .Settings.AllowedFileExtensions }}checked{{ end }} data-cy="restrict-file-types" />
-				Restrict uploaded file types
-				<small data-hint>Checks filename extensions only. It does not inspect contents or replace malware scanning. Existing files are unaffected.</small>
+				Only allow some file types
+				<small data-hint>Checks the file name, not its contents. Existing files stay.</small>
 			</label>
 
 			<div x-show="form.restrictFileTypes" x-cloak>
@@ -56,7 +51,7 @@
 					Allowed extensions
 					<textarea x-model="form.allowedFileExtensionsText" rows="3" placeholder=".pdf, .jpg, .tar.gz"
 						data-cy="allowed-file-extensions" :required="form.restrictFileTypes"></textarea>
-					<small data-hint>Separate extensions with commas or new lines. Compound extensions such as .tar.gz are supported.</small>
+					<small data-hint>Separate with commas or new lines.</small>
 				</label>
 
 				<label data-field>
@@ -69,72 +64,50 @@
 
 		<article class="card settings-section">
 			<header>
-				<h2 class="card-title">{{ Icon "clock" }} Lifetime</h2>
-				<p class="section-hint">How long files live when nobody says otherwise.</p>
+				<h2 class="card-title">Lifetime and storage</h2>
 			</header>
 
 			<label data-field>
 				Default file lifetime
-				<div class="hstack gap-2">
+				<div class="input-unit">
 					<input type="number" x-model.number="form.default_ttl_days" value="{{ .Settings.DefaultTTLDays }}" min="0"
-						:max="form.max_ttl_days || null" {{ if .Settings.MaxTTLDays }}max="{{ .Settings.MaxTTLDays }}"{{ end }} style="max-width: 6rem;"
+						:max="form.max_ttl_days || null" {{ if .Settings.MaxTTLDays }}max="{{ .Settings.MaxTTLDays }}"{{ end }}
 						data-cy="default-ttl" />
 					<span class="text-light">days</span>
 				</div>
 				<small data-hint>
-					Used when the upload, folder, and team supply no lifetime.
-					{{ if .Settings.MaxTTLDays }}A value of 0 uses the maximum.{{ else }}A value of 0 keeps files indefinitely.{{ end }}
-					A file that reaches this age is moved to the trash, not destroyed.
+					Then the file moves to the trash. A project, team, folder or upload can set its own.
+					{{ if .Settings.MaxTTLDays }}0 uses the maximum.{{ else }}0 keeps files forever.{{ end }}
 				</small>
 			</label>
 
 			<label data-field>
 				Maximum file lifetime
-				<div class="hstack gap-2">
+				<div class="input-unit">
 					<input type="number" x-model.number="form.max_ttl_days" value="{{ .Settings.MaxTTLDays }}"
-						min="0" required style="max-width: 6rem;" data-cy="max-ttl-days" />
+						min="0" required data-cy="max-ttl-days" />
 					<span class="text-light">days</span>
 				</div>
-				<small data-hint>Set to 0 to turn the cap off. Save the cap to preview which existing files it would affect.</small>
+				<small data-hint>0 means no maximum. After you save, you can apply it to existing files.</small>
 			</label>
 
 			<label data-field>
 				Trash retention
-				<div class="hstack gap-2">
-					<input type="number" x-model.number="form.trash_retention_days" min="0" style="max-width: 6rem;"
+				<div class="input-unit">
+					<input type="number" x-model.number="form.trash_retention_days" min="0"
 						data-cy="trash-retention" />
 					<span class="text-light">days</span>
 				</div>
-				<small data-hint>
-					How long a deleted file or folder stays restorable before it is destroyed for good.
-					0 keeps the trash forever, which also means nothing is ever reclaimed &mdash; including
-					expired files.
-				</small>
+				<small data-hint>Then deleted files are gone for good. 0 keeps them forever, and they keep using storage.</small>
 			</label>
 			<label data-field>
 				Versions per file
-				<input type="number" x-model.number="form.file_version_limit" value="{{ .Settings.FileVersionLimit }}" min="1" max="100" required data-cy="file-version-limit">
-				<small data-hint>Includes the current version. Default: 10. Lower limits apply on each file's next replacement or restore. Retained versions count toward quota.</small>
+				<input type="number" x-model.number="form.file_version_limit" value="{{ .Settings.FileVersionLimit }}" min="1" max="100" required class="short" data-cy="file-version-limit">
+				<small data-hint>Includes the current one. All versions count toward the quota.</small>
 			</label>
 
-			{{/* The two windows stack, and nobody expects that until they read
-			     it, so it is computed here rather than explained in prose. */}}
-			<p class="section-hint" x-show="form.default_ttl_days || form.max_ttl_days" x-cloak>
-				{{ Icon "info" }}
-				A file uploaded today is kept for
-				<strong x-text="defaultLifetimeDays"></strong> days, then recoverable from the trash for
-				<template x-if="form.trash_retention_days > 0">
-					<span><strong x-text="form.trash_retention_days"></strong> more &mdash;
-					<strong x-text="defaultLifetimeDays + form.trash_retention_days"></strong> days in total
-					before its bytes are released.</span>
-				</template>
-				<template x-if="form.trash_retention_days === 0">
-					<span>ever, because trash retention is 0 &mdash; so its bytes are never released.</span>
-				</template>
-			</p>
-
-			{{ template "settings-quota-input" dict "ID" "default-project-quota" "Label" "Default project quota" "Model" "form.default_project_quota_bytes" "Bytes" .Settings.DefaultProjectQuotaBytes "Hint" "Applies to regular projects without a project or team quota. 0 allows unlimited storage." }}
-			{{ template "settings-quota-input" dict "ID" "default-user-quota" "Label" "Default user quota" "Model" "form.user_quota_bytes" "Bytes" .Settings.UserQuotaBytes "Hint" "Applies across all projects. 0 allows unlimited storage." }}
+			{{ template "settings-quota-input" dict "ID" "default-project-quota" "Label" "Default project quota" "Model" "form.default_project_quota_bytes" "Bytes" .Settings.DefaultProjectQuotaBytes "Hint" "For projects without their own or a team quota. 0 is unlimited." }}
+			{{ template "settings-quota-input" dict "ID" "default-user-quota" "Label" "Default user quota" "Model" "form.user_quota_bytes" "Bytes" .Settings.UserQuotaBytes "Hint" "Across all their projects. 0 is unlimited." }}
 		</article>
 
 		<article class="card settings-section">
@@ -142,21 +115,21 @@
 			<label data-field>
 				<input type="checkbox" role="switch" x-model="form.personal_workspaces_enabled"
 					{{ if .Settings.PersonalWorkspacesEnabled }}checked{{ end }} data-cy="personal-workspaces-enabled" />
-				Enable My files
-				<small data-hint>Turning this off hides My files. Owners can still open existing spaces from All projects.</small>
+				My files
+				<small data-hint>Gives each person a private space. If you turn it off, people can still open existing ones from All projects.</small>
 			</label>
-			{{ template "settings-quota-input" dict "ID" "personal-quota-bytes" "Label" "Quota per workspace" "Model" "form.personal_quota_bytes" "Bytes" .Settings.PersonalQuotaBytes "Hint" "0 allows unlimited storage." }}
+			{{ template "settings-quota-input" dict "ID" "personal-quota-bytes" "Label" "Quota per workspace" "Model" "form.personal_quota_bytes" "Bytes" .Settings.PersonalQuotaBytes "Hint" "0 is unlimited." }}
 			<label data-field>
 				Default personal file lifetime (days)
 				<input type="number" x-model.number="form.personal_default_ttl_days" value="{{ .Settings.PersonalDefaultTTLDays }}"
-					min="0" :max="personalLifetimeCap || null" {{ with .Settings.FileTTLCap true }}max="{{ . }}"{{ end }} required data-cy="personal-default-ttl" />
-				<small data-hint>0 uses the effective maximum when set and otherwise keeps files indefinitely.</small>
+					min="0" class="short" :max="personalLifetimeCap || null" {{ with .Settings.FileTTLCap true }}max="{{ . }}"{{ end }} required data-cy="personal-default-ttl" />
+				<small data-hint>0 uses the maximum, or keeps files forever if there is none.</small>
 			</label>
 			<label data-field>
 				Maximum personal file lifetime (days)
 				<input type="number" x-model.number="form.personal_max_ttl_days" value="{{ .Settings.PersonalMaxTTLDays }}"
-					min="0" required data-cy="personal-max-ttl" />
-				<small data-hint>0 uses the instance maximum. When both are set, the shorter maximum applies.</small>
+					min="0" required class="short" data-cy="personal-max-ttl" />
+				<small data-hint>0 uses the instance maximum. If both are set, the shorter one applies.</small>
 			</label>
 		</article>
 		{{ template "settings-savebar" . }}
@@ -164,13 +137,13 @@
 	{{ if .Settings.FileTTLCap true }}
 	<article class="card settings-section" data-cy="file-ttl-preview">
 		<header>
-			<h2 class="card-title">Apply lifetime caps to existing files</h2>
+			<h2 class="card-title">Existing files</h2>
 		</header>
 		{{ if .FileTTLPreviewError }}
-		<p>The file lifetime preview is unavailable. Reload this page to try again.</p>
+		<p>Could not load this list. Reload the page to try again.</p>
 		{{ else if .FileTTLImpact }}
-		<p>Deadlines are based on when the job is queued.</p>
-		<table>
+		<p>These files are kept for longer than the maximum. If you apply it to them, the maximum counts from today.</p>
+		<table class="mb-4">
 			<thead><tr><th>Project</th><th>Files</th><th>Size</th></tr></thead>
 			<tbody>
 				{{ range .FileTTLImpact }}
@@ -181,9 +154,8 @@
 		<button type="button" @click="applyFileTTL({{ .Settings.MaxTTLDays }}, {{ .Settings.PersonalMaxTTLDays }})" :disabled="isLoading('fileTTL')"
 			data-cy="apply-file-ttl">Apply to existing files</button>
 		{{ else }}
-		<p>All live files are within their lifetime caps.</p>
+		<p>No existing files are kept for longer than the maximum.</p>
 		{{ end }}
-		<a href="/admin/jobs">Background jobs</a>
 	</article>
 	{{ end }}
 	</div>

@@ -51,20 +51,20 @@ func (s *Server) handleError(w http.ResponseWriter, r *http.Request, err error) 
 		http.Redirect(w, r, "/login", http.StatusSeeOther)
 	case errors.Is(err, errNotFound):
 		s.errorPage(w, r, http.StatusNotFound, "Not found",
-			"That page doesn't exist, or you don't have access to it.")
+			"This page does not exist, or you do not have access to it.")
 	case errors.Is(err, errForbidden):
 		s.errorPage(w, r, http.StatusForbidden, "Not allowed",
-			"You don't have permission to view this.")
+			"You do not have permission to view this.")
 	default:
 		s.deps.Logger.Error("page failed", "path", r.URL.Path, "error", err)
 		s.errorPage(w, r, http.StatusInternalServerError, "Something went wrong",
-			"The page couldn't be loaded. Try again, and check the server logs if it persists.")
+			"The page could not be loaded. Try again in a moment.")
 	}
 }
 
 func (s *Server) NotFoundPage(w http.ResponseWriter, r *http.Request) {
 	s.errorPage(w, r, http.StatusNotFound, "Not found",
-		"That page doesn't exist. Check the address, or head back to your projects.")
+		"This page does not exist.")
 }
 
 // staticHandler serves ui/dist. Fingerprinted asset URLs carry ?v=, so

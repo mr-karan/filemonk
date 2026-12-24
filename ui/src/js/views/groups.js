@@ -46,10 +46,11 @@ function component() {
     },
 
     async remove(id, name) {
-      if (!(await u.confirm(
-        `Delete the group “${name}”? Any access granted through it is revoked.`,
-        'Delete',
-      ))) {
+      if (!(await u.confirm({
+        title: `Delete the team “${name}”?`,
+        detail: 'Its members lose the access it gave them.',
+        action: 'Delete',
+      }))) {
         return;
       }
 

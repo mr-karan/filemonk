@@ -36,7 +36,7 @@ function component() {
       });
 
       // Redemption also establishes the HttpOnly browser session.
-      u.redirect('/', 'Password set — you are signed in');
+      u.redirect('/', 'Password set');
     },
   };
 }

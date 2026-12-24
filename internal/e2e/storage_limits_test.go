@@ -310,7 +310,7 @@ func TestUserQuotaAcrossUploadSurfaces(t *testing.T) {
 	}
 	for _, check := range []struct{ url, token, content string }{
 		{"/account", ownerToken, "21 B used"},
-		{"/admin/users", adminToken, "21 B / 7 B"},
+		{"/admin/users", adminToken, "21 B of 7 B"},
 		{"/admin/users", adminToken, `data-cy="user-quota-unit"`},
 		{"/admin/users", adminToken, `x-if="!quotaUser.isServiceAccount"`},
 		{"/admin/settings/files", adminToken, "personal-max-ttl"},

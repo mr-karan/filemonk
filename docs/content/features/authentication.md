@@ -96,7 +96,7 @@ fixed message. Text supplied by the identity provider is never displayed.
 | `user.oidc.link` | Linked SSO identity | First-time email link or legacy issuer upgrade. Includes `provider`, `issuer`, and `subject`. |
 | `user.oidc.denied` | SSO sign-in denied | Policy denial after a verified ID token. Includes `provider`, `issuer`, `subject`, `email`, `email_verified`, and `reason`. |
 | `user.oidc.unlink` | Unlinked SSO identity | An administrator unlinks an account's SSO identity. Includes `email`, `provider`, and `issuer`. |
-| `user.register` | Registered user | Auto-provisioned SSO account. Includes `provider`, `issuer`, and `pending_approval`. |
+| `user.register` | Signed up | Auto-provisioned SSO account. Includes `provider`, `issuer`, and `pending_approval`. |
 | `user.approve` | Approved user | An administrator approves a sign-up. Includes `email` and `groups`. |
 | `user.decline` | Declined user | An administrator declines a sign-up. Includes `email`. |
 
@@ -130,7 +130,7 @@ effect while `features.enable_registration` is `false`.
   addresses can create their own account. Leave it empty to use the allowlist
   above. When the allowlist is not empty, each sign-up domain must also be on
   it. An administrator can still invite anyone the allowlist admits.
-- **Require administrator approval** (`registration_requires_approval`, off by
+- **Ask an administrator to approve new accounts** (`registration_requires_approval`, off by
   default) creates new accounts without access. The person sees "Your account
   is waiting for an administrator to approve it." until somebody approves them.
   Invited people skip approval.
@@ -140,7 +140,7 @@ for approval**, and administrators see their number in the navigation. With a
 mail relay configured, every administrator who has signed in gets an email for
 each sign-up, and the person gets one when they are approved.
 
-**Approve** lets you pick the groups the person joins, for one account or
+**Approve** lets you pick the teams the person joins, for one account or
 several at once. **Decline** leaves the account deactivated, so signing in again
 does not create another request. Reactivate the account to change your mind.
 
@@ -164,9 +164,9 @@ Accounts** (`password_login_enabled`).
 
 ### Password recovery without SMTP
 
-In **Administration > Users**, select **Reissue invitation** to copy a fresh
+In **Administration > Users**, select **New invitation link** to copy a fresh
 invitation link for an account that has yet to join. For a joined account,
-**Email reset link** sends the link to the user's email address and requires SMTP.
+**Reset password** sends a link to the user's email address and requires SMTP.
 
 If SMTP is unavailable, set `FILEMONK_ADMIN_PASSWORD` to the new password in
 the CLI environment on the FileMonk host. Run the command that matches the

@@ -3,19 +3,18 @@
 
 <section x-data="groupsView">
 	<header class="page-header">
-		<div>
-			<h1 class="page-title">Groups <span>({{ .Total }})</span></h1>
-			<p class="page-subtitle">Share with several people at once by granting access to a group.</p>
-		</div>
+		<h1 class="page-title">Teams <span>({{ .Total }})</span></h1>
 		<div class="page-actions">
+			{{ if or .Query (gt .Page.Pages 1) }}
 			<form method="get" class="search-form">
 				<fieldset class="group">
-					<input type="search" name="q" value="{{ .Query }}" placeholder="Search groups" aria-label="Search groups" />
+					<input type="search" name="q" value="{{ .Query }}" placeholder="Search teams" aria-label="Search teams" />
 					<button type="submit" class="outline" aria-label="Search">{{ Icon "search" }}</button>
 				</fieldset>
 			</form>
+			{{ end }}
 			<button type="button" @click="openNew" data-cy="btn-new-group">
-				{{ Icon "plus" }} New group
+				{{ Icon "plus" }} New team
 			</button>
 		</div>
 	</header>
@@ -24,9 +23,9 @@
 
 	{{ if .Groups }}
 		<div class="card page-content has-table" {{ if eq .Page.Pages 1 }}x-data="table({ sort: 'name' })"{{ end }}>
-			{{ if eq .Page.Pages 1 }}
+			{{ if and (eq .Page.Pages 1) (not .Query) }}
 			<div class="table-toolbar">
-				<input type="search" placeholder="Filter groups" aria-label="Filter groups"
+				<input type="search" placeholder="Filter teams" aria-label="Filter teams"
 					data-cy="group-filter" x-model="query" @keydown.escape="resetFilters()" />
 				<span class="table-count" x-cloak x-show="filtered" x-text="`${matches} of ${total}`"></span>
 			</div>
@@ -34,8 +33,8 @@
 			<table>
 				<thead>
 					<tr>
-						<th>{{ template "sort-label" dict "Key" "name" "Label" "Group" "Page" .Page }}</th>
-						<th>{{ template "sort-label" dict "Key" "members" "Label" "Members" "Page" .Page }}</th>
+						<th>{{ template "sort-label" dict "Key" "name" "Label" "Team" "Page" .Page }}</th>
+						<th class="hide-sm">{{ template "sort-label" dict "Key" "members" "Label" "Members" "Page" .Page }}</th>
 						<th class="hide-md">{{ template "sort-label" dict "Key" "created" "Label" "Created" "Page" .Page }}</th>
 						<th class="actions"><span class="sr-only">Actions</span></th>
 					</tr>
@@ -56,7 +55,7 @@
 									</div>
 								</div>
 							</td>
-							<td>
+							<td class="hide-sm">
 								{{ if .Members }}
 									<div class="hstack gap-1">
 										{{ range .Members }}
@@ -97,7 +96,7 @@
 					{{ if eq .Page.Pages 1 }}
 					<tr class="table-no-matches" data-table-skip x-cloak x-show="matches === 0">
 						<td colspan="4">
-							No group matches this filter.
+							No team matches this filter.
 							<button type="button" class="ghost small" @click="resetFilters()">Clear</button>
 						</td>
 					</tr>
@@ -109,17 +108,17 @@
 		<div class="card">
 			<div class="empty">
 				{{ Icon "users" }}
-				<h2>{{ if .Query }}No matches{{ else }}No groups yet{{ end }}</h2>
+				<h2>{{ if .Query }}No matches{{ else }}No teams yet{{ end }}</h2>
 				<p>
 					{{ if .Query }}
-						No group matches “{{ .Query }}”.
+						No team matches “{{ .Query }}”.
 					{{ else }}
-						Groups let you grant a whole team access to a folder in one step, instead of adding people one by one.
+						Give a team access to a project or folder and every member gets it.
 					{{ end }}
 				</p>
 				{{ if not .Query }}
 					<div class="page-actions">
-						<button type="button" @click="openNew">{{ Icon "plus" }} New group</button>
+						<button type="button" @click="openNew">{{ Icon "plus" }} New team</button>
 					</div>
 				{{ end }}
 			</div>
@@ -128,7 +127,7 @@
 
 	<dialog x-ref="dialog" closedby="any">
 		<form @submit.prevent="submit">
-			<header><h3 x-text="editing ? 'Edit group' : 'New group'"></h3></header>
+			<header><h3 x-text="editing ? 'Edit team' : 'New team'"></h3></header>
 			<div>
 				<label data-field>
 					Name
@@ -144,7 +143,7 @@
 				<button type="button" class="outline" @click="$refs.dialog.close()">Cancel</button>
 				<button type="submit" data-spinner="small"
 					:aria-busy="isLoading('groups')" :disabled="isLoading('groups')" data-cy="btn-save-group">
-					<span x-text="editing ? 'Save' : 'Create group'"></span>
+					<span x-text="editing ? 'Save' : 'Create team'"></span>
 				</button>
 			</footer>
 		</form>
@@ -156,9 +155,9 @@
 		{{/* Oat only pads p/div/section dialog children, so the body needs
 		     this wrapper or the list would sit flush against the edge. */}}
 		<div>
-			<p class="text-light" role="status" aria-live="polite" x-show="membersLoading">Refreshing members…</p>
+			<p class="text-light" role="status" aria-live="polite" x-show="membersLoading">Loading members…</p>
 			<template x-if="memberTarget.members.length === 0">
-				<p class="text-light">Nobody is in this group yet.</p>
+				<p class="text-light">No members yet.</p>
 			</template>
 
 			<ul class="unstyled share-list" x-show="memberTarget.members.length > 0" data-cy="member-list">

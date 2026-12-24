@@ -74,7 +74,7 @@ or change which team owns a project.
 ## Teams
 
 Instance administrators create teams, choose their members, and set their limits
-under **Administration > Groups**. The web interface and the API call a team a group.
+under **Administration > Teams**. The API calls a team a group.
 Everyone who can sign in can see the teams and their members, because the share
 dialog lists them.
 
@@ -104,7 +104,7 @@ everyone view a handbook project or a shared folder.
 
 ## Personal workspaces
 
-If an administrator turns on **Enable My files** under **Administration > Settings >
+If an administrator turns on **My files** under **Administration > Settings >
 Files**, each person can open a private workspace in the sidebar.
 
 The owner can upload, use WebDAV, share single files and folders, and read the
@@ -125,7 +125,7 @@ only with people who have joined, and with teams whose administrators you trust.
 This freezes the workspace and suspends its links and shares. Reactivating the
 account brings them back. Deleting the account moves the workspace to the trash.
 
-Turning **Enable My files** off hides it from the sidebar and stops new workspaces.
+Turning **My files** off hides it from the sidebar and stops new workspaces.
 Owners still find an existing one under **All projects**.
 
 If an administrator deletes the workspace of an active person, that person can

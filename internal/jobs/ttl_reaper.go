@@ -33,7 +33,7 @@ func NewTTLReaperJob(
 	}
 	return Job{
 		ID:          id,
-		Description: "Moves expired files to the trash and empties trash past its retention window",
+		Description: "Moves expired files to the trash and empties old trash",
 		Schedule:    "0 */15 * * * *",
 		Run:         worker.run,
 	}
@@ -152,7 +152,7 @@ func NewTokenCleanupJob(tokens *repository.TokenRepository, logger *slog.Logger)
 	logger = logger.With("job", id)
 	return Job{
 		ID:          id,
-		Description: "Cleans up expired refresh tokens",
+		Description: "Removes expired sign-in sessions",
 		Schedule:    "0 0 * * * *",
 		Run: func(ctx context.Context) (int, error) {
 			if err := tokens.CleanupExpired(ctx); err != nil {
@@ -171,7 +171,7 @@ func NewJobRunCleanupJob(store *repository.JobRepository, logger *slog.Logger) J
 	logger = logger.With("job", id)
 	return Job{
 		ID:          id,
-		Description: "Cleans up old job run history",
+		Description: "Removes old job history",
 		Schedule:    "0 0 3 * * *",
 		Run: func(ctx context.Context) (int, error) {
 			cutoff := time.Now().AddDate(0, 0, -jobRunRetentionDays)

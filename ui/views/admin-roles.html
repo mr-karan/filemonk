@@ -3,35 +3,32 @@
 
 <section x-data="rolesView">
 	<header class="page-header">
-		<div>
-			<h1 class="page-title">Roles</h1>
-			<p class="page-subtitle">Reusable permission sets for projects and direct shares.</p>
-		</div>
+		<h1 class="page-title">Roles</h1>
 		<div class="page-actions">
 			<button type="button" @click="openCreate('project')" data-cy="btn-new-project-role">
-				{{ Icon "plus" }} Project role
+				{{ Icon "plus" }} New project role
 			</button>
 			<button type="button" class="outline" @click="openCreate('share')" data-cy="btn-new-share-role">
-				{{ Icon "share-2" }} Share role
+				{{ Icon "plus" }} New share role
 			</button>
 		</div>
 	</header>
 
 	{{ template "admin-nav" . }}
 
-	<div class="settings roles-settings">
+	<div class="settings">
 		<article class="card settings-section">
 			<header>
-				<h2 class="card-title">{{ Icon "folder" }} Project roles</h2>
-				<p class="section-hint">Applied to project members and teams. The project owner always has full access.</p>
+				<h2 class="card-title">Project roles</h2>
+				<p class="section-hint">For project members and teams. The project owner always has full access.</p>
 			</header>
 			{{ template "roles-table" dict "Rows" .ProjectRoles "Scope" "project" }}
 		</article>
 
 		<article class="card settings-section">
 			<header>
-				<h2 class="card-title">{{ Icon "share-2" }} Share roles</h2>
-				<p class="section-hint">Applied only to a named person or group on one file or folder.</p>
+				<h2 class="card-title">Share roles</h2>
+				<p class="section-hint">For a person or team on one shared file or folder.</p>
 			</header>
 			{{ template "roles-table" dict "Rows" .ShareRoles "Scope" "share" }}
 		</article>
@@ -51,7 +48,7 @@
 					Identifier
 					<input type="text" x-model="form.slug" maxlength="100" pattern="[a-z][a-z0-9_-]{1,99}"
 						:readonly="Boolean(form.id)" required data-cy="role-slug" />
-					<small data-hint>Lowercase letters, numbers, hyphens, and underscores. It cannot change after creation.</small>
+					<small data-hint>Lowercase letters, numbers, hyphens and underscores. Cannot be changed later.</small>
 				</label>
 				<label data-field>
 					Description <small data-hint>Optional</small>
@@ -59,11 +56,8 @@
 				</label>
 				<fieldset>
 					<legend>Permissions</legend>
-					<p class="section-hint">Select each operation this role may perform.</p>
-					<div class="stack gap-2">
 						{{ template "role-permission-options" dict "Scope" "project" "Options" .ProjectPermissions }}
 						{{ template "role-permission-options" dict "Scope" "share" "Options" .SharePermissions }}
-					</div>
 				</fieldset>
 			</div>
 			<footer class="hstack justify-end gap-2">
@@ -96,10 +90,7 @@
 						<ul class="role-permission-list">
 							{{ range .Details }}
 							<li data-permission="{{ .Slug }}">
-								<div>
-									<div class="entry-name">{{ .DisplayName }}</div>
-									<div class="entry-meta">{{ .Description }}</div>
-								</div>
+								<span>{{ .DisplayName }}</span>
 								<code>{{ .Slug }}</code>
 							</li>
 							{{ end }}
@@ -124,12 +115,12 @@
 {{ end }}
 
 {{ define "role-permission-options" }}
-	<div class="stack gap-2" x-show="form.scope === {{ ToJSON .Scope }}">
+	<div class="choice-list" data-columns x-show="form.scope === {{ ToJSON .Scope }}">
 		{{ range .Options }}
-		<label class="hstack gap-2">
+		<label>
 			<input type="checkbox" value="{{ .Slug }}" x-model="form.permissions"
 				{{ if eq .Slug "project.read" }}disabled{{ end }} />
-			<span><span>{{ .DisplayName }}</span><small class="entry-meta">{{ .Description }}</small></span>
+			{{ .DisplayName }}
 		</label>
 		{{ end }}
 	</div>

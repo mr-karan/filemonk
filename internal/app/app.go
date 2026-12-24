@@ -617,13 +617,13 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 	for _, job := range []jobs.Job{
 		{
 			ID:          "upload_cleanup",
-			Description: "Removes expired upload sessions and completion receipts",
+			Description: "Removes unfinished uploads",
 			Schedule:    "0 */5 * * * *",
 			Run:         uploadSessions.CleanupExpiredUploads,
 		},
 		{
 			ID:          repository.FileTTLBackfillJobID,
-			Description: "Applies the file lifetime cap to existing files on request",
+			Description: "Applies the maximum lifetime to existing files",
 			Schedule:    "0 * * * * *",
 			QueuedOnly:  true,
 			Run:         fileTTLBackfill.Run,

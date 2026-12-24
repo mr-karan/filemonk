@@ -62,7 +62,7 @@ func NewReconcilerJob(store *repository.JobRepository, storageManager *storage.M
 	}
 	return Job{
 		ID:          id,
-		Description: "Reports missing storage objects, stalled uploads and checksum mismatches",
+		Description: "Checks storage for missing or damaged files",
 		Schedule:    "0 */30 * * * *",
 		Run:         worker.run,
 	}

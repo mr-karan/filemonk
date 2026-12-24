@@ -147,13 +147,13 @@ export function previewMixin() {
 
       if (kind === 'svg') {
         p.state = 'none';
-        p.reason = 'SVG files are not previewed for security reasons. Download the file to view it.';
+        p.reason = 'SVG files can run scripts, so they are not shown here.';
       } else if (kind === 'none') {
         p.state = 'none';
-        p.reason = 'This type of file has no preview. Download it to open it locally.';
+        p.reason = 'This type of file has no preview.';
       } else if (ceiling && f.size > ceiling) {
         p.state = 'none';
-        p.reason = `Too large to preview (the limit for this type is ${ceiling / MB} MB). Download it instead.`;
+        p.reason = `Files of this type over ${ceiling / MB} MB are not previewed.`;
       } else if (!isText && kind !== 'image' && kind !== 'zip') {
         // The PDF viewer and media elements draw their own chrome and load
         // progressively; only text and images have a real "loading" phase.
@@ -231,7 +231,7 @@ export function previewMixin() {
           return;
         }
         this.preview.state = 'error';
-        this.preview.reason = 'The preview could not be loaded. You can still download the file.';
+        this.preview.reason = 'The preview could not be loaded.';
       }
     },
 
