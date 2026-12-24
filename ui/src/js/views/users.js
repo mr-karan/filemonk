@@ -53,7 +53,7 @@ function component(inviteBase) {
         return;
       }
       await api('userGroups', `/users/${this.groupsUserID}/groups`, 'PUT', { group_ids: this.groupIDs });
-      u.reload(`Groups saved for ${this.groupsFor}`);
+      u.reload(`Teams saved for ${this.groupsFor}`);
     },
 
     async decline(id, name) {
@@ -146,7 +146,7 @@ function component(inviteBase) {
     async deleteUser(id, name) {
       if (!(await u.confirm({
         title: `Delete ${name}?`,
-        detail: 'Their personal files go to the trash.',
+        detail: 'They lose access now, and you cannot undo this. Their personal files go to the trash.',
         action: 'Delete user',
       }))) {
         return;

@@ -64,7 +64,7 @@ export function shareMixin({ slug, groups, defaultRole, expiry, linksEnabled }) 
 
     subjectName(grant) {
       return grant.subject.type === 'group'
-        ? grant.subject.group?.name || 'Unknown group'
+        ? grant.subject.group?.name || 'Unknown team'
         : grant.subject.user?.name || 'Unknown user';
     },
 

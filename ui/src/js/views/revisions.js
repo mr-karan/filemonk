@@ -12,7 +12,7 @@ function component({ slug, userID, fileID, folderID, name, revisionID }) {
     async restore(sourceID) {
       if (!await u.confirm({
         title: 'Restore this version?',
-        detail: 'It becomes the current version, and the others stay in the history.',
+        detail: 'It becomes the current version. If the file is at its version limit, the oldest version is removed.',
         action: 'Restore',
         variant: 'primary',
       })) return;

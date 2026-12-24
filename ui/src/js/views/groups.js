@@ -38,10 +38,10 @@ function component() {
     async submit() {
       if (this.editing) {
         await api('groups', `/groups/${this.editing}`, 'PATCH', this.form);
-        u.reload('Group updated');
+        u.reload('Team updated');
       } else {
         await api('groups', '/groups', 'POST', this.form);
-        u.reload(`Group “${this.form.name}” created`);
+        u.reload(`Team “${this.form.name}” created`);
       }
     },
 
@@ -55,7 +55,7 @@ function component() {
       }
 
       await api('groups', `/groups/${id}`, 'DELETE');
-      u.reload(`Group “${name}” deleted`);
+      u.reload(`Team “${name}” deleted`);
     },
 
     async openMembers(id, name, members) {

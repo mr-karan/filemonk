@@ -40,7 +40,7 @@
 				</td>
 			</tr>
 			<tr id="audit-detail-{{ .ID }}" data-cy="audit-detail" class="audit-detail" x-show="expanded" x-cloak>
-				<td colspan="6" data-audit-detail-cell>
+				<td colspan="{{ if $one }}5{{ else }}6{{ end }}" data-audit-detail-cell>
 					<dl class="audit-details">
 						<div><dt>Action</dt><dd>{{ .Label }} <code>{{ .Action }}</code></dd></div>
 						<div><dt>Timestamp (UTC)</dt><dd><time datetime="{{ .Timestamp }}">{{ .Timestamp }}</time></dd></div>

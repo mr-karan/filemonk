@@ -103,7 +103,7 @@
 			<label data-field>
 				Versions per file
 				<input type="number" x-model.number="form.file_version_limit" value="{{ .Settings.FileVersionLimit }}" min="1" max="100" required class="short" data-cy="file-version-limit">
-				<small data-hint>Includes the current one. All versions count toward the quota.</small>
+				<small data-hint>Includes the current one. All versions count toward the quota. A lower limit applies when a file is next replaced or restored.</small>
 			</label>
 
 			{{ template "settings-quota-input" dict "ID" "default-project-quota" "Label" "Default project quota" "Model" "form.default_project_quota_bytes" "Bytes" .Settings.DefaultProjectQuotaBytes "Hint" "For projects without their own or a team quota. 0 is unlimited." }}

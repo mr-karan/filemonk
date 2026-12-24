@@ -48,7 +48,7 @@ var permissionCatalogue = []actionDefinition{
 	{PermissionDefinition{ActionFileUpload, "Upload files", "Upload files below the granted scope.", []Scope{ScopeProject, ScopeShare}}, func(c *Capabilities) *bool { return &c.CanUpload }},
 	{PermissionDefinition{ActionFileRename, "Rename files", "Rename files below the granted scope.", []Scope{ScopeProject, ScopeShare}}, func(c *Capabilities) *bool { return &c.CanRenameFiles }},
 	{PermissionDefinition{ActionFileMove, "Move files", "Move files within a project.", []Scope{ScopeProject}}, func(c *Capabilities) *bool { return &c.CanMoveFiles }},
-	{PermissionDefinition{ActionFileMetadataEdit, "Set file expiry", "Change when a file is deleted.", []Scope{ScopeProject}}, func(c *Capabilities) *bool { return &c.CanEditFileMetadata }},
+	{PermissionDefinition{ActionFileMetadataEdit, "Edit file details", "Change a file's expiry and metadata.", []Scope{ScopeProject}}, func(c *Capabilities) *bool { return &c.CanEditFileMetadata }},
 	{PermissionDefinition{ActionFileDelete, "Delete files", "Move files to trash.", []Scope{ScopeProject, ScopeShare}}, func(c *Capabilities) *bool { return &c.CanDeleteFiles }},
 	{PermissionDefinition{ActionShareManage, "Manage sharing", "Create, change, or revoke shares.", []Scope{ScopeProject}}, func(c *Capabilities) *bool { return &c.CanCreateShares }},
 	{PermissionDefinition{ActionAuditRead, "View audit log", "View the project audit log.", []Scope{ScopeProject}}, func(c *Capabilities) *bool { return &c.CanViewAuditLogs }},

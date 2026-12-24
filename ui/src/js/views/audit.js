@@ -21,10 +21,11 @@ for (const time of document.querySelectorAll('[data-audit-local]')) {
 
 const compact = window.matchMedia('(max-width: 900px)');
 const detailCells = document.querySelectorAll('[data-audit-detail-cell]');
+const columns = detailCells[0]?.colSpan;
 
 function resizeDetailCells() {
   for (const cell of detailCells) {
-    cell.colSpan = compact.matches ? 3 : 6;
+    cell.colSpan = compact.matches ? 3 : columns;
   }
 }
 

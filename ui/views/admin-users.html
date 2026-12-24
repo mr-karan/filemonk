@@ -110,7 +110,7 @@
 									<span class="badge" data-variant="success">Active</span>
 								{{ else if eq $status "active" }}
 									<span class="badge" data-variant="success" data-cy="badge-joined"
-										title="Signs in with {{ if and .PasswordHash .OIDCProvider }}password or SSO{{ else if .OIDCProvider }}SSO{{ else }}password{{ end }}">Active</span>
+										{{ if or .PasswordHash .OIDCProvider }}title="Signs in with {{ if and .PasswordHash .OIDCProvider }}password or SSO{{ else if .OIDCProvider }}SSO{{ else }}password{{ end }}"{{ end }}>Active</span>
 								{{ else }}
 									<span class="badge" data-variant="warning" data-cy="badge-invited">Invited</span>
 								{{ end }}

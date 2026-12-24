@@ -41,8 +41,8 @@ Both the role and the token must permit the operation.
 2. Select **New token**. Give the token a name you can recognize during
    rotation, such as `Release notes March`.
 3. Enter `reports` in **Project slug**. Find the slug after `/p/` in the
-   project's URL. Choose **All projects** only if the job needs access to
-   every project the account can reach, including future grants.
+   project's URL. Select **All its projects, including ones it joins later**
+   only if the job needs every project the account can reach.
 4. Keep **Read only** and **In 90 days**. Set a reminder to rotate before expiry.
 5. Select **Create token**. Copy the token into your secret manager before
    you select **Done**. FileMonk shows the value once.
