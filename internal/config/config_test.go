@@ -379,11 +379,33 @@ func TestAdditionalBaseURLs(t *testing.T) {
 		t.Fatalf("additional_base_urls = %q, want %q", cfg.Server.AdditionalBaseURLs, want)
 	}
 
-	for _, value := range []string{"files.example.net", "http://files.example.net", "https://files.example.net/path"} {
+	for _, value := range []string{
+		"files.example.net",
+		"http://files.example.net",
+		"https://files.example.net/path",
+		"https://files.example.net//",
+		"https://files.example.net?",
+		"https://files.example.net#",
+		"https://user@files.example.net",
+		"https://files.example.net:443",
+		"https://files.example.net:",
+		"https://FILES.example.net",
+		"https://files.example.com",
+		"https://files.example.net,https://files.example.net/",
+	} {
 		t.Run("rejects "+value, func(t *testing.T) {
 			t.Setenv("FILEMONK_SERVER__ADDITIONAL_BASE_URLS", value)
 			if _, err := Load(""); err == nil {
 				t.Fatalf("additional_base_urls %q was accepted", value)
+			}
+		})
+	}
+
+	for _, value := range []string{"https://files.example.net:8443", "https://[2001:db8::1]:8443"} {
+		t.Run("accepts "+value, func(t *testing.T) {
+			t.Setenv("FILEMONK_SERVER__ADDITIONAL_BASE_URLS", value)
+			if _, err := Load(""); err != nil {
+				t.Fatal(err)
 			}
 		})
 	}

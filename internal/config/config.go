@@ -501,15 +501,26 @@ func validate(cfg *Config) error {
 	if err != nil || base.Scheme == "" || base.Host == "" {
 		return fmt.Errorf("server.base_url must be an absolute URL such as https://files.example.com, got %q", cfg.Server.BaseURL)
 	}
+	seen := map[string]bool{browserOrigin(base): true}
 	for _, raw := range cfg.Server.AdditionalBaseURLs {
 		u, err := url.Parse(raw)
-		if err != nil || u.Host == "" || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
+		if err != nil || u.Scheme == "" || u.Host == "" {
 			return fmt.Errorf("server.additional_base_urls entry %q is not a URL such as https://files.example.com", raw)
 		}
 		// Cookie names and Secure flags are chosen once, from base_url.
 		if !strings.EqualFold(u.Scheme, base.Scheme) {
 			return fmt.Errorf("server.additional_base_urls entry %q must use %s, like server.base_url", raw, base.Scheme)
 		}
+		// CSRF and the SSO callback compare this text with what browsers and
+		// identity providers send, so another spelling of it breaks sign-in.
+		origin := browserOrigin(u)
+		if strings.TrimSuffix(raw, "/") != origin {
+			return fmt.Errorf("server.additional_base_urls entry %q must be written as %q", raw, origin)
+		}
+		if seen[origin] {
+			return fmt.Errorf("server.additional_base_urls entry %q repeats server.base_url or another entry", raw)
+		}
+		seen[origin] = true
 	}
 	// The middleware drops what it cannot parse, so that a typo cannot widen
 	// trust. It also means a typo trusts nothing, silently. Refuse it here.
@@ -536,6 +547,15 @@ func validate(cfg *Config) error {
 }
 
 var oidcProviderNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
+
+// browserOrigin returns u the way a browser writes it in an Origin header:
+// lowercase, without a default port or a path.
+func browserOrigin(u *url.URL) string {
+	scheme, host := strings.ToLower(u.Scheme), strings.ToLower(u.Host)
+	defaultPort := map[string]string{"http": ":80", "https": ":443"}[scheme]
+	host = strings.TrimSuffix(strings.TrimSuffix(host, defaultPort), ":")
+	return scheme + "://" + host
+}
 
 func validateOIDCProviders(providers map[string]OIDCProviderConfig) error {
 	for _, name := range slices.Sorted(stdmaps.Keys(providers)) {
