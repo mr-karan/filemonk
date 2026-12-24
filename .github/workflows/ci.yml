@@ -7,7 +7,7 @@ on:
       - main
 
 env:
-  GO_VERSION: "1.27.4"
+  GO_VERSION: "1.27.5"
 
 permissions:
   contents: read
@@ -126,7 +126,9 @@ jobs:
         with:
           go-version: ${{ env.GO_VERSION }}
       - name: Run race-enabled backend coverage
-        run: go test -race ./internal/{auth,authorization,e2e,files,handler,jobs,middleware,ratelimit,repository,service,storage}
+        # The packages take turns on one database and e2e alone needs most of
+        # Go's default 10 minutes, so a slow runner would time out.
+        run: go test -race -timeout 20m ./internal/{auth,authorization,e2e,files,handler,jobs,middleware,ratelimit,repository,service,storage}
 
   vulnerability-check:
     runs-on: ubuntu-latest
