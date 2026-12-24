@@ -24,7 +24,7 @@ test('issue, list and revoke a scoped service account token', async ({ page }) =
     await page.locator('[data-cy="token-name"]').fill('Weekly report')
     await project.fill(slug)
     await page.locator('[data-cy="btn-create-token"]').click()
-    await expect(page.locator('[data-cy="token-project-error"]')).toContainText('project member')
+    await expect(page.locator('[data-cy="token-project-error"]')).toContainText('not a member of a project')
 
     const membership = await page.request.post(`/api/v1/projects/${slug}/members`, {
       data: { email: await address.textContent(), role: 'viewer' },
@@ -43,7 +43,7 @@ test('issue, list and revoke a scoped service account token', async ({ page }) =
     await page.locator('[data-cy="sa-back"]').click()
     await page.locator(`[data-name="${name}"] [data-cy="sa-tokens"]`).click()
     await row.locator('[data-cy="btn-revoke"]').click()
-    await expect(page.locator('[data-confirm-message]')).toContainText('Weekly report')
+    await expect(page.locator('[data-confirm-title]')).toContainText('Weekly report')
     await page.locator('dialog[open] [data-confirm-ok]').click()
     await expect(row).toContainText('Revoked')
     await expect(row.locator('[data-cy="btn-revoke"]')).toHaveCount(0)

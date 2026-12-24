@@ -50,7 +50,7 @@ function component() {
     },
 
     async remove(role) {
-      if (!(await u.confirm(`Delete the ${role.display_name} role? It must not be assigned to anyone.`, 'Delete'))) {
+      if (!(await u.confirm({ title: `Delete the ${role.display_name} role?`, action: 'Delete' }))) {
         return;
       }
       await api('roles', `/admin/roles/${role.id}`, 'DELETE');

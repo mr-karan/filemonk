@@ -3,10 +3,7 @@
 
 <section x-data="projectsView">
 	<header class="page-header">
-		<div>
-			<h1 class="page-title">Projects <span>({{ .Page.Total }})</span></h1>
-			<p class="page-subtitle">Isolated storage spaces. Files, folders and access are scoped to one project.</p>
-		</div>
+		<h1 class="page-title">Projects <span>({{ .Page.Total }})</span></h1>
 		<div class="page-actions">
 			<button type="button" @click="openNew" data-cy="btn-new-project">
 				{{ Icon "plus" }} New project
@@ -27,7 +24,6 @@
 				<thead>
 					<tr>
 						<th>{{ template "sort-label" dict "Key" "name" "Label" "Name" "Page" .Page }}</th>
-						<th class="hide-sm">{{ template "sort-label" dict "Key" "backend" "Label" "Storage" "Page" .Page }}</th>
 						<th class="hide-sm align-right">{{ template "sort-label" dict "Key" "files" "Label" "Files" "Page" .Page }}</th>
 						<th class="hide-md align-right">{{ template "sort-label" dict "Key" "used" "Label" "Used" "Page" .Page }}</th>
 						<th class="hide-md">{{ template "sort-label" dict "Key" "role" "Label" "Your role" "Page" .Page }}</th>
@@ -39,7 +35,6 @@
 						<tr data-cy="project-row"
 							data-name="{{ .Name }}"
 							data-search="{{ .Name }} {{ .Slug }} {{ .Description }}"
-							data-backend="{{ .StorageBackend }}"
 							data-files="{{ .FileCount }}"
 							data-used="{{ .StorageUsed }}"
 							data-role="{{ .RoleName }}">
@@ -48,20 +43,13 @@
 									<span class="entry-icon" data-type="folder">{{ Icon "folder" }}</span>
 									<div>
 										<a href="/p/{{ .Slug }}" class="entry-name">{{ .Name }}</a>
-										<div class="entry-meta">{{ Default "No description" .Description }}</div>
+										{{ with .Description }}<div class="entry-meta">{{ . }}</div>{{ end }}
 									</div>
 								</div>
 							</td>
-							<td class="hide-sm">
-								<span class="badge outline">
-									{{ if eq .StorageBackend "s3" }}{{ Icon "database" }} S3{{ else }}{{ Icon "hard-drive" }} Local{{ end }}
-								</span>
-							</td>
 							<td class="hide-sm align-right num">{{ .FileCount }}</td>
 							<td class="hide-md align-right num">{{ FormatBytes .StorageUsed }}</td>
-							<td class="hide-md">
-								{{ with .RoleName }}<span class="badge">{{ . }}</span>{{ end }}
-							</td>
+							<td class="hide-md">{{ .RoleName }}</td>
 							<td class="actions">
 								<div class="row-actions">
 									<ot-dropdown>
@@ -87,7 +75,7 @@
 					{{ end }}
 					{{ if eq .Page.Pages 1 }}
 					<tr class="table-no-matches" data-table-skip x-cloak x-show="matches === 0">
-						<td colspan="6">
+						<td colspan="5">
 							No project matches this filter.
 							<button type="button" class="ghost small" @click="resetFilters()">Clear</button>
 						</td>
@@ -101,7 +89,7 @@
 			<div class="empty">
 				{{ Icon "folder-plus" }}
 				<h2>No projects yet</h2>
-				<p>A project is a self-contained space for files, with its own members and storage backend. Create one to get started.</p>
+				<p>A project holds files and decides who can reach them.</p>
 				<div class="page-actions">
 					<button type="button" @click="openNew">{{ Icon "plus" }} New project</button>
 				</div>
@@ -121,7 +109,7 @@
 				<label data-field>
 					Slug
 					<input type="text" x-model="form.slug" required pattern="[a-z0-9-]+" maxlength="255" data-cy="project-slug" />
-					<small data-hint>Used in URLs and WebDAV paths. Lowercase letters, numbers and hyphens.</small>
+					<small data-hint>Used in URLs and WebDAV paths. Lowercase letters, numbers and hyphens only.</small>
 				</label>
 
 				<label data-field>

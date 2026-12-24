@@ -42,7 +42,7 @@ func NewObjectReaperJob(
 	}
 	return Job{
 		ID:          id,
-		Description: "Removes storage objects whose deletion grace period has passed",
+		Description: "Frees storage from deleted files",
 		Schedule:    "0 */5 * * * *",
 		Run:         worker.run,
 	}

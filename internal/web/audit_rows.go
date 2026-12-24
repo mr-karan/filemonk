@@ -145,7 +145,7 @@ func auditViaLabel(via string) string {
 	case "system":
 		return "System"
 	case "tus":
-		return "TUS"
+		return "Resumable upload"
 	case "webdav":
 		return "WebDAV"
 	case "web":

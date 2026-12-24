@@ -57,8 +57,8 @@
 	</td>
 
 	{{ if $index }}
-	<td class="hide-sm"><span class="badge outline">{{ Icon "folder" }} {{ $index.ProjectName }}</span></td>
-	<td class="hide-md mono entry-meta">{{ Default "/" $index.FolderPath }}</td>
+	<td class="hide-sm">{{ $index.ProjectName }}</td>
+	<td class="hide-md text-light">{{ Default "/" $index.FolderPath }}</td>
 	{{ end }}
 
 	<td class="hide-sm align-right num">
@@ -66,7 +66,7 @@
 	</td>
 
 	{{ if $index }}
-	<td><span class="badge">{{ $index.RoleName }}</span></td>
+	<td>{{ $index.RoleName }}</td>
 	{{ else if $public }}
 	<td class="hide-md num">{{ if not $e.IsFolder }}{{ NiceDate $e.Modified }}{{ end }}</td>
 	{{ else }}
@@ -132,7 +132,7 @@
 					{{ if $e.CanEditTTL }}
 						<button type="button" role="menuitem" class="ghost"
 							@click="openExpiry({{ ToJSON $e.ID }}, {{ ToJSON $e.Name }}, {{ ToJSON $e.IsFolder }}, {{ ToJSON $e.TTLDays }}, {{ ToJSON $e.ExpiresAt }}, {{ CanKeepFileExpiry $e.ExpiresAt .MaxTTLDays }})"
-							data-cy="btn-expiry">{{ Icon "clock" }} {{ if $e.IsFolder }}Set folder lifetime{{ else }}Set expiry{{ end }}</button>
+							data-cy="btn-expiry">{{ Icon "clock" }} {{ if $e.IsFolder }}Set lifetime{{ else }}Set expiry{{ end }}</button>
 					{{ end }}
 
 					{{ if $e.CanShare }}

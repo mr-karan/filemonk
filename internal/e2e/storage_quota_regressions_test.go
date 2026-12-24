@@ -104,7 +104,7 @@ func TestTUSReservationExpiresAfterAnHourWithoutProgress(t *testing.T) {
 
 	for _, page := range []struct{ path, usage string }{
 		{"/account", "7 B used"},
-		{"/admin/users", "7 B / 7 B"},
+		{"/admin/users", "7 B of 7 B"},
 	} {
 		res := workspaceSession(env, page.path, token)
 		env.AssertStatus(res, http.StatusOK)

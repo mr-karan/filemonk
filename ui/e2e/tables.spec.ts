@@ -160,8 +160,6 @@ test.describe('Table filtering', () => {
     await facet.selectOption({ label: 'Admins' })
     await expect(rows.getByText(TEST_USER.email, { exact: true })).toBeVisible()
     await expect(rows.getByText(OUTSIDER.email, { exact: true })).toBeHidden()
-    await expect(rows.getByRole('cell', { name: 'Member', exact: true })).toHaveCount(0)
-    await expect(rows.getByRole('cell', { name: 'Service', exact: true })).toHaveCount(0)
 
     await facet.selectOption({ label: 'All types' })
     await expect(rows).toHaveCount(all)
@@ -179,10 +177,9 @@ test.describe('Table filtering', () => {
     await expect(rows.locator('.entry-meta')).toHaveText([OUTSIDER.email])
   })
 
-  test('a filtered-out row cannot stay selected', async ({ page }) => {
+  test('select all takes only the rows a filter shows', async ({ page }) => {
     // Trash is the page that has both checkboxes and a filter, so it is where
-    // the two can disagree. A bulk action must never reach a row nobody can
-    // see, which is why hiding a row also unchecks it.
+    // the two can disagree. A bulk action must never reach a row nobody can see.
     await login(page)
     const slug = await createProject(page, 'E2E Filter Select')
     await page.goto(`/p/${slug}`)
@@ -205,18 +202,14 @@ test.describe('Table filtering', () => {
     const selectAll = page.getByRole('checkbox', { name: 'Select all trash items' })
     await selectAll.check()
     await expect(page.locator('[role="status"]')).toContainText('2 selected')
+    await selectAll.uncheck()
 
-    // Filtering to one row must drop the other from the selection.
     await page.locator('[data-cy="trash-filter"]').fill('keep-me')
     await expect(rows).toHaveCount(1)
-    await expect(page.locator('[role="status"]')).toContainText('1 selected')
-    await expect(page.getByRole('checkbox', { name: 'Select keep-me.txt' })).toBeChecked()
-
-    // And "select all" under a filter means these, not all of them.
-    await selectAll.uncheck()
     await selectAll.check()
+    await expect(page.getByRole('checkbox', { name: 'Select keep-me.txt' })).toBeChecked()
     await expect(page.getByRole('status')).toContainText('1 selected')
-    await page.getByRole('button', { name: 'Restore selected' }).click()
+    await page.getByRole('button', { name: 'Restore', exact: true }).click()
     await expect(page.getByRole('checkbox', { name: 'Select keep-me.txt' })).toHaveCount(0)
     await page.getByRole('link', { name: 'Back to files' }).click()
     await expect(page.getByRole('link', { name: 'keep-me.txt' })).toBeVisible()

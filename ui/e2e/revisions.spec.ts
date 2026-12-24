@@ -35,7 +35,7 @@ test('upload, download and restore versions retain the logical file', async ({ p
     const original = versions.filter({ has: page.locator(`a[href="${url}"]`) })
     expect(await (await page.request.get(url)).text()).toBe('original bytes')
     await original.locator('[data-cy="version-restore"]').click()
-    await page.getByRole('dialog').getByRole('button', { name: 'Confirm', exact: true }).click()
+    await page.getByRole('dialog').getByRole('button', { name: 'Restore', exact: true }).click()
     await expect(versions).toHaveCount(3)
     expect(await (await page.request.get(href)).text()).toBe('original bytes')
     await page.getByRole('link', { name: 'Back to files' }).click()

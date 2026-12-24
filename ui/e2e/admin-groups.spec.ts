@@ -26,7 +26,8 @@ test.describe('Admin group membership', () => {
         const label = `${OUTSIDER.name} (${OUTSIDER.email})`
         await expect(select.getByRole('option', { name: label })).toBeAttached()
         await select.selectOption({ label })
-        await picker.getByRole('button', { name: 'Add', exact: true }).click()
+        const add = view === 'group dialog' ? picker.getByRole('button', { name: 'Add', exact: true }) : page.locator('[data-cy="btn-add-member"]')
+        await add.click()
         await expect(picker.locator('[data-cy="member-list"]')).toContainText(OUTSIDER.email)
       } finally {
         await page.request.delete(`/api/v1/groups/${groupID}`)

@@ -4,7 +4,9 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"path"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -331,12 +333,14 @@ func (s *Server) breadcrumbs(r *http.Request, viewer listing.Viewer, project *mo
 }
 
 type trashEntry struct {
-	ID            uuid.UUID
-	Name          string
-	IsFolder      bool
-	Kind          string
-	Size          int64
-	OriginalPath  string
+	ID           uuid.UUID
+	Name         string
+	IsFolder     bool
+	Kind         string
+	Size         int64
+	OriginalPath string
+	// Folder is where the entry lived. Empty means the top of the project.
+	Folder        string
 	DeletedByName string
 	DeletedAt     time.Time
 }
@@ -374,6 +378,7 @@ func (s *Server) TrashPage(w http.ResponseWriter, r *http.Request) {
 			IsFolder:     row.Kind == model.ResourceTypeFolder,
 			Size:         row.SizeBytes,
 			OriginalPath: row.OriginalPath,
+			Folder:       strings.TrimPrefix(path.Dir(row.OriginalPath), "/"),
 			DeletedAt:    row.DeletedAt,
 		}
 

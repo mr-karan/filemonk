@@ -11,8 +11,7 @@
 	<form class="settings" @submit.prevent="save">
 		<article class="card settings-section" data-cy="signin-section">
 			<header>
-				<h2 class="card-title">{{ Icon "key-round" }} Sign-in methods</h2>
-				<p class="section-hint">How people sign in to this instance.</p>
+				<h2 class="card-title">Sign-in</h2>
 			</header>
 
 			<div class="signin-providers-block">
@@ -20,11 +19,11 @@
 				{{ if .OIDCProviders }}
 					<div class="signin-providers">
 						{{ range .OIDCProviders }}
-							<span class="badge outline">{{ .DisplayName }} <span class="entry-meta mono">({{ .Name }})</span></span>
+							<span class="badge outline">{{ .DisplayName }}</span>
 						{{ end }}
 					</div>
 				{{ else }}
-					<p class="entry-meta mt-2">No identity provider configured.</p>
+					<p class="entry-meta mt-2">None set up.</p>
 				{{ end }}
 			</div>
 
@@ -36,13 +35,13 @@
 				Allow password sign-in
 				<small data-hint>
 					{{ if and (not .Settings.PasswordLoginEnabled) (not .OIDCProviders) }}
-						Stored as off. Turn it back on before you re-enable an identity provider, or passwords stop working again.
+						Saved as off. It takes effect when an identity provider is set up.
 					{{ else if not .OIDCProviders }}
-						Configure an identity provider before turning passwords off.
+						Set up an identity provider to turn this off.
 					{{ else if and .Settings.PasswordLoginEnabled (not .AdminHasIdentity) }}
-						Sign in through a configured identity provider once before turning passwords off.
+						Sign in through an identity provider once to turn this off.
 					{{ else }}
-						When off, users sign in through SSO only. Personal access tokens and WebDAV are unaffected.
+						Access tokens and WebDAV work either way.
 					{{ end }}
 				</small>
 			</label>
@@ -50,8 +49,8 @@
 
 		<article class="card settings-section" data-cy="allowlist-section">
 			<header>
-				<h2 class="card-title">{{ Icon "shield-check" }} Email domains</h2>
-				<p class="section-hint">Which addresses may hold an account here.</p>
+				<h2 class="card-title">Email domains</h2>
+				<p class="section-hint">Only addresses at these domains can have an account.</p>
 			</header>
 
 			{{/* Settings.normaliseDomains accepts an address or domain and returns
@@ -62,46 +61,25 @@
 					@input="form.allowed_email_domains = $event.detail" data-cy="allowlist-input">
 					<input placeholder="example.com" autocomplete="off" />
 				</ot-taginput>
-				<small data-hint>Enter or a comma adds one. An address works too — the domain is kept.</small>
+				<small data-hint>Press Enter to add one. If you remove a domain, its people can no longer sign in through SSO.</small>
 			</label>
 
-			{{/* The empty state is the one that needs explaining: it looks like
-			     a restriction that is not working. */}}
 			<div role="alert" data-variant="warning"
 				x-show="!form.allowed_email_domains || form.allowed_email_domains.length === 0" x-cloak
 				data-cy="allowlist-empty">
-				<strong>No restriction.</strong>
-				Any address can hold an account. That is the right default for an instance nobody has
-				decided about yet &mdash; the alternative is locking out the person setting it up &mdash; but
-				on a company instance it means a typo in an invitation creates a real account at a real
-				outside address.
-				{{ if .RegistrationEnabled }}
-					Self-registration is on, but no account will be created until a domain is listed here or under Sign-up.
-				{{ end }}
+				No domains yet, so any address can have an account.
+				{{ if .RegistrationEnabled }}Nobody can sign up until you add a domain here or under Sign-up.{{ end }}
 			</div>
-
-			<small data-hint>
-				Bare domains, without the <span class="mono">@</span>. Checked when an administrator invites
-				somebody and on every SSO sign-in.
-				<br /><br />
-				This is not authentication. That an address ends in your domain does not prove the person
-				holding the invitation is who it belongs to; the handover does that. It stops a typo, or a
-				stranger's address, becoming an account.
-				<br /><br />
-				Existing password accounts are unaffected. SSO sign-in checks this list every time, so
-				removing a domain stops SSO users on that domain from signing in. Check
-				<a href="/admin/users">Users</a> if you need to see who holds an account.
-			</small>
 		</article>
 
 		<article class="card settings-section" data-cy="signup-section">
 			<header>
-				<h2 class="card-title">{{ Icon "user-plus" }} Sign-up</h2>
+				<h2 class="card-title">Sign-up</h2>
 				<p class="section-hint">
 					{{ if .RegistrationEnabled }}
-						Who can create their own account by signing in through SSO.
+						People who sign in through SSO for the first time get an account.
 					{{ else }}
-						Self-registration is off in <span class="mono">config.huml</span>, so nobody can sign up yet.
+						Off. Set <span class="mono">features.enable_registration</span> in <span class="mono">config.huml</span> and restart to let people sign up through SSO.
 					{{ end }}
 				</p>
 			</header>
@@ -109,10 +87,9 @@
 			<label data-field>
 				<input type="checkbox" role="switch" x-model="form.registration_requires_approval"
 					{{ if .Settings.RegistrationRequiresApproval }}checked{{ end }} data-cy="signup-approval-toggle" />
-				Require administrator approval
+				Ask an administrator to approve new accounts
 				<small data-hint>
-					New accounts cannot sign in until an administrator approves them in
-					<a href="/admin/users">Users</a>. Invited people skip approval.
+					Approve them in <a href="/admin/users?status=pending">Users</a>. Invited people skip this.
 				</small>
 			</label>
 
@@ -129,58 +106,6 @@
 		{{ template "settings-savebar" . }}
 	</form>
 
-	{{/* Changing the first value requires a restart. The other two are compiled in. */}}
-	<article class="card settings-section" data-cy="account-flow-section">
-		<header>
-			<h2 class="card-title">{{ Icon "user-plus" }} How accounts are created</h2>
-			<p class="section-hint">Read-only. Configured before the database is reachable, or compiled in.</p>
-		</header>
-
-		<table class="settings-summary">
-			<tbody>
-				<tr>
-					<th scope="row">
-						Self-registration
-						<div class="entry-meta mono">features.enable_registration</div>
-					</th>
-					<td>
-						{{ if .RegistrationEnabled }}
-							<span class="badge" data-variant="warning">on</span>
-							<div class="entry-meta">
-								Verified SSO users in a domain listed above can create an account on first
-								sign-in. Requires a non-empty domain list. Change it in
-								<span class="mono">config.huml</span> and restart.
-							</div>
-						{{ else }}
-							<span class="badge" data-variant="success">off</span>
-							<div class="entry-meta">
-								Every account is invited by an administrator. Nobody can create one for
-								themselves.
-							</div>
-						{{ end }}
-					</td>
-				</tr>
-				<tr>
-					<th scope="row">Invitation and admin reset lifetime</th>
-					<td>
-						<span class="mono">7 days</span>
-						<div class="entry-meta">
-							Single use. Issue a fresh link from <a href="/admin/users">Users</a>.
-						</div>
-					</td>
-				</tr>
-				<tr>
-					<th scope="row">Self-service reset lifetime</th>
-					<td>
-						<span class="mono">45 minutes</span>
-						<div class="entry-meta">
-							Password reset links require a <a href="/admin/settings/mail">mail relay</a>.
-						</div>
-					</td>
-				</tr>
-			</tbody>
-		</table>
-	</article>
 	</div>
 </section>
 

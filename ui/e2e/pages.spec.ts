@@ -43,9 +43,9 @@ test.describe('Projects', () => {
     await row.getByRole('button', { name: 'Project actions' }).click()
     await row.locator('[data-cy="btn-delete-project"]').click()
 
-    await expect(page.locator('[data-confirm-message]')).toContainText(
-      `Delete “${name}”? Every file, folder, share link, and membership in this project will be permanently removed.`,
-    )
+    const prompt = page.locator('dialog[open]')
+    await expect(prompt.getByRole('heading')).toHaveText(`Delete “${name}”?`)
+    await expect(prompt).toContainText('Its files, folders and share links are deleted for good.')
     await Promise.all([
       page.waitForNavigation({ waitUntil: 'load' }),
       page.locator('dialog[open] [data-confirm-ok]').click(),
@@ -60,7 +60,6 @@ test.describe('Access tokens', () => {
   test('creates a token, shows it once, then revokes it', async ({ page }) => {
     await login(page)
     await page.goto('/tokens')
-    await expect(page.locator('.page-subtitle')).toContainText('Personal access tokens for the API, scripts, and WebDAV.')
 
     const name = `e2e-token-${Date.now()}`
     await page.click('[data-cy="btn-new-token"]')
@@ -113,9 +112,9 @@ test.describe('Settings and shared frontend state', () => {
       { width: 390, height: 844 },
     ]) {
       await page.setViewportSize(viewport)
-      await page.goto('/admin/settings/accounts')
+      await page.goto('/admin/settings/system')
 
-      const layout = await page.locator('[data-cy="account-flow-section"]').evaluate((card) => {
+      const layout = await page.locator('[data-cy="system-section"]').evaluate((card) => {
         const details = Array.from(card.querySelectorAll<HTMLElement>('.entry-meta'))
         return {
           cardOverflows: card.scrollWidth > card.clientWidth + 1,
@@ -167,13 +166,13 @@ test.describe('Administration', () => {
 
     for (const [path, heading] of [
       ['/admin/users', 'Users'],
-      ['/admin/groups', 'Groups'],
+      ['/admin/groups', 'Teams'],
       ['/admin/service-accounts', 'Service accounts'],
       ['/admin/jobs', 'Background jobs'],
     ]) {
       await page.goto(path)
       // level: 1 pins this to the page title. Without it the match also picks
-      // up the "No groups yet" empty state, so the assertion only worked while
+      // up the "No teams yet" empty state, so the assertion only worked while
       // the database held rows left over from an earlier run.
       await expect(page.getByRole('heading', { name: heading, level: 1 })).toBeVisible()
     }

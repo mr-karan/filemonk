@@ -49,7 +49,7 @@ func DescribeSystem(c *config.Config) SystemInfo {
 				{Key: "server.host / server.port", Label: "Listen address", Value: fmt.Sprintf("%s:%d", c.Server.Host, c.Server.Port)},
 				{Key: "server.base_url", Label: "Base URL", Value: c.Server.BaseURL},
 				{Key: "server.additional_base_urls", Label: "Additional base URLs", Value: orNone(strings.Join(c.Server.AdditionalBaseURLs, ", "), "none")},
-				{Key: "server.trusted_proxies", Label: "Trusted proxies", Value: orNone(strings.Join(c.Server.TrustedProxies, ", "), "none — X-Forwarded-For is ignored")},
+				{Key: "server.trusted_proxies", Label: "Trusted proxies", Value: orNone(strings.Join(c.Server.TrustedProxies, ", "), "none")},
 				{Key: "server.read_timeout", Label: "Read timeout", Value: c.Server.ReadTimeout.String()},
 				{Key: "server.idle_timeout", Label: "Idle timeout", Value: c.Server.IdleTimeout.String()},
 				{Key: "server.max_request_body_bytes", Label: "Max request body", Value: orNone(bytesOrEmpty(c.Server.MaxRequestBodyBytes), "unlimited")},
@@ -57,7 +57,6 @@ func DescribeSystem(c *config.Config) SystemInfo {
 		},
 		{
 			Title: "Database",
-			Note:  "The connection string routinely carries a password, so only the scheme, host and database name are shown.",
 			Items: []SystemItem{
 				{Key: "database.url", Label: "Connection", Value: redactDatabaseURL(c.Database.URL), Secret: true, Source: c.Origin("database.url")},
 				{Key: "database.max_conns", Label: "Pool size", Value: strconv.Itoa(c.Database.MaxConns)},
@@ -75,7 +74,7 @@ func DescribeSystem(c *config.Config) SystemInfo {
 		},
 		{
 			Title: "Credential encryption",
-			Note:  "This key encrypts storage credentials and the SMTP password. Keep it separate from database backups.",
+			Note:  "Encrypts storage credentials and the SMTP password. Keep it separate from database backups.",
 			Items: []SystemItem{
 				{Key: "settings.encryption_key", Label: "Encryption key", Value: configuredOrNot(c.Settings.EncryptionKey), Secret: true, Source: c.Origin("settings.encryption_key")},
 				{Key: "settings.previous_encryption_key", Label: "Previous key (accepted for decryption)", Value: configuredOrNot(c.Settings.PreviousEncryptionKey), Secret: true, Source: c.Origin("settings.previous_encryption_key")},
@@ -83,7 +82,7 @@ func DescribeSystem(c *config.Config) SystemInfo {
 		},
 		{
 			Title: "Storage bootstrap",
-			Note:  "Seeded into the storage locations below on first start. After that the locations are what the server uses.",
+			Note:  "Used on the first start only. After that, change it under Storage.",
 			Items: []SystemItem{
 				{Key: "storage.default_backend", Label: "Default backend", Value: c.Storage.DefaultBackend},
 				{Key: "storage.local.root_dir", Label: "Local root", Value: c.Storage.Local.RootDir},
@@ -97,8 +96,7 @@ func DescribeSystem(c *config.Config) SystemInfo {
 		},
 		{
 			Title: "Rate limits",
-			Note: "Client addresses are only accurate when " +
-				"server.trusted_proxies names the proxies in front. Zero turns a limiter off.",
+			Note:  "Behind a proxy, set server.trusted_proxies so these count people and not the proxy.",
 			Items: []SystemItem{
 				{Key: "rate_limit.login_attempts", Label: "Failed sign-ins",
 					Value: rateLimitLabel(c.RateLimit.LoginAttempts, c.RateLimit.LoginWindow, "client address")},
@@ -210,7 +208,7 @@ func pathStyleLabel(forcePathStyle bool) string {
 // sign-ins" reads as a lockout, which is the exact opposite of what it does.
 func rateLimitLabel(limit int, window time.Duration, per string) string {
 	if limit <= 0 {
-		return "unlimited — this limiter is off"
+		return "unlimited"
 	}
 	return fmt.Sprintf("%d per %s, per %s", limit, window, per)
 }

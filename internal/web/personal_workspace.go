@@ -24,6 +24,7 @@ func (s *Server) PersonalWorkspacePage(w http.ResponseWriter, r *http.Request) {
 type personalWorkspacesView struct {
 	View
 	Workspaces []repository.PersonalWorkspaceSummary
+	Total      int
 	Page       pageNav
 }
 
@@ -36,6 +37,6 @@ func (s *Server) AdminPersonalWorkspacesPage(w http.ResponseWriter, r *http.Requ
 	}
 	s.render(w, r, "page-admin-personal-workspaces", personalWorkspacesView{
 		View:       s.page(r, "Personal workspaces", "admin.personal-workspaces"),
-		Workspaces: rows, Page: makePageNav(r, page, total, pageSize),
+		Workspaces: rows, Total: total, Page: makePageNav(r, page, total, pageSize),
 	})
 }

@@ -3,20 +3,18 @@
 
 <section class="tokens-page" x-data="tokensView({{ with .ServiceAccount }}{{ ToJSON .ID }}{{ end }})">
 	<header class="page-header">
-		<div>
-			{{ with .ServiceAccount }}
-				<p class="page-subtitle"><a href="/admin/service-accounts" data-cy="sa-back">Service accounts</a> / {{ .Name }}</p>
-				<h1 class="page-title">Access tokens <span>({{ $.Page.Total }})</span></h1>
+		<nav class="breadcrumb" aria-label="Breadcrumb">
+			{{ if .ServiceAccount }}
+				<a href="/admin/service-accounts" data-cy="sa-back">Service accounts</a>
 			{{ else }}
-				<h1 class="page-title">Access tokens <span>({{ .Page.Total }})</span></h1>
-				<p class="page-subtitle">
-					<a href="/account">Account</a> / Personal access tokens for the API, scripts, and WebDAV.
-				</p>
+				<a href="/account">Account</a>
 			{{ end }}
-		</div>
+			<span class="sep">{{ Icon "chevron-right" }}</span>
+			<h1 class="page-title" aria-current="page">{{ with .ServiceAccount }}{{ .Name }}{{ else }}Access tokens{{ end }} <span>({{ .Page.Total }})</span></h1>
+		</nav>
 		<div class="page-actions">
 			<button type="button" @click="openNew" {{ if .ServiceAccount }}data-cy="btn-issue-token"{{ else }}data-cy="btn-new-token"{{ end }}>
-				{{ Icon "plus" }} {{ if .ServiceAccount }}Issue token{{ else }}New token{{ end }}
+				{{ Icon "plus" }} New token
 			</button>
 		</div>
 	</header>
@@ -24,7 +22,8 @@
 	{{ if .ServiceAccount }}
 		{{ template "admin-nav" . }}
 		<div class="card mb-4">
-			<strong>WebDAV username and address to add to a project</strong>
+			<strong>Address</strong>
+			<p class="section-hint">Add it to a project to give this account access. It is also the WebDAV username.</p>
 			<div class="service-address gap-2">
 				<span class="mono" data-cy="sa-address">{{ .ServiceAccount.Email }}</span>
 				<button type="button" class="ghost small" @click="copyToClipboard({{ ToJSON .ServiceAccount.Email }})"
@@ -104,9 +103,9 @@
 				{{ Icon "key-round" }}
 				<h2>No access tokens</h2>
 				{{ if .ServiceAccount }}
-					<p>Add the address above to a project, then issue a token for your script or CI job.</p>
+					<p>Add the address above to a project, then create a token.</p>
 				{{ else }}
-					<p>Create a token to use FileMonk from the CLI, a script, or a WebDAV client like Finder or rclone.</p>
+					<p>Tokens let scripts, the CLI and WebDAV clients sign in as you.</p>
 				{{ end }}
 				{{ if not .ServiceAccount }}
 					<div class="page-actions">
@@ -119,12 +118,11 @@
 
 	<dialog x-ref="dialog" closedby="any">
 		<form @submit.prevent="submitNew">
-			<header><h3>{{ if .ServiceAccount }}Issue token for {{ .ServiceAccount.Name }}{{ else }}New access token{{ end }}</h3></header>
+			<header><h3>New token{{ with .ServiceAccount }} for {{ .Name }}{{ end }}</h3></header>
 			<div>
 				<label data-field>
 					Name
 					<input type="text" x-model="form.name" required maxlength="255" placeholder="e.g. laptop-rclone" data-cy="token-name" />
-					<small data-hint>A label so you can recognise this token later.</small>
 				</label>
 
 				<label data-field>
@@ -132,19 +130,19 @@
 					<input type="text" x-model.trim="form.projectSlug" @input="projectMissing = false" :disabled="form.admin || form.allProjects"
 						{{ if .ServiceAccount }}:required="!form.allProjects" pattern=".*\S.*"{{ end }} data-cy="token-project" />
 					{{ if .ServiceAccount }}
-						<small data-hint>Use the slug from the project URL. Add this account to the project first.</small>
+						<small data-hint>From the project URL. The account must already be a member.</small>
 					{{ else }}
-						<small data-hint>Leave blank to use all projects you can access through project memberships.</small>
+						<small data-hint>From the project URL. Leave blank for every project you belong to.</small>
 					{{ end }}
 				</label>
 
 				{{ if .ServiceAccount }}
 					<label data-field>
 						<input type="checkbox" x-model="form.allProjects" @change="projectMissing = false" data-cy="token-all-projects" />
-						All projects this account can access, including future projects
+						All its projects, including ones it joins later
 					</label>
 					<div role="alert" data-variant="warning" x-show="projectMissing" x-cloak data-cy="token-project-error">
-						Check the project slug and add this service account as a project member before issuing a token.
+						This account is not a member of a project with that slug.
 					</div>
 				{{ end }}
 
@@ -189,7 +187,7 @@
 		<header><h3>Copy your token</h3></header>
 		<div>
 			<div role="alert" data-variant="warning" class="mb-4">
-				This is the only time the token is shown. Store it somewhere safe before closing.
+				You cannot see this token again after you close this.
 			</div>
 
 			<fieldset class="group copy-field">

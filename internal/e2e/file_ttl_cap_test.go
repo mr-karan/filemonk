@@ -563,7 +563,7 @@ func TestFileTTLBackfillPreviewApplyAndRerun(t *testing.T) {
 	env.Router.ServeHTTP(rendered, page)
 	env.AssertStatus(rendered, http.StatusOK)
 	for _, want := range []string{`data-cy="max-ttl-days"`, `data-cy="apply-file-ttl"`,
-		`x-show="form.default_ttl_days || form.max_ttl_days"`, "Deadlines are based on when the job is queued", project.Name, other.Name} {
+		"the maximum counts from today", project.Name, other.Name} {
 		if !strings.Contains(rendered.Body.String(), want) {
 			t.Errorf("server-rendered preview is missing %q", want)
 		}
@@ -576,7 +576,7 @@ func TestFileTTLBackfillPreviewApplyAndRerun(t *testing.T) {
 	env.AssertStatus(jobs, http.StatusOK)
 	_, backfillRow, ok := strings.Cut(jobs.Body.String(), `data-name="`+repository.FileTTLBackfillJobID+`"`)
 	backfillRow, _, _ = strings.Cut(backfillRow, "</tr>")
-	if !ok || !strings.Contains(backfillRow, "Queue from Files settings") || strings.Contains(backfillRow, "Run now") {
+	if !ok || !strings.Contains(backfillRow, `href="/admin/settings/files"`) || strings.Contains(backfillRow, "Run now") {
 		t.Fatalf("unexpected job actions: %s", backfillRow)
 	}
 
@@ -602,7 +602,7 @@ func TestFileTTLBackfillPreviewApplyAndRerun(t *testing.T) {
 			t.Fatalf("backfill audit records: %d, %v", len(logs), err)
 		}
 		last := logs[0]
-		if got := model.AuditAction(last.Action).Label(); got != "Applied file lifetime cap" {
+		if got := model.AuditAction(last.Action).Label(); got != "Applied maximum file lifetime" {
 			t.Errorf("audit label = %q", got)
 		}
 		if last.UserID == nil || *last.UserID != admin.ID || last.ActorLabel != admin.Email ||

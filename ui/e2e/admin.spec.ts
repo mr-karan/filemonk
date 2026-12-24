@@ -11,7 +11,7 @@ test.describe('Admin projects & quotas', () => {
 
     const row = page.locator(`tr[data-slug="${slug}"]`)
     await expect(row).toBeVisible()
-    await expect(row.locator('[data-cy="usage"]')).toContainText('No quota')
+    await expect(row.locator('[data-cy="usage"]')).toHaveText(/^\s*0 B\s*$/)
 
     await row.hover()
     await row.locator('[data-cy="btn-edit-storage"]').click()
@@ -143,11 +143,11 @@ test.describe('User invitations', () => {
     await page.fill('[data-cy="invite-email"]', email)
     await page.click('[data-cy="btn-create-user"]')
 
-    // The one-time token dialog.
-    const tokenField = page.locator('[data-cy="invite-token"]')
+    // The link carries a one-time token, so this dialog is its only showing.
+    const tokenField = page.locator('[data-cy="invite-link"]')
     await expect(tokenField).toBeVisible({ timeout: 15_000 })
-    expect(await tokenField.inputValue()).toMatch(/^fm_inv_/)
-    await expect(page.locator('[data-cy="btn-copy-token"]')).toBeVisible()
+    expect(await tokenField.inputValue()).toMatch(/\/invite#fm_inv_/)
+    await expect(page.locator('[data-cy="btn-copy-link"]')).toBeVisible()
 
     // Escape must clear the one-time token and refresh exactly like Done.
     await Promise.all([
@@ -160,7 +160,7 @@ test.describe('User invitations', () => {
     const row = page.locator(`tr:has-text("${email}")`)
     await expect(row).toBeVisible({ timeout: 15_000 })
     await expect(row.locator('[data-cy="badge-invited"]')).toBeVisible()
-    expect(await page.locator('[data-cy="invite-token"]').inputValue()).toBe('')
+    expect(await tokenField.inputValue()).not.toContain('fm_inv_')
 
     // Reissue produces a fresh token for the same account.
     await row.hover()
@@ -170,7 +170,7 @@ test.describe('User invitations', () => {
 
     await expect(tokenField).toBeVisible({ timeout: 15_000 })
     const reissued = await tokenField.inputValue()
-    expect(reissued).toMatch(/^fm_inv_/)
+    expect(reissued).toMatch(/\/invite#fm_inv_/)
     await Promise.all([
       page.waitForNavigation({ waitUntil: 'load' }),
       page.click('[data-cy="btn-token-done"]'),
@@ -181,8 +181,7 @@ test.describe('User invitations', () => {
     await page.request.post('/api/v1/auth/logout').catch(() => {})
     await page.context().clearCookies()
 
-    await page.goto('/invite')
-    await page.fill('[data-cy="redeem-token"]', reissued)
+    await page.goto(reissued)
     await page.fill('[data-cy="redeem-password"]', 'e2e-devpass-123')
     await page.fill('[data-cy="redeem-confirm"]', 'e2e-devpass-123')
     await page.click('[data-cy="btn-redeem"]')
@@ -220,7 +219,7 @@ test.describe('User invitations', () => {
     await row.locator('.row-actions > ot-dropdown > button').click()
     await row.locator('[data-cy="btn-change-role"]').click()
     await page.locator('dialog[open] [data-confirm-ok]').click()
-    await expect(row.locator('[data-role="viewer"]')).toHaveText(/Member/, { timeout: 15_000 })
+    await expect(row.locator('[data-role="admin"]')).toHaveCount(0, { timeout: 15_000 })
 
     await row.locator('.row-actions > ot-dropdown > button').click()
     await row.locator('[data-cy="btn-delete-user"]').click()
@@ -446,7 +445,7 @@ test.describe('Admin pages render', () => {
 
     const section = page.locator('[data-cy="signin-section"]')
     await expect(section).toBeVisible()
-    await expect(section).toContainText(/no identity provider configured/i)
+    await expect(section).toContainText(/None set up/)
     await expect(page.locator('[data-cy="password-login-toggle"]')).toBeDisabled()
   })
 

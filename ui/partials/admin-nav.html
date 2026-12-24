@@ -4,31 +4,31 @@
 {{ define "admin-nav" }}
 <nav class="subnav" aria-label="Administration">
 	<a href="/admin/users" {{ IsNav .PageID "admin.users" }} data-cy="subnav-users">
-		{{ Icon "users" }} Users {{ with .PendingApprovals }}<span class="badge" data-variant="warning" data-cy="subnav-pending">{{ . }}<span class="sr-only"> waiting for approval</span></span>{{ end }}
+		Users {{ with .PendingApprovals }}<span class="badge" data-variant="warning" data-cy="subnav-pending">{{ . }}<span class="sr-only"> waiting for approval</span></span>{{ end }}
 	</a>
 	<a href="/admin/groups" {{ IsNav .PageID "admin.groups" }} data-cy="subnav-groups">
-		{{ Icon "user-plus" }} Groups
+		Teams
 	</a>
 	<a href="/admin/service-accounts" {{ IsNav .PageID "admin.service-accounts" }} data-cy="subnav-service-accounts">
-		{{ Icon "key-round" }} Service accounts
+		Service accounts
 	</a>
 	<a href="/admin/projects" {{ IsNav .PageID "admin.projects" }} data-cy="subnav-projects">
-		{{ Icon "database" }} Projects
+		Projects
 	</a>
 	<a href="/admin/personal-workspaces" {{ IsNav .PageID "admin.personal-workspaces" }} data-cy="subnav-personal-workspaces">
-		{{ Icon "folder" }} Personal workspaces
+		Personal workspaces
 	</a>
 	<a href="/admin/roles" {{ IsNav .PageID "admin.roles" }} data-cy="subnav-roles">
-		{{ Icon "shield-check" }} Roles
+		Roles
 	</a>
 	<a href="/admin/settings/files" {{ IsNavSection .PageID "admin.settings" }} data-cy="subnav-settings">
-		{{ Icon "settings" }} Settings
+		Settings
 	</a>
 	<a href="/admin/audit" {{ IsNav .PageID "admin.audit" }} data-cy="subnav-audit">
-		{{ Icon "clock" }} Audit log
+		Audit log
 	</a>
 	<a href="/admin/jobs" {{ IsNav .PageID "admin.jobs" }} data-cy="subnav-jobs">
-		{{ Icon "activity" }} Jobs
+		Jobs
 	</a>
 </nav>
 {{ end }}

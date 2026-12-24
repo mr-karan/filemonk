@@ -1,36 +1,68 @@
 {{ define "page-admin-personal-workspaces" }}
 {{ template "header" . }}
+
 <section x-data="personalWorkspacesView">
-	<header class="page-header"><h1>Personal workspaces</h1></header>
+	<header class="page-header">
+		<h1 class="page-title">Personal workspaces <span>({{ .Total }})</span></h1>
+	</header>
+
 	{{ template "admin-nav" . }}
-	<div class="card" data-cy="admin-personal-workspaces">
+
+	<div class="card page-content has-table" data-cy="admin-personal-workspaces">
 		{{ if .Workspaces }}
 			<table>
 				<thead>
-					<tr><th>Owner</th><th>Status</th><th>Used</th><th>Quota</th><th>Files</th><th></th></tr>
+					<tr>
+						<th>Owner</th>
+						<th class="hide-sm">Status</th>
+						<th class="hide-sm align-right">Files</th>
+						<th>Storage</th>
+						<th class="actions"><span class="sr-only">Actions</span></th>
+					</tr>
 				</thead>
 				<tbody>
 					{{ range .Workspaces }}
 						<tr data-cy="personal-workspace-row" data-name="{{ .OwnerName }}">
-							<td><strong>{{ .OwnerName }}</strong><br><small>{{ .OwnerEmail }}</small></td>
-							<td>{{ if .RetiredAt }}In trash{{ else if .Frozen }}Frozen{{ else }}Active{{ end }}</td>
-							<td>{{ FormatBytes .StorageUsed }}</td>
-							<td>{{ if .QuotaBytes }}{{ FormatBytes .QuotaBytes }}{{ else }}Unlimited{{ end }}</td>
-							<td>{{ .FileCount }}</td>
-							<td>{{ if and (not .RetiredAt) (ne .OwnerID $.User.ID) }}
-								<button type="button" class="ghost small" data-variant="danger" data-cy="delete-personal-workspace"
-									@click="remove({{ ToJSON .ID }}, {{ ToJSON .OwnerName }})">Delete</button>
-							{{ end }}</td>
+							<td>
+								<div class="entry">
+									<span class="user-avatar">{{ Initials .OwnerName }}</span>
+									<div>
+										<div class="entry-name">{{ .OwnerName }}</div>
+										<div class="entry-meta">{{ .OwnerEmail }}</div>
+									</div>
+								</div>
+							</td>
+							<td class="hide-sm">
+								{{ if .RetiredAt }}<span class="badge" data-variant="secondary">In trash</span>
+								{{ else if .Frozen }}<span class="badge" data-variant="secondary">Frozen</span>
+								{{ else }}<span class="badge" data-variant="success">Active</span>{{ end }}
+							</td>
+							<td class="hide-sm align-right num">{{ .FileCount }}</td>
+							<td class="num">{{ FormatBytes .StorageUsed }}{{ if .QuotaBytes }} of {{ FormatBytes .QuotaBytes }}{{ end }}</td>
+							<td class="actions">
+								{{ if and (not .RetiredAt) (ne .OwnerID $.User.ID) }}
+									<div class="row-actions">
+										<button type="button" class="ghost small" data-variant="danger" data-cy="delete-personal-workspace"
+											@click="remove({{ ToJSON .ID }}, {{ ToJSON .OwnerName }})">{{ Icon "trash-2" }} Delete</button>
+									</div>
+								{{ end }}
+							</td>
 						</tr>
 					{{ end }}
 				</tbody>
 			</table>
 		{{ else }}
-			<p>No personal workspaces</p>
+			<div class="empty">
+				{{ Icon "folder" }}
+				<h2>No personal workspaces yet</h2>
+				<p>A workspace appears here when someone first opens My files.</p>
+			</div>
 		{{ end }}
 	</div>
 	{{ template "pager" .Page }}
 </section>
+
 <script type="module" src="/static/js/views/personal-workspaces.js?v={{ AssetVersion }}" defer></script>
+
 {{ template "footer" . }}
 {{ end }}

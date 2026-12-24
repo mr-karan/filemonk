@@ -439,16 +439,16 @@ type limitRow struct {
 }
 
 func (v adminGroupView) EffectiveLimits() []limitRow {
-	const fromTeam, fromInstance = "Set on this team", "Instance setting"
+	const fromTeam, fromInstance = "This team", "Instance setting"
 
 	quota := limitRow{Label: "Storage quota", Value: "Unlimited",
-		Source: "No team limit, and the instance has no default"}
+		Source: fromInstance}
 	if v.Group.StorageQuotaBytes != nil {
 		quota.Value = FormatBytes(*v.Group.StorageQuotaBytes)
 		quota.Source = fromTeam
 	}
 
-	maxFile := limitRow{Label: "Largest single upload", Value: "Unlimited", Source: fromInstance}
+	maxFile := limitRow{Label: "Maximum file size", Value: "Unlimited", Source: fromInstance}
 	if v.Limits.MaxFileSizeBytes > 0 {
 		maxFile.Value = FormatBytes(v.Limits.MaxFileSizeBytes)
 	}
@@ -456,7 +456,7 @@ func (v adminGroupView) EffectiveLimits() []limitRow {
 		maxFile.Source = fromTeam
 	}
 
-	ttl := limitRow{Label: "Retention", Value: "Kept indefinitely", Source: fromInstance}
+	ttl := limitRow{Label: "File lifetime", Value: "Unlimited", Source: fromInstance}
 	if v.Limits.DefaultTTLDays > 0 {
 		ttl.Value = Pluralize(v.Limits.DefaultTTLDays, "day", "days")
 	}
@@ -482,7 +482,7 @@ func (v adminGroupView) OwnedCount() int {
 func (s *Server) AdminGroupPage(w http.ResponseWriter, r *http.Request) {
 	id, err := uuid.Parse(chi.URLParam(r, "id"))
 	if err != nil {
-		s.errorPage(w, r, http.StatusNotFound, "No such team", "That team ID is not valid.")
+		s.errorPage(w, r, http.StatusNotFound, "No such team", "Check the address.")
 		return
 	}
 
@@ -492,7 +492,7 @@ func (s *Server) AdminGroupPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if group == nil {
-		s.errorPage(w, r, http.StatusNotFound, "No such team", "This team has been deleted, or never existed.")
+		s.errorPage(w, r, http.StatusNotFound, "No such team", "It may have been deleted.")
 		return
 	}
 

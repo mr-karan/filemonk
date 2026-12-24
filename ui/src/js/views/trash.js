@@ -24,11 +24,11 @@ function component({ slug }) {
     },
 
     async purge(id, name, isFolder) {
-      const warning = isFolder
-        ? `Delete the folder “${name}” and everything inside it for good? This cannot be undone.`
-        : `Delete “${name}” for good? This cannot be undone.`;
-
-      if (!(await u.confirm(warning, 'Delete for good'))) {
+      if (!(await u.confirm({
+        title: isFolder ? `Delete the folder “${name}” and everything inside it for good?` : `Delete “${name}” for good?`,
+        detail: 'This cannot be undone.',
+        action: 'Delete for good',
+      }))) {
         return;
       }
 
@@ -69,10 +69,11 @@ function component({ slug }) {
         return;
       }
 
-      if (!(await u.confirm(
-        `Delete ${ids.length} selected ${ids.length === 1 ? 'item' : 'items'} for good? This cannot be undone.`,
-        'Empty selected',
-      ))) {
+      if (!(await u.confirm({
+        title: `Delete ${ids.length} selected ${ids.length === 1 ? 'item' : 'items'} for good?`,
+        detail: 'This cannot be undone.',
+        action: 'Delete for good',
+      }))) {
         return;
       }
 

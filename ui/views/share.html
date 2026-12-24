@@ -28,8 +28,7 @@
 		{{/* Password gate. Nothing about the file is rendered until it passes. */}}
 		{{ if .Public.NeedsPassword }}
 		<article class="card" x-show="locked">
-			<header><h2 class="card-title">{{ Icon "lock" }} Password required</h2></header>
-			<p class="text-light">This link is protected. Enter the password to continue.</p>
+			<header><h2 class="card-title">Password required</h2></header>
 
 			<form @submit.prevent="unlock">
 				<label data-field>
@@ -52,20 +51,17 @@
 
 		{{ if .Public.AllowUpload }}
 		<article class="card" x-show="!locked" {{ if .Public.NeedsPassword }}x-cloak{{ end }}>
-			<header><h2 class="card-title">{{ Icon "upload" }} Send files</h2></header>
-			<p class="text-light">
-				Add files to this folder. You won't be able to see what's already here, or what
-				anyone else has sent.
-			</p>
+			<header><h2 class="card-title">Send files</h2></header>
+			<p class="section-hint">Only people with access to this folder can see what you send.</p>
 
 			<div class="dropzone" :data-dragging="isDragging || null"
 				@dragenter="onDragEnter" @dragover="onDragOver"
 				@dragleave="onDragLeave" @drop="onDrop">
 				<div class="dropzone-overlay">{{ Icon "upload" }} <span class="fine-pointer-only">Drop to send</span>{{ with UploadHint $upload }}<p class="upload-policy-hint">{{ . }}</p>{{ end }}</div>
 
-				<div class="empty" style="padding: var(--space-8) var(--space-4);">
+				<div class="empty" data-compact>
 					{{ Icon "upload" }}
-						<p><span class="fine-pointer-only">Drop files here, or choose them.</span><span class="touch-only">Choose files.</span></p>
+						<p><span class="fine-pointer-only">Drop files here</span></p>
 					<div class="page-actions">
 						<button type="button" @click="$refs.dropInput.click()"
 							:disabled="isUploading" data-cy="btn-choose-files">
@@ -104,7 +100,7 @@
 
 				<div class="page-actions">
 					<a class="button ghost" :href="downloadURL" data-cy="btn-download-zip">
-						{{ Icon "download" }} Download as zip
+						{{ Icon "download" }} Download ZIP
 					</a>
 				</div>
 			</header>
@@ -134,20 +130,15 @@
 				<div class="empty">
 					{{ Icon "inbox" }}
 					<h2>This folder is empty</h2>
-					<p>Nothing has been shared inside it.</p>
 				</div>
 			{{ end }}
 		</div>
 	{{ else }}
 		<article class="card">
-			<div class="empty" style="padding: var(--space-8) var(--space-4);">
+			<div class="empty" data-compact>
 				{{ $kind := FileKind .Public.File.MimeType .Public.File.Name }}
-				<span class="entry-icon" data-type="{{ $kind }}" style="width: 3.5rem; height: 3.5rem;">
-					<svg class="icon" aria-hidden="true" style="width: 3rem; height: 3rem; stroke-width: 1.25;">
-						<use href="/static/icons.svg#icon-{{ FileKindIcon $kind }}"></use>
-					</svg>
-				</span>
-				<h2 style="overflow-wrap: anywhere;">{{ .Public.Name }}</h2>
+				<span class="entry-icon large" data-type="{{ $kind }}">{{ Icon (FileKindIcon $kind) }}</span>
+				<h2 class="entry-wrap">{{ .Public.Name }}</h2>
 				<p>{{ FormatBytes .Public.File.SizeBytes }}</p>
 				<div class="page-actions">
 					<a class="button" :href="downloadURL" data-cy="btn-download">
@@ -163,7 +154,7 @@
 
 {{ define "share-footer" }}
 	{{ if or .ExpiresAt .DownloadsLeft }}
-		<footer class="text-light" style="font-size: var(--text-8); margin-top: var(--space-3);">
+		<footer class="section-hint mt-4">
 			<div class="hstack gap-4 justify-center">
 				{{ with .ExpiresAt }}<span>{{ Icon "clock" }} Expires {{ NiceDateTime . }}</span>{{ end }}
 				{{ with .DownloadsLeft }}<span>{{ Icon "download" }} {{ Pluralize . "download" "downloads" }} left</span>{{ end }}

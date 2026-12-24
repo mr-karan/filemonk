@@ -251,7 +251,7 @@ test.describe('File preview and download', () => {
 
     const dialog = page.locator('dialog[data-cy="preview-dialog"]')
     await expect(dialog.locator('[data-cy="preview-empty"]')).toBeVisible()
-    await expect(dialog.locator('[data-cy="preview-empty"]')).toContainText(/too large/i)
+    await expect(dialog.locator('[data-cy="preview-empty"]')).toContainText(/over 2 MB are not previewed/)
     await expect(dialog.locator('[data-cy="preview-text"]')).toHaveCount(0)
   })
 

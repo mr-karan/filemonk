@@ -53,11 +53,11 @@ function component(inviteBase) {
         return;
       }
       await api('userGroups', `/users/${this.groupsUserID}/groups`, 'PUT', { group_ids: this.groupIDs });
-      u.reload(`Groups saved for ${this.groupsFor}`);
+      u.reload(`Teams saved for ${this.groupsFor}`);
     },
 
     async decline(id, name) {
-      if (!await u.confirm(`Decline ${name}? They stay unable to sign in and move to Deactivated.`, 'Decline', 'danger')) return;
+      if (!await u.confirm({ title: `Decline ${name}?`, detail: 'They cannot sign in, and move to Deactivated.', action: 'Decline' })) return;
       await api('userActivation', `/users/${id}/activation`, 'PUT', { active: false });
       u.reload(`${name} declined`);
     },
@@ -93,10 +93,10 @@ function component(inviteBase) {
     },
 
     async reissue(id, name, joined) {
-      const prompt = joined ? `Email a password reset link to ${name}?`
-        : `Issue a fresh invitation for ${name}? Any earlier invitation token stops working.`;
-      const action = joined ? 'Email reset link' : 'Reissue';
-      if (!(await u.confirm(prompt, action, 'primary'))) {
+      const prompt = joined
+        ? { title: `Email ${name} a link to choose a new password?`, action: 'Send link' }
+        : { title: `Create a new invitation link for ${name}?`, detail: 'The earlier one stops working.', action: 'Create link' };
+      if (!(await u.confirm({ ...prompt, variant: 'primary' }))) {
         return;
       }
 
@@ -110,10 +110,11 @@ function component(inviteBase) {
     },
 
     async unlinkIdentity(id) {
-      if (!(await u.confirm(
-        'The next person who signs in through SSO with this verified address will be linked to this account.',
-        'Unlink SSO identity', 'danger',
-      ))) {
+      if (!(await u.confirm({
+        title: 'Unlink the SSO identity?',
+        detail: 'The next person who signs in through SSO with this address gets this account.',
+        action: 'Unlink',
+      }))) {
         return;
       }
 
@@ -123,32 +124,31 @@ function component(inviteBase) {
 
     async setAdmin(id, name, isAdmin) {
       const prompt = isAdmin
-        ? `Make ${name} an administrator? They will have full access to team projects and this admin area.`
-        : `Make ${name} a member? They will lose access to this admin area but keep their project memberships.`;
-      const action = isAdmin ? 'Make administrator' : 'Make member';
-
-      if (!(await u.confirm(prompt, action, 'primary'))) {
+        ? { title: `Make ${name} an admin?`, detail: 'They can open every project and change every setting.', action: 'Make admin' }
+        : { title: `Make ${name} a member?`, detail: 'They keep their projects and lose Administration.', action: 'Make member' };
+      if (!(await u.confirm({ ...prompt, variant: 'primary' }))) {
         return;
       }
 
       await api('userRole', `/users/${id}`, 'PATCH', { is_admin: isAdmin });
-      u.reload(`Changed ${name} to ${isAdmin ? 'administrator' : 'member'}`);
+      u.reload(`Changed ${name} to ${isAdmin ? 'admin' : 'member'}`);
     },
 
     async setActivation(id, name, active) {
-      const action = active ? 'Reactivate' : 'Deactivate';
-      const confirmation = active ? `Reactivate ${name} and restore access to their shares?`
-        : `Deactivate ${name}? This freezes their personal workspace and suspends its shares.`;
-      if (!await u.confirm(confirmation, action, active ? 'primary' : 'danger')) return;
+      const prompt = active
+        ? { title: `Reactivate ${name}?`, detail: 'Their shares work again.', action: 'Reactivate', variant: 'primary' }
+        : { title: `Deactivate ${name}?`, detail: 'They cannot sign in, and their personal files and shares are frozen.', action: 'Deactivate' };
+      if (!await u.confirm(prompt)) return;
       await api('userActivation', `/users/${id}/activation`, 'PUT', { active });
       u.reload(`${name} ${active ? 'reactivated' : 'deactivated'}`);
     },
 
     async deleteUser(id, name) {
-      if (!(await u.confirm(
-        `Delete ${name}? Their access will end and files in their personal workspace will go to trash.`,
-        'Delete user', 'danger',
-      ))) {
+      if (!(await u.confirm({
+        title: `Delete ${name}?`,
+        detail: 'They lose access now, and you cannot undo this. Their personal files go to the trash.',
+        action: 'Delete user',
+      }))) {
         return;
       }
 
@@ -176,7 +176,7 @@ function component(inviteBase) {
         return;
       }
       this.tokenCloseHandled = true;
-      const message = this.createdNew ? 'User created' : 'Invitation reissued';
+      const message = this.createdNew ? 'User invited' : 'New invitation link created';
       this.issuedToken = '';
       this.issuedEmailed = false;
       this.tokenFor = '';

@@ -10,14 +10,14 @@ description: >-
 When you replace a file, FileMonk keeps the earlier content as a version. The file
 keeps its name, place, share links, and expiry.
 
-![Version history for campaign-brief.md, with three versions, the person who uploaded each, the size, the checksum, and buttons to download or restore](../screenshots/16-version-history.png){ width="1760" height="657" }
+![Version history for campaign-brief.md, with three versions, the person who uploaded each, the size, the checksum, and buttons to upload, download, or restore](../screenshots/16-version-history.png){ width="1760" height="657" }
 
 Select **Version history** in the menu of a file. Everyone who can see the project
 can open the list. People who only have a link or access to a shared folder cannot.
 
 ## Replace a file
 
-Select **Upload a new version** on the version page. The file you choose can have a
+Select **Upload new version** on the version page. The file you choose can have a
 different name. You can also upload a file with the same name into the folder and
 choose **Replace**. Saving a file over WebDAV adds a version too.
 

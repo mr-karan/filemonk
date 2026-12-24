@@ -80,7 +80,7 @@
 				</button>
 
 				{{ if .PasswordResetAvailable }}
-					<div class="align-center" style="margin-top: var(--space-4);">
+					<div class="align-center mt-4">
 						<button type="button" class="ghost small" @click="openReset" data-cy="btn-forgot">
 							Forgot your password?
 						</button>
@@ -95,8 +95,7 @@
 				<div x-show="resetOpen" x-cloak data-cy="reset-panel">
 					<div x-show="!resetSent" x-cloak>
 						<p class="section-hint">
-							Enter your address and we will send a link to choose a new password. The link
-							works once and expires in 45 minutes.
+							We will email you a link to choose a new password. It works for 45 minutes.
 						</p>
 
 						<label data-field>
@@ -108,7 +107,7 @@
 						<button type="button" class="w-100" @click="requestReset" data-spinner="small"
 							:aria-busy="isLoading('reset')"
 							:disabled="isLoading('reset') || !resetEmail.trim()" data-cy="btn-send-reset">
-							Send the link
+							Send link
 						</button>
 					</div>
 
@@ -118,15 +117,15 @@
 					     have accounts here. */}}
 					<div x-show="resetSent" x-cloak>
 						<div role="alert" data-variant="success" data-cy="reset-sent">
-							<strong>Check your mail.</strong>
+							<strong>Check your email.</strong>
 							<div x-text="resetMessage"></div>
 						</div>
 						<p class="section-hint">
-							Check your spam folder. If the email does not arrive, contact an administrator.
+							If it does not arrive, check your spam folder or ask an administrator.
 						</p>
 					</div>
 
-					<div class="align-center" style="margin-top: var(--space-4);">
+					<div class="align-center mt-4">
 						<button type="button" class="ghost small" @click="closeReset" data-cy="btn-back-to-login">
 							Back to sign in
 						</button>

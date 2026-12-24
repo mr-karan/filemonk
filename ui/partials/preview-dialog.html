@@ -70,16 +70,14 @@
 
 		<template x-if="preview.kind === 'zip' && preview.state === 'ready'">
 			<div class="preview-table" tabindex="0" role="region" aria-label="ZIP entries">
-				<p>ZIP preview supports up to 1,000 entries. Individual downloads are limited to 32 MiB. ZIP64 and split archives are not supported.</p>
 				<p x-show="previewEntries.length === 0">This archive is empty.</p>
 				<table data-cy="preview-archive">
-					<thead><tr><th>Path</th><th>Size</th><th>Compressed</th><th>Download</th></tr></thead>
+					<thead><tr><th>Name</th><th class="num">Size</th><th class="actions"><span class="sr-only">Download</span></th></tr></thead>
 					<tbody><template x-for="entry in previewEntries" :key="entry.index">
 						<tr :data-name="entry.name">
 							<td x-text="entry.name"></td>
 							<td class="num" x-text="archiveSize(entry.size)"></td>
-							<td class="num" x-text="archiveSize(entry.compressed_size)"></td>
-							<td>
+							<td class="actions">
 								<span x-show="entry.reason" x-text="entry.reason"></span>
 								{{ if .CanDownload }}
 								<button type="button" class="outline small" x-show="!entry.reason"

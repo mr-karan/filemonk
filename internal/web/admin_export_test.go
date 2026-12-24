@@ -117,7 +117,7 @@ func TestProjectAuditPageShowsHistoricalAndLegacyResources(t *testing.T) {
 	body := res.Body.String()
 	for _, want := range []string{
 		"Renamed file", "/Reports/Renamed.txt", "/Reports/Previous.txt", "Downloaded",
-		"/Reports/Current.txt", "Trashed folder", "Project Owner", owner.Email,
+		"/Reports/Current.txt", "Deleted folder", "Project Owner", owner.Email,
 		"href=\"/p/research/folders/" + folder.ID.String() + "\"",
 		"data-cy=\"project-audit-row\"", "data-cy=\"audit-detail\"",
 	} {

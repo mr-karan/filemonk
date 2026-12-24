@@ -90,6 +90,14 @@ function setupAlpine() {
     copyToClipboard: u.copyToClipboard,
     theme: currentTheme(),
 
+    // On a narrow screen the current tab can start outside its scrolling row.
+    init() {
+      for (const link of document.querySelectorAll('.subnav [aria-current]')) {
+        const row = link.parentElement;
+        row.scrollLeft = link.offsetLeft - row.offsetLeft - (row.clientWidth - link.offsetWidth) / 2;
+      }
+    },
+
     setTheme(mode) {
       this.theme = mode;
       setTheme(mode);

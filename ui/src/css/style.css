@@ -465,10 +465,6 @@ a:hover,
     padding: var(--space-5);
   }
 
-  .account-page .card {
-    max-inline-size: 32rem;
-  }
-
   .service-address {
     word-break: break-all;
     display: flex;
@@ -476,14 +472,9 @@ a:hover,
     font-size: var(--text-7);
   }
 
-  .tokens-page :is(.page-subtitle, .mono, h3),
-  .account-page .page-subtitle,
+  .tokens-page :is(.mono, h3),
   .token-table .entry-name {
     overflow-wrap: anywhere;
-  }
-
-  .account-page h2 {
-    font-size: var(--text-4);
   }
 
   .token-table .entry-name {
@@ -493,6 +484,7 @@ a:hover,
 
   .token-scope {
     display: block;
+    font-size: var(--text-8);
     color: var(--muted-foreground);
     overflow-wrap: anywhere;
   }
@@ -664,8 +656,13 @@ a:hover,
     outline-offset: -2px;
   }
 
+  /* The arrow goes on the left so that the label lines up with the numbers. */
   table th.align-right button[data-sort] {
-    justify-content: flex-end;
+    flex-direction: row-reverse;
+  }
+
+  table :is(th, td).align-right:not(:last-child) {
+    padding-inline-end: var(--space-6);
   }
 
   /* The arrow tracks aria-sort, which the component sets on the cell, so the
@@ -716,11 +713,14 @@ a:hover,
     display: flex;
     align-items: center;
     gap: var(--space-3);
-    padding-block-end: var(--space-3);
+    padding: var(--space-2) var(--space-3);
+    border-bottom: 1px solid var(--border);
+    background: var(--faint);
   }
 
-  .table-toolbar input[type="search"] {
+  :is(.table-toolbar, .toolbar) > input[type="search"] {
     max-width: 22rem;
+    margin: 0;
   }
 
   /* "12 of 40", shown only while a filter is narrowing the list, so the count
@@ -798,9 +798,13 @@ a:hover,
     font-weight: var(--font-medium);
   }
 
-  .entry-name:hover {
+  a.entry-name:hover {
     color: var(--primary);
     text-decoration: none;
+  }
+
+  .entry-name .badge {
+    margin-inline-start: var(--space-2);
   }
 
   .entry-meta {
@@ -859,7 +863,8 @@ a:hover,
     margin: 0;
   }
 
-  .breadcrumb > [aria-current]:first-child {
+  .breadcrumb > :first-child,
+  .breadcrumb > :first-child > [aria-current] {
     padding-inline-start: 0;
   }
 
@@ -879,6 +884,21 @@ a:hover,
     gap: var(--space-2);
     padding: var(--space-16) var(--space-6);
     color: var(--muted-foreground);
+  }
+
+  .empty[data-compact] {
+    padding: var(--space-8) var(--space-4);
+  }
+
+  .entry-icon.large {
+    width: 3.5rem;
+    height: 3.5rem;
+
+    .icon {
+      width: 3rem;
+      height: 3rem;
+      stroke-width: 1.25;
+    }
   }
 
   .empty :is(h1, h2) {
@@ -1148,7 +1168,7 @@ a:hover,
     white-space: pre-wrap;
   }
 
-  .preview-table td {
+  .preview-table td:not(.actions) {
     white-space: pre-wrap;
     overflow-wrap: anywhere;
     min-width: 6rem;
@@ -1269,6 +1289,7 @@ a:hover,
     gap: var(--space-1);
     margin-block-end: var(--space-5);
     border-bottom: 1px solid var(--border);
+    font-size: var(--text-7);
     overflow-x: auto;
     scrollbar-width: none;
   }
@@ -1304,8 +1325,7 @@ a:hover,
   .subnav[data-level="2"] {
     border-bottom: none;
     gap: var(--space-1);
-    margin-block-start: calc(var(--space-4) * -1);
-    margin-block-end: var(--space-5);
+    margin-block: calc(var(--space-2) * -1) var(--space-4);
     font-size: var(--text-8);
   }
 
@@ -1336,22 +1356,25 @@ a:hover,
   }
 
   .settings {
-    max-width: 44rem;
+    max-width: 64rem;
     display: flex;
     flex-direction: column;
     gap: var(--space-4);
-  }
-
-  .roles-settings {
-    max-width: 64rem;
   }
 
   .role-table td {
     vertical-align: top;
   }
 
-  .role-permissions {
+  .role-table .entry-meta {
+    white-space: normal;
+  }
+
+  .role-permissions[open] {
     min-width: 18rem;
+  }
+
+  .role-permissions {
     border: 0;
     overflow: visible;
   }
@@ -1390,33 +1413,102 @@ a:hover,
     border-top: 1px solid var(--border);
   }
 
-  .role-permission-list .entry-name {
-    min-height: 0;
-    white-space: normal;
-  }
-
-  .role-permission-list .entry-meta {
-    margin-block-start: calc(var(--space-1) / 2);
-    white-space: normal;
-  }
-
   .role-permission-list code {
     white-space: nowrap;
   }
 
   .settings-section > header {
     margin-block-end: var(--space-4);
-    padding-block-end: var(--space-3);
-    border-block-end: 1px solid var(--border);
+  }
+
+  .settings-section > :last-child {
+    margin-block-end: 0;
+  }
+
+  /* The heading takes the left column and every other child stacks beside it.
+     The span is larger than any section, so the heading never adds a row. */
+  @media (min-width: 1025px) {
+    .settings-section {
+      display: grid;
+      grid-template-columns: 14rem minmax(0, 1fr);
+      column-gap: var(--space-8);
+    }
+
+    .settings-section > header {
+      grid-area: 1 / 1 / span 50;
+      margin: 0;
+    }
+
+    .settings-section > :not(header) {
+      grid-column: 2;
+    }
+  }
+
+  /* A number or email with its unit, on one line. */
+  .input-unit {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    margin-block-start: var(--space-1);
+
+    > input {
+      width: 8rem;
+      margin: 0;
+    }
+
+    > select {
+      width: auto;
+      margin: 0;
+    }
+  }
+
+  [data-field] > .short,
+  .add-row > .short {
+    width: 10rem;
+  }
+
+  /* One or two fields and the button that submits them. */
+  .add-row {
+    display: flex;
+    align-items: end;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+    margin-block-start: var(--space-4);
+
+    > :first-child {
+      flex: 1 1 14rem;
+    }
+
+    > * {
+      margin-block: 0;
+    }
+  }
+
+  .entry-wrap {
+    overflow-wrap: anywhere;
+  }
+
+  .entry-link {
+    color: var(--foreground);
   }
 
   .settings-summary {
     table-layout: fixed;
   }
 
+  .settings-section > div + div:has(> .settings-summary) {
+    margin-block-start: var(--space-6);
+  }
+
   .settings-summary th {
     position: static;
-    width: 13rem;
+    width: 16rem;
+    padding-inline-start: 0;
+    color: var(--foreground);
+    font-size: var(--text-7);
+    font-weight: var(--font-normal);
+    letter-spacing: 0;
+    text-transform: none;
     white-space: normal;
     overflow-wrap: anywhere;
   }
@@ -1538,6 +1630,7 @@ a:hover,
   }
 
   .audit-filters {
+    margin-block-end: var(--space-4);
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
     gap: var(--space-2) var(--space-3);
@@ -1546,6 +1639,15 @@ a:hover,
 
   .audit-filters [data-field] {
     margin-block-end: 0;
+  }
+
+  /* Chrome pads the date text, which makes the field taller than a select. */
+  input[type="date"]::-webkit-datetime-edit {
+    padding-block: 0;
+  }
+
+  input[type="date"]::-webkit-datetime-edit-fields-wrapper {
+    padding-block: 0;
   }
 
   .audit-filter-search {
@@ -1574,7 +1676,10 @@ a:hover,
   .audit-toggle {
     display: inline-flex;
     align-items: flex-start;
+    padding-inline: 0;
     gap: var(--space-1);
+    font-size: inherit;
+    font-weight: var(--font-normal);
     text-align: start;
     white-space: normal;
   }
@@ -1623,10 +1728,6 @@ a:hover,
     .audit-table .audit-compact {
       display: block;
     }
-
-    .audit-toggle {
-      padding-inline: 0;
-    }
   }
 
   .usage {
@@ -1634,6 +1735,15 @@ a:hover,
     flex-direction: column;
     gap: var(--space-1);
     min-width: 10rem;
+  }
+
+  .usage meter,
+  .usage meter::-webkit-meter-bar {
+    background: var(--input);
+  }
+
+  .user-cell .entry-meta {
+    max-width: 16rem;
   }
 
   .usage-col {
@@ -1675,7 +1785,31 @@ a:hover,
      ot-tabs doesn't, so its content would sit flush against the edge. */
   .share-dialog ot-tabs {
     display: block;
-    padding-inline: var(--space-5);
+    padding: var(--space-3) var(--space-5) 0;
+  }
+
+  /* Checkbox options in a dialog. A description sits under its name. */
+  .choice-list {
+    display: grid;
+    gap: var(--space-3) var(--space-4);
+  }
+
+  .choice-list label {
+    display: flex;
+    gap: var(--space-2);
+    align-items: flex-start;
+    margin: 0;
+    font-weight: var(--font-normal);
+  }
+
+  .choice-list small {
+    display: block;
+  }
+
+  @media (min-width: 640px) {
+    .choice-list[data-columns] {
+      grid-template-columns: 1fr 1fr;
+    }
   }
 
   .share-dialog [role="tabpanel"] {
@@ -1736,6 +1870,10 @@ a:hover,
 
   /* Brand-plus-card column. The share page widens this inline when it shows
      a folder listing, so only the default width lives here. */
+  .centered-page:has(.has-table) {
+    align-items: flex-start;
+  }
+
   .centered-page .panel {
     width: 100%;
     max-width: 24rem;

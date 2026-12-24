@@ -51,10 +51,9 @@
 			<p class="page-subtitle">
 				{{ if $project }}
 					{{ Pluralize .NumDirs "folder" "folders" }} · {{ Pluralize .NumFiles "file" "files" }}
-					{{ with .DefaultTTLDays }}<span data-cy="folder-lifetime">· New files are deleted after {{ Pluralize . "day" "days" }}</span>{{ end }}
+					{{ with .DefaultTTLDays }}<span data-cy="folder-lifetime">· New files expire after {{ Pluralize . "day" "days" }}</span>{{ end }}
 				{{ else }}
-					Shared with you {{ with .ProjectName }}from {{ . }}{{ end }}
-					· <span class="badge" data-role="{{ .Role }}">{{ Title (printf "%s" .Role) }}</span>
+					Shared with you{{ with .ProjectName }} from {{ . }}{{ end }} · {{ Title (printf "%s" .Role) }}
 				{{ end }}
 			</p>
 		</div>
@@ -146,7 +145,7 @@
 					{{ Icon "inbox" }}
 					{{ if .SearchActive }}
 						<h2>No matches</h2>
-						<p>No entries match these filters on this page. Remove a filter or clear the search to see more entries.</p>
+						<p>Nothing on this page matches these filters.</p>
 						<div class="page-actions">
 							<a class="button outline" href="{{ .CurrentURL }}">{{ Icon "x" }} Clear search</a>
 						</div>
@@ -240,13 +239,15 @@
 		<dialog x-ref="uploadTTLDialog" closedby="any">
 			<form @submit.prevent="$refs.uploadTTLDialog.close(); pickFiles($refs.uploadTTL.value)">
 				<header><h3>Upload with an expiry</h3></header>
-				<label data-field>
-					Delete after
-					<select x-ref="uploadTTL" data-cy="upload-ttl">
-						{{ range FileExpiryOptions $maxTTL }}<option value="{{ .Value }}">{{ .Label }}</option>{{ end }}
-					</select>
-					{{ if $maxTTL }}<small data-hint>{{ if $personal }}Maximum lifetime{{ else }}Instance maximum{{ end }} is {{ Pluralize $maxTTL "day" "days" }}.</small>{{ end }}
-				</label>
+				<div>
+					<label data-field>
+						Delete after
+						<select x-ref="uploadTTL" data-cy="upload-ttl">
+							{{ range FileExpiryOptions $maxTTL }}<option value="{{ .Value }}">{{ .Label }}</option>{{ end }}
+						</select>
+						{{ if $maxTTL }}<small data-hint>{{ if $personal }}Maximum lifetime{{ else }}Instance maximum{{ end }} is {{ Pluralize $maxTTL "day" "days" }}.</small>{{ end }}
+					</label>
+				</div>
 				<footer class="hstack justify-end gap-2">
 					<button type="button" class="outline" @click="$refs.uploadTTLDialog.close()">Cancel</button>
 					<button type="submit" data-cy="btn-upload-ttl-pick">Choose files</button>
@@ -284,12 +285,14 @@
 		<dialog x-ref="projectSettings" closedby="any" data-cy="project-settings">
 			<form @submit.prevent="saveProjectLifetime">
 				<header><h3>Project settings</h3></header>
-				<label data-field>
-					Default file lifetime (days)
-					<input type="number" name="days" value="{{ with $p.DefaultTTLDays }}{{ . }}{{ end }}"
-						min="1" {{ if $maxTTL }}max="{{ $maxTTL }}"{{ end }} placeholder="Inherited" data-cy="project-default-ttl" />
-					<small data-hint>Leave blank to inherit the team or instance default.</small>
-				</label>
+				<div>
+					<label data-field>
+						Default file lifetime (days)
+						<input type="number" name="days" value="{{ with $p.DefaultTTLDays }}{{ . }}{{ end }}"
+							min="1" {{ if $maxTTL }}max="{{ $maxTTL }}"{{ end }} placeholder="Inherited" data-cy="project-default-ttl" />
+						<small data-hint>Leave blank to use the team or instance default.</small>
+					</label>
+				</div>
 				<footer class="hstack justify-end gap-2">
 					<button type="button" class="outline" @click="$refs.projectSettings.close()">Cancel</button>
 					<button type="submit" data-spinner="small" :aria-busy="isLoading('projectLifetime')"
@@ -343,10 +346,10 @@
 				<form @submit.prevent="addMember">
 					<label data-field>
 						Add a member
-						<div class="hstack gap-2">
+						<div class="add-row">
 							<input type="email" x-model="memberForm.email" placeholder="their@email" required
-								data-cy="member-email" style="flex: 1;" />
-							<select x-model="memberForm.roleValue" style="max-width: 10rem;" aria-label="Role" data-cy="member-new-role">
+								data-cy="member-email" />
+							<select x-model="memberForm.roleValue" class="short" aria-label="Role" data-cy="member-new-role">
 								{{ template "role-options" $pRoles }}
 							</select>
 							<button type="submit" :disabled="isLoading('members')"
@@ -354,7 +357,7 @@
 								{{ Icon "user-plus" }} Add
 							</button>
 						</div>
-						<small data-hint>They need an account here already — invite them first if not.</small>
+						<small data-hint>They need an account on this instance.</small>
 					</label>
 				</form>
 			</div>
@@ -372,15 +375,6 @@
 					<h3 x-text="expiryTarget.isFolder ? `Lifetime for “${expiryTarget.name}”` : `Expiry for “${expiryTarget.name}”`"></h3>
 				</header>
 				<div>
-					<p class="text-light" style="font-size: var(--text-7);"
-						x-text="expiryTarget.isFolder
-							? 'Applies to files uploaded here from now on. Files already in the folder keep their own expiry.'
-							: 'When the file expires, it is moved to the trash.'"></p>
-					<p x-show="expiryTarget.canKeepExpiry" x-cloak class="section-hint">
-						Expires <strong x-text="currentExpiryLabel()"></strong>. Leave "Keep current expiry"
-						selected to save without changing it.
-					</p>
-
 					<label data-field>
 						<span x-text="expiryTarget.isFolder ? 'Keep files for' : 'Delete after'"></span>
 						<select x-model="expiryForm.days" data-cy="expiry-days">
@@ -392,14 +386,17 @@
 							<option value="">Keep indefinitely</option>
 							{{ end }}
 							<template x-if="expiryTarget.canKeepExpiry">
-								<option value="current">Keep current expiry</option>
+								<option value="current" x-text="`Keep current expiry (${currentExpiryLabel()})`"></option>
 							</template>
 							{{ range FileExpiryOptions $maxTTL }}<option value="{{ .Value }}">{{ .Label }}</option>{{ end }}
 							<template x-if="expiryTarget.isFolder && expiryTarget.customDays">
 								<option :value="expiryTarget.customDays" x-text="`${expiryTarget.customDays} days`"></option>
 							</template>
 						</select>
-						{{ if $maxTTL }}<small data-hint>{{ if $personal }}Maximum lifetime{{ else }}Instance maximum{{ end }} is {{ Pluralize $maxTTL "day" "days" }}.</small>{{ end }}
+						<small data-hint>
+							<span x-text="expiryTarget.isFolder ? 'Files already in the folder keep their own expiry.' : 'The file then moves to the trash.'"></span>
+							{{ if $maxTTL }}{{ if $personal }}Maximum lifetime{{ else }}Instance maximum{{ end }} is {{ Pluralize $maxTTL "day" "days" }}.{{ end }}
+						</small>
 					</label>
 				</div>
 				<footer class="hstack justify-end gap-2">

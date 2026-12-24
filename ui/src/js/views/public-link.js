@@ -24,7 +24,7 @@ function shareContents({ basePath, locked, isFolder, canUpload, name }) {
         raw: true, silent: true, headers: { Accept: 'text/html' },
       });
       if (!response.headers.get('Content-Type')?.startsWith('text/html')) {
-        throw new Error('Could not load this resource.');
+        throw new Error('Could not load this folder.');
       }
       return response.text();
     },

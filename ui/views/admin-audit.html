@@ -3,13 +3,7 @@
 
 <section>
 	<header class="page-header">
-		<div>
-			<h1 class="page-title">Audit log <span>({{ .Total }})</span></h1>
-			<p class="page-subtitle">
-				Every recorded action across the instance, newest first. Records outlive the projects and
-				accounts they refer to.
-			</p>
-		</div>
+		<h1 class="page-title">Audit log <span>({{ .Total }})</span></h1>
 		<div class="page-actions">
 			<a class="button outline" href="/admin/audit/export?{{ .Query }}" download>Export CSV</a>
 		</div>
@@ -24,7 +18,7 @@
 		<div data-field class="audit-filter-search">
 			<label for="audit-q">Search</label>
 			<input type="search" name="q" id="audit-q" value="{{ .Filters.Search }}"
-				placeholder="Actor, project, address…" />
+				placeholder="Person, project or IP address" />
 		</div>
 
 		<div data-field>
@@ -49,7 +43,7 @@
 		</div>
 
 		<div data-field>
-			<label for="audit-actor">Actor</label>
+			<label for="audit-actor">Person</label>
 			<select name="actor" id="audit-actor">
 				<option value="">Anyone</option>
 				{{ $actor := .Filters.Actor }}
@@ -84,10 +78,10 @@
 				{{ Icon "activity" }}
 				<h2>{{ if .Query }}No matching events{{ else }}Nothing recorded yet{{ end }}</h2>
 				<p>
-					{{ if .Filters.Action }}
-						No “{{ .Filters.Action }}” events have been recorded.
+					{{ if .Query }}
+						<a href="/admin/audit">Clear the filters</a>
 					{{ else }}
-						Uploads, downloads, shares and administrative changes are recorded here as they happen.
+						Uploads, downloads, shares and administrative changes appear here.
 					{{ end }}
 				</p>
 			</div>

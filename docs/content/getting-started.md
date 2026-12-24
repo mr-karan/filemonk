@@ -81,7 +81,7 @@ for now. They work for other people once you follow [Deployment](deployment.md).
 ## Give each person a private space
 
 FileMonk can give each person a workspace that only they can browse. Go to
-**Administration > Settings > Files** and turn on **Enable My files**. A
+**Administration > Settings > Files** and turn on **My files**. A
 workspace is created when someone first opens **My files** in the sidebar. They
 can share single files and folders from it.
 [Roles and teams](features/rbac.md#personal-workspaces) explains what

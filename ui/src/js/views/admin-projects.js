@@ -41,7 +41,7 @@ function component({ teams }) {
         // The API has no way to clear a quota — absent and null both decode
         // to "leave it alone" — so an emptied field would silently keep the
         // old value. Refuse loudly instead of saving something else.
-        u.toast('A quota can be changed but not removed. Enter a new size.', 'danger', 6000);
+        u.toast('A quota cannot be removed. Enter a new size.', 'danger', 6000);
         return;
       }
 

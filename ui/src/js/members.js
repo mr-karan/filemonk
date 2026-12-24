@@ -46,7 +46,7 @@ export function membersMixin({ slug, ownerID, defaultRole }) {
 
     async removeMember(member) {
       const name = member.user ? member.user.name : 'this member';
-      if (!(await u.confirm(`Remove ${name} from this project? Their access ends immediately.`, 'Remove'))) {
+      if (!(await u.confirm({ title: `Remove ${name} from this project?`, action: 'Remove' }))) {
         return;
       }
 
