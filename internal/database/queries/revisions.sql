@@ -10,7 +10,7 @@ INSERT INTO upload_receipts (id, project_id, uploaded_by, size_bytes, filename, 
 VALUES (sqlc.arg(id), sqlc.arg(project_id), sqlc.arg(uploaded_by), sqlc.arg(size_bytes), sqlc.arg(filename), sqlc.arg(file_id));
 
 -- name: LockCurrentFileRevision :one
-SELECT f.revision_id, f.name, f.folder_id
+SELECT sqlc.embed(f), fo.path AS folder_path
 FROM files f JOIN folders fo ON fo.id = f.folder_id
 WHERE f.id = sqlc.arg(id) AND fo.project_id = sqlc.arg(project_id)
   AND f.deleted_at IS NULL AND fo.deleted_at IS NULL
@@ -33,7 +33,7 @@ UPDATE files SET storage_key = sqlc.arg(storage_key), size_bytes = sqlc.arg(size
     expires_at = LEAST(expires_at, sqlc.narg(expiry_limit)::timestamptz),
     content_created_at = clock_timestamp(), updated_at = clock_timestamp()
 WHERE id = sqlc.arg(id)
-RETURNING revision_number, content_created_at, expires_at;
+RETURNING *;
 
 -- name: PruneFileRevisions :exec
 DELETE FROM file_revisions WHERE id IN (

@@ -3,6 +3,7 @@ package files
 import (
 	"context"
 	"errors"
+	"path"
 	"time"
 
 	"github.com/google/uuid"
@@ -13,6 +14,10 @@ import (
 )
 
 func (o *Operations) CreateFolder(ctx context.Context, actor Actor, project *model.Project, parentID *uuid.UUID, name string, ttl *int) (*model.Folder, error) {
+	return o.CreateFolderAt(ctx, actor, project, parentID, "", name, ttl)
+}
+
+func (o *Operations) CreateFolderAt(ctx context.Context, actor Actor, project *model.Project, parentID *uuid.UUID, parentPath, name string, ttl *int) (*model.Folder, error) {
 	if name == "" {
 		return nil, ErrMissingName
 	}
@@ -42,7 +47,7 @@ func (o *Operations) CreateFolder(ctx context.Context, actor Actor, project *mod
 		return nil, err
 	}
 	folder := &model.Folder{ProjectID: project.ID, ParentID: parentID, Name: name, DefaultTTLDays: ttl, CreatedBy: actor.Principal.ID}
-	if err := o.deps.Tree.CreateFolder(ctx, folder, folderCheck(actor, permission)); err != nil {
+	if err := o.deps.Tree.CreateFolder(ctx, folder, atFolder(parentPath, folderCheck(actor, permission))); err != nil {
 		return nil, err
 	}
 	metadata := folder.AuditMetadata()
@@ -103,6 +108,7 @@ func (o *Operations) applyFileChanges(ctx context.Context, actor Actor, project 
 	var file *repository.FileChangeResult
 	var err error
 	if move != nil {
+		check = authorization.AllFileMutationChecks(check, atFile(previous, path.Dir(move.SourcePath)))
 		file, err = o.deps.Tree.MoveFile(ctx, project.ID, previous.ID, *move, policy.Allows, check)
 	} else {
 		changes.NameAllowed = policy.Allows
@@ -210,6 +216,10 @@ func (o *Operations) applyFolderChanges(ctx context.Context, actor Actor, projec
 }
 
 func (o *Operations) TrashFile(ctx context.Context, actor Actor, project *model.Project, file *model.File) error {
+	return o.TrashFileAt(ctx, actor, project, file, "")
+}
+
+func (o *Operations) TrashFileAt(ctx context.Context, actor Actor, project *model.Project, file *model.File, parentPath string) error {
 	const permission = authorization.ActionFileDelete
 	resource := authorization.FileResource(project.ID, file.ID)
 	role, err := o.require(ctx, actor, resource, permission)
@@ -217,7 +227,11 @@ func (o *Operations) TrashFile(ctx context.Context, actor Actor, project *model.
 		return err
 	}
 	metadata := o.deps.Tree.FileAuditMetadata(ctx, file)
-	if err := o.deps.Tree.TrashFile(ctx, project.ID, file.ID, actor.Principal.ID, fileCheck(actor, permission)); err != nil {
+	check := fileCheck(actor, permission)
+	if parentPath != "" {
+		check = authorization.AllFileMutationChecks(check, atFile(file, parentPath))
+	}
+	if err := o.deps.Tree.TrashFile(ctx, project.ID, file.ID, actor.Principal.ID, check); err != nil {
 		return err
 	}
 	o.record(actor, project, role, model.AuditFileDelete, resource, metadata)
@@ -237,7 +251,7 @@ func (o *Operations) TrashFolder(ctx context.Context, actor Actor, project *mode
 	if err != nil {
 		return err
 	}
-	if err := o.deps.Tree.TrashFolder(ctx, project.ID, folder.ID, actor.Principal.ID, o.deleteFolderCheck(actor)); err != nil {
+	if err := o.deps.Tree.TrashFolder(ctx, project.ID, folder.ID, actor.Principal.ID, atFolder(folder.Path, o.deleteFolderCheck(actor))); err != nil {
 		return err
 	}
 	o.record(actor, project, role, model.AuditFolderDelete, resource, folder.AuditMetadata())

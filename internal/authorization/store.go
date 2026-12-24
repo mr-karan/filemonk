@@ -66,9 +66,12 @@ type FolderMutationCheck func(ctx context.Context, folder FolderSnapshot, access
 // FolderID is where it actually sits at that moment, which is what a share
 // grant's reach is decided from.
 type FileSnapshot struct {
-	ID        uuid.UUID
-	ProjectID uuid.UUID
-	FolderID  uuid.UUID
+	ID         uuid.UUID
+	ProjectID  uuid.UUID
+	FolderID   uuid.UUID
+	FolderPath string
+	Name       string
+	RevisionID uuid.UUID
 }
 
 // FileMutationCheck is FolderMutationCheck for a file. A file can leave the

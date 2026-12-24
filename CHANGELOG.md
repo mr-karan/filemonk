@@ -3,6 +3,20 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 FileMonk uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Fixed
+
+- WebDAV could hide an edit or let a stale save overwrite it when two versions
+  had the same size and timestamp. File ETags now identify the revision.
+- A slow WebDAV upload or copy could overwrite a file after someone moved it
+  or renamed its parent. FileMonk now rejects the write if the target changed.
+- WebDAV now checks HTTP and DAV conditions before changing files. Ignoring
+  those conditions could replace, move, or delete a newer edit.
+- WebDAV now honors property selections, reports read-only properties,
+  rejects invalid request bodies and paths, and returns matching GET and HEAD
+  headers. The obsolete, incorrectly encoded `Digest` header has been removed.
+
 ## v0.2.0 - 2026-12-24
 
 ### Added

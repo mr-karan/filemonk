@@ -87,11 +87,6 @@ SET name = $2, path = $3, parent_id = $4, default_ttl_days = $5
 WHERE id = $1 AND project_id = $6 AND deleted_at IS NULL
 RETURNING *;
 
--- name: GetFolderProject :one
--- The caller checks project scope after locking the folder without a join
--- to avoid EvalPlanQual dropping the match when the folder moves.
-SELECT project_id FROM folders WHERE id = $1 AND deleted_at IS NULL;
-
 -- name: GetFolderForMutationForUpdate :one
 SELECT * FROM folders
 WHERE id = $1 AND project_id = $2 AND deleted_at IS NULL

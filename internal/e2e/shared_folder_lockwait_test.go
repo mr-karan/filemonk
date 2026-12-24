@@ -619,8 +619,12 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 
 		done := make(chan error, 1)
 		go func() {
-			done <- env.Tree.ReplaceFileByMove(ctx, project.ID, dst, src,
-				replacementKey(t, env, project), user.ID, nil, 3, target, sourceCheck, model.RequestFacts{})
+			next := &model.File{
+				FolderID: dst.FolderID, Name: dst.Name,
+				StorageKey: replacementKey(t, env, project), UploadedBy: user.ID,
+				SizeBytes: src.SizeBytes, MimeType: src.MimeType, ChecksumSHA256: src.ChecksumSHA256,
+			}
+			done <- env.Tree.ReplaceFileByMove(ctx, project.ID, dst, src, next, 3, target, sourceCheck, model.RequestFacts{})
 		}()
 
 		assertBlocked(t, done, blockerPID)
