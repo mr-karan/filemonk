@@ -1481,14 +1481,19 @@ paths:
                       valid: { type: boolean }
         'default': { $ref: '#/components/responses/Error' }
   /api/v1/service-accounts:
+    description: Only instance administrators can manage service accounts.
     get:
       operationId: getServiceAccounts
       summary: List service accounts
       parameters:
-        - { name: limit, in: query, schema: { type: integer } }
-        - { name: offset, in: query, schema: { type: integer } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 50 } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0, default: 0 } }
       responses:
-        '200': { $ref: '#/components/responses/Paginated' }
+        '200':
+          description: Service accounts, newest first
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ServiceAccountPage' }
         'default': { $ref: '#/components/responses/Error' }
     post:
       operationId: postServiceAccounts
@@ -1501,11 +1506,12 @@ paths:
               type: object
               required: [name]
               properties:
-                name: { type: string }
+                name: { type: string, minLength: 1, maxLength: 255 }
       responses:
-        '201': { $ref: '#/components/responses/Created' }
+        '201': { $ref: '#/components/responses/ServiceAccount' }
         'default': { $ref: '#/components/responses/Error' }
   /api/v1/service-accounts/{id}:
+    description: Only instance administrators can manage service accounts.
     parameters:
       - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
     delete:
@@ -1518,7 +1524,7 @@ paths:
       operationId: getServiceAccountsById
       summary: Get a service account
       responses:
-        '200': { $ref: '#/components/responses/JSON' }
+        '200': { $ref: '#/components/responses/ServiceAccount' }
         'default': { $ref: '#/components/responses/Error' }
     patch:
       operationId: patchServiceAccountsById
@@ -1531,20 +1537,60 @@ paths:
               type: object
               required: [name]
               properties:
-                name: { type: string }
+                name: { type: string, minLength: 1, maxLength: 255 }
       responses:
-        '200': { $ref: '#/components/responses/JSON' }
+        '200': { $ref: '#/components/responses/ServiceAccount' }
         'default': { $ref: '#/components/responses/Error' }
   /api/v1/service-accounts/{id}/tokens:
+    description: Requires an instance administrator's session or sign-in JWT. Access tokens cannot manage credentials.
     parameters:
       - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      operationId: listServiceAccountTokens
+      summary: List a service account's token metadata
+      parameters:
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 50 } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0, default: 0 } }
+      responses:
+        '200':
+          description: Tokens in descending creation order, including expired and revoked tokens. No secrets are returned.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PATPage' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        'default': { $ref: '#/components/responses/Error' }
     post:
       operationId: postServiceAccountsByIdTokens
-      summary: Mint a service account personal access token
-      description: Omit admin or set it to false for a service account.
-      requestBody: { $ref: '#/components/requestBodies/CreatePAT' }
+      summary: Issue a service account token
+      description: The account must have access to the requested project. Omitting project_slug allows all its grants. Omitting expires_at creates a token without expiry.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - { $ref: '#/components/schemas/TokenRequest' }
+                - type: object
+                  properties:
+                    admin: { type: boolean, const: false }
       responses:
         '201': { $ref: '#/components/responses/PersonalAccessToken' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/service-accounts/{id}/tokens/{tokenID}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: tokenID, in: path, required: true, schema: { type: string, format: uuid } }
+    delete:
+      operationId: revokeServiceAccountToken
+      summary: Revoke one service account token
+      description: Requires an instance administrator's session or sign-in JWT. A missing account, a token owned by another account, or an already revoked token returns 404.
+      responses:
+        '204': { description: The token stops working immediately. Other tokens remain valid. }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
         'default': { $ref: '#/components/responses/Error' }
   /api/v1/shared:
     get:
@@ -1978,18 +2024,7 @@ components:
       required: true
       content:
         application/json:
-          schema:
-            type: object
-            required: [name]
-            properties:
-              name: { type: string, minLength: 1, maxLength: 255 }
-              expires_at: { type: string, format: date-time, description: Future timestamp }
-              project_slug: { type: string, description: Restrict the token to this project }
-              read_only: { type: boolean, default: true }
-              admin:
-                type: boolean
-                default: false
-                description: Only for an instance administrator's token without a project scope.
+          schema: { $ref: '#/components/schemas/TokenRequest' }
     MultipartFile:
       required: true
       content:
@@ -2112,6 +2147,15 @@ components:
                   refresh_token: { type: string }
                   expires_in: { type: integer, description: Access token lifetime in seconds }
                   user: { type: object }
+    ServiceAccount:
+      description: Service account with its generated WebDAV username
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [data]
+            properties:
+              data: { $ref: '#/components/schemas/ServiceAccount' }
     PersonalAccessToken:
       description: Token created. This response is the only time the token value is returned.
       content:
@@ -2265,6 +2309,46 @@ components:
       properties:
         error: { type: string }
         code: { type: string }
+    ServiceAccount:
+      type: object
+      required: [id, name, email, is_admin, is_service_account, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        email: { type: string, format: email, readOnly: true, description: Generated address for project membership and WebDAV authentication }
+        is_admin: { type: boolean }
+        is_service_account: { type: boolean, const: true }
+        avatar_url: { type: string }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+        deactivated_at: { type: string, format: date-time }
+        last_sign_in_at: { type: string, format: date-time }
+    ServiceAccountPage:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: object
+          required: [data, total, limit, offset]
+          properties:
+            data:
+              type: [array, "null"]
+              items: { $ref: '#/components/schemas/ServiceAccount' }
+            total: { type: integer }
+            limit: { type: integer }
+            offset: { type: integer }
+    TokenRequest:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 255 }
+        expires_at: { type: [string, "null"], format: date-time, description: Future timestamp or null for no expiry }
+        project_slug: { type: string, description: Restrict the token to this project }
+        read_only: { type: boolean, default: true }
+        admin:
+          type: boolean
+          default: false
+          description: Only for an instance administrator's token without a project scope.
     PAT:
       type: object
       required: [id, user_id, name, read_only, admin, created_at]

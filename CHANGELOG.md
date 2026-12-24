@@ -7,6 +7,14 @@ FileMonk uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Instance administrators can issue, list, and revoke individual service
+  account tokens under **Administration > Service accounts**. The form
+  defaults to read-only access for 90 days and requires a project choice.
+- `GET /api/v1/service-accounts/{id}/tokens` lists token metadata.
+  `DELETE /api/v1/service-accounts/{id}/tokens/{tokenID}` revokes one token.
+- The audit log records service account creation, renaming, and deletion,
+  and token issuance and revocation. File operations over REST, resumable
+  uploads, and WebDAV include the calling token's ID.
 - Administrator approval for self-registered SSO accounts, and a separate list
   of domains that can sign up. Both are in **Administration > Settings >
   Accounts**.
@@ -14,6 +22,10 @@ FileMonk uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
   each user's groups, and approves several sign-ups at once.
 - `POST /users/approve`, `PUT /users/{id}/groups`, and `status` and `type`
   filters on `GET /users`.
+
+### Fixed
+
+- Expired access tokens now show **Expired** and have no revoke action.
 
 ### Deployment
 

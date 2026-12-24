@@ -40,6 +40,9 @@ const (
 	AuditRoleCreate                 AuditAction = "role.create"
 	AuditRoleDelete                 AuditAction = "role.delete"
 	AuditRoleUpdate                 AuditAction = "role.update"
+	AuditServiceAccountCreate       AuditAction = "service_account.create"
+	AuditServiceAccountDelete       AuditAction = "service_account.delete"
+	AuditServiceAccountRename       AuditAction = "service_account.rename"
 	AuditSettingsFileTTLApply       AuditAction = "settings.file_ttl.apply"
 	AuditSettingsSMTPDelete         AuditAction = "settings.smtp.delete"
 	AuditSettingsSMTPTest           AuditAction = "settings.smtp.test"
@@ -55,6 +58,8 @@ const (
 	AuditStorageCredentialUpdate    AuditAction = "storage.credential.update"
 	AuditStorageLocationCreate      AuditAction = "storage.location.create"
 	AuditStorageLocationUpdate      AuditAction = "storage.location.update"
+	AuditTokenIssue                 AuditAction = "token.issue"
+	AuditTokenRevoke                AuditAction = "token.revoke"
 	AuditUserApprove                AuditAction = "user.approve"
 	AuditUserCreate                 AuditAction = "user.create"
 	AuditUserDeactivate             AuditAction = "user.deactivate"
@@ -86,6 +91,17 @@ func (link *ShareLink) AuditMetadata() JSONB {
 	}
 	if link.ExpiresAt != nil {
 		metadata["expires_at"] = link.ExpiresAt.UTC()
+	}
+	return metadata
+}
+
+func (p PersonalAccessToken) AuditMetadata(accountName string) JSONB {
+	metadata := JSONB{
+		"account_id": p.UserID, "account_name": accountName, "token_id": p.ID, "name": p.Name,
+		"project_id": p.ProjectID, "read_only": p.ReadOnly, "admin": p.Admin, "expires_at": nil,
+	}
+	if p.ExpiresAt != nil {
+		metadata["expires_at"] = p.ExpiresAt.UTC()
 	}
 	return metadata
 }
@@ -132,6 +148,9 @@ var auditLabels = map[AuditAction]string{
 	AuditRoleCreate:                 "Created role",
 	AuditRoleDelete:                 "Deleted role",
 	AuditRoleUpdate:                 "Updated role",
+	AuditServiceAccountCreate:       "Created service account",
+	AuditServiceAccountDelete:       "Deleted service account",
+	AuditServiceAccountRename:       "Renamed service account",
 	AuditSettingsFileTTLApply:       "Applied file lifetime cap",
 	AuditSettingsSMTPDelete:         "Removed SMTP settings",
 	AuditSettingsSMTPTest:           "Tested SMTP settings",
@@ -147,6 +166,8 @@ var auditLabels = map[AuditAction]string{
 	AuditStorageCredentialUpdate:    "Updated storage credentials",
 	AuditStorageLocationCreate:      "Added storage location",
 	AuditStorageLocationUpdate:      "Updated storage location",
+	AuditTokenIssue:                 "Issued access token",
+	AuditTokenRevoke:                "Revoked access token",
 	AuditUserApprove:                "Approved user",
 	AuditUserCreate:                 "Created user",
 	AuditUserDeactivate:             "Deactivated user",

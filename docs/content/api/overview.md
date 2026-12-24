@@ -83,7 +83,7 @@ or recovery invalidates access tokens immediately.
 
 ### Personal access tokens (PATs)
 
-For scripts, CI and anything that outlives a 15-minute token:
+To run a script as yourself, create a personal access token.
 
 ```
 POST /api/v1/tokens
@@ -123,11 +123,23 @@ as JWTs. `GET /api/v1/tokens` lists yours
 (paginated), `DELETE /api/v1/tokens/{id}` revokes one and returns `204`.
 Revocation is immediate. Expiry is checked on every use.
 
-For machine access that should not belong to an employee's login, create a
-service account (`POST /api/v1/service-accounts`, instance admin only)
-and mint PATs for it (`POST /api/v1/service-accounts/{id}/tokens`). The
-tokens are ordinary `fm_pat_` tokens. The account is not a person, so it has
-no password and no invite.
+### Service account tokens
+
+For CI and shared jobs, [create a service account](../guides/service-accounts.md).
+Sign in as an instance administrator with a browser session or a sign-in
+JWT to manage its tokens. A PAT cannot manage tokens, even with admin scope.
+
+| Method | Path | Result |
+| --- | --- | --- |
+| POST | `/api/v1/service-accounts` | Send a `name`. The response includes the account ID and a generated `email` for project membership and WebDAV. |
+| POST | `/api/v1/service-accounts/{id}/tokens` | Send the same fields as for a personal token. Omit `admin` or set it to `false`. Copy `data.token` now. |
+| GET | `/api/v1/service-accounts/{id}/tokens` | Lists token metadata, including expired and revoked tokens. Use `limit` and `offset` to page through results. |
+| DELETE | `/api/v1/service-accounts/{id}/tokens/{tokenID}` | Revokes one token immediately and returns `204`. A token from another account returns `404`. |
+
+Use the service account's ID for `{id}`. Use the token ID from `data.pat.id`
+or the token list for `{tokenID}`. The API defaults to read-only access
+without a project restriction or expiry. Set `project_slug` and `expires_at`
+to limit access. The account must already have access to that project.
 
 ### Session cookie (the web UI)
 
@@ -276,7 +288,8 @@ follow their share grants on `/api/v1/shared` routes.
 | POST | `/users/{id}/invite` | Instance admin | Returns `201` with an invitation link for pending accounts, or `200` after emailing a reset link to a joined account. Returns `409` for deactivated accounts or when a joined account needs SMTP |
 | DELETE | `/users/{id}/identity` | Instance admin | Unlinks a user's SSO identity so a new verified sign-in can relink. Returns `204` (or `404` when none is linked) |
 | GET/POST | `/tokens` · DELETE `/tokens/{id}` | Any user | Own PATs only |
-| GET/POST/PATCH/DELETE | `/service-accounts…` | Instance admin | Includes `POST /service-accounts/{id}/tokens` |
+| GET/POST | `/service-accounts` · GET/PATCH/DELETE `/service-accounts/{id}` | Instance admin | List, create, get, rename, or delete accounts |
+| GET/POST | `/service-accounts/{id}/tokens` · DELETE `/service-accounts/{id}/tokens/{tokenID}` | Signed-in instance admin | List, issue, or revoke tokens |
 | GET | `/groups`, `/groups/{id}`, `/groups/{id}/members` | Any user | Teams |
 | POST/PATCH/DELETE | `/groups…`, `/groups/{id}/limits`, `/groups/{id}/projects…` | Instance admin | Team management and quotas |
 

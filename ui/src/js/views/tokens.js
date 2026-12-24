@@ -1,14 +1,21 @@
 import { api } from '../main.js';
 import * as u from '../utils.js';
 
-function component() {
+function newForm() {
+  return { name: '', expiry: '90', projectSlug: '', access: 'read', admin: false, allProjects: false };
+}
+
+function component(accountID) {
+  const path = accountID ? `/service-accounts/${accountID}/tokens` : '/tokens';
   return {
-    form: { name: '', expiry: '90', projectSlug: '', access: 'read', admin: false },
+    form: newForm(),
+    projectMissing: false,
     createdToken: '',
     revealCloseHandled: false,
 
     openNew() {
-      this.form = { name: '', expiry: '90', projectSlug: '', access: 'read', admin: false };
+      this.form = newForm();
+      this.projectMissing = false;
       this.$refs.dialog.showModal();
     },
 
@@ -21,13 +28,24 @@ function component() {
         expiresAt = d.toISOString();
       }
 
-      const out = await api('tokens', '/tokens', 'POST', {
-        name: this.form.name,
-        expires_at: expiresAt,
-        project_slug: this.form.admin ? '' : this.form.projectSlug,
-        read_only: this.form.access === 'read',
-        admin: this.form.admin,
-      });
+      this.projectMissing = false;
+      let out;
+      try {
+        out = await api('tokens', path, 'POST', {
+          name: this.form.name,
+          expires_at: expiresAt,
+          project_slug: this.form.admin || this.form.allProjects ? '' : this.form.projectSlug,
+          read_only: this.form.access === 'read',
+          admin: this.form.admin,
+        }, { silent: true });
+      } catch (err) {
+        if (accountID && err.status === 404 && err.message === 'project not found') {
+          this.projectMissing = true;
+        } else {
+          u.toastError(err);
+        }
+        return;
+      }
 
       this.$refs.dialog.close();
 
@@ -58,7 +76,7 @@ function component() {
         return;
       }
 
-      await api('tokens', `/tokens/${id}`, 'DELETE');
+      await api('tokens', `${path}/${id}`, 'DELETE');
       u.reload(`Token “${name}” revoked`);
     },
   };
