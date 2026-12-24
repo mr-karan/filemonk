@@ -1,7 +1,6 @@
 package httpx
 
 import (
-	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -41,8 +40,10 @@ func (b BaseURLs) For(r *http.Request) string {
 // hostKey drops a default port, which some proxies add to the Host header.
 func hostKey(host string) string {
 	host = strings.ToLower(host)
-	if name, port, err := net.SplitHostPort(host); err == nil && (port == "80" || port == "443") {
-		return name
+	for _, port := range []string{":80", ":443"} {
+		if name, ok := strings.CutSuffix(host, port); ok {
+			return name
+		}
 	}
 	return host
 }

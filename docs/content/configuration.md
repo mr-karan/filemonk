@@ -173,7 +173,7 @@ degraded state:
 | Invalid `auth.oidc.<name>` configuration when `features.enable_oidc` is `true` | Rejects provider names outside `^[a-z0-9][a-z0-9_-]{0,31}$`, empty `client_id`, missing `issuer_url` (except built-in `github` and `google`), or an `issuer_url` that is not absolute, contains a query/fragment, or uses plain `http` on a non-loopback host. |
 | An OIDC provider unreachable at boot | Starting without it locks out OIDC users without an obvious error. |
 | `server.trusted_proxies` entry that is not a CIDR block | The proxy middleware drops entries it cannot parse, so a typo would silently trust nothing. |
-| `server.additional_base_urls` entry that uses a different scheme from `server.base_url`, is listed twice, or is not written the way a browser sends it: lowercase, with no path and no default port | Cookie names and `Secure` flags are chosen once from `server.base_url`. CSRF checks and SSO callbacks compare the exact text. |
+| `server.additional_base_urls` entry that uses a different scheme from `server.base_url`, is listed twice, or is not written the way a browser sends it: lowercase, with no path or default port, and with an international name in its `xn--` form | Cookie names and `Secure` flags are chosen once from `server.base_url`. CSRF checks and SSO callbacks compare the exact text. |
 | `features.metrics_addr` not `host:port`, or on the public server's port and address | The metrics listener would fail to bind or shadow the public server. |
 | `settings.encryption_key` present but not base64 decoding to 32 bytes | Rejects malformed keys instead of padding or hashing a weak value. |
 

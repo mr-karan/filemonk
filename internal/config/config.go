@@ -7,6 +7,7 @@ import (
 	"fmt"
 	stdmaps "maps"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"reflect"
@@ -501,21 +502,19 @@ func validate(cfg *Config) error {
 	if err != nil || base.Scheme == "" || base.Host == "" {
 		return fmt.Errorf("server.base_url must be an absolute URL such as https://files.example.com, got %q", cfg.Server.BaseURL)
 	}
-	seen := map[string]bool{browserOrigin(base): true}
+	seen := map[string]bool{strings.ToLower(base.Scheme + "://" + withoutDefaultPort(base)): true}
 	for _, raw := range cfg.Server.AdditionalBaseURLs {
-		u, err := url.Parse(raw)
-		if err != nil || u.Scheme == "" || u.Host == "" {
-			return fmt.Errorf("server.additional_base_urls entry %q is not a URL such as https://files.example.com", raw)
-		}
-		// Cookie names and Secure flags are chosen once, from base_url.
-		if !strings.EqualFold(u.Scheme, base.Scheme) {
-			return fmt.Errorf("server.additional_base_urls entry %q must use %s, like server.base_url", raw, base.Scheme)
-		}
+		origin := strings.TrimSuffix(raw, "/")
 		// CSRF and the SSO callback compare this text with what browsers and
 		// identity providers send, so another spelling of it breaks sign-in.
-		origin := browserOrigin(u)
-		if strings.TrimSuffix(raw, "/") != origin {
-			return fmt.Errorf("server.additional_base_urls entry %q must be written as %q", raw, origin)
+		if !isBrowserOrigin(origin) {
+			return fmt.Errorf("server.additional_base_urls entry %q must be written the way a browser sends it, "+
+				"such as https://files.example.com or https://files.example.com:8443: lowercase, no path, "+
+				"no default port, and international names in their xn-- form", raw)
+		}
+		// Cookie names and Secure flags are chosen once, from base_url.
+		if !strings.HasPrefix(origin, strings.ToLower(base.Scheme)+"://") {
+			return fmt.Errorf("server.additional_base_urls entry %q must use %s, like server.base_url", raw, base.Scheme)
 		}
 		if seen[origin] {
 			return fmt.Errorf("server.additional_base_urls entry %q repeats server.base_url or another entry", raw)
@@ -548,13 +547,38 @@ func validate(cfg *Config) error {
 
 var oidcProviderNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
 
-// browserOrigin returns u the way a browser writes it in an Origin header:
-// lowercase, without a default port or a path.
-func browserOrigin(u *url.URL) string {
-	scheme, host := strings.ToLower(u.Scheme), strings.ToLower(u.Host)
-	defaultPort := map[string]string{"http": ":80", "https": ":443"}[scheme]
-	host = strings.TrimSuffix(strings.TrimSuffix(host, defaultPort), ":")
-	return scheme + "://" + host
+// A name whose last label starts with a digit is an IPv4 address to a browser.
+var hostNamePattern = regexp.MustCompile(`^([a-z0-9_]([a-z0-9_-]*[a-z0-9_])?\.)*[a-z]([a-z0-9-]*[a-z0-9])?$`)
+
+// isBrowserOrigin reports whether raw is exactly what a browser puts in an
+// Origin header. It accepts the one valid spelling instead of listing bad ones.
+func isBrowserOrigin(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return false
+	}
+	host := u.Hostname()
+	if !hostNamePattern.MatchString(host) {
+		addr, err := netip.ParseAddr(host)
+		if err != nil || addr.Zone() != "" || addr.Is4In6() || addr.String() != host {
+			return false
+		}
+		if addr.Is6() {
+			host = "[" + host + "]"
+		}
+	}
+	if port := u.Port(); port != "" {
+		if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 || strconv.FormatUint(n, 10) != port {
+			return false
+		}
+		host += ":" + port
+	}
+	return raw == u.Scheme+"://"+host && withoutDefaultPort(u) == host
+}
+
+func withoutDefaultPort(u *url.URL) string {
+	defaultPort := map[string]string{"http": ":80", "https": ":443"}[strings.ToLower(u.Scheme)]
+	return strings.TrimSuffix(u.Host, defaultPort)
 }
 
 func validateOIDCProviders(providers map[string]OIDCProviderConfig) error {
