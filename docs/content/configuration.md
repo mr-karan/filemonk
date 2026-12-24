@@ -173,6 +173,7 @@ degraded state:
 | Invalid `auth.oidc.<name>` configuration when `features.enable_oidc` is `true` | Rejects provider names outside `^[a-z0-9][a-z0-9_-]{0,31}$`, empty `client_id`, missing `issuer_url` (except built-in `github` and `google`), or an `issuer_url` that is not absolute, contains a query/fragment, or uses plain `http` on a non-loopback host. |
 | An OIDC provider unreachable at boot | Starting without it locks out OIDC users without an obvious error. |
 | `server.trusted_proxies` entry that is not a CIDR block | The proxy middleware drops entries it cannot parse, so a typo would silently trust nothing. |
+| `server.additional_base_urls` entry that uses a different scheme from `server.base_url`, is listed twice, or is not written the way a browser sends it: lowercase, with no path or default port, and with an international name in its `xn--` form | Cookie names and `Secure` flags are chosen once from `server.base_url`. CSRF checks and SSO callbacks compare the exact text. |
 | `features.metrics_addr` not `host:port`, or on the public server's port and address | The metrics listener would fail to bind or shadow the public server. |
 | `settings.encryption_key` present but not base64 decoding to 32 bytes | Rejects malformed keys instead of padding or hashing a weak value. |
 
@@ -180,7 +181,8 @@ degraded state:
 `FILEMONK_*` validation), so it does not require `auth.jwt_secret` or
 `server.base_url`.
 
-`server.base_url` must match the exact origin browsers use to reach FileMonk.
+`server.base_url` or an entry in `server.additional_base_urls` must match the
+exact origin browsers use to reach FileMonk.
 Behind a proxy with the wrong value, every browser login and upload returns 403
 `cross-origin request rejected`.
 
@@ -198,6 +200,7 @@ the key.
 | `host` | string | `"0.0.0.0"` | Bind address. |
 | `port` | int | `8080` | Listen port. |
 | `base_url` | string | none (required) | Absolute URL browsers reach. Drives CSRF, share links, and cookie `Secure` flags. |
+| `additional_base_urls` | list of URLs | none | Other addresses for the same instance. See [Several hostnames](deployment.md#several-hostnames). |
 | `read_timeout` | duration | `"30s"` | Bounds request headers and ordinary request-body reads. Streaming uploads use it as an idle timeout and transfer-rate grace period. |
 | `idle_timeout` | duration | `"120s"` | HTTP keep-alive idle timeout. |
 | `max_request_body_bytes` | int | `1048576` | 1 MiB default for ordinary JSON and form requests. TUS, WebDAV, and multipart upload routes enforce their own limits. |

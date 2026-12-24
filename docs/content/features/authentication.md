@@ -302,7 +302,7 @@ the UserInfo response) are refused. There is no per-provider override.
 
 | Symptom | Cause and fix |
 |---|---|
-| IdP shows a redirect URI mismatch | FileMonk always sends `{server.base_url}/api/v1/auth/callback/<name>`. Verify `server.base_url` has no wrong scheme/port and that `<name>` matches the key under `auth.oidc`. |
+| IdP shows a redirect URI mismatch | FileMonk sends `{server.base_url}/api/v1/auth/callback/<name>`, or the same path on the entry in `server.additional_base_urls` that the person signed in on. Verify `server.base_url` has no wrong scheme/port and that `<name>` matches the key under `auth.oidc`. |
 | Server refuses to start with an issuer mismatch or discovery error | `issuer_url` must match the exact `issuer` value in `/.well-known/openid-configuration` (check trailing slashes and scheme) and be reachable from the FileMonk host at boot. |
 | Redirected to `/login` with "Your identity provider did not supply a verified email address" | The user's email is unverified in the IdP, the `email` scope was omitted, or the IdP does not assert `email_verified: true`. |
 | Callback fails with "Sign-in could not be completed" despite valid credentials | Check server logs (`slog.Warn`) for `id_token` expiry or signature errors caused by host clock skew; sync NTP on the FileMonk host. |

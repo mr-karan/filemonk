@@ -7,6 +7,8 @@ FileMonk uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `server.additional_base_urls` lets one instance answer on several hostnames.
+  SSO, browser requests, and WebDAV moves work on each.
 - Administrator approval for self-registered SSO accounts, and a separate list
   of domains that can sign up. Both are in **Administration > Settings >
   Accounts**.

@@ -57,6 +57,7 @@ func UsableIdentity(issuer *string, providers []ProviderInfo) bool {
 
 type OIDCProvider struct {
 	name         string
+	callbackPath string
 	displayName  string
 	issuer       string
 	oauthConfig  *oauth2.Config
@@ -68,13 +69,16 @@ type OIDCProvider struct {
 
 type OIDCManager struct {
 	providers map[string]*OIDCProvider
-	authURL   string
+	authPath  string
 }
 
-func NewOIDCManager(ctx context.Context, providers map[string]OIDCProviderConfig, authURL string) (*OIDCManager, error) {
+// NewOIDCManager serves sign-in under authPath. Methods that build a URL take
+// the base URL the request arrived at, because the provider has to send the
+// browser back to the address that holds its flow cookie.
+func NewOIDCManager(ctx context.Context, providers map[string]OIDCProviderConfig, authPath string) (*OIDCManager, error) {
 	m := &OIDCManager{
 		providers: make(map[string]*OIDCProvider),
-		authURL:   strings.TrimRight(authURL, "/"),
+		authPath:  authPath,
 	}
 
 	for name, providerCfg := range providers {
@@ -88,12 +92,12 @@ func NewOIDCManager(ctx context.Context, providers map[string]OIDCProviderConfig
 	return m, nil
 }
 
-func (m *OIDCManager) LoginURL(name string) string {
-	return m.authURL + OIDCLoginPath + "/" + name
+func (m *OIDCManager) LoginURL(baseURL, name string) string {
+	return baseURL + m.authPath + OIDCLoginPath + "/" + name
 }
 
 func (m *OIDCManager) setupProvider(ctx context.Context, name string, cfg OIDCProviderConfig) (*OIDCProvider, error) {
-	redirectURL := m.authURL + OIDCCallbackPath + "/" + name
+	callbackPath := m.authPath + OIDCCallbackPath + "/" + name
 	displayName := strings.TrimSpace(cfg.DisplayName)
 	if displayName == "" {
 		displayName = name
@@ -102,18 +106,18 @@ func (m *OIDCManager) setupProvider(ctx context.Context, name string, cfg OIDCPr
 	oauthConfig := &oauth2.Config{
 		ClientID:     cfg.ClientID,
 		ClientSecret: cfg.ClientSecret,
-		RedirectURL:  redirectURL,
 	}
 	if name == "github" {
 		oauthConfig.Endpoint = github.Endpoint
 		oauthConfig.Scopes = []string{"user:email", "read:user"}
 		return &OIDCProvider{
-			name:        name,
-			displayName: displayName,
-			issuer:      githubIssuer,
-			oauthConfig: oauthConfig,
-			httpClient:  httpClient,
-			isGitHub:    true,
+			name:         name,
+			callbackPath: callbackPath,
+			displayName:  displayName,
+			issuer:       githubIssuer,
+			oauthConfig:  oauthConfig,
+			httpClient:   httpClient,
+			isGitHub:     true,
 		}, nil
 	}
 
@@ -141,6 +145,7 @@ func (m *OIDCManager) setupProvider(ctx context.Context, name string, cfg OIDCPr
 	}
 	return &OIDCProvider{
 		name:         name,
+		callbackPath: callbackPath,
 		displayName:  displayName,
 		issuer:       discovered.Issuer,
 		oauthConfig:  oauthConfig,
@@ -216,10 +221,14 @@ func (b *claimBool) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+func (p *OIDCProvider) redirectURI(baseURL string) oauth2.AuthCodeOption {
+	return oauth2.SetAuthURLParam("redirect_uri", baseURL+p.callbackPath)
+}
+
 // AuthCodeURL builds the authorization redirect URL with S256 PKCE and, for
 // OIDC providers, a nonce.
-func (p *OIDCProvider) AuthCodeURL(state, nonce, verifier string) string {
-	opts := []oauth2.AuthCodeOption{oauth2.S256ChallengeOption(verifier)}
+func (p *OIDCProvider) AuthCodeURL(baseURL, state, nonce, verifier string) string {
+	opts := []oauth2.AuthCodeOption{p.redirectURI(baseURL), oauth2.S256ChallengeOption(verifier)}
 	if !p.isGitHub {
 		opts = append(opts, oidc.Nonce(nonce))
 	}
@@ -227,10 +236,10 @@ func (p *OIDCProvider) AuthCodeURL(state, nonce, verifier string) string {
 }
 
 // Exchange trades an authorization code and PKCE verifier for tokens using the
-// provider's bounded HTTP client.
-func (p *OIDCProvider) Exchange(ctx context.Context, code, verifier string) (*oauth2.Token, error) {
+// provider's bounded HTTP client. baseURL must be the one AuthCodeURL was given.
+func (p *OIDCProvider) Exchange(ctx context.Context, baseURL, code, verifier string) (*oauth2.Token, error) {
 	ctx = oidc.ClientContext(ctx, p.httpClient)
-	token, err := p.oauthConfig.Exchange(ctx, code, oauth2.VerifierOption(verifier))
+	token, err := p.oauthConfig.Exchange(ctx, code, p.redirectURI(baseURL), oauth2.VerifierOption(verifier))
 	if err != nil {
 		return nil, fmt.Errorf("exchange authorization code: %w", err)
 	}

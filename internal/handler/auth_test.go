@@ -13,6 +13,7 @@ import (
 
 	"github.com/mr-karan/filemonk/internal/auth"
 	"github.com/mr-karan/filemonk/internal/handler"
+	"github.com/mr-karan/filemonk/internal/httpx"
 	"github.com/mr-karan/filemonk/internal/service"
 )
 
@@ -20,11 +21,11 @@ func TestOAuthLoginRedirectUsesFreshURLSafeState(t *testing.T) {
 	const baseURL = "https://files.example.com"
 	providers, err := auth.NewOIDCManager(t.Context(), map[string]auth.OIDCProviderConfig{
 		"github": {ClientID: "test-client", ClientSecret: "test-secret"},
-	}, baseURL+"/api/v1/auth")
+	}, "/api/v1/auth")
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := handler.NewAuthHandler(providers, service.OIDCLogin{}, nil, nil, nil, nil, baseURL,
+	h := handler.NewAuthHandler(providers, service.OIDCLogin{}, nil, nil, nil, nil, httpx.NewBaseURLs(baseURL),
 		service.PasswordLogin{}, nil, nil, nil, slog.New(slog.DiscardHandler))
 	t.Cleanup(h.Close)
 	router := chi.NewRouter()

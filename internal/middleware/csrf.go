@@ -13,12 +13,14 @@ const ShareUnlockCookie = "fm_share_unlock"
 
 // CSRF rejects unsafe browser requests from other origins. Cookies require
 // same-origin evidence even when both Origin and Referer are missing.
-func CSRF(baseURL string) func(http.Handler) http.Handler {
-	expected := originOf(baseURL)
-
+//
+// A request is compared with the address it was sent to, not with every
+// configured one: two addresses of the same instance are still separate
+// origins, and neither may act on the other's session.
+func CSRF(baseURLs httpx.BaseURLs) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if !isSafeMethod(r.Method) && !sameOriginOrCookieless(r, expected) {
+			if !isSafeMethod(r.Method) && !sameOriginOrCookieless(r, originOf(baseURLs.For(r))) {
 				httpx.Error(w, http.StatusForbidden, "cross-origin request rejected")
 				return
 			}
