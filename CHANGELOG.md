@@ -28,8 +28,8 @@ FileMonk uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-- Expired access tokens now show **Expired** and have no revoke action.
 - A share link downloaded once says "1 download" instead of "1 downloads".
+- Expired access tokens now show **Expired** and have no revoke action.
 
 ## v0.2.0 - 2026-12-24
 
