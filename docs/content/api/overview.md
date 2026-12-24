@@ -160,7 +160,8 @@ for browsers, not API clients. The callback always responds with `303`: to the
 ## 3. CSRF
 
 Unsafe cookie requests require same-origin evidence. When supplied,
-`Origin` or `Referer` must match `server.base_url`. A browser can also supply
+`Origin` or `Referer` must match the configured base URL the request was sent
+to: `server.base_url`, or the matching entry in `server.additional_base_urls`. A browser can also supply
 `Sec-Fetch-Site: same-origin` when those headers are absent. Requests from
 other origins receive `403`.
 

@@ -364,3 +364,27 @@ func TestOIDCProviderValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestAdditionalBaseURLs(t *testing.T) {
+	t.Setenv("FILEMONK_DATABASE__URL", "postgres://u:p@db:5432/filemonk?sslmode=disable")
+	t.Setenv("FILEMONK_AUTH__JWT_SECRET", "a-secret-long-enough-to-pass-validation-32")
+	t.Setenv("FILEMONK_SERVER__BASE_URL", "https://files.example.com")
+
+	t.Setenv("FILEMONK_SERVER__ADDITIONAL_BASE_URLS", "https://files.example.net, https://files.example.org/")
+	cfg, err := Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"https://files.example.net", "https://files.example.org/"}; !slices.Equal(cfg.Server.AdditionalBaseURLs, want) {
+		t.Fatalf("additional_base_urls = %q, want %q", cfg.Server.AdditionalBaseURLs, want)
+	}
+
+	for _, value := range []string{"files.example.net", "http://files.example.net", "https://files.example.net/path"} {
+		t.Run("rejects "+value, func(t *testing.T) {
+			t.Setenv("FILEMONK_SERVER__ADDITIONAL_BASE_URLS", value)
+			if _, err := Load(""); err == nil {
+				t.Fatalf("additional_base_urls %q was accepted", value)
+			}
+		})
+	}
+}

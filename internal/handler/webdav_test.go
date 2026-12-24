@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/mr-karan/filemonk/internal/httpx"
 	"github.com/mr-karan/filemonk/internal/metrics"
 	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/model"
@@ -43,7 +44,7 @@ func testAdminUser() *model.User {
 // ─── Unit tests ───────────────────────────────────────────────────────────────
 
 func TestWebDAVOptions(t *testing.T) {
-	h := NewWebDAVHandler(nil, nil, "")
+	h := NewWebDAVHandler(nil, nil, httpx.BaseURLs{})
 
 	project := testProject()
 	user := testAdminUser()
@@ -67,7 +68,7 @@ func TestWebDAVOptions(t *testing.T) {
 }
 
 func TestWebDAVMetricMethodIsBounded(t *testing.T) {
-	h := NewWebDAVHandler(nil, nil, "")
+	h := NewWebDAVHandler(nil, nil, httpx.BaseURLs{})
 	other := metrics.WebDAVRequestsTotal.WithLabelValues("OTHER", "405")
 	before := other.Get()
 	w := httptest.NewRecorder()
@@ -81,7 +82,7 @@ func TestWebDAVMetricMethodIsBounded(t *testing.T) {
 }
 
 func TestWebDAVLockReturns501(t *testing.T) {
-	h := NewWebDAVHandler(nil, nil, "")
+	h := NewWebDAVHandler(nil, nil, httpx.BaseURLs{})
 
 	project := testProject()
 	user := testAdminUser()
@@ -97,7 +98,7 @@ func TestWebDAVLockReturns501(t *testing.T) {
 }
 
 func TestWebDAVPropfindInfinityForbidden(t *testing.T) {
-	h := NewWebDAVHandler(nil, nil, "")
+	h := NewWebDAVHandler(nil, nil, httpx.BaseURLs{})
 
 	project := testProject()
 	user := testAdminUser()
@@ -113,7 +114,7 @@ func TestWebDAVPropfindInfinityForbidden(t *testing.T) {
 }
 
 func TestWebDAVRejectsInvalidDestination(t *testing.T) {
-	h := NewWebDAVHandler(nil, nil, "")
+	h := NewWebDAVHandler(nil, nil, httpx.BaseURLs{})
 	for _, destination := range []string{
 		"/dav/other-project/file.txt",
 		"/dav/test-project-archive/file.txt",

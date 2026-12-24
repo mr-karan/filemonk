@@ -22,6 +22,7 @@ import (
 	"github.com/mr-karan/filemonk/internal/database"
 	"github.com/mr-karan/filemonk/internal/files"
 	"github.com/mr-karan/filemonk/internal/handler"
+	"github.com/mr-karan/filemonk/internal/httpx"
 	"github.com/mr-karan/filemonk/internal/jobs"
 	"github.com/mr-karan/filemonk/internal/metrics"
 	"github.com/mr-karan/filemonk/internal/middleware"
@@ -142,7 +143,7 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 				Scopes:       provider.Scopes,
 			}
 		}
-		oidcMgr, err = auth.NewOIDCManager(ctx, providers, strings.TrimRight(cfg.Server.BaseURL, "/")+apiV1Path+authPath)
+		oidcMgr, err = auth.NewOIDCManager(ctx, providers, apiV1Path+authPath)
 		if err != nil {
 			return nil, fmt.Errorf("failed to init OIDC: %w", err)
 		}
@@ -269,7 +270,8 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 		Audit:             auditService,
 		AllowRegistration: cfg.Features.EnableRegistration,
 	}
-	authHandler := handler.NewAuthHandler(oidcMgr, oidcLogin, jwtMgr, userRepo, tokenRepo, auditService, cfg.Server.BaseURL, passwordLogin, resetAttempts, resetCooldown, mailService, logger)
+	baseURLs := httpx.NewBaseURLs(cfg.Server.BaseURL, cfg.Server.AdditionalBaseURLs...)
+	authHandler := handler.NewAuthHandler(oidcMgr, oidcLogin, jwtMgr, userRepo, tokenRepo, auditService, baseURLs, passwordLogin, resetAttempts, resetCooldown, mailService, logger)
 	cleanup.auth = authHandler
 	userHandler := handler.NewUserHandler(userRepo, mailService, auditService)
 	groupHandler := handler.NewGroupHandler(groupRepo, userRepo, teamRepo, projectRepo, authorizationRepo, limitsService)
@@ -283,7 +285,7 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 	if oidcMgr != nil {
 		configuredProviders = oidcMgr.Providers()
 	}
-	webdavHandler := handler.NewWebDAVHandler(operations, tree, cfg.Server.BaseURL)
+	webdavHandler := handler.NewWebDAVHandler(operations, tree, baseURLs)
 
 	fileTTLBackfill := repository.NewFileTTLBackfill(db)
 	jobRepo := repository.NewJobRepository(db.Pool)
@@ -354,7 +356,7 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 	r.Use(middleware.RequestInfo)
 	// Cookie sessions make every unsafe request forgeable from a same-site
 	// sibling origin, which SameSite=Lax does not cover.
-	r.Use(middleware.CSRF(cfg.Server.BaseURL))
+	r.Use(middleware.CSRF(baseURLs))
 	r.Use(middleware.Logging(logger))
 	r.Use(chimw.Recoverer)
 

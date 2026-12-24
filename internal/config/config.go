@@ -77,6 +77,9 @@ type ServerConfig struct {
 	Port int `koanf:"port"`
 	// BaseURL is the externally reachable URL, used for share links, etc.
 	BaseURL string `koanf:"base_url"`
+	// AdditionalBaseURLs are other addresses browsers reach this instance at.
+	// Sign-in and uploads work on each. Emailed and shared links use BaseURL.
+	AdditionalBaseURLs []string `koanf:"additional_base_urls"`
 	// ReadTimeout bounds HTTP request headers and ordinary bodies (default 30s).
 	// Streamed uploads use it as an idle timeout and transfer-rate grace period.
 	ReadTimeout time.Duration `koanf:"read_timeout"`
@@ -494,8 +497,19 @@ func validate(cfg *Config) error {
 	if cfg.Server.BaseURL == "" {
 		return fmt.Errorf("server.base_url is required (CSRF protection is enforced against it)")
 	}
-	if u, err := url.Parse(cfg.Server.BaseURL); err != nil || u.Scheme == "" || u.Host == "" {
+	base, err := url.Parse(cfg.Server.BaseURL)
+	if err != nil || base.Scheme == "" || base.Host == "" {
 		return fmt.Errorf("server.base_url must be an absolute URL such as https://files.example.com, got %q", cfg.Server.BaseURL)
+	}
+	for _, raw := range cfg.Server.AdditionalBaseURLs {
+		u, err := url.Parse(raw)
+		if err != nil || u.Host == "" || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
+			return fmt.Errorf("server.additional_base_urls entry %q is not a URL such as https://files.example.com", raw)
+		}
+		// Cookie names and Secure flags are chosen once, from base_url.
+		if !strings.EqualFold(u.Scheme, base.Scheme) {
+			return fmt.Errorf("server.additional_base_urls entry %q must use %s, like server.base_url", raw, base.Scheme)
+		}
 	}
 	// The middleware drops what it cannot parse, so that a typo cannot widen
 	// trust. It also means a typo trusts nothing, silently. Refuse it here.

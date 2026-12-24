@@ -3,6 +3,13 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 FileMonk uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Added
+
+- `server.additional_base_urls` lets one instance answer on several hostnames.
+  SSO, browser requests, and WebDAV moves work on each.
+
 ## v0.1.4 - 2026-12-09
 
 ### Added

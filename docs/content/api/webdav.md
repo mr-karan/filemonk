@@ -236,7 +236,7 @@ project root, returns `405`.
 
 Both take a `Destination` header with an absolute URL or an absolute path
 within the same project. An absolute URL must match the request origin or the
-configured `server.base_url` origin. A different origin returns `502`, and a
+configured base URL for the host it was sent to. A different origin returns `502`, and a
 different project returns `400`. The destination parent must exist (`409`).
 Moving the project root returns `403`, and moving a folder into its own
 subtree returns `409`. `Overwrite: F` makes a collision a `412` instead of a
