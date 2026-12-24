@@ -3,7 +3,7 @@
 
 <section x-data="settingsAccounts({
 		settings: {{ ToJSON .Settings }},
-		fields: ['allowed_email_domains', 'password_login_enabled']
+		fields: ['allowed_email_domains', 'password_login_enabled', 'registration_email_domains', 'registration_requires_approval']
 	})">
 	{{ template "settings-header" . }}
 
@@ -76,7 +76,7 @@
 				on a company instance it means a typo in an invitation creates a real account at a real
 				outside address.
 				{{ if .RegistrationEnabled }}
-					Self-registration is on, but no account will be created until a domain is listed.
+					Self-registration is on, but no account will be created until a domain is listed here or under Sign-up.
 				{{ end }}
 			</div>
 
@@ -92,6 +92,38 @@
 				removing a domain stops SSO users on that domain from signing in. Check
 				<a href="/admin/users">Users</a> if you need to see who holds an account.
 			</small>
+		</article>
+
+		<article class="card settings-section" data-cy="signup-section">
+			<header>
+				<h2 class="card-title">{{ Icon "user-plus" }} Sign-up</h2>
+				<p class="section-hint">
+					{{ if .RegistrationEnabled }}
+						Who can create their own account by signing in through SSO.
+					{{ else }}
+						Self-registration is off in <span class="mono">config.huml</span>, so nobody can sign up yet.
+					{{ end }}
+				</p>
+			</header>
+
+			<label data-field>
+				<input type="checkbox" role="switch" x-model="form.registration_requires_approval"
+					{{ if .Settings.RegistrationRequiresApproval }}checked{{ end }} data-cy="signup-approval-toggle" />
+				Require administrator approval
+				<small data-hint>
+					New accounts cannot sign in until an administrator approves them in
+					<a href="/admin/users">Users</a>. Invited people skip approval.
+				</small>
+			</label>
+
+			<label data-field>
+				Sign-up domains
+				<ot-taginput x-ref="signupDomains" x-init="$el.value = form.registration_email_domains || []"
+					@input="form.registration_email_domains = $event.detail" data-cy="signup-domains-input">
+					<input placeholder="example.com" autocomplete="off" />
+				</ot-taginput>
+				<small data-hint>Leave empty to use the email domains above.</small>
+			</label>
 		</article>
 
 		{{ template "settings-savebar" . }}
@@ -115,7 +147,7 @@
 						{{ if .RegistrationEnabled }}
 							<span class="badge" data-variant="warning">on</span>
 							<div class="entry-meta">
-								Verified SSO users in an allowed domain above can create an account on first
+								Verified SSO users in a domain listed above can create an account on first
 								sign-in. Requires a non-empty domain list. Change it in
 								<span class="mono">config.huml</span> and restart.
 							</div>

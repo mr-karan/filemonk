@@ -19,6 +19,10 @@
 				<div role="alert" data-variant="error" class="mb-4"{{ if $.SSOError }} data-cy="sso-error"{{ end }}>{{ . }}</div>
 			{{ end }}
 
+			{{ with .Notice }}
+				<div role="alert" data-variant="warning" class="mb-4" data-cy="sso-notice">{{ . }}</div>
+			{{ end }}
+
 			{{ if .Providers }}
 				<div class="sso-providers" x-show="!resetOpen">
 					{{ range .Providers }}

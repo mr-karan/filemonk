@@ -1707,6 +1707,8 @@ paths:
       operationId: getUsers
       summary: List users and their storage usage and quotas
       parameters:
+        - { name: status, in: query, schema: { type: string, enum: [pending, active, invited, deactivated] } }
+        - { name: type, in: query, schema: { type: string, enum: [admin, member, service] } }
         - { name: limit, in: query, schema: { type: integer } }
         - { name: offset, in: query, schema: { type: integer } }
       responses:
@@ -1741,6 +1743,25 @@ paths:
                 is_admin: { type: boolean }
       responses:
         '201': { $ref: '#/components/responses/Created' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/users/approve:
+    post:
+      operationId: approveUsers
+      summary: Approve sign-ups waiting for an administrator
+      description: Activates every named account and adds each to the named groups. If one account is not waiting for approval, none is approved.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [user_ids]
+              properties:
+                user_ids: { type: array, minItems: 1, maxItems: 100, items: { type: string, format: uuid } }
+                group_ids: { type: array, items: { type: string, format: uuid } }
+      responses:
+        '200': { $ref: '#/components/responses/JSON' }
+        '409': { description: An account is no longer waiting for approval }
         'default': { $ref: '#/components/responses/Error' }
   /api/v1/users/me:
     get:
@@ -1820,7 +1841,7 @@ paths:
     put:
       operationId: setUserActivation
       summary: Deactivate or reactivate a human account as an instance administrator
-      description: Deactivation freezes the personal workspace and suspends its share grants and public links. Reactivation restores access subject to the current sharing policy.
+      description: Deactivation freezes the personal workspace and suspends its share grants and public links. Reactivation restores access subject to the current sharing policy. Deactivating an account that is waiting for approval declines it.
       requestBody:
         required: true
         content:
@@ -1839,7 +1860,25 @@ paths:
                 type: object
                 properties:
                   data: { $ref: '#/components/schemas/UserActivation' }
-        '409': { description: The last active instance administrator must remain active }
+        '409': { description: 'The last active instance administrator must remain active, or the account is waiting for approval' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/users/{id}/groups:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    put:
+      operationId: setUserGroups
+      summary: Replace the groups a user belongs to
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [group_ids]
+              properties:
+                group_ids: { type: array, items: { type: string, format: uuid } }
+      responses:
+        '204': { description: Groups replaced }
         'default': { $ref: '#/components/responses/Error' }
   /api/v1/users/{id}/identity:
     parameters:
@@ -1889,7 +1928,7 @@ paths:
                       invite_url: { type: string, format: uri-reference }
                       invite_expires_at: { type: string, format: date-time }
         '404': { description: User not found }
-        '409': { description: Account is deactivated or SMTP is missing for a joined account }
+        '409': { description: 'Account is deactivated, waiting for approval, or joined on an instance without SMTP' }
         '502': { description: SMTP relay could not deliver the reset link }
         'default': { $ref: '#/components/responses/Error' }
 components:
@@ -2155,6 +2194,18 @@ components:
           minimum: 0
           default: 0
           description: Personal workspace lifetime maximum. The lower nonzero instance or personal maximum applies.
+        allowed_email_domains:
+          type: [array, "null"]
+          items: { type: string }
+          description: Email domains that may hold an account. Empty allows any domain.
+        registration_email_domains:
+          type: [array, "null"]
+          items: { type: string }
+          description: Email domains whose verified SSO users may create their own account. Empty uses allowed_email_domains. With a non-empty allowed_email_domains, each entry must also be in it.
+        registration_requires_approval:
+          type: boolean
+          default: false
+          description: Keep self-registered accounts out until an administrator approves them.
         personal_workspaces_enabled:
           type: boolean
           default: false
@@ -2203,6 +2254,7 @@ components:
         is_admin: { type: boolean }
         is_service_account: { type: boolean }
         deactivated_at: { type: string, format: date-time }
+        approval_requested_at: { type: string, format: date-time, description: Set while a sign-up waits for an administrator. }
     Envelope:
       type: object
       properties:

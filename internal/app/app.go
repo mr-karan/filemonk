@@ -268,6 +268,8 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 		Users:             userRepo,
 		Settings:          settingsService,
 		Audit:             auditService,
+		Mail:              mailService,
+		Logger:            logger,
 		AllowRegistration: cfg.Features.EnableRegistration,
 	}
 	baseURLs := httpx.NewBaseURLs(cfg.Server.BaseURL, cfg.Server.AdditionalBaseURLs...)

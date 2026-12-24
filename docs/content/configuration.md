@@ -81,13 +81,19 @@ The settings page previews existing files affected by the saved cap. Select
 
 ## Runtime account and sign-in settings
 
-Two account policy settings live under **Administration > Settings > Accounts**
+These account policy settings live under **Administration > Settings > Accounts**
 in the database `settings` row:
 
 - **`allowed_email_domains`** restricts which email domains may be invited and
   which verified addresses may sign in through SSO (checked on every SSO
   sign-in, not only at creation). Empty allows invitations and existing SSO
-  accounts on any domain, but blocks OIDC self-registration.
+  accounts on any domain, but blocks OIDC self-registration unless
+  `registration_email_domains` is set.
+- **`registration_email_domains`** limits which verified domains can create
+  their own account. Empty uses `allowed_email_domains`.
+- **`registration_requires_approval`** (default `false`) keeps self-registered
+  accounts out until an administrator approves them. See
+  [Sign-up](features/authentication.md#sign-up).
 - **`password_login_enabled`** (default `true`) turns local password sign-in,
   invitations, and password resets off while OIDC is active. Requires OIDC to
   be enabled and the acting administrator to have a linked SSO identity. See
@@ -288,7 +294,7 @@ deployments that need a cluster-wide ceiling should enforce one at the proxy.
 
 | Key | Type | Default | Notes |
 |---|---|---|---|
-| `enable_registration` | bool | `false` | Allows a verified OIDC identity to create its own non-admin account on first sign-in. Requires a non-empty `allowed_email_domains` allowlist; while the list is empty, no account is created. Off by default so an administrator invites every account. |
+| `enable_registration` | bool | `false` | Allows a verified OIDC identity to create its own non-admin account on first sign-in. Requires a non-empty `allowed_email_domains` or `registration_email_domains` list; while both are empty, no account is created. Off by default so an administrator invites every account. |
 | `enable_oidc` | bool | `false` | Master switch for OIDC sign-in. See [Authentication](features/authentication.md). |
 | `enable_metrics` | bool | `true` | Exposes the Prometheus metrics endpoint. |
 | `metrics_path` | string | `"/metrics"` | HTTP path for Prometheus scraping. |

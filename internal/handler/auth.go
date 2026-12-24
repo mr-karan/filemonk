@@ -544,7 +544,11 @@ func (h *AuthHandler) Callback(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		var denied *service.OIDCDeniedError
 		if errors.As(err, &denied) {
-			h.spendAttempt(r)
+			// Somebody waiting for approval retries because they are waiting.
+			// Behind a shared address that would lock out their colleagues.
+			if denied.Reason != service.OIDCDenyPendingApproval {
+				h.spendAttempt(r)
+			}
 			metrics.AuthAttempts.WithLabelValues("oidc", "denied").Inc()
 			fail(ssoErrorCode(denied.Reason))
 			return
@@ -591,7 +595,9 @@ func ssoErrorCode(reason service.OIDCDenial) string {
 	switch reason {
 	case service.OIDCDenyEmailMissing, service.OIDCDenyEmailUnverified:
 		return "email_unverified"
-	case service.OIDCDenyAllowlistRequired, service.OIDCDenyNoAccount:
+	case service.OIDCDenyPendingApproval:
+		return "pending_approval"
+	case service.OIDCDenyAllowlistRequired, service.OIDCDenyNoAccount, service.OIDCDenyRegistrationDomain:
 		return "no_account"
 	case service.OIDCDenyDomainNotAllowed:
 		return "domain_not_allowed"

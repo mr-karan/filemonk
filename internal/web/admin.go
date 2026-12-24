@@ -25,10 +25,31 @@ import (
 type adminUserRow struct {
 	*model.User
 	repository.UserStorageStats
+	Groups []model.Group
+}
+
+// GroupIDs is never nil, so the page script always receives a list.
+func (row adminUserRow) GroupIDs() []uuid.UUID {
+	ids := make([]uuid.UUID, len(row.Groups))
+	for i, group := range row.Groups {
+		ids[i] = group.ID
+	}
+	return ids
+}
+
+type statusTab struct {
+	Status model.AccountStatus
+	Label  string
+	Count  int
+	URL    string
 }
 
 type adminUsersView struct {
 	View
+	Status         model.AccountStatus
+	Kind           model.AccountKind
+	Tabs           []statusTab
+	AllGroups      []*model.Group
 	Users          []adminUserRow
 	Total          int
 	Query          string
@@ -40,8 +61,16 @@ type adminUsersView struct {
 func (s *Server) AdminUsersPage(w http.ResponseWriter, r *http.Request) {
 	query := strings.TrimSpace(r.URL.Query().Get("q"))
 
+	filter := repository.UserFilter{Search: query}
+	if status := model.AccountStatus(r.URL.Query().Get("status")); status.Valid() {
+		filter.Status = status
+	}
+	if kind := model.AccountKind(r.URL.Query().Get("type")); kind.Valid() {
+		filter.Kind = kind
+	}
+
 	page := pageNumber(r)
-	users, total, err := s.deps.UserRepo.ListUsers(r.Context(), query, pageSize, (page-1)*pageSize)
+	users, total, err := s.deps.UserRepo.ListUsers(r.Context(), filter, pageSize, (page-1)*pageSize)
 	if err != nil {
 		s.handleError(w, r, err)
 		return
@@ -56,13 +85,32 @@ func (s *Server) AdminUsersPage(w http.ResponseWriter, r *http.Request) {
 		s.handleError(w, r, err)
 		return
 	}
+	groups, err := s.deps.GroupRepo.ListForUsers(r.Context(), ids)
+	if err != nil {
+		s.handleError(w, r, err)
+		return
+	}
 	rows := make([]adminUserRow, len(users))
 	for i, user := range users {
-		rows[i] = adminUserRow{User: user, UserStorageStats: stats[user.ID]}
+		rows[i] = adminUserRow{User: user, UserStorageStats: stats[user.ID], Groups: groups[user.ID]}
+	}
+	allGroups, err := s.allGroups(r.Context())
+	if err != nil {
+		s.handleError(w, r, err)
+		return
+	}
+	counts, err := s.deps.UserRepo.CountByStatus(r.Context())
+	if err != nil {
+		s.handleError(w, r, err)
+		return
 	}
 
 	data := adminUsersView{
 		View:           s.page(r, "Users", "admin.users"),
+		Status:         filter.Status,
+		Kind:           filter.Kind,
+		Tabs:           statusTabs(counts, filter.Status),
+		AllGroups:      allGroups,
 		Users:          rows,
 		Total:          total,
 		Query:          query,
@@ -72,6 +120,30 @@ func (s *Server) AdminUsersPage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.render(w, r, "page-admin-users", data)
+}
+
+// statusTabs leaves out the approval tab when nobody is waiting, because most
+// instances never use it.
+func statusTabs(counts map[model.AccountStatus]int, current model.AccountStatus) []statusTab {
+	all := 0
+	for _, count := range counts {
+		all += count
+	}
+	tabs := []statusTab{{Label: "All", Count: all, URL: "/admin/users"}}
+	for _, tab := range []statusTab{
+		{Status: model.AccountPending, Label: "Waiting for approval"},
+		{Status: model.AccountActive, Label: "Active"},
+		{Status: model.AccountInvited, Label: "Invited"},
+		{Status: model.AccountDeactivated, Label: "Deactivated"},
+	} {
+		tab.Count = counts[tab.Status]
+		if tab.Status == model.AccountPending && tab.Count == 0 && current != tab.Status {
+			continue
+		}
+		tab.URL = "/admin/users?status=" + string(tab.Status)
+		tabs = append(tabs, tab)
+	}
+	return tabs
 }
 
 type inviteView struct {

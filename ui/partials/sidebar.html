@@ -51,7 +51,7 @@
 			<li>
 				<a href="/admin/users"
 					{{ IsNavSection $p "admin" }} data-cy="nav-admin">
-					{{ Icon "shield-check" }} Administration
+					{{ Icon "shield-check" }} Administration {{ with .PendingApprovals }}<span class="badge" data-variant="warning" data-cy="nav-pending">{{ . }}<span class="sr-only"> waiting for approval</span></span>{{ end }}
 				</a>
 			</li>
 		{{ end }}

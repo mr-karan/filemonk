@@ -58,9 +58,10 @@ After verifying the ID token signature, issuer, audience, expiry, and nonce
    old binding with **Unlink SSO identity** under **Administration > Users**
    (or `DELETE /api/v1/users/{id}/identity`), or delete the account.
 6. **Self-registration.** If no account matches, sign-in is refused unless
-   `features.enable_registration` is `true` **and** the email domain allowlist
-   is non-empty. Newly provisioned accounts are non-admin, have no password,
-   and belong to no projects until added.
+   `features.enable_registration` is `true` **and** a domain list admits the
+   address. Newly provisioned accounts are non-admin, have no password, and
+   belong to no projects until added. See [Sign-up](#sign-up) for limiting who
+   can register and requiring approval.
 
 ### Denial messages
 
@@ -71,7 +72,8 @@ fixed message. Text supplied by the identity provider is never displayed.
 |---|---|---|
 | `domain_not_allowed` | Your email domain is not allowed on this instance. | The verified email domain is not in `allowed_email_domains`. |
 | `email_unverified` | Your identity provider did not supply a verified email address. Verify it there and try again. | The IdP omitted `email`, or did not send `email_verified=true`. |
-| `no_account` | There is no account for your address. Ask an administrator for an invitation. | No account exists and self-registration is off (or the allowlist is empty), or the address belongs to a service account. |
+| `no_account` | There is no account for your address. Ask an administrator for an invitation. | No account exists and self-registration is off or does not admit the domain, the account is deactivated or was declined, or the address belongs to a service account. |
+| `pending_approval` | Your account is waiting for an administrator to approve it. | The account was created on first sign-in and nobody has approved it yet. |
 | `identity_conflict` | This address already belongs to an account linked to a different identity. Ask an administrator. | The account is already linked to another `(issuer, subject)`. |
 | `cancelled` | Sign-in was cancelled. | The IdP returned `error=access_denied`. |
 | `rate_limited` | Too many attempts. Try again shortly. | The client address exhausted `rate_limit.login_attempts`. |
@@ -85,7 +87,9 @@ fixed message. Text supplied by the identity provider is never displayed.
 | `user.oidc.link` | Linked SSO identity | First-time email link or legacy issuer upgrade. Includes `provider`, `issuer`, and `subject`. |
 | `user.oidc.denied` | SSO sign-in denied | Policy denial after a verified ID token. Includes `provider`, `issuer`, `subject`, `email`, `email_verified`, and `reason`. |
 | `user.oidc.unlink` | Unlinked SSO identity | An administrator unlinks an account's SSO identity. Includes `email`, `provider`, and `issuer`. |
-| `user.register` | Registered user | Auto-provisioned SSO account. Includes `provider` and `issuer`. |
+| `user.register` | Registered user | Auto-provisioned SSO account. Includes `provider`, `issuer`, and `pending_approval`. |
+| `user.approve` | Approved user | An administrator approves a sign-up. Includes `email` and `groups`. |
+| `user.decline` | Declined user | An administrator declines a sign-up. Includes `email`. |
 
 Protocol failures before a verified token (such as a bad state cookie or an
 invalid authorization code) are logged as warnings and counted in
@@ -107,6 +111,29 @@ Edit the allowlist under **Administration > Settings > Accounts**
   **and on every SSO sign-in** (new, linking, and returning users alike).
   Removing a domain stops SSO users on that domain from signing in again.
   Existing password-only accounts are not affected by allowlist changes.
+
+### Sign-up
+
+Two more settings on the same page control self-registration. Neither has an
+effect while `features.enable_registration` is `false`.
+
+- **Sign-up domains** (`registration_email_domains`) limits which verified
+  addresses can create their own account. Leave it empty to use the allowlist
+  above. When the allowlist is not empty, each sign-up domain must also be on
+  it. An administrator can still invite anyone the allowlist admits.
+- **Require administrator approval** (`registration_requires_approval`, off by
+  default) creates new accounts without access. The person sees "Your account
+  is waiting for an administrator to approve it." until somebody approves them.
+  Invited people skip approval.
+
+People waiting for approval are listed under **Administration > Users > Waiting
+for approval**, and administrators see their number in the navigation. With a
+mail relay configured, every administrator who has signed in gets an email for
+each sign-up, and the person gets one when they are approved.
+
+**Approve** lets you pick the groups the person joins, for one account or
+several at once. **Decline** leaves the account deactivated, so signing in again
+does not create another request. Reactivate the account to change your mind.
 
 ---
 

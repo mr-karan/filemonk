@@ -13,12 +13,45 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const approveUser = `-- name: ApproveUser :one
+UPDATE users SET deactivated_at = NULL, approval_requested_at = NULL, updated_at = NOW()
+WHERE id = $1 AND deleted_at IS NULL AND approval_requested_at IS NOT NULL
+RETURNING id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject, is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version, oidc_issuer, deactivated_at, storage_quota_bytes, personal_quota_bytes, approval_requested_at
+`
+
+func (q *Queries) ApproveUser(ctx context.Context, id uuid.UUID) (User, error) {
+	row := q.db.QueryRow(ctx, approveUser, id)
+	var i User
+	err := row.Scan(
+		&i.ID,
+		&i.Email,
+		&i.Name,
+		&i.AvatarUrl,
+		&i.PasswordHash,
+		&i.OidcProvider,
+		&i.OidcSubject,
+		&i.IsAdmin,
+		&i.IsServiceAccount,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.LastSignInAt,
+		&i.DeletedAt,
+		&i.PasswordVersion,
+		&i.OidcIssuer,
+		&i.DeactivatedAt,
+		&i.StorageQuotaBytes,
+		&i.PersonalQuotaBytes,
+		&i.ApprovalRequestedAt,
+	)
+	return i, err
+}
+
 const claimLegacyOIDCIdentity = `-- name: ClaimLegacyOIDCIdentity :one
 UPDATE users SET oidc_issuer = $1, updated_at = NOW()
 WHERE oidc_provider = $2 AND oidc_subject = $3
   AND oidc_issuer IS NULL AND deleted_at IS NULL AND deactivated_at IS NULL
 RETURNING id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject,
-          is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version, oidc_issuer, deactivated_at, storage_quota_bytes, personal_quota_bytes
+          is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version, oidc_issuer, deactivated_at, storage_quota_bytes, personal_quota_bytes, approval_requested_at
 `
 
 type ClaimLegacyOIDCIdentityParams struct {
@@ -49,6 +82,7 @@ func (q *Queries) ClaimLegacyOIDCIdentity(ctx context.Context, arg ClaimLegacyOI
 		&i.DeactivatedAt,
 		&i.StorageQuotaBytes,
 		&i.PersonalQuotaBytes,
+		&i.ApprovalRequestedAt,
 	)
 	return i, err
 }
@@ -92,24 +126,12 @@ func (q *Queries) ClearUserEntryAttributionForProject(ctx context.Context, arg C
 	return err
 }
 
-const countActiveUsers = `-- name: CountActiveUsers :one
-SELECT COUNT(*) FROM users WHERE deleted_at IS NULL
+const countPendingApprovals = `-- name: CountPendingApprovals :one
+SELECT COUNT(*) FROM users WHERE approval_requested_at IS NOT NULL AND deleted_at IS NULL
 `
 
-func (q *Queries) CountActiveUsers(ctx context.Context) (int64, error) {
-	row := q.db.QueryRow(ctx, countActiveUsers)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
-const countActiveUsersBySearch = `-- name: CountActiveUsersBySearch :one
-SELECT COUNT(*) FROM users
-WHERE deleted_at IS NULL AND (email ILIKE $1 OR name ILIKE $1)
-`
-
-func (q *Queries) CountActiveUsersBySearch(ctx context.Context, email string) (int64, error) {
-	row := q.db.QueryRow(ctx, countActiveUsersBySearch, email)
+func (q *Queries) CountPendingApprovals(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, countPendingApprovals)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -126,11 +148,72 @@ func (q *Queries) CountServiceAccounts(ctx context.Context) (int64, error) {
 	return count, err
 }
 
+const countUsersByStatus = `-- name: CountUsersByStatus :many
+SELECT status, COUNT(*) AS total FROM user_account_status GROUP BY status
+`
+
+type CountUsersByStatusRow struct {
+	Status string `db:"status" json:"status"`
+	Total  int64  `db:"total" json:"total"`
+}
+
+func (q *Queries) CountUsersByStatus(ctx context.Context) ([]CountUsersByStatusRow, error) {
+	rows, err := q.db.Query(ctx, countUsersByStatus)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []CountUsersByStatusRow{}
+	for rows.Next() {
+		var i CountUsersByStatusRow
+		if err := rows.Scan(&i.Status, &i.Total); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const countUsersMatching = `-- name: CountUsersMatching :one
+SELECT COUNT(*)
+FROM users u JOIN user_account_status st ON st.user_id = u.id
+WHERE ($1::text = '' OR u.email ILIKE $1::text OR u.name ILIKE $1::text)
+  AND ($2::text = '' OR st.status = $2::text)
+  AND NOT ($3::boolean AND st.status = 'pending')
+  AND ($4::text = ''
+       OR $4::text = CASE WHEN u.is_admin THEN 'admin' WHEN u.is_service_account THEN 'service' ELSE 'member' END)
+`
+
+type CountUsersMatchingParams struct {
+	Pattern        string `db:"pattern" json:"pattern"`
+	Status         string `db:"status" json:"status"`
+	ExcludePending bool   `db:"exclude_pending" json:"exclude_pending"`
+	Kind           string `db:"kind" json:"kind"`
+}
+
+func (q *Queries) CountUsersMatching(ctx context.Context, arg CountUsersMatchingParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countUsersMatching,
+		arg.Pattern,
+		arg.Status,
+		arg.ExcludePending,
+		arg.Kind,
+	)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const createUser = `-- name: CreateUser :one
-INSERT INTO users (id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject, is_admin, is_service_account, oidc_issuer)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+INSERT INTO users (id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject, is_admin, is_service_account, oidc_issuer,
+                   deactivated_at, approval_requested_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
+        CASE WHEN $11::boolean THEN statement_timestamp() END,
+        CASE WHEN $11::boolean THEN statement_timestamp() END)
 RETURNING id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject,
-          is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version, oidc_issuer, deactivated_at, storage_quota_bytes, personal_quota_bytes
+          is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version, oidc_issuer, deactivated_at, storage_quota_bytes, personal_quota_bytes, approval_requested_at
 `
 
 type CreateUserParams struct {
@@ -144,6 +227,7 @@ type CreateUserParams struct {
 	IsAdmin          bool      `db:"is_admin" json:"is_admin"`
 	IsServiceAccount bool      `db:"is_service_account" json:"is_service_account"`
 	OidcIssuer       *string   `db:"oidc_issuer" json:"oidc_issuer"`
+	PendingApproval  bool      `db:"pending_approval" json:"pending_approval"`
 }
 
 func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (User, error) {
@@ -158,6 +242,7 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (User, e
 		arg.IsAdmin,
 		arg.IsServiceAccount,
 		arg.OidcIssuer,
+		arg.PendingApproval,
 	)
 	var i User
 	err := row.Scan(
@@ -179,6 +264,7 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (User, e
 		&i.DeactivatedAt,
 		&i.StorageQuotaBytes,
 		&i.PersonalQuotaBytes,
+		&i.ApprovalRequestedAt,
 	)
 	return i, err
 }
@@ -248,7 +334,7 @@ func (q *Queries) ExpireOutstandingInvitesForPurpose(ctx context.Context, arg Ex
 
 const getActiveUserByEmail = `-- name: GetActiveUserByEmail :one
 SELECT id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject,
-       is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version, oidc_issuer, deactivated_at, storage_quota_bytes, personal_quota_bytes
+       is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version, oidc_issuer, deactivated_at, storage_quota_bytes, personal_quota_bytes, approval_requested_at
 FROM users
 WHERE lower(email) = lower($1) AND deleted_at IS NULL
 `
@@ -275,13 +361,14 @@ func (q *Queries) GetActiveUserByEmail(ctx context.Context, lower string) (User,
 		&i.DeactivatedAt,
 		&i.StorageQuotaBytes,
 		&i.PersonalQuotaBytes,
+		&i.ApprovalRequestedAt,
 	)
 	return i, err
 }
 
 const getActiveUserByID = `-- name: GetActiveUserByID :one
 SELECT id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject,
-       is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version, oidc_issuer, deactivated_at, storage_quota_bytes, personal_quota_bytes
+       is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version, oidc_issuer, deactivated_at, storage_quota_bytes, personal_quota_bytes, approval_requested_at
 FROM users
 WHERE id = $1 AND deleted_at IS NULL
 `
@@ -308,13 +395,14 @@ func (q *Queries) GetActiveUserByID(ctx context.Context, id uuid.UUID) (User, er
 		&i.DeactivatedAt,
 		&i.StorageQuotaBytes,
 		&i.PersonalQuotaBytes,
+		&i.ApprovalRequestedAt,
 	)
 	return i, err
 }
 
 const getUserByOIDCIdentity = `-- name: GetUserByOIDCIdentity :one
 SELECT id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject,
-       is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version, oidc_issuer, deactivated_at, storage_quota_bytes, personal_quota_bytes
+       is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version, oidc_issuer, deactivated_at, storage_quota_bytes, personal_quota_bytes, approval_requested_at
 FROM users
 WHERE oidc_issuer = $1 AND oidc_subject = $2 AND deleted_at IS NULL
 `
@@ -346,13 +434,14 @@ func (q *Queries) GetUserByOIDCIdentity(ctx context.Context, arg GetUserByOIDCId
 		&i.DeactivatedAt,
 		&i.StorageQuotaBytes,
 		&i.PersonalQuotaBytes,
+		&i.ApprovalRequestedAt,
 	)
 	return i, err
 }
 
 const getUsersByIDs = `-- name: GetUsersByIDs :many
 SELECT id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject,
-       is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version, oidc_issuer, deactivated_at, storage_quota_bytes, personal_quota_bytes
+       is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version, oidc_issuer, deactivated_at, storage_quota_bytes, personal_quota_bytes, approval_requested_at
 FROM users
 WHERE id = ANY($1::uuid[]) AND deleted_at IS NULL
 `
@@ -385,6 +474,7 @@ func (q *Queries) GetUsersByIDs(ctx context.Context, dollar_1 []uuid.UUID) ([]Us
 			&i.DeactivatedAt,
 			&i.StorageQuotaBytes,
 			&i.PersonalQuotaBytes,
+			&i.ApprovalRequestedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -453,106 +543,27 @@ func (q *Queries) LinkUserOIDC(ctx context.Context, arg LinkUserOIDCParams) (int
 	return result.RowsAffected(), nil
 }
 
-const listActiveUsers = `-- name: ListActiveUsers :many
-SELECT id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject,
-       is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version, oidc_issuer, deactivated_at, storage_quota_bytes, personal_quota_bytes
-FROM users
-WHERE deleted_at IS NULL
-ORDER BY email
-LIMIT $1 OFFSET $2
+const listAdminEmails = `-- name: ListAdminEmails :many
+SELECT u.email
+FROM users u JOIN user_account_status st ON st.user_id = u.id
+WHERE u.is_admin AND NOT u.is_service_account AND st.status = 'active'
+ORDER BY u.email
 `
 
-type ListActiveUsersParams struct {
-	Limit  int32 `db:"limit" json:"limit"`
-	Offset int32 `db:"offset" json:"offset"`
-}
-
-func (q *Queries) ListActiveUsers(ctx context.Context, arg ListActiveUsersParams) ([]User, error) {
-	rows, err := q.db.Query(ctx, listActiveUsers, arg.Limit, arg.Offset)
+// An administrator who has never signed in may not be at that address yet.
+func (q *Queries) ListAdminEmails(ctx context.Context) ([]string, error) {
+	rows, err := q.db.Query(ctx, listAdminEmails)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []User{}
+	items := []string{}
 	for rows.Next() {
-		var i User
-		if err := rows.Scan(
-			&i.ID,
-			&i.Email,
-			&i.Name,
-			&i.AvatarUrl,
-			&i.PasswordHash,
-			&i.OidcProvider,
-			&i.OidcSubject,
-			&i.IsAdmin,
-			&i.IsServiceAccount,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.LastSignInAt,
-			&i.DeletedAt,
-			&i.PasswordVersion,
-			&i.OidcIssuer,
-			&i.DeactivatedAt,
-			&i.StorageQuotaBytes,
-			&i.PersonalQuotaBytes,
-		); err != nil {
+		var email string
+		if err := rows.Scan(&email); err != nil {
 			return nil, err
 		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listActiveUsersBySearch = `-- name: ListActiveUsersBySearch :many
-SELECT id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject,
-       is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version, oidc_issuer, deactivated_at, storage_quota_bytes, personal_quota_bytes
-FROM users
-WHERE deleted_at IS NULL AND (email ILIKE $1 OR name ILIKE $1)
-ORDER BY email
-LIMIT $2 OFFSET $3
-`
-
-type ListActiveUsersBySearchParams struct {
-	Email  string `db:"email" json:"email"`
-	Limit  int32  `db:"limit" json:"limit"`
-	Offset int32  `db:"offset" json:"offset"`
-}
-
-func (q *Queries) ListActiveUsersBySearch(ctx context.Context, arg ListActiveUsersBySearchParams) ([]User, error) {
-	rows, err := q.db.Query(ctx, listActiveUsersBySearch, arg.Email, arg.Limit, arg.Offset)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []User{}
-	for rows.Next() {
-		var i User
-		if err := rows.Scan(
-			&i.ID,
-			&i.Email,
-			&i.Name,
-			&i.AvatarUrl,
-			&i.PasswordHash,
-			&i.OidcProvider,
-			&i.OidcSubject,
-			&i.IsAdmin,
-			&i.IsServiceAccount,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.LastSignInAt,
-			&i.DeletedAt,
-			&i.PasswordVersion,
-			&i.OidcIssuer,
-			&i.DeactivatedAt,
-			&i.StorageQuotaBytes,
-			&i.PersonalQuotaBytes,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
+		items = append(items, email)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -561,7 +572,7 @@ func (q *Queries) ListActiveUsersBySearch(ctx context.Context, arg ListActiveUse
 }
 
 const listMailableAdmins = `-- name: ListMailableAdmins :many
-SELECT id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject, is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version, oidc_issuer, deactivated_at, storage_quota_bytes, personal_quota_bytes
+SELECT id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject, is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version, oidc_issuer, deactivated_at, storage_quota_bytes, personal_quota_bytes, approval_requested_at
 FROM users
 WHERE deleted_at IS NULL
   AND deactivated_at IS NULL AND is_admin AND NOT is_service_account AND password_hash <> ''
@@ -596,6 +607,7 @@ func (q *Queries) ListMailableAdmins(ctx context.Context) ([]User, error) {
 			&i.DeactivatedAt,
 			&i.StorageQuotaBytes,
 			&i.PersonalQuotaBytes,
+			&i.ApprovalRequestedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -609,7 +621,7 @@ func (q *Queries) ListMailableAdmins(ctx context.Context) ([]User, error) {
 
 const listServiceAccounts = `-- name: ListServiceAccounts :many
 SELECT id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject,
-       is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version, oidc_issuer, deactivated_at, storage_quota_bytes, personal_quota_bytes
+       is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version, oidc_issuer, deactivated_at, storage_quota_bytes, personal_quota_bytes, approval_requested_at
 FROM users
 WHERE is_service_account = TRUE AND deleted_at IS NULL
 ORDER BY created_at DESC
@@ -649,6 +661,7 @@ func (q *Queries) ListServiceAccounts(ctx context.Context, arg ListServiceAccoun
 			&i.DeactivatedAt,
 			&i.StorageQuotaBytes,
 			&i.PersonalQuotaBytes,
+			&i.ApprovalRequestedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -662,7 +675,7 @@ func (q *Queries) ListServiceAccounts(ctx context.Context, arg ListServiceAccoun
 
 const listUsers = `-- name: ListUsers :many
 SELECT id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject,
-       is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version, oidc_issuer, deactivated_at, storage_quota_bytes, personal_quota_bytes
+       is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version, oidc_issuer, deactivated_at, storage_quota_bytes, personal_quota_bytes, approval_requested_at
 FROM users
 WHERE is_service_account = FALSE AND deleted_at IS NULL
 ORDER BY created_at DESC
@@ -702,6 +715,79 @@ func (q *Queries) ListUsers(ctx context.Context, arg ListUsersParams) ([]User, e
 			&i.DeactivatedAt,
 			&i.StorageQuotaBytes,
 			&i.PersonalQuotaBytes,
+			&i.ApprovalRequestedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listUsersMatching = `-- name: ListUsersMatching :many
+SELECT u.id, u.email, u.name, u.avatar_url, u.password_hash, u.oidc_provider, u.oidc_subject, u.is_admin, u.is_service_account, u.created_at, u.updated_at, u.last_sign_in_at, u.deleted_at, u.password_version, u.oidc_issuer, u.deactivated_at, u.storage_quota_bytes, u.personal_quota_bytes, u.approval_requested_at
+FROM users u JOIN user_account_status st ON st.user_id = u.id
+WHERE ($1::text = '' OR u.email ILIKE $1::text OR u.name ILIKE $1::text)
+  AND ($2::text = '' OR st.status = $2::text)
+  AND NOT ($3::boolean AND st.status = 'pending')
+  AND ($4::text = ''
+       OR $4::text = CASE WHEN u.is_admin THEN 'admin' WHEN u.is_service_account THEN 'service' ELSE 'member' END)
+ORDER BY u.email
+LIMIT $6 OFFSET $5
+`
+
+type ListUsersMatchingParams struct {
+	Pattern        string `db:"pattern" json:"pattern"`
+	Status         string `db:"status" json:"status"`
+	ExcludePending bool   `db:"exclude_pending" json:"exclude_pending"`
+	Kind           string `db:"kind" json:"kind"`
+	RowOffset      int32  `db:"row_offset" json:"row_offset"`
+	RowLimit       int32  `db:"row_limit" json:"row_limit"`
+}
+
+type ListUsersMatchingRow struct {
+	User User `db:"user" json:"user"`
+}
+
+func (q *Queries) ListUsersMatching(ctx context.Context, arg ListUsersMatchingParams) ([]ListUsersMatchingRow, error) {
+	rows, err := q.db.Query(ctx, listUsersMatching,
+		arg.Pattern,
+		arg.Status,
+		arg.ExcludePending,
+		arg.Kind,
+		arg.RowOffset,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListUsersMatchingRow{}
+	for rows.Next() {
+		var i ListUsersMatchingRow
+		if err := rows.Scan(
+			&i.User.ID,
+			&i.User.Email,
+			&i.User.Name,
+			&i.User.AvatarUrl,
+			&i.User.PasswordHash,
+			&i.User.OidcProvider,
+			&i.User.OidcSubject,
+			&i.User.IsAdmin,
+			&i.User.IsServiceAccount,
+			&i.User.CreatedAt,
+			&i.User.UpdatedAt,
+			&i.User.LastSignInAt,
+			&i.User.DeletedAt,
+			&i.User.PasswordVersion,
+			&i.User.OidcIssuer,
+			&i.User.DeactivatedAt,
+			&i.User.StorageQuotaBytes,
+			&i.User.PersonalQuotaBytes,
+			&i.User.ApprovalRequestedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -828,9 +914,10 @@ func (q *Queries) RedeemUserInvite(ctx context.Context, arg RedeemUserInvitePara
 
 const setUserActivation = `-- name: SetUserActivation :one
 UPDATE users SET deactivated_at = CASE WHEN $1::boolean THEN NULL
-    ELSE COALESCE(deactivated_at, statement_timestamp()) END
+    ELSE COALESCE(deactivated_at, statement_timestamp()) END,
+    approval_requested_at = NULL
 WHERE id = $2 AND deleted_at IS NULL AND NOT is_service_account
-RETURNING id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject, is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version, oidc_issuer, deactivated_at, storage_quota_bytes, personal_quota_bytes
+RETURNING id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject, is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version, oidc_issuer, deactivated_at, storage_quota_bytes, personal_quota_bytes, approval_requested_at
 `
 
 type SetUserActivationParams struct {
@@ -860,6 +947,7 @@ func (q *Queries) SetUserActivation(ctx context.Context, arg SetUserActivationPa
 		&i.DeactivatedAt,
 		&i.StorageQuotaBytes,
 		&i.PersonalQuotaBytes,
+		&i.ApprovalRequestedAt,
 	)
 	return i, err
 }
@@ -878,6 +966,7 @@ removed_invites AS (DELETE FROM user_invites WHERE user_id = $1 RETURNING 1)
 UPDATE users
 SET email = 'deleted+' || id::text || '@filemonk.invalid', name = 'Deleted user', avatar_url = NULL,
     password_hash = '', oidc_provider = NULL, oidc_issuer = NULL, oidc_subject = NULL, is_admin = FALSE,
+    approval_requested_at = NULL,
     deleted_at = NOW(), last_sign_in_at = NULL, updated_at = NOW()
 WHERE users.id = $1 AND users.deleted_at IS NULL
 `
@@ -910,7 +999,7 @@ SET name = $2, avatar_url = $3, is_admin = $4, updated_at = NOW(),
     personal_quota_bytes = CASE WHEN $7::boolean THEN $8 ELSE personal_quota_bytes END
 WHERE id = $1 AND deleted_at IS NULL
 RETURNING id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject,
-          is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version, oidc_issuer, deactivated_at, storage_quota_bytes, personal_quota_bytes
+          is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version, oidc_issuer, deactivated_at, storage_quota_bytes, personal_quota_bytes, approval_requested_at
 `
 
 type UpdateUserParams struct {
@@ -955,6 +1044,7 @@ func (q *Queries) UpdateUser(ctx context.Context, arg UpdateUserParams) (User, e
 		&i.DeactivatedAt,
 		&i.StorageQuotaBytes,
 		&i.PersonalQuotaBytes,
+		&i.ApprovalRequestedAt,
 	)
 	return i, err
 }

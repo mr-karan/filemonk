@@ -86,7 +86,7 @@ type MailService struct {
 
 type mailJob struct {
 	// kind is a bounded label for metrics — "invitation", "password_reset",
-	// "test" — not the subject line. The subject is prose and would put
+	// "approval_request", "approved", "test" — not the subject line. The subject is prose and would put
 	// unbounded cardinality into a time series.
 	kind    string
 	to      string
@@ -304,6 +304,31 @@ func (s *MailService) SendInvite(ctx context.Context, to, token string, ttl time
 		"whoever invited you for another.",
 	}, "\r\n")})
 	return true
+}
+
+// SendApprovalRequest tells an administrator that somebody signed up. The name
+// and address come from the identity provider, so whitespace is collapsed to
+// keep them from adding lines of their own to the message.
+func (s *MailService) SendApprovalRequest(to, name, email string) {
+	oneLine := func(v string) string { return strings.Join(strings.Fields(v), " ") }
+	s.enqueue(mailJob{kind: "approval_request", to: to, subject: "A FileMonk sign-up is waiting for approval", body: strings.Join([]string{
+		"Name:  " + oneLine(name),
+		"Email: " + oneLine(email),
+		"",
+		"They cannot sign in until an administrator approves them:",
+		s.baseURL + "/admin/users?status=pending",
+	}, "\r\n")})
+}
+
+// SendApproved tells somebody their sign-up was approved.
+func (s *MailService) SendApproved(ctx context.Context, to string) {
+	if !s.Configured(ctx) {
+		return
+	}
+	s.enqueue(mailJob{kind: "approved", to: to, subject: "Your FileMonk account is ready", body: strings.Join([]string{
+		"An administrator approved your account. Sign in here:",
+		s.baseURL + "/login",
+	}, "\r\n")})
 }
 
 func (s *MailService) SendPasswordReset(to, token string, ttl time.Duration) {

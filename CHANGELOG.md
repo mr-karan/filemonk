@@ -9,6 +9,24 @@ FileMonk uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 - `server.additional_base_urls` lets one instance answer on several hostnames.
   SSO, browser requests, and WebDAV moves work on each.
+- Administrator approval for self-registered SSO accounts, and a separate list
+  of domains that can sign up. Both are in **Administration > Settings >
+  Accounts**.
+- **Administration > Users** has a tab for each account status, shows and edits
+  each user's groups, and approves several sign-ups at once.
+- `POST /users/approve`, `PUT /users/{id}/groups`, and `status` and `type`
+  filters on `GET /users`.
+
+### Deployment
+
+- Rolling back migration `000006_signup_approval` leaves people who are waiting
+  for approval deactivated.
+
+### Security
+
+- Go 1.27.5 for builds and the release image. It fixes six vulnerabilities in
+  the Go standard library that FileMonk could reach: GO-2026-7037, GO-2026-7038,
+  GO-2026-7039, GO-2026-7049, GO-2026-7051 and GO-2026-7052.
 
 ## v0.1.4 - 2026-12-09
 

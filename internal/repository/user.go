@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -33,6 +34,12 @@ var ErrEmailNotAllowed = errors.New("email domain is not allowed on this instanc
 
 // ErrUserNotFound means an active account with the requested ID does not exist.
 var ErrUserNotFound = errors.New("user not found")
+
+var ErrPendingApproval = errors.New("account is waiting for approval; approve it instead")
+
+// ErrNotPendingApproval means the account was approved, declined or deleted
+// before this approval reached it.
+var ErrNotPendingApproval = errors.New("account is no longer waiting for approval")
 
 var ErrLastInstanceAdmin = errors.New("cannot remove the last active instance administrator")
 
@@ -65,34 +72,68 @@ func (r *UserRepository) GetByEmail(ctx context.Context, email string) (*model.U
 	return modelUser(row), nil
 }
 
-// ListUsers returns a page of users, optionally filtered by a search string
-// that is matched case-insensitively against email and name.
-func (r *UserRepository) ListUsers(ctx context.Context, search string, limit, offset int) ([]*model.User, int, error) {
-	var (
-		rows  []sqlc.User
-		total int64
-		err   error
-	)
-	if search != "" {
-		pattern := "%" + escapeLike(search) + "%"
-		total, err = r.db.Queries.CountActiveUsersBySearch(ctx, pattern)
-		if err == nil {
-			rows, err = r.db.Queries.ListActiveUsersBySearch(ctx, sqlc.ListActiveUsersBySearchParams{Email: pattern, Limit: int32(limit), Offset: int32(offset)})
-		}
-	} else {
-		total, err = r.db.Queries.CountActiveUsers(ctx)
-		if err == nil {
-			rows, err = r.db.Queries.ListActiveUsers(ctx, sqlc.ListActiveUsersParams{Limit: int32(limit), Offset: int32(offset)})
-		}
+// UserFilter narrows a user listing. Zero values match every account.
+type UserFilter struct {
+	// Search is matched case-insensitively against email and name.
+	Search string
+	Status model.AccountStatus
+	Kind   model.AccountKind
+	// ExcludePending hides sign-ups no administrator has approved yet.
+	ExcludePending bool
+}
+
+func (r *UserRepository) ListUsers(ctx context.Context, filter UserFilter, limit, offset int) ([]*model.User, int, error) {
+	pattern := ""
+	if filter.Search != "" {
+		pattern = "%" + escapeLike(filter.Search) + "%"
 	}
+	total, err := r.db.Queries.CountUsersMatching(ctx, sqlc.CountUsersMatchingParams{
+		Pattern: pattern, Status: string(filter.Status), ExcludePending: filter.ExcludePending, Kind: string(filter.Kind),
+	})
 	if err != nil {
-		return nil, 0, fmt.Errorf("failed to list users or count users: %w", err)
+		return nil, 0, fmt.Errorf("failed to count users: %w", err)
+	}
+	rows, err := r.db.Queries.ListUsersMatching(ctx, sqlc.ListUsersMatchingParams{
+		Pattern: pattern, Status: string(filter.Status), ExcludePending: filter.ExcludePending, Kind: string(filter.Kind),
+		RowLimit: int32(limit), RowOffset: int32(offset),
+	})
+	if err != nil {
+		return nil, 0, fmt.Errorf("failed to list users: %w", err)
 	}
 	users := make([]*model.User, len(rows))
 	for i, row := range rows {
-		users[i] = modelUser(row)
+		users[i] = modelUser(row.User)
 	}
 	return users, int(total), nil
+}
+
+func (r *UserRepository) CountByStatus(ctx context.Context) (map[model.AccountStatus]int, error) {
+	rows, err := r.db.Queries.CountUsersByStatus(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("failed to count users by status: %w", err)
+	}
+	counts := make(map[model.AccountStatus]int, len(rows))
+	for _, row := range rows {
+		counts[model.AccountStatus(row.Status)] = int(row.Total)
+	}
+	return counts, nil
+}
+
+func (r *UserRepository) CountPendingApprovals(ctx context.Context) (int, error) {
+	total, err := r.db.Queries.CountPendingApprovals(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("failed to count accounts waiting for approval: %w", err)
+	}
+	return int(total), nil
+}
+
+// AdminEmails returns the addresses of administrators who have signed in.
+func (r *UserRepository) AdminEmails(ctx context.Context) ([]string, error) {
+	emails, err := r.db.Queries.ListAdminEmails(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list administrator addresses: %w", err)
+	}
+	return emails, nil
 }
 
 func (r *UserRepository) ListServiceAccounts(ctx context.Context, limit, offset int) ([]*model.User, int, error) {
@@ -273,6 +314,7 @@ func (r *UserRepository) create(ctx context.Context, user *model.User) error {
 		IsAdmin:          user.IsAdmin,
 		IsServiceAccount: user.IsServiceAccount,
 		OidcIssuer:       user.OIDCIssuer,
+		PendingApproval:  user.PendingApproval(),
 	})
 	if err != nil {
 		return fmt.Errorf("failed to create user: %w", err)
@@ -645,6 +687,17 @@ func (r *UserRepository) SetActivation(ctx context.Context, id uuid.UUID, active
 	if _, err := lockOwnedWorkspace(ctx, tx, q, id); err != nil {
 		return nil, err
 	}
+	before, err := q.GetActiveUserByID(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrUserNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read account before changing activation: %w", err)
+	}
+	pending := modelUser(before).PendingApproval()
+	if pending && active {
+		return nil, ErrPendingApproval
+	}
 	row, err := q.SetUserActivation(ctx, sqlc.SetUserActivationParams{ID: id, Active: active})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrUserNotFound
@@ -653,8 +706,11 @@ func (r *UserRepository) SetActivation(ctx context.Context, id uuid.UUID, active
 		return nil, fmt.Errorf("set account activation: %w", err)
 	}
 	action := model.AuditUserDeactivate
-	if active {
+	switch {
+	case active:
 		action = model.AuditUserReactivate
+	case pending:
+		action = model.AuditUserDecline
 	}
 	if err := createAuditBatch(ctx, q, []*model.AuditLog{{
 		UserID: facts.UserID, Action: string(action), ResourceType: "user", ResourceID: &id,
@@ -666,4 +722,111 @@ func (r *UserRepository) SetActivation(ctx context.Context, id uuid.UUID, active
 		return nil, fmt.Errorf("commit account activation: %w", err)
 	}
 	return modelUser(row), nil
+}
+
+// Approve activates accounts waiting for approval and adds each one to groups.
+// Either every account is approved or none is.
+func (r *UserRepository) Approve(ctx context.Context, ids, groupIDs []uuid.UUID, facts model.RequestFacts) ([]*model.User, error) {
+	tx, q, err := r.db.BeginTx(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := q.LockInstanceAdminChanges(ctx); err != nil {
+		return nil, fmt.Errorf("lock instance admin changes: %w", err)
+	}
+	groupNames, err := groupNamesByID(ctx, q, groupIDs)
+	if err != nil {
+		return nil, err
+	}
+
+	approved := make([]*model.User, 0, len(ids))
+	entries := make([]*model.AuditLog, 0, len(ids))
+	for _, id := range ids {
+		row, err := q.ApproveUser(ctx, id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotPendingApproval
+		}
+		if err != nil {
+			return nil, fmt.Errorf("approve account: %w", err)
+		}
+		if err := q.AddUserToGroups(ctx, sqlc.AddUserToGroupsParams{UserID: id, GroupIds: groupIDs}); err != nil {
+			return nil, fmt.Errorf("add approved account to groups: %w", err)
+		}
+		approved = append(approved, modelUser(row))
+		entries = append(entries, &model.AuditLog{
+			UserID: facts.UserID, Action: string(model.AuditUserApprove), ResourceType: "user", ResourceID: &id,
+			IPAddress: facts.IPAddress, UserAgent: facts.UserAgent,
+			Metadata: model.JSONB{"email": row.Email, "groups": groupNames},
+		})
+	}
+	if err := createAuditBatch(ctx, q, entries); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("commit account approval: %w", err)
+	}
+	return approved, nil
+}
+
+// SetGroups replaces the groups an account belongs to.
+func (r *UserRepository) SetGroups(ctx context.Context, id uuid.UUID, groupIDs []uuid.UUID, facts model.RequestFacts) error {
+	tx, q, err := r.db.BeginTx(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	// Serialises concurrent replacements, and deletion, for this account.
+	if _, err := q.LockUserForDeletion(ctx, id); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrUserNotFound
+		}
+		return fmt.Errorf("lock account: %w", err)
+	}
+	user, err := q.GetActiveUserByID(ctx, id)
+	if err != nil {
+		return fmt.Errorf("read account: %w", err)
+	}
+	groupNames, err := groupNamesByID(ctx, q, groupIDs)
+	if err != nil {
+		return err
+	}
+	if err := q.RemoveUserFromOtherGroups(ctx, sqlc.RemoveUserFromOtherGroupsParams{UserID: id, GroupIds: groupIDs}); err != nil {
+		return fmt.Errorf("remove account from groups: %w", err)
+	}
+	if err := q.AddUserToGroups(ctx, sqlc.AddUserToGroupsParams{UserID: id, GroupIds: groupIDs}); err != nil {
+		return fmt.Errorf("add account to groups: %w", err)
+	}
+	if err := createAuditBatch(ctx, q, []*model.AuditLog{{
+		UserID: facts.UserID, Action: string(model.AuditUserGroupsUpdate), ResourceType: "user", ResourceID: &id,
+		IPAddress: facts.IPAddress, UserAgent: facts.UserAgent,
+		Metadata: model.JSONB{"email": user.Email, "groups": groupNames},
+	}}); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit account groups: %w", err)
+	}
+	return nil
+}
+
+// groupNamesByID returns ErrGroupNotFound unless every ID names a group.
+func groupNamesByID(ctx context.Context, q *sqlc.Queries, ids []uuid.UUID) ([]string, error) {
+	rows, err := q.GetGroupsByIDs(ctx, ids)
+	if err != nil {
+		return nil, fmt.Errorf("find groups: %w", err)
+	}
+	found := make(map[uuid.UUID]bool, len(rows))
+	names := make([]string, 0, len(rows))
+	for _, row := range rows {
+		found[row.ID] = true
+		names = append(names, row.Name)
+	}
+	for _, id := range ids {
+		if !found[id] {
+			return nil, ErrGroupNotFound
+		}
+	}
+	slices.Sort(names)
+	return names, nil
 }
