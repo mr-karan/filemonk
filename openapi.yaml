@@ -1860,7 +1860,7 @@ paths:
                 type: object
                 properties:
                   data: { $ref: '#/components/schemas/UserActivation' }
-        '409': { description: The last active instance administrator must remain active, or the account is waiting for approval }
+        '409': { description: 'The last active instance administrator must remain active, or the account is waiting for approval' }
         'default': { $ref: '#/components/responses/Error' }
   /api/v1/users/{id}/groups:
     parameters:
@@ -1928,7 +1928,7 @@ paths:
                       invite_url: { type: string, format: uri-reference }
                       invite_expires_at: { type: string, format: date-time }
         '404': { description: User not found }
-        '409': { description: Account is deactivated, waiting for approval, or joined on an instance without SMTP }
+        '409': { description: 'Account is deactivated, waiting for approval, or joined on an instance without SMTP' }
         '502': { description: SMTP relay could not deliver the reset link }
         'default': { $ref: '#/components/responses/Error' }
 components:
