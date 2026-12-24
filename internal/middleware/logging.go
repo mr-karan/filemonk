@@ -93,7 +93,7 @@ func metricMethod(method string) string {
 	switch method {
 	case http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut,
 		http.MethodPatch, http.MethodDelete, http.MethodOptions,
-		"PROPFIND", "MKCOL", "MOVE", "COPY", "LOCK", "UNLOCK":
+		"PROPFIND", "PROPPATCH", "MKCOL", "MOVE", "COPY", "LOCK", "UNLOCK":
 		return method
 	default:
 		return "OTHER"

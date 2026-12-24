@@ -147,9 +147,11 @@ func (h *WebDAVHandler) writeDAVFileError(w http.ResponseWriter, r *http.Request
 		reply.status = http.StatusPreconditionFailed
 	case reply.code == filenameConflict.code:
 		switch {
+		case r.Method == http.MethodPut && strings.TrimSpace(r.Header.Get("If-None-Match")) == "*":
+			reply.status = http.StatusPreconditionFailed
 		case r.Method == "MKCOL":
 			reply.status = http.StatusMethodNotAllowed
-		case r.Method == "MOVE" && strings.EqualFold(r.Header.Get("Overwrite"), "F"):
+		case (r.Method == "MOVE" || r.Method == "COPY") && strings.EqualFold(r.Header.Get("Overwrite"), "F"):
 			reply.status = http.StatusPreconditionFailed
 		}
 		reply.message = "destination already exists"

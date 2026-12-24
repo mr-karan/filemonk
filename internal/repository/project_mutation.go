@@ -85,18 +85,16 @@ func (m *projectMutation) lockFileInProject(ctx context.Context, id uuid.UUID, c
 	if err != nil {
 		return err
 	}
-	projectID, err := m.q.GetFolderProject(ctx, row.FolderID)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return fmt.Errorf("resolving file project: %w", err)
+	parent, err := m.lockFolder(ctx, row.FolderID, notFound)
+	if err != nil {
+		return err
 	}
-	if errors.Is(err, pgx.ErrNoRows) || projectID != m.projectID {
-		return notFound
-	}
-	return m.checkFile(ctx, id, row.FolderID, check)
+	return m.checkFile(ctx, row, parent.Path, check)
 }
 
-func (m *projectMutation) checkFile(ctx context.Context, id, folderID uuid.UUID, check authorization.FileMutationCheck) error {
-	return check(ctx, authorization.FileSnapshot{ID: id, ProjectID: m.projectID, FolderID: folderID}, &txAccess{queries: m.q})
+func (m *projectMutation) checkFile(ctx context.Context, row sqlc.File, folderPath string, check authorization.FileMutationCheck) error {
+	snapshot := authorization.FileSnapshot{ID: row.ID, ProjectID: m.projectID, FolderID: row.FolderID, FolderPath: folderPath, Name: row.Name, RevisionID: row.RevisionID}
+	return check(ctx, snapshot, &txAccess{queries: m.q})
 }
 
 func (m *projectMutation) lockFolder(ctx context.Context, id uuid.UUID, notFound error) (sqlc.Folder, error) {

@@ -155,7 +155,7 @@ func (q *Queries) LockCompletedUploadForPublication(ctx context.Context, arg Loc
 }
 
 const lockCurrentFileRevision = `-- name: LockCurrentFileRevision :one
-SELECT f.revision_id, f.name, f.folder_id
+SELECT f.id, f.folder_id, f.name, f.size_bytes, f.mime_type, f.storage_key, f.checksum_sha256, f.metadata, f.expires_at, f.uploaded_by, f.created_at, f.updated_at, f.deleted_at, f.deleted_by, f.revision_id, f.revision_number, f.content_created_at, fo.path AS folder_path
 FROM files f JOIN folders fo ON fo.id = f.folder_id
 WHERE f.id = $1 AND fo.project_id = $2
   AND f.deleted_at IS NULL AND fo.deleted_at IS NULL
@@ -169,15 +169,33 @@ type LockCurrentFileRevisionParams struct {
 }
 
 type LockCurrentFileRevisionRow struct {
-	RevisionID uuid.UUID `db:"revision_id" json:"revision_id"`
-	Name       string    `db:"name" json:"name"`
-	FolderID   uuid.UUID `db:"folder_id" json:"folder_id"`
+	File       File   `db:"file" json:"file"`
+	FolderPath string `db:"folder_path" json:"folder_path"`
 }
 
 func (q *Queries) LockCurrentFileRevision(ctx context.Context, arg LockCurrentFileRevisionParams) (LockCurrentFileRevisionRow, error) {
 	row := q.db.QueryRow(ctx, lockCurrentFileRevision, arg.ID, arg.ProjectID)
 	var i LockCurrentFileRevisionRow
-	err := row.Scan(&i.RevisionID, &i.Name, &i.FolderID)
+	err := row.Scan(
+		&i.File.ID,
+		&i.File.FolderID,
+		&i.File.Name,
+		&i.File.SizeBytes,
+		&i.File.MimeType,
+		&i.File.StorageKey,
+		&i.File.ChecksumSha256,
+		&i.File.Metadata,
+		&i.File.ExpiresAt,
+		&i.File.UploadedBy,
+		&i.File.CreatedAt,
+		&i.File.UpdatedAt,
+		&i.File.DeletedAt,
+		&i.File.DeletedBy,
+		&i.File.RevisionID,
+		&i.File.RevisionNumber,
+		&i.File.ContentCreatedAt,
+		&i.FolderPath,
+	)
 	return i, err
 }
 
@@ -205,7 +223,7 @@ UPDATE files SET storage_key = $1, size_bytes = $2,
     expires_at = LEAST(expires_at, $7::timestamptz),
     content_created_at = clock_timestamp(), updated_at = clock_timestamp()
 WHERE id = $8
-RETURNING revision_number, content_created_at, expires_at
+RETURNING id, folder_id, name, size_bytes, mime_type, storage_key, checksum_sha256, metadata, expires_at, uploaded_by, created_at, updated_at, deleted_at, deleted_by, revision_id, revision_number, content_created_at
 `
 
 type PublishFileRevisionParams struct {
@@ -219,14 +237,8 @@ type PublishFileRevisionParams struct {
 	ID             uuid.UUID          `db:"id" json:"id"`
 }
 
-type PublishFileRevisionRow struct {
-	RevisionNumber   int64              `db:"revision_number" json:"revision_number"`
-	ContentCreatedAt time.Time          `db:"content_created_at" json:"content_created_at"`
-	ExpiresAt        pgtype.Timestamptz `db:"expires_at" json:"expires_at"`
-}
-
 // trash-exempt: The caller updates the live file it already locked.
-func (q *Queries) PublishFileRevision(ctx context.Context, arg PublishFileRevisionParams) (PublishFileRevisionRow, error) {
+func (q *Queries) PublishFileRevision(ctx context.Context, arg PublishFileRevisionParams) (File, error) {
 	row := q.db.QueryRow(ctx, publishFileRevision,
 		arg.StorageKey,
 		arg.SizeBytes,
@@ -237,8 +249,26 @@ func (q *Queries) PublishFileRevision(ctx context.Context, arg PublishFileRevisi
 		arg.ExpiryLimit,
 		arg.ID,
 	)
-	var i PublishFileRevisionRow
-	err := row.Scan(&i.RevisionNumber, &i.ContentCreatedAt, &i.ExpiresAt)
+	var i File
+	err := row.Scan(
+		&i.ID,
+		&i.FolderID,
+		&i.Name,
+		&i.SizeBytes,
+		&i.MimeType,
+		&i.StorageKey,
+		&i.ChecksumSha256,
+		&i.Metadata,
+		&i.ExpiresAt,
+		&i.UploadedBy,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.DeletedAt,
+		&i.DeletedBy,
+		&i.RevisionID,
+		&i.RevisionNumber,
+		&i.ContentCreatedAt,
+	)
 	return i, err
 }
 

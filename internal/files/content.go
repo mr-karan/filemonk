@@ -26,6 +26,7 @@ var (
 
 type Upload struct {
 	FolderID       uuid.UUID
+	FolderPath     string
 	Name           string
 	Size           int64
 	MimeType       string
@@ -96,7 +97,7 @@ func (o *Operations) Upload(ctx context.Context, actor Actor, project *model.Pro
 	if err != nil {
 		return nil, err
 	}
-	check := folderCheck(actor, authorization.ActionFileUpload)
+	check := atFolder(input.FolderPath, folderCheck(actor, authorization.ActionFileUpload))
 	action := model.AuditFileUpload
 	uploader := actor.Principal.ID
 	metadata := model.JSONB{}
@@ -216,20 +217,22 @@ func UploadLinkStillUsable(authorized *model.ShareLink, settings *service.Settin
 }
 
 type replacement struct {
-	fileID    uuid.UUID
-	expected  uuid.UUID
-	ttl       *int
-	next      *model.File
-	body      io.Reader
-	sourceKey string
-	move      *contentMove
-	action    model.AuditAction
-	metadata  model.JSONB
-	upload    *Upload
+	parentPath string
+	fileID     uuid.UUID
+	expected   uuid.UUID
+	ttl        *int
+	next       *model.File
+	body       io.Reader
+	sourceKey  string
+	move       *contentMove
+	action     model.AuditAction
+	metadata   model.JSONB
+	upload     *Upload
 }
 
 type contentMove struct {
 	source, destination *model.File
+	parentPath          string
 	sourceActions       []authorization.Action
 }
 
@@ -247,8 +250,8 @@ func (o *Operations) ReplaceUpload(ctx context.Context, actor Actor, project *mo
 		return nil, err
 	}
 	return o.replace(ctx, actor, project, replacement{
-		fileID: file.ID, expected: file.RevisionID, ttl: input.TTLDays,
-		next: &model.File{SizeBytes: input.Size, MimeType: input.MimeType, UploadedBy: actor.Principal.ID},
+		fileID: file.ID, expected: file.RevisionID, ttl: input.TTLDays, parentPath: input.FolderPath,
+		next: &model.File{FolderID: input.FolderID, Name: input.Name, SizeBytes: input.Size, MimeType: input.MimeType, UploadedBy: actor.Principal.ID},
 		body: input.Body, action: model.AuditFileUpload,
 		upload: &Upload{Name: input.Name, ConflictPolicy: model.UploadConflictReplace},
 	})
@@ -270,6 +273,9 @@ func (o *Operations) replace(ctx context.Context, actor Actor, project *model.Pr
 		return nil, err
 	}
 	target := fileCheck(actor, authorization.ActionFileUpload, authorization.ActionFileDelete)
+	if request.parentPath != "" {
+		target = authorization.AllFileMutationChecks(target, atFile(request.next, request.parentPath))
+	}
 	request.next.StorageKey = storage.NewObjectKey(project.ID)
 	if request.body == nil {
 		var cancel context.CancelFunc
@@ -290,8 +296,8 @@ func (o *Operations) replace(ctx context.Context, actor Actor, project *model.Pr
 		request.next.ExpiresAt = expiresAt
 		versionLimit := o.deps.Settings.Get().FileVersionLimit
 		if move := request.move; move != nil {
-			return o.deps.Tree.ReplaceFileByMove(ctx, project.ID, move.destination, move.source, request.next.StorageKey, actor.Principal.ID, request.next.ExpiresAt, versionLimit, target,
-				fileCheck(actor, authorization.ActionFileDelete, move.sourceActions...), actor.auditFacts())
+			return o.deps.Tree.ReplaceFileByMove(ctx, project.ID, move.destination, move.source, request.next, versionLimit, target,
+				authorization.AllFileMutationChecks(fileCheck(actor, authorization.ActionFileDelete, move.sourceActions...), atFile(move.source, move.parentPath)), actor.auditFacts())
 		}
 		return o.deps.Tree.ReplaceFileContentWithinQuota(ctx, project.ID, request.fileID, request.next, request.expected, versionLimit, target, actor.auditFacts())
 	}
@@ -306,13 +312,8 @@ func (o *Operations) replace(ctx context.Context, actor Actor, project *model.Pr
 	if err != nil {
 		return nil, err
 	}
-	current, err := o.deps.Tree.GetProjectFile(ctx, request.fileID, project.ID)
-	if err != nil {
-		return nil, fmt.Errorf("reload replacement: %w", err)
-	}
-	if current == nil {
-		return nil, repository.ErrEntryNotFound
-	}
+	// A second writer may already have committed by the time we respond.
+	current := request.next
 	var metadata model.JSONB
 	if request.upload != nil {
 		metadata = o.uploadAuditMetadata(ctx, current, request.upload.Name, request.upload.ConflictPolicy, &request.expected)

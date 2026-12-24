@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
@@ -119,20 +118,17 @@ func (r *TreeStore) createFileWithinQuota(ctx context.Context, projectID uuid.UU
 }
 
 // ReplaceFileContentWithinQuota publishes next as the file's current version
-// and retains the previous one, keeping at most versionLimit versions. Only
-// next's object fields and optional expiry deadline are read. Identity comes
-// from the current row. The expected revision fences stale writers.
+// and retains the previous one, keeping at most versionLimit versions. A supplied
+// folder and name must still match. On success next holds the published row.
 func (r *TreeStore) ReplaceFileContentWithinQuota(ctx context.Context, projectID, fileID uuid.UUID, next *model.File, expected uuid.UUID, versionLimit int, target authorization.FileMutationCheck, facts model.RequestFacts) error {
 	return r.replaceFileContentWithinQuota(ctx, projectID, fileID, next, expected, versionLimit, nil, target, nil, facts)
 }
 
 // ReplaceFileByMove re-checks the caller's authority over the
 // destination file inside the transaction that replaces it.
-func (r *TreeStore) ReplaceFileByMove(ctx context.Context, projectID uuid.UUID, destination, source *model.File, key string, userID uuid.UUID, expiryLimit *time.Time, versionLimit int, target, sourceCheck authorization.FileMutationCheck, facts model.RequestFacts) error {
-	next := &model.File{
-		FolderID: destination.FolderID, Name: destination.Name,
-		StorageKey: key, SizeBytes: source.SizeBytes, MimeType: source.MimeType,
-		ChecksumSHA256: source.ChecksumSHA256, UploadedBy: userID, ExpiresAt: expiryLimit,
+func (r *TreeStore) ReplaceFileByMove(ctx context.Context, projectID uuid.UUID, destination, source, next *model.File, versionLimit int, target, sourceCheck authorization.FileMutationCheck, facts model.RequestFacts) error {
+	if next.FolderID != destination.FolderID || next.Name != destination.Name {
+		return ErrRevisionConflict
 	}
 	return r.replaceFileContentWithinQuota(ctx, projectID, destination.ID, next, destination.RevisionID, versionLimit, source, target, sourceCheck, facts)
 }
@@ -171,7 +167,7 @@ func (r *TreeStore) replaceFileContentWithinQuota(ctx context.Context, projectID
 
 func (m *projectMutation) replaceContent(ctx context.Context, fileID, expected uuid.UUID, next *model.File, versionLimit int, removeEntry *uuid.UUID, target authorization.FileMutationCheck, facts model.RequestFacts, reservation uploadReservation) error {
 	queries := m.q
-	current, err := queries.LockCurrentFileRevision(ctx, sqlc.LockCurrentFileRevisionParams{ID: fileID, ProjectID: m.projectID})
+	locked, err := queries.LockCurrentFileRevision(ctx, sqlc.LockCurrentFileRevisionParams{ID: fileID, ProjectID: m.projectID})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrRevisionConflict
 	}
@@ -181,7 +177,8 @@ func (m *projectMutation) replaceContent(ctx context.Context, fileID, expected u
 	// Overwrite requires delete authority on the destination. Check authority
 	// before reporting a version conflict so a caller cannot learn that a file
 	// outside their reach changed.
-	if err := m.checkFile(ctx, fileID, current.FolderID, target); err != nil {
+	current := locked.File
+	if err := m.checkFile(ctx, current, locked.FolderPath, target); err != nil {
 		return err
 	}
 
@@ -206,8 +203,11 @@ func (m *projectMutation) replaceContent(ctx context.Context, fileID, expected u
 	if err != nil {
 		return fmt.Errorf("publishing new version: %w", err)
 	}
-	next.RevisionNumber, next.ContentCreatedAt = published.RevisionNumber, published.ContentCreatedAt
-	next.ExpiresAt = TimestamptzToTimePtr(published.ExpiresAt)
+	result, err := fileToModel(published)
+	if err != nil {
+		return err
+	}
+	*next = *result
 	if err := queries.RecordFileRevisionCreation(ctx, sqlc.RecordFileRevisionCreationParams{
 		ID: NewUUID(), FileID: fileID, Action: string(model.AuditFileRevisionCreate),
 		IpAddress: nullableString(facts.IPAddress), UserAgent: nullableString(facts.UserAgent),

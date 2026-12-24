@@ -247,19 +247,6 @@ func (q *Queries) GetFolderForMutationForUpdate(ctx context.Context, arg GetFold
 	return i, err
 }
 
-const getFolderProject = `-- name: GetFolderProject :one
-SELECT project_id FROM folders WHERE id = $1 AND deleted_at IS NULL
-`
-
-// The caller checks project scope after locking the folder without a join
-// to avoid EvalPlanQual dropping the match when the folder moves.
-func (q *Queries) GetFolderProject(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {
-	row := q.db.QueryRow(ctx, getFolderProject, id)
-	var project_id uuid.UUID
-	err := row.Scan(&project_id)
-	return project_id, err
-}
-
 const getFolderTree = `-- name: GetFolderTree :many
 WITH RECURSIVE root_info AS (
     SELECT COALESCE((

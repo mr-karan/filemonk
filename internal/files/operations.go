@@ -4,6 +4,9 @@ package files
 import (
 	"context"
 	"errors"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
 
 	"github.com/mr-karan/filemonk/internal/authorization"
 	"github.com/mr-karan/filemonk/internal/model"
@@ -139,14 +142,40 @@ func (o *Operations) UploadPolicy() service.UploadPolicy {
 }
 
 func ValidName(name string) bool {
-	return len(name) > 0 && len(name) <= 255 && name != "." && name != ".." && !containsPathSeparator(name)
-}
-
-func containsPathSeparator(name string) bool {
+	if len(name) == 0 || len(name) > 255 || name == "." || name == ".." || !utf8.ValidString(name) {
+		return false
+	}
+	// DAV display names must be representable in XML 1.0.
 	for _, c := range name {
-		if c == '/' || c == '\\' || c == 0 {
-			return true
+		if c == '/' || c == '\\' || (c < 0x20 && c != '\t' && c != '\n' && c != '\r') || c == 0xfffe || c == 0xffff {
+			return false
 		}
 	}
-	return false
+	return true
+}
+
+// Path-based writes must still refer to the entry resolved before the request
+// waited for storage or for the project lock.
+func atFile(file *model.File, parentPath string) authorization.FileMutationCheck {
+	return func(_ context.Context, current authorization.FileSnapshot, _ authorization.TxAccess) error {
+		if current.FolderID != file.FolderID || current.Name != file.Name || current.FolderPath != parentPath || (file.RevisionID != uuid.Nil && current.RevisionID != file.RevisionID) {
+			return repository.ErrRevisionConflict
+		}
+		return nil
+	}
+}
+
+func atFolder(path string, check authorization.FolderMutationCheck) authorization.FolderMutationCheck {
+	if path == "" {
+		return check
+	}
+	return func(ctx context.Context, current authorization.FolderSnapshot, access authorization.TxAccess) error {
+		if err := check(ctx, current, access); err != nil {
+			return err
+		}
+		if current.Path != path {
+			return repository.ErrRevisionConflict
+		}
+		return nil
+	}
 }

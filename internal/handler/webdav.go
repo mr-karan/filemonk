@@ -30,63 +30,13 @@ import (
 )
 
 func init() {
-	for _, method := range []string{"PROPFIND", "MKCOL", "MOVE", "COPY", "LOCK", "UNLOCK"} {
+	for _, method := range []string{"PROPFIND", "PROPPATCH", "MKCOL", "MOVE", "COPY", "LOCK", "UNLOCK"} {
 		chi.RegisterMethod(method)
 	}
 }
 
-type davResourceType struct {
-	Collection *struct{} `xml:"D:collection,omitempty"`
-}
-
-type davPropStat struct {
-	XMLName xml.Name    `xml:"D:propstat"`
-	Props   interface{} `xml:"D:prop"`
-	Status  string      `xml:"D:status"`
-}
-
-type davResponse struct {
-	XMLName   xml.Name      `xml:"D:response"`
-	Href      string        `xml:"D:href"`
-	PropStats []davPropStat `xml:"D:propstat"`
-}
-
-type davMultistatus struct {
-	XMLName   xml.Name      `xml:"D:multistatus"`
-	XMLNS     string        `xml:"xmlns:D,attr"`
-	FileMonk  string        `xml:"xmlns:FM,attr"`
-	Responses []davResponse `xml:"D:response"`
-}
-
-type liveFolderProps struct {
-	XMLName      xml.Name        `xml:"D:prop"`
-	DisplayName  string          `xml:"D:displayname"`
-	ResourceType davResourceType `xml:"D:resourcetype"`
-	ETag         string          `xml:"D:getetag"`
-	LastModified string          `xml:"D:getlastmodified"`
-	CreationDate string          `xml:"D:creationdate"`
-	ContentType  string          `xml:"D:getcontenttype"`
-}
-
-type liveFileProps struct {
-	XMLName       xml.Name        `xml:"D:prop"`
-	DisplayName   string          `xml:"D:displayname"`
-	ResourceType  davResourceType `xml:"D:resourcetype"`
-	ContentLength string          `xml:"D:getcontentlength"`
-	ContentType   string          `xml:"D:getcontenttype"`
-	ETag          string          `xml:"D:getetag"`
-	LastModified  string          `xml:"D:getlastmodified"`
-	CreationDate  string          `xml:"D:creationdate"`
-}
-
-type fmFileProps struct {
-	XMLName        xml.Name `xml:"D:prop"`
-	ResourceID     string   `xml:"FM:resource-id"`
-	ChecksumSHA256 string   `xml:"FM:sha256,omitempty"`
-}
-
 func fileETag(f *model.File) string {
-	return fmt.Sprintf(`"%s:%d:%d"`, f.ID, f.UpdatedAt.Unix(), f.SizeBytes)
+	return `"` + f.RevisionID.String() + `"`
 }
 
 func folderETag(folder *model.Folder) string {
@@ -98,27 +48,6 @@ const (
 	iso8601Format  = "2006-01-02T15:04:05Z"
 )
 
-func folderResponse(href string, folder *model.Folder) davResponse {
-	name := folder.Name
-	if name == "" {
-		name = "/"
-	}
-	props := liveFolderProps{
-		DisplayName:  name,
-		ResourceType: davResourceType{Collection: &struct{}{}},
-		ETag:         folderETag(folder),
-		LastModified: folder.UpdatedAt.UTC().Format(httpDateFormat),
-		CreationDate: folder.CreatedAt.UTC().Format(iso8601Format),
-		ContentType:  "httpd/unix-directory",
-	}
-	return davResponse{
-		Href: href,
-		PropStats: []davPropStat{
-			{Props: props, Status: "HTTP/1.1 200 OK"},
-		},
-	}
-}
-
 func davContentType(name, mediaType string) string {
 	if mediaType == "" {
 		mediaType = mime.TypeByExtension(path.Ext(name))
@@ -129,36 +58,8 @@ func davContentType(name, mediaType string) string {
 	return mediaType
 }
 
-func fileResponse(href string, file *model.File) davResponse {
-	ct := davContentType(file.Name, file.MimeType)
-
-	liveProps := liveFileProps{
-		DisplayName:   file.Name,
-		ResourceType:  davResourceType{},
-		ContentLength: strconv.FormatInt(file.SizeBytes, 10),
-		ContentType:   ct,
-		ETag:          fileETag(file),
-		LastModified:  file.UpdatedAt.UTC().Format(httpDateFormat),
-		CreationDate:  file.CreatedAt.UTC().Format(iso8601Format),
-	}
-
-	fmProps := fmFileProps{
-		ResourceID:     file.ID.String(),
-		ChecksumSHA256: file.ChecksumSHA256,
-	}
-
-	return davResponse{
-		Href: href,
-		PropStats: []davPropStat{
-			{Props: liveProps, Status: "HTTP/1.1 200 OK"},
-			{Props: fmProps, Status: "HTTP/1.1 200 OK"},
-		},
-	}
-}
-
 type WebDAVHandler struct {
 	operations   *files.Operations
-	tree         *repository.TreeStore
 	pathResolver *service.PathResolver
 	baseURLs     httpx.BaseURLs
 }
@@ -171,7 +72,6 @@ func NewWebDAVHandler(
 	return &WebDAVHandler{
 		baseURLs:     baseURLs,
 		operations:   operations,
-		tree:         tree,
 		pathResolver: service.NewPathResolver(tree),
 	}
 }
@@ -187,12 +87,10 @@ func (h *WebDAVHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case "OPTIONS":
 		h.handleOptions(w, r)
-	case http.MethodHead:
-		h.handleHead(w, r)
-	case http.MethodGet:
+	case http.MethodHead, http.MethodGet:
 		h.handleGet(w, r)
-	case "PROPFIND":
-		h.handlePropfind(w, r)
+	case "PROPFIND", "PROPPATCH":
+		h.handleProperties(w, r)
 	case http.MethodPut:
 		h.handlePut(w, r)
 	case http.MethodDelete:
@@ -221,7 +119,7 @@ func (h *WebDAVHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func webDAVMetricMethod(method string) string {
 	switch method {
-	case http.MethodOptions, http.MethodHead, http.MethodGet, "PROPFIND", http.MethodPut,
+	case http.MethodOptions, http.MethodHead, http.MethodGet, "PROPFIND", "PROPPATCH", http.MethodPut,
 		http.MethodDelete, "MKCOL", "MOVE", "COPY", "LOCK", "UNLOCK":
 		return method
 	default:
@@ -230,42 +128,9 @@ func webDAVMetricMethod(method string) string {
 }
 
 func (h *WebDAVHandler) handleOptions(w http.ResponseWriter, _ *http.Request) {
-	w.Header().Set("Allow", "OPTIONS, HEAD, GET, PROPFIND, PUT, DELETE, MKCOL, MOVE, COPY")
+	w.Header().Set("Allow", "OPTIONS, HEAD, GET, PROPFIND, PROPPATCH, PUT, DELETE, MKCOL, MOVE, COPY")
 	w.Header().Set("Content-Length", "0")
 	w.WriteHeader(http.StatusOK)
-}
-
-func (h *WebDAVHandler) handleHead(w http.ResponseWriter, r *http.Request) {
-	project := middleware.Project(r.Context())
-	user := middleware.User(r.Context())
-
-	result, err := h.pathResolver.Resolve(r.Context(), project, h.resourcePath(r), user.ID)
-	if err != nil {
-		h.internalError(w, "failed to resolve path", err)
-		return
-	}
-	switch result.Kind {
-	case service.ResourceRoot, service.ResourceFolder:
-		if _, err := h.operations.ReadFolder(r.Context(), davActor(r), project, result.Folder, false); err != nil {
-			h.writeDAVFileError(w, r, err)
-			return
-		}
-		w.Header().Set("Content-Type", "httpd/unix-directory")
-		w.Header().Set("ETag", folderETag(result.Folder))
-		w.Header().Set("Last-Modified", result.Folder.UpdatedAt.UTC().Format(httpDateFormat))
-		w.WriteHeader(http.StatusOK)
-
-	case service.ResourceFile:
-		if err := h.operations.ReadFile(r.Context(), davActor(r), project, result.File.ID); err != nil {
-			h.writeDAVFileError(w, r, err)
-			return
-		}
-		h.setFileHeaders(w, result.File)
-		w.WriteHeader(http.StatusOK)
-
-	case service.ResourceNotFound:
-		http.Error(w, "not found", http.StatusNotFound)
-	}
 }
 
 func (h *WebDAVHandler) handleGet(w http.ResponseWriter, r *http.Request) {
@@ -283,20 +148,46 @@ func (h *WebDAVHandler) handleGet(w http.ResponseWriter, r *http.Request) {
 			h.writeDAVFileError(w, r, err)
 			return
 		}
+		if !h.conditions(w, r, result, nil) {
+			return
+		}
+		page := folderPage(result.Folder.Path)
+		w.Header().Set("Content-Length", strconv.Itoa(len(page)))
+		w.Header().Set("Last-Modified", result.Folder.UpdatedAt.UTC().Format(httpDateFormat))
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; base-uri 'none'; frame-ancestors 'none'")
 		w.Header().Set("ETag", folderETag(result.Folder))
 		w.WriteHeader(http.StatusOK)
-		_, _ = io.WriteString(w, folderPage(result.Folder.Path))
+		if r.Method == http.MethodGet {
+			_, _ = io.WriteString(w, page)
+		}
 
 	case service.ResourceFile:
 		file := result.File
-		download, err := h.operations.Download(r.Context(), davActor(r), project, file, result.Parent.Path)
+		var download *files.Download
+		if r.Method == http.MethodHead {
+			err = h.operations.ReadFile(r.Context(), davActor(r), project, file.ID)
+		} else {
+			download, err = h.operations.Download(r.Context(), davActor(r), project, file, result.Parent.Path)
+		}
 		if err != nil {
 			h.writeDAVFileError(w, r, err)
 			return
 		}
+		if !h.conditions(w, r, result, nil) {
+			return
+		}
 		h.setFileHeaders(w, file)
+		if r.Method == http.MethodHead {
+			w.Header().Set("Accept-Ranges", "bytes")
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		// ServeContent handles Range and If-Range. The other conditions have
+		// already been evaluated, including any repeated field lines.
+		for _, key := range []string{"If-Match", "If-None-Match", "If-Modified-Since", "If-Unmodified-Since"} {
+			r.Header.Del(key)
+		}
 		serveDownload(w, r, nil, download, davDownload)
 
 	case service.ResourceNotFound:
@@ -317,22 +208,32 @@ func (h *WebDAVHandler) setFileHeaders(w http.ResponseWriter, file *model.File) 
 	w.Header().Set("Content-Length", strconv.FormatInt(file.SizeBytes, 10))
 	w.Header().Set("ETag", fileETag(file))
 	w.Header().Set("Last-Modified", file.UpdatedAt.UTC().Format(httpDateFormat))
-	if file.ChecksumSHA256 != "" {
-		w.Header().Set("Digest", "sha-256="+file.ChecksumSHA256)
-	}
 }
 
-func (h *WebDAVHandler) handlePropfind(w http.ResponseWriter, r *http.Request) {
+func (h *WebDAVHandler) handleProperties(w http.ResponseWriter, r *http.Request) {
 	project := middleware.Project(r.Context())
 	user := middleware.User(r.Context())
 
-	depth := strings.ToLower(strings.TrimSpace(r.Header.Get("Depth")))
-	if depth == "" {
+	depth := "0"
+	if r.Method == "PROPFIND" {
 		depth = "infinity"
+		if values := r.Header.Values("Depth"); len(values) > 0 {
+			depth = strings.ToLower(strings.TrimSpace(strings.Join(values, ",")))
+		}
 	}
-
-	if depth == "infinity" {
-		http.Error(w, "PROPFIND Depth: infinity is not supported", http.StatusForbidden)
+	switch depth {
+	case "0", "1":
+	case "infinity":
+		w.Header().Set("Content-Type", "application/xml; charset=utf-8")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, xml.Header+`<D:error xmlns:D="DAV:"><D:propfind-finite-depth/></D:error>`)
+		return
+	default:
+		http.Error(w, "invalid Depth", http.StatusBadRequest)
+		return
+	}
+	props, ok := readProperties(w, r)
+	if !ok {
 		return
 	}
 
@@ -356,13 +257,16 @@ func (h *WebDAVHandler) handlePropfind(w http.ResponseWriter, r *http.Request) {
 			h.writeDAVFileError(w, r, err)
 			return
 		}
-		responses = append(responses, folderResponse(baseHref, result.Folder))
+		if !h.conditions(w, r, result, nil) {
+			return
+		}
+		responses = append(responses, props.folderResponse(baseHref, result.Folder))
 		prefix := strings.TrimSuffix(baseHref, "/") + "/"
 		for _, folder := range read.Folders {
-			responses = append(responses, folderResponse(prefix+url.PathEscape(folder.Name)+"/", folder))
+			responses = append(responses, props.folderResponse(prefix+url.PathEscape(folder.Name)+"/", folder))
 		}
 		for _, file := range read.Files {
-			responses = append(responses, fileResponse(prefix+url.PathEscape(file.Name), file))
+			responses = append(responses, props.fileResponse(prefix+url.PathEscape(file.Name), file))
 		}
 		if depth == "1" {
 			metrics.WebDAVPropfindChildren.Add(len(read.Folders) + len(read.Files))
@@ -373,12 +277,14 @@ func (h *WebDAVHandler) handlePropfind(w http.ResponseWriter, r *http.Request) {
 			h.writeDAVFileError(w, r, err)
 			return
 		}
-		responses = append(responses, fileResponse(baseHref, result.File))
+		if !h.conditions(w, r, result, nil) {
+			return
+		}
+		responses = append(responses, props.fileResponse(baseHref, result.File))
 	}
 
 	ms := davMultistatus{
 		XMLNS:     "DAV:",
-		FileMonk:  "urn:filemonk",
 		Responses: responses,
 	}
 
@@ -401,6 +307,10 @@ func (h *WebDAVHandler) handlePut(w http.ResponseWriter, r *http.Request) {
 	user := middleware.User(r.Context())
 
 	resourcePath := h.resourcePath(r)
+	if strings.HasSuffix(resourcePath, "/") {
+		http.Error(w, "file path required", http.StatusBadRequest)
+		return
+	}
 	parentFolder, filename, err := h.pathResolver.ResolveParent(r.Context(), project, resourcePath, user.ID)
 	if err != nil {
 		h.internalError(w, "failed to resolve parent", err)
@@ -420,7 +330,7 @@ func (h *WebDAVHandler) handlePut(w http.ResponseWriter, r *http.Request) {
 		h.writeDAVFileError(w, r, err)
 		return
 	}
-	existing, err := h.tree.GetByNameInFolder(r.Context(), parentFolder.ID, filename)
+	existing, err := h.pathResolver.Resolve(r.Context(), project, resourcePath, user.ID)
 	if err != nil {
 		h.internalError(w, "failed to look up file", err)
 		return
@@ -437,15 +347,18 @@ func (h *WebDAVHandler) handlePut(w http.ResponseWriter, r *http.Request) {
 		h.writeDAVFileError(w, r, err)
 		return
 	}
-	input := files.Upload{TTLDays: ttl, FolderID: parentFolder.ID, Name: filename, Size: r.ContentLength, MimeType: ct, Body: body}
+	input := files.Upload{TTLDays: ttl, FolderID: parentFolder.ID, FolderPath: parentFolder.Path, Name: filename, Size: r.ContentLength, MimeType: ct, Body: body}
 	status := http.StatusCreated
 	var file *model.File
-	if existing != nil {
-		if match := r.Header.Get("If-Match"); match != "" && match != "*" && match != fileETag(existing) {
-			http.Error(w, "file version changed", http.StatusPreconditionFailed)
-			return
-		}
-		file, err = h.operations.ReplaceUpload(r.Context(), actor, project, existing, input)
+	if !h.writeConditions(w, r, existing, parentFolder, nil) {
+		return
+	}
+	if existing.Folder != nil {
+		http.Error(w, "destination is a collection", http.StatusConflict)
+		return
+	}
+	if existing.File != nil {
+		file, err = h.operations.ReplaceUpload(r.Context(), actor, project, existing.File, input)
 		status = http.StatusNoContent
 	} else {
 		file, err = h.operations.Upload(r.Context(), actor, project, input)
@@ -468,6 +381,9 @@ func (h *WebDAVHandler) handleDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if result.Kind != service.ResourceNotFound && !h.writeConditions(w, r, result, nil, nil) {
+		return
+	}
 	actor := davActor(r)
 	switch result.Kind {
 	case service.ResourceNotFound:
@@ -476,7 +392,7 @@ func (h *WebDAVHandler) handleDelete(w http.ResponseWriter, r *http.Request) {
 	case service.ResourceRoot, service.ResourceFolder:
 		err = h.operations.TrashFolder(r.Context(), actor, project, result.Folder)
 	case service.ResourceFile:
-		err = h.operations.TrashFile(r.Context(), actor, project, result.File)
+		err = h.operations.TrashFileAt(r.Context(), actor, project, result.File, result.Parent.Path)
 	}
 	if err != nil {
 		h.writeDAVFileError(w, r, err)
@@ -490,9 +406,16 @@ func (h *WebDAVHandler) handleMkcol(w http.ResponseWriter, r *http.Request) {
 	user := middleware.User(r.Context())
 
 	// RFC 4918 §9.3 assigns 415 to unsupported MKCOL request bodies.
-	if r.ContentLength > 0 {
-		http.Error(w, "MKCOL request body not supported", http.StatusUnsupportedMediaType)
-		return
+	if r.ContentLength != 0 {
+		body, err := io.ReadAll(io.LimitReader(r.Body, 1))
+		if err != nil {
+			http.Error(w, "invalid request body", http.StatusBadRequest)
+			return
+		}
+		if len(body) != 0 {
+			http.Error(w, "MKCOL request body not supported", http.StatusUnsupportedMediaType)
+			return
+		}
 	}
 
 	resourcePath := h.resourcePath(r)
@@ -510,7 +433,15 @@ func (h *WebDAVHandler) handleMkcol(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	_, err = h.operations.CreateFolder(r.Context(), davActor(r), project, &parentFolder.ID, name, nil)
+	existing, err := h.pathResolver.Resolve(r.Context(), project, resourcePath, user.ID)
+	if err != nil {
+		h.internalError(w, "failed to resolve path", err)
+		return
+	}
+	if !h.writeConditions(w, r, existing, parentFolder, nil) {
+		return
+	}
+	_, err = h.operations.CreateFolderAt(r.Context(), davActor(r), project, &parentFolder.ID, parentFolder.Path, name, nil)
 	if err != nil {
 		h.writeDAVFileError(w, r, err)
 		return
@@ -561,6 +492,9 @@ func (h *WebDAVHandler) handleTransfer(w http.ResponseWriter, r *http.Request) {
 			h.internalError(w, "failed to resolve destination", err)
 			return
 		}
+	}
+	if !h.writeConditions(w, r, src, nil, destination.Existing) {
+		return
 	}
 	actor := davActor(r)
 	var result files.TransferResult
@@ -617,6 +551,9 @@ func (h *WebDAVHandler) destinationPath(r *http.Request, project *model.Project)
 		return "", nil
 	}
 
+	return h.projectPath(r, project, dest)
+}
+func (h *WebDAVHandler) projectPath(r *http.Request, project *model.Project, dest string) (string, error) {
 	// Destination is a URI. url.Parse also decodes the path escapes required by
 	// names that contain spaces or non-ASCII characters.
 	u, err := url.Parse(dest)

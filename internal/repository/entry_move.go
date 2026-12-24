@@ -66,7 +66,7 @@ func (m EntryMove) replace(ctx context.Context, tx *projectMutation) error {
 	if row.FolderID != m.ParentID || row.Name != m.Name {
 		return ErrMovePathChanged
 	}
-	if err := tx.checkFile(ctx, target.ID, row.FolderID, target.FileCheck); err != nil {
+	if err := tx.checkFile(ctx, row, m.ParentPath, target.FileCheck); err != nil {
 		return err
 	}
 	if _, err := q.TrashFile(ctx, sqlc.TrashFileParams{ID: target.ID, ProjectID: tx.projectID, DeletedBy: UUIDToNullable(&target.DeletedBy)}); err != nil {
@@ -115,7 +115,7 @@ func (r *TreeStore) updateFile(ctx context.Context, projectID, fileID uuid.UUID,
 			return nil, err
 		}
 
-		if err := m.checkFile(ctx, fileID, current.FolderID, check); err != nil {
+		if err := m.checkFile(ctx, current, sourceParent.Path, check); err != nil {
 			return nil, err
 		}
 
