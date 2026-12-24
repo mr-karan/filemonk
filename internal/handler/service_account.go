@@ -9,7 +9,9 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/mr-karan/filemonk/internal/middleware"
+	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
+	"github.com/mr-karan/filemonk/internal/service"
 )
 
 // ServiceAccountHandler manages accounts for automation on behalf of
@@ -17,19 +19,25 @@ import (
 type ServiceAccountHandler struct {
 	userRepo *repository.UserRepository
 	tokens   *PersonalAccessTokenHandler
+	audit    *service.AuditService
 }
 
-func NewServiceAccountHandler(userRepo *repository.UserRepository, tokens *PersonalAccessTokenHandler) *ServiceAccountHandler {
-	return &ServiceAccountHandler{userRepo: userRepo, tokens: tokens}
+func NewServiceAccountHandler(userRepo *repository.UserRepository, tokens *PersonalAccessTokenHandler, audit *service.AuditService) *ServiceAccountHandler {
+	return &ServiceAccountHandler{userRepo: userRepo, tokens: tokens, audit: audit}
 }
 
 func (h *ServiceAccountHandler) RegisterRoutes(r chi.Router) {
 	r.Get("/", h.List)
 	r.Post("/", h.Create)
-	r.Get("/{id}", h.Get)
-	r.Patch("/{id}", h.Update)
-	r.Delete("/{id}", h.Delete)
-	r.With(middleware.RequireAccountAuth).Post("/{id}/tokens", h.CreateToken)
+	r.Get("/{id}", h.withAccount(h.get))
+	r.Patch("/{id}", h.withAccount(h.update))
+	r.Delete("/{id}", h.withAccount(h.delete))
+	tokens := r.With(middleware.RequireAccountAuth)
+	tokens.Get("/{id}/tokens", h.withAccount(h.tokens.list))
+	tokens.Post("/{id}/tokens", h.withAccount(h.tokens.mint))
+	tokens.Delete("/{id}/tokens/{tokenID}", h.withAccount(func(w http.ResponseWriter, r *http.Request, user *model.User) {
+		h.tokens.revoke(w, r, user, chi.URLParam(r, "tokenID"))
+	}))
 }
 
 func (h *ServiceAccountHandler) List(w http.ResponseWriter, r *http.Request) {
@@ -44,24 +52,30 @@ func (h *ServiceAccountHandler) List(w http.ResponseWriter, r *http.Request) {
 	Paginated(w, accounts, total, limit, offset)
 }
 
-func (h *ServiceAccountHandler) Get(w http.ResponseWriter, r *http.Request) {
-	idStr := chi.URLParam(r, "id")
-	id, err := uuid.Parse(idStr)
-	if err != nil {
-		BadRequest(w, "invalid service account ID")
-		return
-	}
+func (h *ServiceAccountHandler) withAccount(next func(http.ResponseWriter, *http.Request, *model.User)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		idStr := chi.URLParam(r, "id")
+		id, err := uuid.Parse(idStr)
+		if err != nil {
+			BadRequest(w, "invalid service account ID")
+			return
+		}
 
-	user, err := h.userRepo.GetByID(r.Context(), id)
-	if err != nil {
-		InternalError(w, "failed to get service account")
-		return
-	}
-	if user == nil || !user.IsServiceAccount {
-		NotFound(w, "service account not found")
-		return
-	}
+		user, err := h.userRepo.GetByID(r.Context(), id)
+		if err != nil {
+			InternalError(w, "failed to get service account")
+			return
+		}
+		if user == nil || !user.IsServiceAccount {
+			NotFound(w, "service account not found")
+			return
+		}
 
+		next(w, r, user)
+	}
+}
+
+func (h *ServiceAccountHandler) get(w http.ResponseWriter, r *http.Request, user *model.User) {
 	Success(w, user)
 }
 
@@ -96,6 +110,7 @@ func (h *ServiceAccountHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	auditServiceAccount(h.audit, r, model.AuditServiceAccountCreate, account)
 	Created(w, account)
 }
 
@@ -105,30 +120,14 @@ type UpdateServiceAccountRequest struct {
 	// prevent linking to a colleague's OIDC identity.
 }
 
-func (h *ServiceAccountHandler) Update(w http.ResponseWriter, r *http.Request) {
-	idStr := chi.URLParam(r, "id")
-	id, err := uuid.Parse(idStr)
-	if err != nil {
-		BadRequest(w, "invalid service account ID")
-		return
-	}
-
+func (h *ServiceAccountHandler) update(w http.ResponseWriter, r *http.Request, user *model.User) {
 	var req UpdateServiceAccountRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		BadRequest(w, "invalid request body")
 		return
 	}
 
-	user, err := h.userRepo.GetByID(r.Context(), id)
-	if err != nil {
-		InternalError(w, "failed to get service account")
-		return
-	}
-	if user == nil || !user.IsServiceAccount {
-		NotFound(w, "service account not found")
-		return
-	}
-
+	oldName := user.Name
 	if req.Name != nil {
 		user.Name = *req.Name
 	}
@@ -145,28 +144,14 @@ func (h *ServiceAccountHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if user.Name != oldName {
+		auditServiceAccount(h.audit, r, model.AuditServiceAccountRename, user)
+	}
 	Success(w, user)
 }
 
-func (h *ServiceAccountHandler) Delete(w http.ResponseWriter, r *http.Request) {
-	idStr := chi.URLParam(r, "id")
-	id, err := uuid.Parse(idStr)
-	if err != nil {
-		BadRequest(w, "invalid service account ID")
-		return
-	}
-
-	user, err := h.userRepo.GetByID(r.Context(), id)
-	if err != nil {
-		InternalError(w, "failed to get service account")
-		return
-	}
-	if user == nil || !user.IsServiceAccount {
-		NotFound(w, "service account not found")
-		return
-	}
-
-	if err := h.userRepo.Delete(r.Context(), id, middleware.RequestFacts(r.Context())); err != nil {
+func (h *ServiceAccountHandler) delete(w http.ResponseWriter, r *http.Request, user *model.User) {
+	if err := h.userRepo.Delete(r.Context(), user.ID, middleware.RequestFacts(r.Context())); err != nil {
 		if errors.Is(err, repository.ErrLastInstanceAdmin) {
 			Conflict(w, err.Error())
 			return
@@ -179,26 +164,13 @@ func (h *ServiceAccountHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	auditServiceAccount(h.audit, r, model.AuditServiceAccountDelete, user)
 	NoContent(w)
 }
 
-func (h *ServiceAccountHandler) CreateToken(w http.ResponseWriter, r *http.Request) {
-	idStr := chi.URLParam(r, "id")
-	id, err := uuid.Parse(idStr)
-	if err != nil {
-		BadRequest(w, "invalid service account ID")
-		return
-	}
-
-	user, err := h.userRepo.GetByID(r.Context(), id)
-	if err != nil {
-		InternalError(w, "failed to get service account")
-		return
-	}
-	if user == nil || !user.IsServiceAccount {
-		NotFound(w, "service account not found")
-		return
-	}
-
-	h.tokens.mint(w, r, user)
+func auditServiceAccount(audit *service.AuditService, r *http.Request, action model.AuditAction, account *model.User) {
+	audit.Log(middleware.RequestFacts(r.Context()), service.AuditEntry{
+		Action: action, ResourceType: "service_account", ResourceID: account.ID,
+		Metadata: model.JSONB{"name": account.Name, "email": account.Email},
+	})
 }

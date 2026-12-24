@@ -29,11 +29,10 @@ RETURNING *;
 SELECT * FROM personal_access_tokens
 WHERE token_hash = $1 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > NOW());
 
--- name: GetPATByID :one
-SELECT * FROM personal_access_tokens WHERE id = $1;
-
--- name: RevokePAT :exec
-UPDATE personal_access_tokens SET revoked_at = NOW() WHERE id = $1;
+-- name: RevokePAT :one
+UPDATE personal_access_tokens SET revoked_at = NOW()
+WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL
+RETURNING *;
 
 -- name: UpdatePATLastUsed :exec
 UPDATE personal_access_tokens

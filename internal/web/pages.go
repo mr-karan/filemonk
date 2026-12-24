@@ -488,13 +488,34 @@ func (s *Server) SharedPage(w http.ResponseWriter, r *http.Request) {
 
 type tokensView struct {
 	View
-	Tokens []model.PersonalAccessToken
-	Page   pageNav
+	ServiceAccount *model.User
+	Tokens         []model.PersonalAccessToken
+	Page           pageNav
 }
 
 func (s *Server) TokensPage(w http.ResponseWriter, r *http.Request) {
-	user := middleware.GetUserFromContext(r.Context())
+	s.renderTokens(w, r, middleware.User(r.Context()))
+}
 
+func (s *Server) ServiceTokensPage(w http.ResponseWriter, r *http.Request) {
+	id, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		s.NotFoundPage(w, r)
+		return
+	}
+	account, err := s.deps.UserRepo.GetByID(r.Context(), id)
+	if err != nil {
+		s.handleError(w, r, err)
+		return
+	}
+	if account == nil || !account.IsServiceAccount {
+		s.NotFoundPage(w, r)
+		return
+	}
+	s.renderTokens(w, r, account)
+}
+
+func (s *Server) renderTokens(w http.ResponseWriter, r *http.Request, user *model.User) {
 	page := pageNumber(r)
 	tokens, total, err := s.deps.PATRepo.ListByUser(r.Context(), user.ID, pageSize, (page-1)*pageSize)
 	if err != nil {
@@ -503,11 +524,16 @@ func (s *Server) TokensPage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	data := tokensView{
-		View:   s.page(r, "Access tokens", "tokens"),
 		Tokens: derefAll(tokens),
 		Page:   makePageNav(r, page, total, pageSize),
 	}
 
+	if user.IsServiceAccount {
+		data.ServiceAccount = user
+		data.View = s.page(r, user.Name+" tokens", "admin.service-accounts")
+	} else {
+		data.View = s.page(r, "Access tokens", "tokens")
+	}
 	s.render(w, r, "page-tokens", data)
 }
 

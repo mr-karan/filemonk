@@ -415,6 +415,7 @@ func (h *UserHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	oldName := user.Name
 	if req.Name != nil {
 		user.Name = *req.Name
 	}
@@ -442,6 +443,9 @@ func (h *UserHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if user.IsServiceAccount && oldName != user.Name {
+		auditServiceAccount(h.auditService, r, model.AuditServiceAccountRename, user)
+	}
 	h.respondWithStorage(w, r, user)
 }
 
@@ -482,6 +486,15 @@ func (h *UserHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	user, err := h.userRepo.GetByID(r.Context(), id)
+	if err != nil {
+		InternalError(w, "failed to get user")
+		return
+	}
+	if user == nil {
+		NotFound(w, "user not found")
+		return
+	}
 	if err := h.userRepo.Delete(r.Context(), id, middleware.RequestFacts(r.Context())); err != nil {
 		if errors.Is(err, repository.ErrLastInstanceAdmin) {
 			Conflict(w, err.Error())
@@ -495,6 +508,9 @@ func (h *UserHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if user.IsServiceAccount {
+		auditServiceAccount(h.auditService, r, model.AuditServiceAccountDelete, user)
+	}
 	NoContent(w)
 }
 

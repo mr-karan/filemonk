@@ -232,6 +232,25 @@ type PersonalAccessToken struct {
 	RevokedAt   *time.Time `json:"revoked_at,omitempty"`
 }
 
+type TokenStatus string
+
+const (
+	TokenActive  TokenStatus = "active"
+	TokenExpired TokenStatus = "expired"
+	TokenRevoked TokenStatus = "revoked"
+)
+
+func (p PersonalAccessToken) Status() TokenStatus {
+	switch {
+	case p.RevokedAt != nil:
+		return TokenRevoked
+	case p.ExpiresAt != nil && !p.ExpiresAt.After(time.Now()):
+		return TokenExpired
+	default:
+		return TokenActive
+	}
+}
+
 type ProjectMember struct {
 	ProjectID uuid.UUID `json:"project_id"`
 	UserID    uuid.UUID `json:"user_id"`

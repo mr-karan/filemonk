@@ -4,6 +4,8 @@ package middleware
 import (
 	"context"
 
+	"github.com/google/uuid"
+
 	"github.com/mr-karan/filemonk/internal/model"
 )
 
@@ -58,7 +60,12 @@ func Project(ctx context.Context) *model.Project {
 	return project
 }
 
-func patScope(ctx context.Context) *model.PATScope {
-	scope, _ := ctx.Value(patScopeKey).(*model.PATScope)
+type authenticatedPAT struct {
+	model.PATScope
+	ID uuid.UUID
+}
+
+func patScope(ctx context.Context) *authenticatedPAT {
+	scope, _ := ctx.Value(patScopeKey).(*authenticatedPAT)
 	return scope
 }

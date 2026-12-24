@@ -125,6 +125,7 @@ func (s *Server) Routes() http.Handler {
 			r.Get("/groups", s.AdminGroupsPage)
 			r.Get("/groups/{id}", s.AdminGroupPage)
 			r.Get("/service-accounts", s.AdminServiceAccountsPage)
+			r.Get("/service-accounts/{id}/tokens", s.ServiceTokensPage)
 			r.Get("/projects", s.AdminProjectsPage)
 			r.Get("/personal-workspaces", s.AdminPersonalWorkspacesPage)
 			r.Get("/roles", s.AdminRolesPage)

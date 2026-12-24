@@ -485,6 +485,14 @@ a:hover,
     max-inline-size: 32rem;
   }
 
+  .service-address {
+    word-break: break-all;
+    display: flex;
+    align-items: center;
+    font-size: var(--text-7);
+  }
+
+  .tokens-page :is(.page-subtitle, .mono, h3),
   .account-page .page-subtitle,
   .token-table .entry-name {
     overflow-wrap: anywhere;
@@ -503,6 +511,20 @@ a:hover,
     display: block;
     color: var(--muted-foreground);
     overflow-wrap: anywhere;
+  }
+
+  .token-dates, .token-last-used {
+    display: none;
+  }
+
+  @media (max-width: 1024px) {
+    .token-dates { display: block; }
+  }
+
+  @media (max-width: 768px) {
+    .token-last-used { display: block; }
+    .token-table :is(th, td) { padding-inline: var(--space-2); }
+    .tokens-page .row-actions .icon { display: none; }
   }
 
   .page-content.has-table {

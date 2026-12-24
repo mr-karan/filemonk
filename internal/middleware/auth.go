@@ -37,7 +37,7 @@ func (a *Authenticator) Authenticate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		header := r.Header.Get("Authorization")
 		var user *model.User
-		var scope *model.PATScope
+		var scope *authenticatedPAT
 		var err error
 		if header == "" {
 			user, err = a.cookieUser(r)
@@ -176,7 +176,7 @@ var (
 	errPATExpired = errors.New("token has expired")
 )
 
-func (a *Authenticator) patUser(ctx context.Context, token, email string) (*model.User, *model.PATScope, error) {
+func (a *Authenticator) patUser(ctx context.Context, token, email string) (*model.User, *authenticatedPAT, error) {
 	if a.patRepo == nil || !strings.HasPrefix(token, repository.PersonalAccessTokenPrefix) {
 		return nil, nil, auth.ErrInvalidToken
 	}
@@ -184,12 +184,13 @@ func (a *Authenticator) patUser(ctx context.Context, token, email string) (*mode
 	if err != nil {
 		return nil, nil, fmt.Errorf("load personal access token: %w", err)
 	}
-	switch {
-	case pat == nil:
+	if pat == nil {
 		return nil, nil, auth.ErrInvalidToken
-	case pat.RevokedAt != nil:
+	}
+	switch pat.Status() {
+	case model.TokenRevoked:
 		return nil, nil, errPATRevoked
-	case pat.ExpiresAt != nil && !pat.ExpiresAt.After(time.Now()):
+	case model.TokenExpired:
 		return nil, nil, errPATExpired
 	}
 
@@ -203,7 +204,7 @@ func (a *Authenticator) patUser(ctx context.Context, token, email string) (*mode
 
 	a.touchPATLastUsed(ctx, pat.ID)
 	user.IsAdmin = user.IsAdmin && pat.Admin
-	return user, &pat.PATScope, nil
+	return user, &authenticatedPAT{PATScope: pat.PATScope, ID: pat.ID}, nil
 }
 
 const (
