@@ -2,6 +2,8 @@ package e2e
 
 import (
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -68,6 +70,16 @@ func TestWebDAVConditionsHideUnreadableResources(t *testing.T) {
 		}
 	})
 
+	t.Run("missing paths", func(t *testing.T) {
+		for _, header := range [][2]string{{"If-Match", "*"}, {"If-Match", `"x"`}, {"If", `(["x"])`}, {"If", "invalid"}, {"If-None-Match", "*"}} {
+			for _, name := range []string{"hidden", "missing", "hidden/file", "hidden/missing"} {
+				if got := m.request("MKCOL", name, "", header[0], header[1]); got.Code != 403 {
+					t.Errorf("MKCOL %s with %s: %s = %d, want 403", name, header[0], header[1], got.Code)
+				}
+			}
+		}
+	})
+
 	t.Run("MKCOL", func(t *testing.T) {
 		for _, name := range []string{"hidden", "hidden/file", "missing"} {
 			if got := m.request("MKCOL", name, ""); got.Code != 403 {
@@ -82,6 +94,41 @@ func TestWebDAVConditionsHideUnreadableResources(t *testing.T) {
 	})
 
 	c.env.AssertStatus(c.request("GET", "hidden/file", ""), 200)
+}
+
+// Someone who can upload but not read must learn no more from a condition than
+// from a plain upload, and can still ask not to replace a file.
+func TestWebDAVConditionsForBlindUploader(t *testing.T) {
+	c := newDAVClient(t)
+	c.env.AssertStatus(c.request("PUT", "existing", "one"), 201)
+	uploader := c.env.CreateUser("uploader@example.com", "Uploader", false)
+	addDAVMoveRole(t, c.env, c.project, uploader, "blind-uploader", "file.upload", "folder.create")
+	u := c
+	u.owner, u.pat = uploader, davMovePAT(t, c.env, uploader)
+	c.env.AssertStatus(u.request("GET", "existing", ""), 403)
+
+	for _, method := range []string{"PUT", "MKCOL"} {
+		for _, header := range [][2]string{{"If-Match", "*"}, {"If-Match", `"x"`}, {"If", `(["x"])`}, {"If", "invalid"}, {"If-None-Match", `"x"`}} {
+			for _, name := range []string{"existing", "missing"} {
+				if got := u.request(method, name, "", header[0], header[1]); got.Code != 403 {
+					t.Errorf("%s %s with %s: %s = %d, want 403", method, name, header[0], header[1], got.Code)
+				}
+			}
+		}
+	}
+	c.env.AssertStatus(u.request("PUT", "existing", "two", "If-None-Match", "*"), 403)
+	c.env.AssertStatus(u.request("PUT", "created", "new", "If-None-Match", "*"), 201)
+	c.env.AssertStatus(u.request("MKCOL", "folder", "", "If-None-Match", "*"), 201)
+	c.env.AssertStatus(u.request("PUT", "plain", "new"), 201)
+	c.env.AssertStatus(c.request("HEAD", "missing", ""), 404)
+}
+
+func TestWebDAVRepeatedWildcard(t *testing.T) {
+	c := newDAVClient(t)
+	c.env.AssertStatus(c.request("PUT", "note", "one"), 201)
+	req := httptest.NewRequest("PUT", c.base+"note", strings.NewReader("two"))
+	req.Header["If-None-Match"] = []string{"*", "*"}
+	c.env.AssertStatus(c.send(req), 412)
 }
 
 func TestWebDAVIfUsesStrongComparison(t *testing.T) {

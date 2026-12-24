@@ -3,12 +3,12 @@ package handler
 import (
 	"net/http"
 	"path"
-	"slices"
 	"strings"
 	"time"
 
 	"github.com/mr-karan/filemonk/internal/authorization"
 	"github.com/mr-karan/filemonk/internal/middleware"
+	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/service"
 )
 
@@ -50,13 +50,25 @@ func httpPreconditionStatus(r *http.Request, tag string, modified time.Time) int
 	return 0
 }
 
-var conditionHeaders = []string{"If", "If-Match", "If-None-Match", "If-Modified-Since", "If-Unmodified-Since"}
-
-// The outcome of a condition reveals the resource's validators, so a write
-// that carries one needs read access as well.
-func (h *WebDAVHandler) writeConditions(w http.ResponseWriter, r *http.Request, resource, destination *service.ResolveResult) bool {
-	if slices.ContainsFunc(conditionHeaders, func(name string) bool { return len(r.Header.Values(name)) > 0 }) {
-		if err := h.requireRead(r, resource); err != nil {
+// The outcome of a condition reveals whether the resource exists and which
+// revision it holds, so a write that carries one needs read access as well.
+// For a missing resource that is read access to its parent. A create-only
+// write is the exception: it succeeds there, as it would with no condition.
+func (h *WebDAVHandler) writeConditions(w http.ResponseWriter, r *http.Request, resource *service.ResolveResult, parent *model.Folder, destination *service.ResolveResult) bool {
+	var conditional, beyondCreateOnly bool
+	for _, name := range []string{"If", "If-Match", "If-None-Match", "If-Modified-Since", "If-Unmodified-Since"} {
+		for _, value := range r.Header.Values(name) {
+			conditional = true
+			beyondCreateOnly = beyondCreateOnly || name != "If-None-Match" || strings.TrimSpace(value) != "*"
+		}
+	}
+	readable := resource
+	if resource.Kind == service.ResourceNotFound {
+		conditional = beyondCreateOnly
+		readable = &service.ResolveResult{Kind: service.ResourceFolder, Folder: parent}
+	}
+	if conditional {
+		if err := h.requireRead(r, readable); err != nil {
 			h.writeDAVFileError(w, r, err)
 			return false
 		}
@@ -136,11 +148,11 @@ func (h *WebDAVHandler) taggedETag(r *http.Request, uri, tag string, destination
 
 // Commas are legal inside a quoted entity tag.
 func matchTags(list, tag string, weak bool) bool {
-	if strings.TrimSpace(list) == "*" {
-		return tag != ""
-	}
 	for {
 		list = strings.TrimLeft(list, " \t,")
+		if strings.HasPrefix(list, "*") {
+			return tag != ""
+		}
 		candidate, rest := scanTag(list)
 		if candidate == "" {
 			return false

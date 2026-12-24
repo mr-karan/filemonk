@@ -350,7 +350,7 @@ func (h *WebDAVHandler) handlePut(w http.ResponseWriter, r *http.Request) {
 	input := files.Upload{TTLDays: ttl, FolderID: parentFolder.ID, FolderPath: parentFolder.Path, Name: filename, Size: r.ContentLength, MimeType: ct, Body: body}
 	status := http.StatusCreated
 	var file *model.File
-	if !h.writeConditions(w, r, existing, nil) {
+	if !h.writeConditions(w, r, existing, parentFolder, nil) {
 		return
 	}
 	if existing.Folder != nil {
@@ -381,7 +381,7 @@ func (h *WebDAVHandler) handleDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if result.Kind != service.ResourceNotFound && !h.writeConditions(w, r, result, nil) {
+	if result.Kind != service.ResourceNotFound && !h.writeConditions(w, r, result, nil, nil) {
 		return
 	}
 	actor := davActor(r)
@@ -438,7 +438,7 @@ func (h *WebDAVHandler) handleMkcol(w http.ResponseWriter, r *http.Request) {
 		h.internalError(w, "failed to resolve path", err)
 		return
 	}
-	if !h.writeConditions(w, r, existing, nil) {
+	if !h.writeConditions(w, r, existing, parentFolder, nil) {
 		return
 	}
 	_, err = h.operations.CreateFolderAt(r.Context(), davActor(r), project, &parentFolder.ID, parentFolder.Path, name, nil)
@@ -493,7 +493,7 @@ func (h *WebDAVHandler) handleTransfer(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if !h.writeConditions(w, r, src, destination.Existing) {
+	if !h.writeConditions(w, r, src, nil, destination.Existing) {
 		return
 	}
 	actor := davActor(r)

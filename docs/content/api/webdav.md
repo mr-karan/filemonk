@@ -103,6 +103,10 @@ an edit that was already on the server when the save started.
 | `If-None-Match` with a list | A weak or strong match returns `304` for GET or HEAD and `412` for writes. Takes precedence over `If-Modified-Since`. |
 | DAV `If` | Accepts untagged and resource-tagged lists. Conditions in a list must all hold. Any matching list suffices. FileMonk issues no state tokens, so a positive state-token test fails. |
 
+A write with a condition also needs permission to read the target, or its folder
+when the target does not exist. Otherwise FileMonk answers `403`. The exception
+is `If-None-Match: *` on a new file, which needs only permission to upload.
+
 For MOVE and COPY, HTTP preconditions apply to the source. Use `Overwrite: F`
 to protect an occupied destination, or a tagged DAV `If` list to check a
 destination ETag. For example, replace the placeholder with the destination's
