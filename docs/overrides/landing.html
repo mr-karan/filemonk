@@ -1,0 +1,334 @@
+{#- The landing page. It stands alone: no theme CSS or JavaScript, no web font,
+    and no request to another host. Colours and type come from ui/src/css. -#}
+{% set repo = config.repo_url %}
+{% set title = page.meta.title %}
+{% set description = page.meta.description | trim %}
+{% macro shot(name, alt, widths, w, h, sizes, lazy=true) %}
+<picture>
+  <source media="(prefers-color-scheme: dark)" type="image/webp" sizes="{{ sizes }}" srcset="{% for width in widths %}images/{{ name }}-dark-{{ width }}.webp {{ width }}w{% if not loop.last %}, {% endif %}{% endfor %}">
+  <img src="images/{{ name }}-light-{{ widths[0] }}.webp" sizes="{{ sizes }}" srcset="{% for width in widths %}images/{{ name }}-light-{{ width }}.webp {{ width }}w{% if not loop.last %}, {% endif %}{% endfor %}" width="{{ w }}" height="{{ h }}" alt="{{ alt }}"{% if lazy %} loading="lazy" decoding="async"{% endif %}>
+</picture>
+{% endmacro %}
+{#- A wide capture is unreadable on a phone, so those get a narrow crop. -#}
+{% macro wide_shot(name, alt, w, h, small_h, lazy=true) %}
+<picture>
+  <source media="(max-width: 40rem) and (prefers-color-scheme: dark)" type="image/webp" srcset="images/{{ name }}-small-dark-800.webp" width="800" height="{{ small_h }}">
+  <source media="(max-width: 40rem)" type="image/webp" srcset="images/{{ name }}-small-light-800.webp" width="800" height="{{ small_h }}">
+  <source media="(prefers-color-scheme: dark)" type="image/webp" sizes="(max-width: 74rem) 94vw, 70rem" srcset="images/{{ name }}-dark-1120.webp 1120w, images/{{ name }}-dark-2240.webp 2240w">
+  <img src="images/{{ name }}-light-1120.webp" sizes="(max-width: 74rem) 94vw, 70rem" srcset="images/{{ name }}-light-1120.webp 1120w, images/{{ name }}-light-2240.webp 2240w" width="{{ w }}" height="{{ h }}" alt="{{ alt }}"{% if lazy %} loading="lazy" decoding="async"{% else %} fetchpriority="high"{% endif %}>
+</picture>
+{% endmacro %}
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ title }}</title>
+{% include "partials/social-meta.html" %}
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#fafafa" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#08080a" media="(prefers-color-scheme: dark)">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "FileMonk",
+  "description": {{ description | tojson }},
+  "url": "{{ config.site_url }}",
+  "image": "{{ config.site_url }}images/social.png",
+  "applicationCategory": "BusinessApplication",
+  "operatingSystem": "Linux, macOS",
+  "license": "https://www.gnu.org/licenses/agpl-3.0.html",
+  "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
+  "downloadUrl": "{{ repo }}/releases/latest",
+  "softwareHelp": "{{ config.site_url }}docs/",
+  "sameAs": "{{ repo }}",
+  "author": { "@type": "Person", "name": "Karan Sharma", "url": "https://mrkaran.dev" }
+}
+</script>
+<style>
+:root {
+  color-scheme: light dark;
+  --primary: light-dark(#2563eb, #60a5fa);
+  --on-primary: light-dark(#fff, #0b1020);
+  --link: light-dark(#1d4ed8, #60a5fa);
+  --body: light-dark(#fafafa, #08080a);
+  --card: light-dark(#fff, #131317);
+  --muted: light-dark(#f4f4f5, #1c1c21);
+  --text: light-dark(#18181b, #f4f4f5);
+  --text-muted: light-dark(#5b5b64, #a4a4ad);
+  --border: light-dark(#e4e4e7, #27272e);
+  --input: light-dark(#d4d4d8, #3f3f46);
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+}
+*, *::before, *::after { box-sizing: border-box; }
+html { scroll-padding-top: 1.5rem; -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--body);
+  color: var(--text);
+  font: 400 1.0625rem/1.6 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+.wrap { width: min(100% - 2.5rem, 70rem); margin-inline: auto; }
+h1, h2, h3, p, ul, dl, dd, figure, pre { margin: 0; }
+h1, h2, h3 { line-height: 1.2; font-weight: 650; text-wrap: balance; }
+h1 { font-size: clamp(2.1rem, 1.4rem + 3vw, 3.4rem); letter-spacing: -.025em; line-height: 1.08; max-width: 22ch; }
+h2 { font-size: clamp(1.45rem, 1.2rem + 1vw, 1.9rem); letter-spacing: -.015em; }
+h3 { font-size: 1.0625rem; }
+p, li, dd { text-wrap: pretty; }
+a { color: var(--link); text-underline-offset: .18em; text-decoration-thickness: 1px; }
+a:hover { text-decoration-thickness: 2px; }
+:focus-visible { outline: 2px solid var(--primary); outline-offset: 3px; border-radius: 3px; }
+code { font-family: var(--mono); font-size: .9em; }
+img { display: block; max-width: 100%; height: auto; }
+section { padding-block: clamp(2.75rem, 6vw, 4.75rem) 0; }
+.skip { position: absolute; left: 1rem; top: -4rem; z-index: 2; padding: .5rem .9rem; background: var(--card); border: 1px solid var(--border); border-radius: 6px; }
+.skip:focus { top: .75rem; }
+
+.top { border-bottom: 1px solid var(--border); background: var(--card); }
+.top .wrap { display: flex; align-items: center; justify-content: space-between; gap: 1rem; min-height: 3.5rem; }
+.brand { display: inline-flex; align-items: center; gap: .55rem; color: inherit; font-weight: 650; font-size: 1.0625rem; text-decoration: none; }
+.top ul { display: flex; gap: clamp(1rem, 3vw, 1.75rem); padding: 0; list-style: none; font-size: .975rem; }
+.top li a { display: block; padding-block: .6rem; color: var(--text); text-decoration: none; }
+.top li a:hover { text-decoration: underline; }
+
+.hero { padding-top: clamp(2.5rem, 6vw, 4.5rem); }
+.hero .lead { margin-top: 1.15rem; max-width: 39rem; font-size: clamp(1.1rem, 1.02rem + .4vw, 1.25rem); color: var(--text-muted); }
+.actions { display: flex; flex-wrap: wrap; gap: .75rem; margin-top: 1.75rem; }
+.button { display: inline-flex; align-items: center; min-height: 2.75rem; padding: .5rem 1.1rem; border: 1px solid var(--input); border-radius: 6px; background: var(--card); color: var(--text); font-weight: 550; text-decoration: none; }
+.button:hover { background: var(--muted); }
+.button.primary { background: var(--primary); border-color: var(--primary); color: var(--on-primary); }
+.button.primary:hover { background: color-mix(in srgb, var(--primary) 88%, var(--text)); }
+.licence { margin-top: 1rem; font-size: .95rem; color: var(--text-muted); }
+
+.frame { border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--card); }
+.hero .frame { margin-top: clamp(2rem, 4vw, 3rem); box-shadow: 0 1px 2px rgb(0 0 0 / .05), 0 18px 40px -24px rgb(0 0 0 / .28); }
+.frame img { width: 100%; }
+
+.task { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.5rem clamp(2rem, 5vw, 4.5rem); }
+.task .copy p { margin-top: .85rem; color: var(--text-muted); max-width: 40rem; }
+.task .copy strong { color: var(--text); font-weight: 600; }
+@media (min-width: 56rem) {
+  .task.side { grid-template-columns: minmax(0, 1fr) 35rem; align-items: start; }
+  .task.wide .copy { display: grid; grid-template-columns: minmax(0, 1fr) 35rem; column-gap: clamp(2rem, 5vw, 4.5rem); align-items: start; }
+  .task.wide .copy p { margin-top: .2rem; }
+  .task.wide .copy p + p { grid-column: 2; margin-top: .85rem; }
+}
+.stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.25rem; max-width: 35rem; }
+
+.listing { width: 100%; margin-top: 1.5rem; border-collapse: separate; border-spacing: 0; border: 1px solid var(--border); border-radius: 8px; background: var(--card); overflow: hidden; }
+.listing th, .listing td { padding: .8rem 1.1rem; border-top: 1px solid var(--border); text-align: left; vertical-align: top; }
+.listing thead th { border-top: 0; font-size: .8rem; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: var(--text-muted); }
+.listing tbody th { width: 15rem; font-weight: 550; }
+.listing td { color: var(--text-muted); }
+
+.parts { margin-top: 1.5rem; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr)); gap: 1.5rem 3rem; }
+.parts dt { padding-top: .9rem; border-top: 2px solid var(--text); font-weight: 600; }
+.parts dd { margin-top: .4rem; color: var(--text-muted); }
+.after { margin-top: 1.5rem; max-width: 46rem; color: var(--text-muted); }
+
+.code { position: relative; margin-top: 1.1rem; }
+.code pre { overflow-x: auto; padding: 1.1rem 1.2rem; border: 1px solid var(--border); border-radius: 8px; background: var(--card); font: .875rem/1.65 var(--mono); tab-size: 2; }
+.code pre code { font-size: inherit; }
+.copy-button { position: absolute; top: .6rem; right: .6rem; min-height: 2rem; padding: .2rem .7rem; border: 1px solid var(--input); border-radius: 6px; background: var(--card); color: var(--text); font: 550 .85rem/1 inherit; font-family: inherit; cursor: pointer; }
+.copy-button:hover { background: var(--muted); }
+.start > p { margin-top: .85rem; color: var(--text-muted); }
+.start > *, .start ol { max-width: 52rem; }
+.start ol { margin: 1.5rem 0 0; padding: 0; list-style: none; counter-reset: step; }
+.start ol > li { counter-increment: step; padding-top: 1.4rem; }
+.start ol > li > h3::before { content: counter(step) ". "; }
+.start ol > li > p { margin-top: .35rem; color: var(--text-muted); }
+
+footer { margin-top: clamp(3.5rem, 8vw, 6rem); border-top: 1px solid var(--border); background: var(--card); font-size: .975rem; }
+footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 1rem 2.5rem; padding-block: 1.75rem; }
+footer ul { display: flex; flex-wrap: wrap; gap: .4rem 1.5rem; padding: 0; list-style: none; }
+footer p { color: var(--text-muted); }
+@media (max-width: 40rem) {
+  .listing thead { display: none; }
+  .listing, .listing tbody, .listing tr, .listing th, .listing td { display: block; width: auto; }
+  .listing tbody th { width: auto; padding-bottom: .1rem; }
+  .listing td { padding-top: 0; border-top: 0; }
+  .listing tbody tr:first-child th { border-top: 0; }
+  .start .code pre { padding-top: 3.2rem; }
+}
+</style>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="/" aria-current="page"><img src="favicon.svg" width="26" height="26" alt="">FileMonk</a>
+    <nav aria-label="Main">
+      <ul>
+        <li><a href="docs/">Docs</a></li>
+        <li><a href="{{ repo }}/releases">Releases</a></li>
+        <li><a href="{{ repo }}">GitHub</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+
+<main id="main" tabindex="-1">
+  <div class="hero wrap">
+    <h1>File sharing for teams, on your own server</h1>
+    <p class="lead">Keep your team's files in projects, choose who can open or change them, and share them with clients and suppliers by link. FileMonk runs as one Go binary with PostgreSQL and the storage you choose.</p>
+    <div class="actions">
+      <a class="button primary" href="#quick-start">Run it with Docker Compose</a>
+      <a class="button" href="docs/">Read the docs</a>
+    </div>
+    <p class="licence">Free software under the <a href="{{ repo }}/blob/main/LICENSE">AGPL-3.0</a> licence.</p>
+    <div class="frame">
+      {{ wide_shot("browser", "A FileMonk project named Spring launch. The sidebar lists five projects. The main area lists four folders and six files with their sizes and dates, below buttons to upload, manage members, and open the audit log and trash.", 1120, 751, 1200, false) }}
+    </div>
+  </div>
+
+  <section class="wrap task side">
+    <div class="copy">
+      <h2>Send a folder to someone without an account</h2>
+      <p>Create a link for a file or a folder. You can add a <strong>password</strong>, an <strong>expiry date</strong>, and a <strong>download limit</strong>. The person who gets it sees the files and can download them one at a time or as a ZIP.</p>
+      <p>Links expire after seven days unless you choose otherwise. Delete a link and it stops working at once.</p>
+      <p><a href="features/sharing/">How sharing works</a></p>
+    </div>
+    <div class="stack">
+      <div class="frame">{{ shot("share-link", "The share dialog for a folder named Client deliveries, with fields for a password, expiry, and download limit, and two links already created.", [560, 1120], 560, 559, "(max-width: 40rem) 94vw, 35rem") }}</div>
+      <div class="frame">{{ shot("public-folder", "The page a visitor sees at a folder link: four files with sizes and dates, and a button to download them as a ZIP.", [560, 1120], 560, 266, "(max-width: 40rem) 94vw, 35rem") }}</div>
+    </div>
+  </section>
+
+  <section class="wrap task side">
+    <div class="copy">
+      <h2>Collect files from people outside</h2>
+      <p>A file-drop link turns a folder into an inbox. Visitors open the link, drop their files, and they arrive in your project. The folder and what other people sent stay private.</p>
+      <p>Add a password or an expiry date, as with any other link.</p>
+      <p><a href="features/sharing/">Set up a file drop</a></p>
+    </div>
+    <div class="stack">
+      <div class="frame">{{ shot("file-drop", "A file-drop page titled Send files. It says the visitor will not be able to see what is already in the folder.", [560, 1120], 560, 444, "(max-width: 40rem) 94vw, 35rem") }}</div>
+    </div>
+  </section>
+
+  <section class="wrap task wide">
+    <div class="copy">
+      <h2>Undo a replaced or deleted file</h2>
+      <p>Replacing a file keeps the earlier content as a version you can download or restore. FileMonk keeps ten versions of each file by default. Deleted files wait in the trash for 30 days, and an administrator can change both numbers.</p>
+      <p><a href="features/versions/">Version history</a> and <a href="features/storage/">storage and retention</a></p>
+    </div>
+    <div class="frame">{{ wide_shot("versions", "Version history for campaign-brief.md: three versions with the uploader, date, size, and SHA-256 checksum, and a button to restore each earlier one.", 1120, 319, 356) }}</div>
+  </section>
+
+  <section class="wrap task wide">
+    <div class="copy">
+      <h2>See who did what</h2>
+      <p>The audit log records uploads, downloads, renames, deletions, shares, and membership changes, with the person and their IP address. Downloads through a share link are in it too. Project administrators see their own project, and instance administrators can search and export everything.</p>
+      <p><a href="features/rbac/">Roles and teams</a></p>
+    </div>
+    <div class="frame">{{ wide_shot("audit", "The audit log: seven rows, each with a time, an action such as Downloaded or Renamed file, the file, the project, the person, and their IP address.", 1120, 403, 562) }}</div>
+  </section>
+
+  <section class="wrap task side">
+    <div class="copy">
+      <h2>Use it from a script or a file manager</h2>
+      <p>FileMonk has a REST API with an <a href="{{ repo }}/blob/main/openapi.yaml">OpenAPI description</a>. Tokens can be read-only and limited to one project.</p>
+      <p>Each project is also a WebDAV folder, which Finder, Windows Explorer, and rclone can open.</p>
+      <p><a href="api/overview/">REST API</a> and <a href="api/webdav/">WebDAV</a></p>
+    </div>
+    <div class="stack">
+      <div class="code"><pre tabindex="0" aria-label="Example upload command"><code># Upload a report from a CI job
+curl --fail-with-body \
+  -H "Authorization: Bearer $FILEMONK_TOKEN" \
+  -F 'file=@report.pdf' \
+  -F 'conflict_policy=keep_both' \
+  https://files.example.com/api/v1/projects/reports/files</code></pre></div>
+    </div>
+  </section>
+
+  <section class="wrap">
+    <h2>What else it does</h2>
+    <table class="listing">
+      <thead><tr><th scope="col">Feature</th><th scope="col">What you get</th></tr></thead>
+      <tbody>
+        <tr><th scope="row"><a href="features/rbac/">Roles and teams</a></th><td>Viewer, editor, and admin roles in each project, roles you define, and access to a single file or folder for one person or team.</td></tr>
+        <tr><th scope="row"><a href="features/uploads/">Resumable uploads</a></th><td>An interrupted browser upload continues from the last byte the server stored, even after a page reload.</td></tr>
+        <tr><th scope="row"><a href="features/previews/">Previews</a></th><td>Images, video, audio, PDF, Markdown, CSV, JSON, and the contents of ZIP files open in the browser.</td></tr>
+        <tr><th scope="row"><a href="features/authentication/">Single sign-on</a></th><td>Sign in through any OpenID Connect provider, beside passwords or in place of them. Invite people, or let them sign up from the email domains you choose, with administrator approval if you want it.</td></tr>
+        <tr><th scope="row"><a href="features/storage/">Limits and lifetimes</a></th><td>Storage limits for each person, project, and team, and folders whose files expire after a set number of days.</td></tr>
+        <tr><th scope="row"><a href="operations/backups/">Backups</a></th><td>A script that backs up the database and files together, and a drill that restores the backup and checks it.</td></tr>
+        <tr><th scope="row"><a href="operations/monitoring/">Monitoring</a></th><td>Prometheus metrics, health checks, alert rules, and a background job that compares stored files with their checksums.</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section class="wrap">
+    <h2>What you run</h2>
+    <dl class="parts">
+      <div><dt>FileMonk</dt><dd>One process serves the web interface, the API, and WebDAV, and runs the background jobs. It comes as a container image or a binary.</dd></div>
+      <div><dt>PostgreSQL</dt><dd>Version 16 or newer holds accounts, folders, permissions, and the audit log.</dd></div>
+      <div><dt>Storage</dt><dd>A local directory, or an S3-compatible bucket such as AWS S3, Cloudflare R2, Backblaze B2, MinIO, or SeaweedFS.</dd></div>
+    </dl>
+    <p class="after">That is the whole stack: one process, PostgreSQL, and your storage. Put it behind your usual reverse proxy for HTTPS. <a href="deployment/">Deployment</a> has the steps, and <a href="architecture/">Architecture</a> explains how the parts fit.</p>
+  </section>
+
+  <section class="wrap start" id="quick-start">
+    <h2>Quick start</h2>
+    <p>You need Docker with Compose 2.23.1 or newer, <code>curl</code>, and <code>openssl</code>. Ports 8080 and 9000 must be free. The stack includes PostgreSQL and SeaweedFS, an S3-compatible store.</p>
+    <ol>
+      <li>
+        <h3>Download the Compose file and generate secrets</h3>
+        <div class="code"><pre tabindex="0" aria-label="Commands for step 1"><code>mkdir filemonk &amp;&amp; cd filemonk
+curl -fsSLO {{ repo }}/releases/latest/download/docker-compose.yml
+
+cat &gt; .env &lt;&lt;EOF
+POSTGRES_PASSWORD=$(openssl rand -hex 32)
+S3_SECRET_ACCESS_KEY=$(openssl rand -hex 32)
+FILEMONK_JWT_SECRET=$(openssl rand -hex 32)
+FILEMONK_ENCRYPTION_KEY=$(openssl rand -base64 32)
+EOF
+chmod 600 .env</code></pre></div>
+      </li>
+      <li>
+        <h3>Create your account and start the server</h3>
+        <p>Change the email address and password first.</p>
+        <div class="code"><pre tabindex="0" aria-label="Commands for step 2"><code>FILEMONK_ADMIN_PASSWORD=change-this-password \
+  docker compose run --rm -e FILEMONK_ADMIN_PASSWORD api -create-admin you@example.com
+docker compose up -d --wait</code></pre></div>
+      </li>
+      <li>
+        <h3>Sign in</h3>
+        <p>Open <a href="http://localhost:8080">http://localhost:8080</a>. The <a href="getting-started/">quick start guide</a> takes you through your first project and share link. When you are ready to share it with your team, <a href="deployment/">Deployment</a> puts it on a server with HTTPS.</p>
+      </li>
+    </ol>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <nav aria-label="Footer">
+      <ul>
+        <li><a href="docs/">Docs</a></li>
+        <li><a href="{{ repo }}">GitHub</a></li>
+        <li><a href="{{ repo }}/releases">Releases</a></li>
+        <li><a href="{{ repo }}/blob/main/CHANGELOG.md">Changelog</a></li>
+        <li><a href="{{ repo }}/blob/main/SECURITY.md">Report a vulnerability</a></li>
+        <li><a href="roadmap/">Roadmap</a></li>
+      </ul>
+    </nav>
+    <p>Built by <a href="https://mrkaran.dev">Karan Sharma</a></p>
+  </div>
+</footer>
+<script>
+if (navigator.clipboard) for (const box of document.querySelectorAll(".start .code")) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "copy-button";
+  button.textContent = "Copy";
+  button.setAttribute("aria-live", "polite");
+  button.addEventListener("click", async () => {
+    await navigator.clipboard.writeText(box.querySelector("code").textContent);
+    button.textContent = "Copied";
+    setTimeout(() => (button.textContent = "Copy"), 2000);
+  });
+  box.append(button);
+}
+</script>
+</body>
+</html>

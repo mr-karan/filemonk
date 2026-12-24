@@ -186,7 +186,12 @@ docs-dev:
 
 # Build the documentation site
 docs-build:
-    cd docs && uv run zensical build -f zensical.yml
+    cd docs && uv run --locked zensical build --strict -f zensical.yml
+
+# Build the site, then check its links, metadata and images. CI runs this for
+# pull requests and for the site it publishes.
+docs-check: docs-build
+    cd docs && uv run --locked python check_site.py
 
 # Builds the container image and pushes it to a registry. These targets are for
 # whoever deploys this; nothing here is required to develop or run FileMonk.

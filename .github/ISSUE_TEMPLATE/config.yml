@@ -3,3 +3,6 @@ contact_links:
   - name: Report a security vulnerability
     url: https://github.com/mr-karan/filemonk/blob/main/SECURITY.md
     about: Follow the security policy to report a vulnerability privately.
+  - name: Read the documentation
+    url: https://filemonk.mrkaran.dev/docs/
+    about: Install, configure, and operate FileMonk.

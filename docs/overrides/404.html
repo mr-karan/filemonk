@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block site_meta %}
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="robots" content="noindex">
+  <meta name="description" content="This page does not exist on the FileMonk site.">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+{% endblock %}
+{% block htmltitle %}<title>Page not found | FileMonk docs</title>{% endblock %}
+{% block content %}
+  <h1>Page not found</h1>
+  <p>No page exists at this address. It may have moved, or the link may be wrong.</p>
+  <ul>
+    <li><a href="/docs/">Documentation</a> lists every page by task.</li>
+    <li><a href="/getting-started/">Quick start</a> gets a server running with Docker Compose.</li>
+    <li><a href="/configuration/">Configuration</a> covers every setting.</li>
+    <li><a href="/api/overview/">REST API</a> covers tokens, endpoints, and errors.</li>
+    <li><a href="/">FileMonk home page</a></li>
+  </ul>
+  <p>If a link on this site brought you here, <a href="https://github.com/mr-karan/filemonk/issues">report it on GitHub</a>.</p>
+{% endblock %}

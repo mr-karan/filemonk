@@ -1,280 +1,183 @@
 ---
 title: Backups and restore drills
+description: >-
+  Back up the FileMonk database and files together with one script, restore them
+  step by step, schedule nightly runs, and test the backup with a drill.
 ---
 
 # Backups and restore drills
 
-FileMonk's state has two halves: PostgreSQL for the namespace and storage for
-the file bytes. Backing up one without the other does not produce a restorable
-backup. `scripts/backup.sh` captures PostgreSQL, S3 objects, and the Compose
-local storage volume into hard-linked incremental snapshots.
-`scripts/restore-drill.sh` proves the backup restores end to end.
+FileMonk keeps two kinds of data. PostgreSQL holds the accounts, folders,
+permissions, and the list of files. The storage holds their contents. You need both
+from the same backup. A database without its contents lists files that do not open.
 
----
+`scripts/backup.sh` copies both and keeps dated snapshots.
+`scripts/restore-drill.sh` proves that a backup restores.
 
-## 1. The two halves
+## Take a backup
 
-| Half | Lives in | Holds |
-|---|---|---|
-| The namespace | PostgreSQL | Users, projects, folders, file rows, revisions, shares, settings, and audit logs. |
-| The bytes | S3-compatible bucket and local storage volume | File contents and retained versions. |
-
-They drift independently, and restoring only one fails silently:
-
-- A database restored without matching objects lists files that fail on
-  download.
-- Objects restored without a matching database hold unreferenced bytes that
-  cost storage and never appear in the UI.
-
-Both directions look healthy until someone opens a file. Back up both halves in
-one run and verify restores by downloading files, not only listing them.
-
----
-
-## 2. What `backup.sh` does
-
-Pass the same destination directory on every run so incremental syncing and
-hard-linked snapshots reuse unchanged bytes:
+The script works with the release Compose file and with a checkout of the
+repository. For the release Compose file, download the script into the directory
+that holds `docker-compose.yml` and `.env`. Use the tag of the release you run:
 
 ```bash
-./scripts/backup.sh /var/backups/filemonk
+curl -fsSLO https://raw.githubusercontent.com/mr-karan/filemonk/v0.2.0/scripts/backup.sh
+bash backup.sh /var/backups/filemonk
 ```
 
-The script sets `umask 077`, creates the destination with mode `0700`, and
-takes a non-blocking `flock` lock on `<destination>/.backup.lock` so concurrent
-runs cannot collide. Then it runs these steps:
+In a checkout, run `./scripts/backup.sh /var/backups/filemonk`.
 
-1. **Dumps PostgreSQL first** into a staging directory using
-   `pg_dump --format=custom` (`filemonk.dump`).
-2. **Runs `BACKUP_MIDPOINT_HOOK`** if set (used by `restore-drill.sh` to purge
-   a file mid-backup; a no-op otherwise).
-3. **Verifies active storage locations** in PostgreSQL:
-   - Fails if an active `local` location uses a root other than
-     `/var/lib/filemonk/files`.
-   - If you set `S3_BUCKET`, checks that it matches the active S3 bucket.
-4. **Syncs the active S3 bucket** into `<destination>/s3-mirror/` with the
-   `s3-init` service. When there is no active S3 location, the script skips
-   the sync and leaves `objects/` empty in the new snapshot.
-5. **Creates an immutable snapshot** in the staging directory using `rsync -a`
-   inside the `api` container for both `objects/` (from `s3-mirror/`) and
-   `local/` (from `/var/lib/filemonk/files`). When `<destination>/latest`
-   points to a snapshot, the script passes the resolved snapshot directory
-   to `rsync --link-dest`. Unchanged files are hard-linked to the previous
-   snapshot and changed files get their own copy. Earlier snapshots stay
-   immutable when later syncs remove or overwrite objects in `s3-mirror/`.
-6. **Writes `manifest.txt`** containing `started_at`, `database_dumped_at`,
-   `finished_at`, `bucket`, `objects`, `local_objects`, and `dump_bytes`.
-7. **Publishes the snapshot atomically** by moving the staging directory to
-   `<destination>/snapshots/<UTC-timestamp>-<id>` and swapping the
-   `<destination>/latest` symlink to point at it.
+Pass the same directory every time. The script then downloads only what changed,
+and unchanged files share disk space between snapshots through hard links. The
+directory needs a filesystem that supports hard links. FileMonk can stay online.
 
-### Snapshot directory layout
+Each run creates one snapshot:
 
 ```text
 /var/backups/filemonk/
-├── .backup.lock
-├── s3-mirror/                       # Persistent incremental S3 mirror
 ├── latest -> snapshots/20261128T023000Z-a1b2c3d4
+├── s3-mirror/                 # working copy of the bucket, reused by every run
 └── snapshots/
     └── 20261128T023000Z-a1b2c3d4/
-        ├── filemonk.dump            # PostgreSQL custom-format dump
-        ├── objects/                 # S3 snapshot (hard-linked to prior snapshot)
-        ├── local/                   # Local volume snapshot (hard-linked to prior snapshot)
-        └── manifest.txt
+        ├── filemonk.dump      # the database
+        ├── objects/           # files from S3
+        ├── local/             # files from local storage
+        └── manifest.txt       # times, counts, and the bucket name
 ```
 
-Keep `<destination>` on a filesystem that supports hard links.
+`latest` changes only after a run succeeds. A second run that starts while one is
+active stops with an error.
 
-### Environment variables
+### What to back up separately
 
-| Variable | Default | Notes |
-|---|---|---|
-| `S3_ALIAS_URL` | `AWS_ENDPOINT_URL` from `s3-init` | Override the S3 endpoint for the backup. |
-| `S3_ACCESS_KEY` | `AWS_ACCESS_KEY_ID` from `s3-init` | Override the S3 access key for the backup. |
-| `S3_SECRET_KEY` | `AWS_SECRET_ACCESS_KEY` from `s3-init` | Override the S3 secret key for the backup. |
-| `S3_BUCKET` | Active bucket in PostgreSQL | If set, the backup checks that it matches the active bucket. |
+The snapshot does not contain these. Keep them in another place, because someone
+who has them and the database can read the stored credentials:
 
-### Why PostgreSQL is dumped before objects are copied
-
-The backup does not pause writes, so changes between the two steps land in the
-window:
-
-- A file written after the dump is absent from the dump and present in the
-  object copy. That leaves an unreferenced object, which is harmless.
-- A file deleted after the dump was present in the dump. Because FileMonk
-  queues object deletions for a two-hour grace period (section 8), the bytes
-  still reach the object sync and snapshot.
-
-Dumping the database first ensures the restored namespace never points at
-missing bytes.
-
----
-
-## 3. Compose coupling
-
-`scripts/backup.sh` targets this repository's Compose services by name:
-
-- `docker compose exec -T db pg_dump ...` and `psql` for the dump and storage
-  checks.
-- `docker compose run --rm --no-deps -T ... --entrypoint aws s3-init ...` for
-  `aws s3 sync`.
-- `docker compose run --rm --no-deps -T ... api` for `rsync --link-dest` over
-  `s3-mirror/` and `/var/lib/filemonk/files`.
-
-Outside this Compose project (managed PostgreSQL, AWS S3, or host-based
-deployments), replace those calls with host `pg_dump`, `aws s3 sync`, and
-`rsync --link-dest` against your database, bucket, and local storage directory,
-preserving the same dump-first order and snapshot layout.
-
----
-
-## 4. What `backup.sh` does not cover
-
-`manifest.txt` reports success without these items, so back them up separately:
-
-- `settings.encryption_key` (and `settings.previous_encryption_key` during
-  rotation).
-- Your HUML configuration file or environment secret store (`database.url`,
-  `auth.jwt_secret`, OIDC secrets, and storage settings).
+- `settings.encryption_key`, and `settings.previous_encryption_key` while you
+  replace it.
+- `.env` or your configuration file, with the JWT secret and the OIDC secrets.
 
 !!! warning
-    A database restored without `settings.encryption_key` refuses to boot if
-    any storage location uses `stored` credential mode or if an encrypted SMTP
-    password is stored. Keep the key backed up separately from the database
-    snapshots so neither backup alone reveals plaintext credentials.
+    Without the encryption key, a restored server does not start if a storage
+    location or the mail server uses stored credentials.
 
----
+### Back up another setup
 
-## 5. The drill: `restore-drill.sh`
+The script calls the Compose services `db`, `s3-init`, and `api` by name. For a
+managed database or a server without Compose, do the same steps with your own
+tools, in this order:
+
+1. `pg_dump --format=custom`
+2. `aws s3 sync` for the bucket, or `rsync` for the storage directory
+
+The database comes first. A file added after step 1 is only an unused object in the
+copy. A file deleted after step 1 is still in storage because of the two-hour rule.
+
+For Compose, these variables change what the script uses for S3: `S3_ALIAS_URL`
+(endpoint), `S3_ACCESS_KEY`, `S3_SECRET_KEY`, and `S3_BUCKET`. The default is what
+`s3-init` uses and the bucket in the database.
+
+### The two-hour rule
+
+FileMonk removes deleted contents from storage two hours after the deletion. A
+backup that takes longer can miss contents that its database copy still lists.
+`manifest.txt` records when each run started and finished. If you come close to two
+hours, raise the period in the SQL function `object_deletion_grace()`.
+
+## Restore a backup
+
+Try this on a spare machine before you need it.
+
+!!! danger "This replaces the live data"
+    The steps drop the current database and overwrite files in storage. Check the
+    snapshot and the machine before you start.
+
+1. Choose the snapshot, read its manifest, and stop FileMonk:
+
+    ```bash
+    SNAPSHOT=/var/backups/filemonk/latest
+    cat "$SNAPSHOT/manifest.txt"
+    docker compose stop api
+    ```
+
+2. Save the current database, in case you chose the wrong snapshot:
+
+    ```bash
+    docker compose exec -T db pg_dump -U filemonk -d filemonk --format=custom \
+      > "pre-restore-$(date -u +%Y%m%dT%H%M%SZ).dump"
+    ```
+
+3. Restore the database:
+
+    ```bash
+    docker compose exec -T db psql -U filemonk -d postgres \
+      -c 'DROP DATABASE IF EXISTS filemonk' \
+      -c 'CREATE DATABASE filemonk'
+
+    docker compose exec -T db pg_restore \
+      --username=filemonk --dbname=filemonk --exit-on-error \
+      < "$SNAPSHOT/filemonk.dump"
+    ```
+
+4. If the manifest names a bucket, restore the files to S3. Add `--dryrun` to see
+   the list first. Do not add `--delete`.
+
+    ```bash
+    S3_BUCKET="$(sed -n 's/^bucket=//p' "$SNAPSHOT/manifest.txt")"
+
+    docker compose run --rm --no-deps -T \
+      -v "$SNAPSHOT/objects:/restore:ro" \
+      --entrypoint aws s3-init s3 sync /restore/ "s3://$S3_BUCKET/" --only-show-errors
+    ```
+
+5. If you use local storage, restore the files to the volume:
+
+    ```bash
+    docker compose run --rm --no-deps -T --user 0:0 \
+      -v "$SNAPSHOT/local:/restore:ro" \
+      --entrypoint rsync api -a --chown=1000:1000 /restore/ /var/lib/filemonk/files/
+    ```
+
+6. Start FileMonk with the release that made the backup:
+
+    ```bash
+    docker compose run --rm --no-deps api -migrate
+    docker compose up -d api
+    curl -fsS http://localhost:8080/health/ready
+    ```
+
+7. Check the result before you let people in. Sign in and download a few files. Then
+   run `storage_reconciler` under **Administration > Jobs**, and check that
+   `filemonk_reconciler_missing_objects` is `0`. One run checks up to 500 files, so
+   a large instance needs several.
+
+## Test the backup with a drill
+
+From a checkout of the repository:
 
 ```bash
 COMPOSE_PROJECT_NAME=filemonk-drill ./scripts/restore-drill.sh /tmp/filemonk-drill
 ```
 
-`scripts/restore-drill.sh` tests the full backup and restore loop against a
-throwaway Compose stack using `docker-compose.yml:docker-compose.drill.yml` on
-shifted ports (app on `8090`, SeaweedFS on `9010`, PostgreSQL on `5442`) so it
-can run beside a live stack.
+The drill builds a separate stack on ports 8090, 9010, and 5442, so it can run
+beside a live server. It uploads files to S3 and local storage, backs them up,
+deletes one during the backup, destroys the stack, restores it, and compares every
+file. It ends with `DRILL PASSED` or `DRILL FAILED`, and with the time the restore
+took.
 
-1. Brings up a clean Compose project with `--build`.
-2. Creates an S3-backed project (`drill`) and uploads three files
-   (`before-1.txt` to `before-3.txt`) over TUS.
-3. Switches `FILEMONK_DRILL_DEFAULT_BACKEND=local`, creates a local-backed
-   project (`drill-local`), and uploads `before-local.txt`.
-4. Takes the first snapshot with `scripts/backup.sh`, then uploads
-   `before-4.txt`.
-5. Takes a second snapshot with `BACKUP_MIDPOINT_HOOK` deleting and purging
-   `before-3.txt` between the dump and object sync, and asserts that unchanged
-   files in `s3-mirror/`, `objects/`, and `local/` share inodes with the first
-   snapshot.
-6. Uploads two gap files (`during-1.txt`, `during-2.txt`) after the backup.
-7. Destroys containers and volumes (`docker compose down -v`).
-8. Restores PostgreSQL (`DROP DATABASE` / `CREATE DATABASE` and `pg_restore`),
-   syncs `objects/` back to S3, and restores `local/` back to
-   `/var/lib/filemonk/files` via `rsync`.
-9. Verifies that all five pre-backup files (four S3 and one local) exist and
-   download with exact contents, with zero unreadable rows and zero gap rows.
-
-The drill prints measured RPO and RTO values and exits `0` (`DRILL PASSED`) or
-non-zero (`DRILL FAILED`).
+It tests the scripts and not your own snapshots. Also restore a real snapshot on a
+spare machine from time to time.
 
 !!! warning
-    The drill deletes containers and volumes for the target Compose project. It
-    refuses to run unless `COMPOSE_PROJECT_NAME` contains `drill` or
-    `FILEMONK_DRILL_FORCE=1` is set.
+    The drill deletes the containers and volumes of its Compose project. It refuses
+    to run unless `COMPOSE_PROJECT_NAME` contains `drill` or you set
+    `FILEMONK_DRILL_FORCE=1`.
 
----
+## Run it on a schedule
 
-## 6. Restoring for real
-
-Read this sequence before an incident.
-
-!!! danger "Restoring overwrites live data"
-    Dropping and recreating the database replaces every table. Syncing objects
-    overwrites matching keys. Confirm `$SNAPSHOT` and your target environment
-    twice, and take a safety dump of the current database before touching it.
-
-Stop the application first so it cannot write while you restore:
-
-```bash
-SNAPSHOT=/var/backups/filemonk/latest   # or /var/backups/filemonk/snapshots/<name>
-cat "$SNAPSHOT/manifest.txt"
-
-docker compose stop api
-```
-
-Take a safety dump, recreate the database, and restore `filemonk.dump`:
-
-```bash
-docker compose exec -T db pg_dump -U filemonk -d filemonk --format=custom \
-  > "/tmp/pre-restore-$(date -u +%Y%m%dT%H%M%SZ).dump"
-
-docker compose exec -T db psql -U filemonk -d postgres \
-  -c 'DROP DATABASE IF EXISTS filemonk' \
-  -c 'CREATE DATABASE filemonk'
-
-docker compose exec -T db pg_restore \
-  --username=filemonk --dbname=filemonk --exit-on-error \
-  < "$SNAPSHOT/filemonk.dump"
-```
-
-If the manifest names a bucket, restore the objects with the `s3-init`
-service. Configure that service to reach the restored installation's bucket.
-
-```bash
-S3_BUCKET="$(sed -n 's/^bucket=//p' "$SNAPSHOT/manifest.txt")"
-
-docker compose run --rm --no-deps -T \
-  -v "$SNAPSHOT/objects:/restore:ro" \
-  --entrypoint aws s3-init s3 sync /restore/ "s3://$S3_BUCKET/" --dryrun
-
-docker compose run --rm --no-deps -T \
-  -v "$SNAPSHOT/objects:/restore:ro" \
-  --entrypoint aws s3-init s3 sync /restore/ "s3://$S3_BUCKET/" --only-show-errors
-```
-
-Do not pass `--delete` when restoring to S3. Leaving extra objects in place is
-safer than deleting bytes that a live or restored row might still reference.
-
-If any project uses local storage, restore `$SNAPSHOT/local` into the server's
-storage volume:
-
-```bash
-docker compose run --rm --no-deps -T --user 0:0 \
-  -v "$SNAPSHOT/local:/restore:ro" \
-  --entrypoint rsync api -a --chown=1000:1000 /restore/ /var/lib/filemonk/files/
-```
-
-Start with the FileMonk release that created the backup. The dump already
-contains the schema and its migration version. When restoring as part of an
-upgrade, follow the target release's upgrade instructions.
-Run the migration command, start `api`, and verify readiness:
-
-```bash
-docker compose run --rm --no-deps api -migrate
-docker compose up -d api
-curl -fsS http://localhost:8080/health/ready | jq .
-```
-
-Verify database and storage coherence before opening traffic:
-
-```bash
-docker compose exec -T db psql -U filemonk -d filemonk -c "
-  SELECT (SELECT count(*) FROM files)                     AS files,
-         (SELECT count(*) FROM pending_object_deletions
-           WHERE delete_after < now())                    AS overdue_deletions;"
-```
-
-Then trigger `storage_reconciler` from **Administration > Jobs** and check that
-`filemonk_reconciler_missing_objects` is `0`. Finally, download one file
-through the UI to confirm end-to-end delivery.
-
----
-
-## 7. Systemd units
-
-`deploy/systemd/` provides service and timer units for scheduled backups and
-drills:
+`deploy/systemd/` in the repository has units for a backup every night at 02:30 and
+a drill every Sunday at 04:00. They expect a checkout in `/opt/filemonk`, a user
+called `filemonk`, and backups in `/var/backups/filemonk`. Edit those first, then:
 
 ```bash
 sudo cp deploy/systemd/filemonk-{backup,restore-drill}.{service,timer} /etc/systemd/system/
@@ -282,49 +185,9 @@ sudo systemctl enable --now filemonk-backup.timer filemonk-restore-drill.timer
 systemctl list-timers 'filemonk-*'
 ```
 
-Edit `WorkingDirectory`, `User`, and the destination path before enabling
-them. The units default to `/opt/filemonk`, user `filemonk`, and
-`/var/backups/filemonk` (reusing the same destination so `s3-mirror/` and
-hard-linked `snapshots/` stay incremental).
+Two things are left to you:
 
-| Timer | Schedule | Jitter | Catches up |
-|---|---|---|---|
-| `filemonk-backup.timer` | nightly, 02:30 | 15 min | yes, `Persistent=true` |
-| `filemonk-restore-drill.timer` | weekly, Sunday 04:00 | 30 min | yes, `Persistent=true` |
-
-Both units run with `Nice=10` and `IOSchedulingClass=idle`. Configure two
-deployment-specific choices yourself:
-
-- **Snapshot pruning.** Neither unit deletes old directories under
-  `snapshots/`. Add a retention script or `tmpfiles.d` rule matching your
-  policy (deleting an older snapshot frees only blocks not hard-linked by a
-  newer snapshot).
-- **Failure alerts.** Uncomment and wire `OnFailure=` in both service units so
-  a failed backup or drill pages an operator.
-
----
-
-## 8. The two-hour rule
-
-Deleted objects (including pruned versions from `file_revisions`) are queued in
-`pending_object_deletions` and kept for the two-hour grace period returned by
-`object_deletion_grace()` before `object_reaper` deletes them.
-
-!!! warning
-    If a backup takes longer than two hours from dump start to snapshot
-    completion, raise the grace period. Otherwise an object purged early in the
-    backup can be reaped before the object sync reaches it, producing a dump
-    that references missing bytes.
-
----
-
-## 9. The encryption key and configuration
-
-Store these separately from snapshot directories:
-
-- `settings.encryption_key` (and `settings.previous_encryption_key` during
-  rotation).
-- Your HUML config file or environment secret definitions (`database.url`,
-  `auth.jwt_secret`, OIDC credentials, and storage wiring).
-
-See [Deployment](../deployment.md) for key rotation and recovery procedures.
+- **Old snapshots.** Nothing deletes them. Remove old directories under
+  `snapshots/` on a schedule that suits you.
+- **Failures.** Set `OnFailure=` in both service files to something a person reads.
+  Copy the snapshots to another machine as well.

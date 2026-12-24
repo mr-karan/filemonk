@@ -1,226 +1,82 @@
 ---
 title: Monitoring
+description: >-
+  Health checks, Prometheus metrics, shipped alert rules, a Grafana dashboard, and
+  the audit log for a FileMonk server.
 ---
 
 # Monitoring
 
-FileMonk tells you three things: whether it is alive, whether it can serve,
-and whether the database and the object store still agree about what exists.
-The third is the one that matters, because everything on that list fails
-silently. The service looks healthy while a file that lists will not open.
+A file server can look healthy while a file it lists no longer opens. Load the
+[alert rules](#alerts) that ship with FileMonk, because some of them watch for
+exactly that.
 
----
+## Health checks
 
-## 1. Health endpoints
-
-Two checks with different jobs, both unauthenticated:
-
-| Path | Answers | Checks |
+| Path | Answers | Use it to |
 |---|---|---|
-| `/health` (or `/health/live`) | Is the process serving? | Nothing, returns `200 ok` with uptime if the router answers at all |
-| `/health/ready` | Can it serve a request? | Database (a `Ping` with a 5-second timeout) and the default storage backend |
+| `/health/live`, or `/health` | The process responds | Restart a dead process |
+| `/health/ready` | The database and the default storage respond | Decide whether to send traffic |
 
-Use `/health/live` for restart probes: kill it if dead, leave it alone
-otherwise. Use `/health/ready` to gate traffic: a server that cannot reach
-its database or its object store should stop receiving requests, not stop
-existing.
-
-The readiness check is deliberately conservative about storage: it asks the
-default backend whether a `.healthcheck/<timestamp>` key exists, and expects
-the answer to be no. That exercises an actual round trip to the store without
-writing anything, so a misconfigured endpoint or unreachable bucket makes
-readiness fail even though the process is fine. That is exactly what you
-want a load balancer to know.
+Neither needs a token. `/health/ready` answers `503` when a check fails and names
+it:
 
 ```json
 {
   "status": "ready",
-  "version": "v0.1.0",
+  "version": "0.1.4",
   "uptime": "72h15m3s",
   "checks": { "database": "healthy", "storage": "healthy" },
   "timestamp": "2026-11-28T09:41:12Z"
 }
 ```
 
-Unready is `503` with the failing check named in `checks`.
+The storage check looks for an object that does not exist, so it reaches the store
+and writes nothing.
 
-`version` is the git describe string the image was built with (`dev` in a
-plain `go build`), so confirming which build is actually serving is one curl
-rather than a log read.
+## Metrics
 
----
-
-## 2. The metrics endpoint
-
-`GET /metrics` serves Prometheus text format, including Go runtime and
-process metrics. It is enabled by `features.enable_metrics` (on by default in
-the sample config) and its path can be moved with `features.metrics_path`.
-
-There is no authentication on it. Set `features.metrics_addr` to serve it on
-its own listener, so the public hostname never answers it:
+`GET /metrics` serves Prometheus metrics. It is on by default and needs no token,
+so do not leave it open to the internet. Either block the path at your proxy, or
+give metrics their own listener:
 
 ```huml
 features::
   metrics_addr: "0.0.0.0:9100"
 ```
 
-Publish that port only on the network your scraper uses. Without
-`metrics_addr`, the endpoint shares the public server, so restrict it at the
-proxy.
+The public server then stops serving them. Publish that port only on the network
+that Prometheus uses, and scrape it:
 
 ```yaml
-# prometheus.yml
 scrape_configs:
   - job_name: filemonk
     static_configs:
-      - targets: ["filemonk:8080"]
+      - targets: ["filemonk:9100"]
 ```
 
-Histograms export explicit `le` buckets rather than VictoriaMetrics'
-`vmrange`, so `histogram_quantile()` works in Prometheus and VictoriaMetrics
-alike.
+`features.metrics_path` changes the path, and `features.enable_metrics` turns
+metrics off.
 
----
+## Alerts
 
-## 3. Metric inventory
+[`deploy/prometheus/alerts.yml`](https://github.com/mr-karan/filemonk/blob/main/deploy/prometheus/alerts.yml)
+has the rules. Copy it to your Prometheus server and name it under `rule_files`.
+Take the file from the tag of the release you run, so that the metric names match.
 
-Every metric the server exports, with its labels.
+### Problems that nobody would notice
 
-### HTTP
+These fire while the server looks fine. Treat the critical ones as lost data until
+you know otherwise.
 
-| Metric | Labels | Notes |
+| Alert | Severity | What it means and what to do |
 |---|---|---|
-| `filemonk_http_requests_total` | `method`, `path`, `status` | `status` is a bucket: `2xx`, `4xx`, and so on |
-| `filemonk_http_request_duration_seconds` | `method`, `path` | Histogram |
-| `filemonk_http_response_size_bytes` | `method`, `path` | Histogram, spans an API reply to a streamed download |
+| `FilemonkFilesWithoutObjects` | Critical | A file is listed but its contents are missing. The log names the storage key at `ERROR`. Restore it from a [backup](backups.md). |
+| `FilemonkChecksumMismatch` | Critical | The contents of a file changed after the upload. FileMonk does not repair it. Restore it from a backup. |
+| `FilemonkObjectDeletionsNotDraining` | Warning | More than 1,000 deletions have waited for an hour. Check that FileMonk can delete from the store. |
+| `FilemonkStalledFinalizingUploads` | Warning | An upload has made no progress for a day. If the log says that all bytes arrived, they use storage without a file. |
 
-`path` is normalized before it becomes a label: UUID and numeric segments
-become `:id`, so cardinality stays bounded. WebDAV requests are counted here
-and in their own counters below.
-
-### Storage
-
-| Metric | Labels |
-|---|---|
-| `filemonk_storage_operation_duration_seconds` | `backend`, `operation` |
-| `filemonk_storage_operation_errors_total` | `backend`, `operation` |
-| `filemonk_storage_bytes_transferred_total` | `backend`, `direction` (`upload`/`download`) |
-
-Both the S3 (`backend="s3"`) and local (`backend="local"`) storage backends
-record these metrics across `put`, `get`, `get_range`, `delete`, `exists`, and
-`copy` operations.
-
-### Uploads and shares
-
-| Metric | Labels | Notes |
-|---|---|---|
-| `filemonk_upload_operations_total` | `protocol`, `action` | Actions: `created`, `completed`, `canceled`, `failure` |
-| `filemonk_active_uploads` | none | Gauge. Sessions in flight |
-| `filemonk_upload_bytes_total` | none | Bytes that landed as files |
-| `filemonk_share_access_total` | `result` | `success`, `not_found`, `invalid_password`, `rate_limited` |
-| `filemonk_share_password_attempts_total` | `result` | `success`, `failure`, `missing`, `rate_limited` |
-| `filemonk_auth_attempts_total` | `method`, `result` | Methods: `password`, `invite`, `password_reset`, `refresh`. Results: `success`, `failure`, `rate_limited`, `account_cooldown`, `queue_full` |
-
-### Audit
-
-| Metric | Notes |
-|---|---|
-| `filemonk_audit_logs_total` | Entries accepted |
-| `filemonk_audit_logs_dropped_total` | Entries lost after the buffer stays full for 100ms. Any non-zero value is worth an alert |
-| `filemonk_audit_queue_depth` | Gauge |
-| `filemonk_audit_log_write_errors_total` | The database refusing audit writes |
-
-### Jobs
-
-| Metric | Labels | Notes |
-|---|---|---|
-| `filemonk_job_executions_total` | `job`, `result` | `success` / `failure` |
-| `filemonk_job_duration_seconds` | `job` | Histogram with buckets out to 30m |
-| `filemonk_job_lease_takeovers_total` | `job` | A job reclaimed from a holder whose lease lapsed. The only cause is the other instance dying mid-run |
-
-The `job` label values are the six built-in jobs:
-
-| Job | Schedule | What it does |
-|---|---|---|
-| `upload_cleanup` | every 5 min | Removes expired TUS upload sessions and completion receipts |
-| `ttl_reaper` | every 15 min | Moves expired files to trash, expires trash past retention |
-| `object_reaper` | every 5 min | Deletes objects whose 2-hour grace period has passed |
-| `token_cleanup` | hourly | Removes expired refresh tokens |
-| `job_run_cleanup` | daily 03:00 | Prunes job-run history (30 days) |
-| `storage_reconciler` | every 30 min | The integrity check, see below |
-
-### Data integrity (the silent-failure gauges)
-
-| Metric | Means |
-|---|---|
-| `filemonk_reconciler_missing_objects` | File rows whose object is gone, lists, will not download |
-| `filemonk_reconciler_stalled_uploads` | Upload sessions with no progress for over a day |
-| `filemonk_reconciler_checksum_mismatches` | Sampled files whose bytes no longer hash to the digest recorded at upload |
-| `filemonk_pending_object_deletions` | Objects queued for deletion, waiting out the grace period |
-
-All four should sit at zero (deletions: a small steady number). Missing-object
-and checksum scans walk live files and retained versions in content creation
-order (`content_created_at, id`), skipping content written in the last
-15 minutes so replaced content gets the same grace period as new files.
-Checksum verification checks ten files per pass, skipping anything over
-64 MiB. Both scans save their cursor and resume from there on the next pass,
-and findings persist on the gauges until a clean full pass completes (rising
-sooner if the current pass finds more). The job reports and never repairs a
-mismatch: the correct bytes are not available to the job, and overwriting
-either side would destroy what a restore needs.
-
-### WebDAV
-
-| Metric | Labels |
-|---|---|
-| `filemonk_webdav_requests_total` | `method`, `status` |
-| `filemonk_webdav_request_duration_seconds` | `method` |
-| `filemonk_webdav_bytes_in_total` / `filemonk_webdav_bytes_out_total` | none |
-| `filemonk_webdav_propfind_children_total` | Entries returned by PROPFINDs |
-
-### Database connection pool
-
-Read straight off the pgx pool on scrape, so these are a snapshot rather than
-a running tally. The two `_total` names are cumulative counters the pool keeps
-itself, exposed as gauges for that reason.
-
-| Metric | Labels | Notes |
-|---|---|---|
-| `filemonk_db_pool_connections` | `state` (`acquired`, `idle`, `constructing`) | Sum is the current pool size |
-| `filemonk_db_pool_max_connections` | none | The configured ceiling. `acquired` reaching it is saturation |
-| `filemonk_db_pool_acquires_total` | `result` (`success`, `canceled`, `empty`) | `empty` means a caller waited for a free connection |
-| `filemonk_db_pool_acquire_duration_seconds_total` | none | Total time spent waiting for a connection. Rate it against successful acquires for mean wait |
-
-### Mail
-
-Present whether or not a relay is configured. With none, the queue stays at
-zero and nothing is delivered or dropped.
-
-| Metric | Labels | Notes |
-|---|---|---|
-| `filemonk_mail_queue_depth` | none | Gauge. A depth that does not drain means the relay is refusing or slow |
-| `filemonk_mail_deliveries_total` | `kind`, `result` | What the worker saw when it talked to the relay |
-| `filemonk_mail_dropped_total` | `kind`, `reason` | Never reached a relay at all. The one to alert on |
-| `filemonk_mail_delivery_duration_seconds` | `kind` | Histogram |
-
----
-
-## 4. Alerts
-
-`deploy/prometheus/alerts.yml` ships with the server. Copy it to your
-Prometheus rules directory and reference it:
-
-```yaml
-rule_files:
-  - "alerts.yml"
-```
-
-The file has two halves, ranked by how they fail.
-
-### The visible failures
-
-These fire when the service is observably unwell, and an operator would
-notice anyway. The alerts turn "users are complaining" into "a page at 02:00":
+### Problems that people would notice
 
 | Alert | Fires when |
 |---|---|
@@ -237,148 +93,138 @@ notice anyway. The alerts turn "users are complaining" into "a page at 02:00":
 | `FilemonkUploadFailureRate` | Upload failure rate above 10% for 5m (warning) |
 | `FilemonkHighMemory` / `FilemonkHighGoroutines` / `FilemonkInstanceDown` | Process-level health |
 
-### The silent failures
+## Grafana dashboard
 
-The last group fires while everything above looks perfect, and is the reason
-to install the file at all:
+Import
+[`deploy/grafana/filemonk-dashboard.json`](https://github.com/mr-karan/filemonk/blob/main/deploy/grafana/filemonk-dashboard.json)
+and choose your Prometheus data source. It shows traffic, errors, latency, storage,
+and jobs. It has no panels for the four silent problems above, so rely on the
+alerts for those.
 
-- `FilemonkFilesWithoutObjects` (`filemonk_reconciler_missing_objects > 0`,
-  30m, critical). A file whose row exists but whose bytes do not. To the
-  owner this is data loss, and nothing else reports it. The row looks
-  perfectly healthy in every listing. The reconciler logs the storage keys at
-  ERROR. The recovery path is a backup. The 30-minute delay exists because
-  the reconciler already ignores files written in the last 15 minutes, so a
-  value that survives this long is not an upload still settling.
-- `FilemonkObjectDeletionsNotDraining` (`> 1000` for 1h, warning). The
-  deletion queue is not draining. The reaper cannot reach the object store,
-  and every entry is storage being paid for with nothing referencing it. A
-  small steady number is the queue working. Only sustained growth matters.
-- `FilemonkStalledFinalizingUploads` (`> 0` for 1h, warning). Upload
-  sessions with no progress for over a day. The dangerous subset is sessions
-  stuck mid-finalization: every byte is in storage and no file row was ever
-  written, so the bytes are paid for and invisible. The reconciler logs those
-  separately at ERROR.
-- `FilemonkChecksumMismatch` (`> 0` for 5m, critical). A sampled file
-  downloads, lists, and looks healthy everywhere. It is simply not the file
-  that was uploaded. Nothing repairs these automatically, on purpose.
-  Recover the file from a backup.
+## The audit log
 
-!!! note "Rules are verified against the exporter"
-    `internal/metrics/contract_test.go` fails the build if any rule in
-    `alerts.yml` or panel in the Grafana dashboard references a metric or
-    label value that this build does not export.
+Metrics show that something happened. The audit log shows who did it: uploads,
+downloads, renames, deletions, restores, shares, membership, and settings.
 
----
+![The instance audit log, with filters above a list of actions, files, projects, people, and addresses](../screenshots/09-admin-audit.png){ width="1760" height="1038" }
 
-## 5. Grafana dashboard
+- **Administration > Audit log** covers the instance. You can filter it and select
+  **Export CSV**.
+- **Audit log** in a project covers that project. It needs the `audit.read`
+  permission, which project administrators have.
+- `GET /api/v1/projects/{slug}/audit` returns the same entries as JSON.
 
-`deploy/grafana/filemonk-dashboard.json` is a ready dashboard: overview row
-(request rate, P95, error rate, active uploads, audit drops), then rows for
-HTTP, storage and jobs. Import it into Grafana (Dashboards → New → Import →
-upload the JSON), point its `datasource` variable at your Prometheus, and it
-renders against the metrics above.
+FileMonk writes entries in the background through a buffer of 10,000. If the
+database stops accepting them, the buffer fills and entries are lost. The
+`FilemonkAuditDropping` alert reports this.
 
-It deliberately contains no data-integrity panels. The four gauges from
-section 3 deserve to be alert rules and a row of stat panels you own, not a page you
-scroll past. The expressions in section 4 are the place to start.
+!!! note "A download entry means that access was given"
+    For files on S3, FileMonk redirects the browser to the store and does not see
+    the transfer. `file.download` therefore records that FileMonk issued an
+    address, not that the file arrived. If you need proof of delivery, turn on
+    access logging in the store. Never log the signed address, because it opens the
+    file.
 
----
+## All metrics
 
-## 6. What the audit log tells you that metrics cannot
+### Files and storage
 
-Metrics say that something happened. The audit log says who did it. Every
-state change (uploads, downloads, renames, deletes, restores, purges, share
-creation and access, membership and settings changes) is recorded
-asynchronously with actor, action, project, resource and client IP.
+| Metric | Meaning |
+|---|---|
+| `filemonk_reconciler_missing_objects` | Files whose contents are missing |
+| `filemonk_reconciler_checksum_mismatches` | Files whose contents no longer match the checksum |
+| `filemonk_reconciler_stalled_uploads` | Uploads with no progress for more than a day |
+| `filemonk_pending_object_deletions` | Deleted contents waiting to be removed from storage |
 
-Three places to read it:
+The first three should be zero. The last one should be small and steady. The checks
+cover [part of the storage on each run](../features/storage.md#integrity-checks),
+and a finding stays until a full pass finds nothing.
 
-- Admin UI, `/admin/audit`. Instance-wide, with filters for action family
-  (`file`, `folder`, `project`, `share`, `member`, `settings`, `auth`), actor,
-  project, resource, free-text search, and a date range. **Export CSV**
-  downloads the filtered view as a spreadsheet.
-- Project UI, `/p/{slug}/audit`. Paginated audit log for one project, linked
-  from the project toolbar for members with `audit.read` (`admin` role by
-  default).
-- API, `GET /api/v1/projects/{slug}/audit`. One project's entries with
-  `action`, `user_id`, `from`, `to`, `limit`, and `offset` filters, gated on
-  `audit.read`.
+| Metric | Labels |
+|---|---|
+| `filemonk_storage_operation_duration_seconds` | `backend`, `operation` |
+| `filemonk_storage_operation_errors_total` | `backend`, `operation` |
+| `filemonk_storage_bytes_transferred_total` | `backend`, `direction` (`upload`/`download`) |
 
-Entries are written through a 10,000-slot buffer by a background writer. The
-buffer makes writes non-blocking. The cost is that a database that stops
-accepting audit rows will eventually drop them, which is exactly what
-`filemonk_audit_logs_dropped_total` and `FilemonkAuditDropping` are for. An
-instance where the audit log silently stops recording is an instance where
-none of the answers above can be trusted.
+`operation` is `put`, `get`, `get_range`, `delete`, `exists`, or `copy`. `backend` is
+`s3` or `local`.
 
-What the audit log will not tell you is the content of what happened to the
-bytes. That is the reconciler's job, and the two together are the full
-picture.
+### HTTP
 
----
+| Metric | Labels | Notes |
+|---|---|---|
+| `filemonk_http_requests_total` | `method`, `path`, `status` | `status` is a bucket: `2xx`, `4xx`, and so on |
+| `filemonk_http_request_duration_seconds` | `method`, `path` | Histogram |
+| `filemonk_http_response_size_bytes` | `method`, `path` | Histogram, spans an API reply to a streamed download |
 
-## Known gaps
+In `path`, an ID becomes `:id`.
 
-Deliberate, so they are not rediscovered as surprises.
+### Uploads, sharing, and sign-in
 
-A presigned redirect is not a download. An authenticated download of an
-S3-backed file answers `307` with a signed URL, and the object goes from the
-store to the browser without passing through FileMonk. So `file.download` in the
-audit log means access was authorised and a URL was issued, not that bytes
-arrived, not how many, and not whether the transfer completed. A signed URL can
-also be replayed within its validity window and this instance will not see it.
+| Metric | Labels | Notes |
+|---|---|---|
+| `filemonk_upload_operations_total` | `protocol`, `action` | Actions: `created`, `completed`, `canceled`, `failure` |
+| `filemonk_active_uploads` | none | Gauge. Sessions in flight |
+| `filemonk_upload_bytes_total` | none | Bytes that landed as files |
+| `filemonk_share_access_total` | `result` | `success`, `not_found`, `invalid_password`, `rate_limited` |
+| `filemonk_share_password_attempts_total` | `result` | `success`, `failure`, `missing`, `rate_limited` |
+| `filemonk_auth_attempts_total` | `method`, `result` | Methods: `password`, `invite`, `password_reset`, `refresh`. Results: `success`, `failure`, `rate_limited`, `account_cooldown`, `queue_full` |
 
-Where completed-delivery evidence is required, it has to come from the object
-store: S3 server access logging or CloudTrail data events, correlated by bucket
-and key. Never log or persist the signed URL itself, it is a bearer credential
-for that object. Downloads streamed through FileMonk (local backend, and share
-links that proxy) are observed end to end and do not have this caveat.
+### Background jobs
 
-Failed sign-ins, password reset requests, share-password failures, and
-anonymous file-drop uploads count against separate allowances per client
-address in each replica's process memory. Set `server.trusted_proxies` to the
-proxies in front of FileMonk so each request uses the correct client address.
-If a load balancer is missing from the list, all of its clients share one
-allowance. Across multiple replicas, a client can spend one allowance on each
-replica unless a shared reverse-proxy rate limiter sits in front.
+| Metric | Labels | Notes |
+|---|---|---|
+| `filemonk_job_executions_total` | `job`, `result` | `success` / `failure` |
+| `filemonk_job_duration_seconds` | `job` | Histogram with buckets out to 30m |
+| `filemonk_job_lease_takeovers_total` | `job` | A job reclaimed from a holder whose lease lapsed. The only cause is the other instance dying mid-run |
 
-`rate_limit.password_reset_requests` and `rate_limit.password_reset_request_window`
-control the per-client allowance. Each account also has a separate cooldown to
-protect its mailbox. Watch `filemonk_auth_attempts_total{result="rate_limited"}`
-for rejected attempts and `filemonk_auth_attempts_total{method="password_reset",result="queue_full"}`
-for requests dropped while the reset worker is busy. Both password reset outcomes
-return the usual HTTP 202 response. Set a limit to `0` in the `rate_limit` config
-section to disable it. The server logs a warning at boot for each disabled limit.
+| Job | Runs | What it does |
+|---|---|---|
+| `upload_cleanup` | every 5 min | Removes expired TUS upload sessions and completion receipts |
+| `ttl_reaper` | every 15 min | Moves expired files to trash, expires trash past retention |
+| `object_reaper` | every 5 min | Deletes objects whose 2-hour grace period has passed |
+| `token_cleanup` | hourly | Removes expired refresh tokens |
+| `job_run_cleanup` | daily 03:00 | Prunes job-run history (30 days) |
+| `storage_reconciler` | every 30 min | The integrity check, see below |
 
-Mail is queued, not delivered. `filemonk_mail_deliveries_total{result}`
-records what the worker saw when it talked to the relay. A relay that accepts a
-message and then fails to deliver it is invisible here, as it is to any sender.
-`filemonk_mail_dropped_total` is the one to alert on: a message the queue refused
-outright never reached a relay at all.
+### Audit log
 
-Per-query database timing does not exist. Pool health does
-(`filemonk_db_pool_*`), which covers saturation and acquisition pressure, the
-things that degrade a whole instance. Statement-level latency would mean
-labelling by a reviewed operation name, never by SQL text, table, or any
-identifier. Until there is a question that needs it, `pg_stat_statements` on
-the database answers the same thing without adding cardinality here.
+| Metric | Meaning |
+|---|---|
+| `filemonk_audit_logs_total` | Entries accepted |
+| `filemonk_audit_logs_dropped_total` | Entries lost because the buffer was full. Anything above zero needs attention. |
+| `filemonk_audit_queue_depth` | Entries waiting to be written |
+| `filemonk_audit_log_write_errors_total` | Writes that the database refused |
 
-### Metric conventions
+### WebDAV
 
-Two conventions govern every metric here. `TestResultLabelVocabularyIsConsistent`
-in `internal/metrics/contract_test.go` enforces the first one automatically:
+| Metric | Labels |
+|---|---|
+| `filemonk_webdav_requests_total` | `method`, `status` |
+| `filemonk_webdav_request_duration_seconds` | `method` |
+| `filemonk_webdav_bytes_in_total` / `filemonk_webdav_bytes_out_total` | none |
+| `filemonk_webdav_propfind_children_total` | Entries returned by PROPFINDs |
 
-- Outcome labels are `result`, and their values are `success`, `failure`, or a
-  named rejection (`rate_limited`, `account_cooldown`, `not_found`,
-  `invalid_password`, `queue_full`). `TestResultLabelVocabularyIsConsistent`
-  enforces this vocabulary across exported metrics and shipped alert rules.
+### Database connections
 
-The second convention has no automated check, so review for it by hand:
+| Metric | Labels | Notes |
+|---|---|---|
+| `filemonk_db_pool_connections` | `state` (`acquired`, `idle`, `constructing`) | Sum is the current pool size |
+| `filemonk_db_pool_max_connections` | none | The configured ceiling. `acquired` reaching it is saturation |
+| `filemonk_db_pool_acquires_total` | `result` (`success`, `canceled`, `empty`) | `empty` means a caller waited for a free connection |
+| `filemonk_db_pool_acquire_duration_seconds_total` | none | Total time spent waiting for a connection. Rate it against successful acquires for mean wait |
 
-- No label may carry identity, a resource ID, a path, an address, or an error
-  string. Per-user and per-resource questions belong in the audit log, which
-  is built for them. A metric label is a time series forever.
+FileMonk does not time single queries. Use `pg_stat_statements` in PostgreSQL for
+that.
 
-`TestShippedRulesReferenceRealMetrics` checks every metric named in
-`deploy/prometheus/alerts.yml` and the Grafana dashboard against what this build
-actually declares, so a rule cannot ship against a metric that does not exist.
+### Mail
+
+| Metric | Labels | Notes |
+|---|---|---|
+| `filemonk_mail_queue_depth` | none | Gauge. A depth that does not drain means the relay is refusing or slow |
+| `filemonk_mail_deliveries_total` | `kind`, `result` | What the worker saw when it talked to the relay |
+| `filemonk_mail_dropped_total` | `kind`, `reason` | Never reached a relay at all. The one to alert on |
+| `filemonk_mail_delivery_duration_seconds` | `kind` | Histogram |
+
+A delivery that the mail server accepted can still fail later, and FileMonk does not
+see that.

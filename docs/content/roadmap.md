@@ -1,13 +1,14 @@
 ---
 title: Roadmap
+description: >-
+  Planned work on FileMonk: malware scanning, passkeys, notifications and webhooks,
+  external shares by email, and audit forwarding.
 ---
 
 # Roadmap
 
-FileMonk is a focused file-sharing server: one Go binary, one PostgreSQL
-database, and one instance-wide storage backend. Nothing below is a scheduled
-commitment. These notes describe the work that fits the existing model and the
-areas the project will not add.
+This is the work planned next, in no fixed order and without dates. To suggest
+something or help with an item, [open an issue](https://github.com/mr-karan/filemonk/issues).
 
 ## Planned direction
 
@@ -34,21 +35,3 @@ areas the project will not add.
 - **WebDAV locking and OIDC claim mapping.** Add PostgreSQL-backed `LOCK` and
   `UNLOCK` leases for WebDAV clients that require them, and map verified OIDC
   claims to teams.
-
-## Out of scope
-
-These features belong in separate products or infrastructure layers and will
-not be added to FileMonk:
-
-- **Desktop sync clients.** FileMonk serves browser transfers, REST API
-  clients, and WebDAV mounts.
-- **Built-in SFTP, FTP, or FTPS.** Serving SSH or FTP protocols adds a
-  separate network, key-management, and firewall model.
-- **Online office editing or collaboration suites.** No WOPI integration,
-  calendars, mail client, or document editors.
-- **Per-object KMS or per-user storage backends.** Every project uses the
-  instance-wide storage backend, and object encryption belongs to the storage
-  layer.
-- **Multi-tenancy.** One FileMonk install serves one organization.
-- **Arbitrary command plugins or unrestricted scripting.** Automation stays on
-  typed HTTP APIs and bounded webhook payloads.

@@ -1,114 +1,75 @@
 ---
-title: File version history
+title: Version history
+description: >-
+  See, download, and restore earlier versions of a FileMonk file, set how many
+  versions to keep, and replace a file through the API.
 ---
 
-# File version history
+# Version history
 
-FileMonk keeps a stable file ID while its contents change. Each version uses a
-separate immutable storage object. This works with local storage, AWS S3,
-MinIO, and R2. S3 bucket versioning is not required.
+When you replace a file, FileMonk keeps the earlier content as a version. The file
+keeps its name, place, share links, and expiry.
 
-Open a file's action menu and select **Version history** to see its retained
-versions, uploader, creation time, size, and SHA-256 checksum. Project readers
-can list history. Download permission allows downloading an older version.
-Resource grants and public links do not grant access to version history.
+![Version history for campaign-brief.md, with three versions, the person who uploaded each, the size, the checksum, and buttons to download or restore](../screenshots/16-version-history.png){ width="1760" height="657" }
 
-## Replace and restore
+Select **Version history** in the menu of a file. Everyone who can see the project
+can open the list. People who only have a link or access to a shared folder cannot.
 
-**Upload a new version** keeps the file's name, location, metadata, expiry,
-and share links. The selected local file may have a different name. The project
-upload queue also offers **Replace existing (keep history)** for files visible
-in the current folder. Both actions require upload and delete permissions.
+## Replace a file
 
-Replacement uploads use TUS staging and retain acknowledged progress. After a
-reload, reselect the original local file to resume, or use the upload recovery
-queue in the containing folder. A replacement targets a specific file ID and
-expected revision ID. If another writer publishes first, the stale upload
-returns `409 revision_conflict`. Cancel that upload and reload before deciding
-whether to replace the newer version.
+Select **Upload a new version** on the version page. The file you choose can have a
+different name. You can also upload a file with the same name into the folder and
+choose **Replace existing**. Saving a file over WebDAV adds a version too.
 
-**Restore** copies the selected version to a fresh object and publishes it as a
-new current version. It does not rewind the version number or remove newer
-history, except when the retention limit requires pruning. S3 performs the copy
-server-side, using multipart copy for large objects. A restore request has a
-ten-minute deadline. A failed copy or quota check leaves the current version
-intact. Uncommitted objects remain tracked for cleanup. A WebDAV overwrite that
-streams for longer than the two-hour object grace keeps extending its cleanup
-deadline while bytes arrive, so a slow write is not reaped before it publishes.
+Replacing a file needs permission to upload and to delete. If someone else replaced
+the file while you were uploading, FileMonk refuses yours with `revision_conflict`.
+Reload the page, look at the new version, and decide whether to replace it.
 
-Existing public share links follow the current version after replacement or
-restore. They cannot list or select historical versions. A presigned download
-URL already issued for an older version can remain valid for up to two minutes.
+## Restore a version
 
-## Retention and quota
+Select **Restore** beside a version. FileMonk copies it to a new version at the top
+of the list, so the versions in between stay. Share links serve the restored
+content from then on.
 
-Administrators configure **Versions per file** under **Settings → Files**.
-The `file_version_limit` instance setting defaults to **10**, including the
-current version. The supported range is 1 through 100.
+## How many versions are kept
 
-Every successful replacement or restore applies the current limit. With a limit
-of 10, version 11 removes the oldest retained version. Lowering the setting
-takes effect on each file's next replacement or restore. It does not immediately
-delete history across the instance. Version numbers remain monotonic after pruning.
+FileMonk keeps ten versions of each file, including the current one. Change this
+under **Administration > Settings > Files**, in **Versions per file**, to a number
+between 1 and 100.
 
-All retained versions of live files count toward project quota. File listings
-show the current size. Project storage usage includes history. Publication
-checks quota after applying retention, within the same transaction. A quota
-failure rolls back both publication and pruning.
+A new version removes the oldest one over the limit. If you lower the limit,
+existing versions stay until the next time each file is replaced or restored.
 
-Trash retains the file and its history under the existing trash policy. As with
-other trashed content, the live-file quota excludes these bytes.
-Restoring from trash charges the retained versions back to quota. Expired or
-trashed files do not expose their history through download routes.
+Every version is a full copy. Ten versions of a 100 MB file use 1 GB, and they all
+count toward [storage limits](storage.md#limit-precedence). A file in the trash
+keeps its versions, but the trash does not count.
 
-Pruning and final purge record object deletions in the durable deletion outbox.
-The existing two-hour grace period covers database-dump/object-copy backups.
-File, folder, and project purges include history. Retained historical objects
-also participate in missing-object and checksum reconciliation.
+If versioning is on in your S3 bucket, the bucket keeps its own copies after
+FileMonk deletes them. FileMonk does not need bucket versioning. Use a lifecycle
+rule on the bucket to remove those copies.
 
-These are full objects, not deltas. Ten 100 MB versions use roughly 1 GB before
-temporary staging, trash, and deletion grace. Native S3 bucket versioning may
-retain additional noncurrent objects after FileMonk deletes a key. Manage those
-with a separate bucket lifecycle policy.
-
-## API
+## Replace a file through the API
 
 | Method | Path under `/api/v1/projects/{slug}` | Permission |
-|--------|------------------------------------|------------|
-| GET | `/files/{id}/revisions` | File read |
-| GET | `/files/{id}/revisions/{revisionID}/download` | File download |
-| POST | `/files/{id}/revisions/{revisionID}/restore` | File upload and delete |
+|---|---|---|
+| `GET` | `/files/{id}/revisions` | Read files |
+| `GET` | `/files/{id}/revisions/{revisionID}/download` | Download files |
+| `POST` | `/files/{id}/revisions/{revisionID}/restore` | Upload and delete files |
 
-Restore accepts `{"expected_revision_id":"<current revision UUID>"}`.
-It returns the updated file, including its new `revision_id` and
-`revision_number`. A stale expectation returns 409, and insufficient quota
-returns 507. All routes require project access and scope the selected revision
-to both the project and logical file.
+To restore, send `{"expected_revision_id": "<current revision UUID>"}`. The
+response is the file with its new `revision_id` and `revision_number`. The server
+answers `409` if the current version has changed, and `507` if there is no space.
 
-To upload a replacement, create a normal TUS session with metadata:
+To replace, create a [resumable upload](../api/resumable-uploads.md) with this
+metadata:
 
 - `conflict_policy`: `replace`
-- `replace_file_id`: logical file UUID
-- `expected_revision_id`: current revision UUID
-- `filename` and `folder_id`: the target's current name and folder
+- `replace_file_id`: the UUID of the file
+- `expected_revision_id`: the UUID of its current version
+- `filename` and `folder_id`: the current name and folder of the file
 
-Each metadata value uses normal TUS Base64 encoding. Completion and recovered
-completion receipts return the logical file ID in `X-File-Id`, which differs
-from the upload session ID for a replacement. File expiry and metadata remain
-on the logical file. Replacement upload TTL fields do not reset them.
+When it finishes, `X-File-Id` holds the UUID of the file and not of the upload.
+Lifetime metadata has no effect on a replacement.
 
-WebDAV `PUT`, and file-over-file `COPY` and `MOVE`, retain the destination's
-identity and history. `MOVE` puts the source identity in trash after copying its
-current bytes into a new destination version, in the same quota transaction.
-Stale concurrent writes return 412. `PUT` also accepts an `If-Match` ETag.
-
-Creation and purge audit events use `file.revision.create` and
-`file.revision.purge`. Historical downloads and restores use
-`file.revision.download` and `file.revision.restore`. Events include the stable
-file ID and revision ID.
-
-## Backups
-
-Back up the database and all storage objects together, as described in
-[Backups](../operations/backups.md). A database-only backup cannot recover
-historical file bytes.
+The audit log records `file.revision.create`, `file.revision.download`,
+`file.revision.restore`, and `file.revision.purge`.
