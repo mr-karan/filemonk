@@ -19,7 +19,7 @@
 				{{ with .Status }}<input type="hidden" name="status" value="{{ . }}" />{{ end }}
 				<fieldset class="group">
 					<input type="search" name="q" value="{{ .Query }}" placeholder="Search name or email" aria-label="Search users" data-cy="search"
-						{{ if eq .Page.Pages 1 }}x-model="query" @keydown.escape="resetFilters()"{{ end }} />
+						{{ if eq .Page.Pages 1 }}x-model.fill="query" @keydown.escape="resetFilters()"{{ end }} />
 					<button type="submit" class="outline" aria-label="Search">{{ Icon "search" }}</button>
 				</fieldset>
 				<select name="type" class="table-facet" aria-label="Filter by type" data-cy="facet-type"

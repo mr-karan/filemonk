@@ -167,6 +167,18 @@ test.describe('Table filtering', () => {
     await expect(rows).toHaveCount(all)
   })
 
+  test('keeps a submitted search when the type changes', async ({ page }) => {
+    await login(page)
+    await page.goto(`/admin/users?q=${encodeURIComponent(OUTSIDER.email)}`)
+
+    const rows = page.locator('tr[data-cy="user-row"]:visible')
+    await expect(page.getByRole('searchbox', { name: 'Search users' })).toHaveValue(OUTSIDER.email)
+    await page.getByRole('combobox', { name: 'Filter by type' }).selectOption({ label: 'Members' })
+
+    await expect(page).toHaveURL(/type=member/)
+    await expect(rows.locator('.entry-meta')).toHaveText([OUTSIDER.email])
+  })
+
   test('a filtered-out row cannot stay selected', async ({ page }) => {
     // Trash is the page that has both checkboxes and a filter, so it is where
     // the two can disagree. A bulk action must never reach a row nobody can
