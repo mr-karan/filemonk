@@ -1,5 +1,8 @@
 ---
 title: Authentication
+description: >-
+  Set up FileMonk invitations, passwords, OIDC single sign-on, and sign-up with
+  approval, and recover an account that cannot sign in.
 ---
 
 # Authentication

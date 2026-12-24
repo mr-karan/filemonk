@@ -1,5 +1,8 @@
 ---
 title: REST API
+description: >-
+  Use the FileMonk JSON API: sign in or use a token, read responses and errors, and
+  find every endpoint, with curl examples.
 ---
 
 # REST API
@@ -10,7 +13,8 @@ every route under `/api/v1`. The [OpenAPI 3.1 document](https://github.com/mr-ka
 can be imported into API tools. Details that matter, such as which role may call
 what and which status a failure returns, come from the route table in
 `internal/app/app.go`. WebDAV is documented separately in
-[WebDAV](webdav.md). Resumable uploads are documented in [Uploads](../features/uploads.md).
+[WebDAV](webdav.md), and the upload protocol for large files in
+[Resumable uploads](resumable-uploads.md).
 
 ---
 
@@ -104,7 +108,7 @@ response shows the token exactly once. FileMonk stores its hash.
 Sign in with a password or identity provider to manage tokens. Personal access
 tokens cannot create, list, or revoke tokens.
 
-![Managing scoped personal access tokens at /tokens](../screenshots/14-tokens.png)
+![Managing scoped personal access tokens at /tokens](../screenshots/14-tokens.png){ width="1760" height="800" }
 
 The creation response includes the token and its metadata.
 
@@ -434,7 +438,7 @@ the destination folder:
 | `keep_both` | Publishes under the next free numbered name, such as `report (1).pdf` |
 | `replace` | Overwrites a specific file. Requires `replace_file_id` and `expected_revision_id`, and the caller needs upload and delete permissions |
 
-The protocol itself is described in [Uploads](../features/uploads.md). For
+[Resumable uploads](resumable-uploads.md) describes the protocol. For
 revision listing, historical downloads, restore, and the mechanics of a
 `replace` upload, see [Version history](../features/versions.md).
 

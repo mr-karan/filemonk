@@ -1,5 +1,8 @@
 ---
 title: Service accounts and automation
+description: >-
+  Give a CI job or integration its own FileMonk account and scoped token, use it
+  over REST or WebDAV, and rotate or retire it without downtime.
 ---
 
 # Service accounts and automation

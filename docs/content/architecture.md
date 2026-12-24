@@ -1,16 +1,17 @@
 ---
 title: Architecture
+description: >-
+  How FileMonk works inside: one Go process, the request path, uploads, the data
+  model, storage, background jobs, the audit log, and lock order.
 ---
 
 # Architecture
 
-How the pieces fit, and why they are the shape they are. Every claim here is
-traceable to code in the repository. When a design looks unusual, the reason
-is usually a failure mode that shape prevents.
+This page explains how FileMonk works inside, for people who change the code or run
+it at scale. You do not need it to install or use FileMonk. File names refer to the
+[repository](https://github.com/mr-karan/filemonk).
 
----
-
-## 1. One binary, everything inside it
+## One binary, everything inside it
 
 `filemonk-server` is a single Go process, wired in `internal/app/app.go`. The
 end-to-end test suite calls the same `app.New` constructor, so tests exercise
@@ -37,41 +38,28 @@ lease can be taken over by another instance with a warning logged and a metric
 incremented. Two instances running the same job is exactly what the lease
 exists to prevent.
 
-This is a deliberate scale decision. FileMonk is a file server for a named
-team, and a queue adds a second stateful component to back up, monitor and
-lose data from, in exchange for throughput most instances will never need.
+A queue would add a second component that holds state and needs backups and
+monitoring. A file server for one team does not need the throughput it would give.
 
----
+## Components
 
-## 2. Components
-
-```mermaid
-flowchart LR
-    B["Browser"] -->|"optional"| P["Reverse proxy"]
-    P --> S
-    B --> S
-
-    subgraph S["filemonk-server (one binary)"]
-        API["JSON API /api/v1"]
-        SSR["SSR pages /"]
-        DAV["WebDAV /dav/{slug}"]
-        TUS["TUS uploads"]
-        JOBS["Cron jobs (goroutines)"]
-    end
-
-    S --> PG[("PostgreSQL")]
-    S --> OS["Object store<br/>S3 / MinIO / R2"]
-    S --> LD["Local disk<br/>(optional backend)"]
-```
+<div class="diagram-scroll" tabindex="0" role="region" aria-label="Component diagram">
+<svg class="diagram" viewBox="0 0 760 300" role="img" aria-labelledby="arch-title arch-desc" xmlns="http://www.w3.org/2000/svg">
+<title id="arch-title">FileMonk components</title>
+<desc id="arch-desc">Browsers, scripts, and WebDAV clients reach the filemonk-server process through a reverse proxy. The process contains the web pages, the JSON API, resumable uploads, WebDAV, and background jobs. It talks to PostgreSQL and to one storage backend, S3 or a local directory. Browsers download S3 files straight from the store.</desc>
+<defs><marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L8 4L0 8z"/></marker></defs>
+<g class="box"><rect x="10" y="95" width="130" height="80" rx="6"/><rect x="200" y="105" width="110" height="60" rx="6"/><rect x="370" y="30" width="180" height="210" rx="6"/><rect x="620" y="50" width="130" height="60" rx="6"/><rect x="620" y="160" width="130" height="60" rx="6"/></g>
+<g class="line"><path d="M140 135H198"/><path d="M310 135H368"/><path d="M550 80H618"/><path d="M550 190H618"/><path class="dashed" d="M685 220V275H75V177"/></g>
+<g class="text"><text x="75" y="125">Browser</text><text x="75" y="143">Script</text><text x="75" y="161">WebDAV client</text><text x="255" y="140">Reverse proxy</text><text class="strong" x="460" y="56">filemonk-server</text><text x="460" y="88">Web pages /</text><text x="460" y="114">JSON API /api/v1</text><text x="460" y="140">Resumable uploads</text><text x="460" y="166">WebDAV /dav/{slug}</text><text x="460" y="192">Background jobs</text><text class="strong" x="685" y="85">PostgreSQL</text><text class="strong" x="685" y="185">Storage</text><text x="685" y="204">S3 or local</text><text x="380" y="268">Downloads from S3, through a two-minute address</text></g>
+</svg>
+</div>
 
 PostgreSQL is the system of record. The object store holds bytes and nothing
 else. No metadata an operator needs lives only in a bucket. Local disk is a
 first-class backend, not a fallback: it uses the same `Backend` interface,
 just with a root directory instead of a bucket.
 
----
-
-## 3. The request path
+## The request path
 
 ### Global middleware, in order
 
@@ -171,9 +159,7 @@ It loads child folders and files, resolves file kinds and capability flags on
 the server, and renders every surface through one shared row partial
 (`ui/partials/entry-row.html`).
 
----
-
-## 4. Uploads
+## Uploads
 
 `internal/handler/upload.go` and `upload_protocol.go` implement the TUS 1.0.0
 HTTP surface: `POST` creates a session (`Upload-Length`, `Upload-Metadata`),
@@ -218,11 +204,9 @@ receipts every five minutes.
 
 The SHA-256 checksum is computed as bytes arrive. Hash state is persisted
 per chunk, so a resumed upload resumes the digest, and the final digest is
-recorded on the file row. That digest is the reconciler's reference (section 7).
+recorded on the file row. That digest is the reconciler's reference ([Background jobs](#background-jobs)).
 
----
-
-## 5. The data model at a glance
+## The data model at a glance
 
 | Domain | Tables | Notes |
 |---|---|---|
@@ -230,14 +214,14 @@ recorded on the file row. That digest is the reconciler's reference (section 7).
 | Projects | `projects`, `project_members` | A project names its storage backend and may carry its own quota. Membership points to normalized project roles. |
 | Authorization | `rbac_roles`, `rbac_permissions`, `rbac_permission_scopes`, `rbac_role_permissions` | Typed permission catalogue and reusable project/share roles, queried through `user_project_bindings` and `user_grant_bindings`. |
 | Files | `folders`, `files` | Folders form a path tree (`path_within()`). Files carry `storage_key`, `checksum_sha256`, `content_created_at`, `expires_at`, and the current version's `revision_id` and `revision_number`. |
-| Versions | `file_revisions` | One row per superseded version of a file, each with its own immutable `storage_key`. See section 9. |
+| Versions | `file_revisions` | One row per superseded version of a file, each with its own immutable `storage_key`. See [File version history](#file-version-history). |
 | Teams | `groups`, `team_project_access` | Groups *are* teams: they can own projects (`owner_group_id`), reach additional ones, and supply limits. |
 | Sharing | `share_links`, `share_grants` | Public URLs vs directed grants, see above. |
-| Deletion | `trash`, `pending_object_deletions` | Deleting moves rows to trash. Purging queues object keys for the reaper (section 7). |
-| Auditing | `audit_logs` | Written durably. Labels are captured at write time (section 8). |
+| Deletion | `trash`, `pending_object_deletions` | Deleting moves rows to trash. Purging queues object keys for the reaper ([Background jobs](#background-jobs)). |
+| Auditing | `audit_logs` | Written durably. Labels are captured at write time ([The audit pipeline](#the-audit-pipeline)). |
 | Uploads | `incomplete_uploads`, `upload_blocks`, `upload_receipts` | `incomplete_uploads` is the TUS session: offset, size, lease. `upload_blocks` is the staged bytes behind it, one row per block. `upload_receipts` lets a finished session keep answering `HEAD` and `PATCH` for a week after publication. |
 | Jobs | `background_jobs`, `job_runs`, `reconciliation_cursors` | Schedules, lease state, per-run history, and saved reconciler scan positions and findings. |
-| Storage config | `storage_locations`, `storage_credentials` | One active location per backend type after first boot (section 6). |
+| Storage config | `storage_locations`, `storage_credentials` | One active location per backend type after first boot ([Storage: one interface, two backends, one authoritative table](#storage-one-interface-two-backends-one-authoritative-table)). |
 | Policy | `settings` | Singleton row: upload limits, share policy, retention, the admin-UI-editable tier. |
 
 FileMonk is single-tenant: one organisation per install, permanently. Email,
@@ -250,9 +234,7 @@ Database triggers enforce it on every insert or update to `files.name` and
 the collision either. Files and folders therefore share one namespace per
 folder, the way a real filesystem does.
 
----
-
-## 6. Storage: one interface, two backends, one authoritative table
+## Storage: one interface, two backends, one authoritative table
 
 `storage.Backend` in `internal/storage/storage.go` defines object reads,
 writes, copies, deletes, and presigned URLs. Both local and S3 storage
@@ -303,9 +285,7 @@ At startup, `checkProjectBackends` refuses to run if any project names an
 unregistered backend. `GetBackendForProject` only returns the backend named
 by the project.
 
----
-
-## 7. Background jobs
+## Background jobs
 
 All schedules are six-field cron (seconds included), from
 `internal/jobs/`. They can be inspected and run manually under
@@ -357,9 +337,7 @@ Deleting a file therefore walks: row → trash (recoverable), purge →
 working. A number that only grows means the reaper cannot reach the store,
 and every entry left in the queue is storage being paid for.
 
----
-
-## 8. The audit pipeline
+## The audit pipeline
 
 Handlers pass `model.RequestFacts` and the audit entry to `AuditService.Log`
 in `internal/service/audit.go`. The request facts carry the client IP and user
@@ -367,10 +345,8 @@ agent. A single writer drains the buffered channel of 10,000 entries to
 PostgreSQL.
 
 When the channel fills, enqueue waits up to 100 ms. A dropped entry
-increments a counter and produces a log message.
-
-- an `error`-level log line with the action and running drop count,
-- `filemonk_audit_logs_dropped_total` incremented.
+increments `filemonk_audit_logs_dropped_total` and writes an `ERROR` line with the
+action and the number of entries dropped so far.
 
 Queue depth (`filemonk_audit_queue_depth`) and write errors
 (`filemonk_audit_log_write_errors_total`) are exported too. On shutdown the
@@ -387,9 +363,7 @@ Audit rows are built to outlive what they name: `actor_label` and
 `project_label` are captured at write time, so the record stays readable
 after the account or project is deleted.
 
----
-
-## 9. File version history
+## File version history
 
 A `files` row holds one version: the current one. Replacing a file's content
 does not overwrite that row in place. The row's current `storage_key`, size,
@@ -418,9 +392,7 @@ Retained versions count toward a project's storage quota. Keeping history
 has a real storage cost, and the quota is what makes that cost visible to
 whoever is close to their limit rather than a surprise at the invoice.
 
----
-
-## 10. Where truth lives
+## Where truth lives
 
 The database is authoritative for the namespace. Which files exist,
 where they sit in which folder tree, who may reach them, what is trashed,

@@ -1,101 +1,71 @@
 ---
 title: File previews
+description: >-
+  Open images, video, audio, PDF, Markdown, CSV, JSON, text, and ZIP files from
+  FileMonk in the browser, and learn the size limits of each preview.
 ---
 
 # File previews
 
-Click a file in a project or authenticated shared-file listing to open its
-preview. The folder stays open behind the dialog. Arrow keys select adjacent
-files, and Escape closes the dialog.
+Select a file in a project or in **Shared with me** to preview it. The arrow keys
+move to the next file, and Escape closes the preview. **Download** always gives you
+the original file.
 
-## PDF previews
-
-Files whose stored MIME type is `application/pdf` open inside a same-origin
-preview frame.
-
-![Inline PDF preview dialog in the file browser](../screenshots/15-pdf-preview.png)
-
-When the browser requests a download URL with `?preview=1` for an
-`application/pdf` file, FileMonk streams the bytes through the server instead
-of redirecting to an S3 presigned URL and sets:
-
-- `Content-Disposition: inline`
-- `X-Frame-Options: SAMEORIGIN`
-- `Content-Security-Policy: object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'; sandbox`
-
-Every other file type keeps `Content-Disposition: attachment` and
-`frame-ancestors 'none'` even when `?preview=1` is passed. HTML and SVG files
-are never served inline.
-
-## Structured documents
-
-| Format | Preview |
+| Type | What you see |
 |---|---|
-| CSV and TSV | Table with sortable columns and a first-row header checkbox. Disable the checkbox for headerless files. |
-| Markdown | Rendered headings, tables, lists, links, and fenced code. |
-| JSON | Collapsible objects and arrays. Numbers retain their original spelling and precision. |
+| Images, video, and audio | The file, played or shown by your browser |
+| PDF | The document |
+| Markdown | Formatted text |
+| CSV and TSV | A table that you can sort |
+| JSON | A tree that you can fold |
+| Other text and code | The text |
+| ZIP | The list of files inside, each with its own download button |
 
-Use **Show source** to inspect the original text. Parsing errors or document
-limits select the source view automatically. Downloads always retain the
-original bytes.
+The page at a public link lists files and downloads them, but does not preview
+them.
 
-CSV and TSV previews show at most 200 rows, 50 columns, and 2,000 characters
-per cell. A notice identifies truncated previews. Sorting affects only the
-displayed sample. Cells remain text, including values that resemble spreadsheet
-formulas. The preview keeps duplicate headers and uneven row widths as-is.
+![A one-page PDF open in the preview dialog](../screenshots/15-pdf-preview.png){ width="1760" height="1180" }
 
-Text fetching stops at 2 MiB. Markdown and JSON rendering has an additional
-256 KiB input limit, a 2,000-element limit, and a nesting limit of 32.
-Parsing runs in a worker with a three-second deadline. Closing the preview
-or selecting another file terminates the worker and cancels the fetch.
+## Tables, Markdown, and JSON
 
-Markdown does not interpret raw HTML. Images display as labels without network
-requests. Only absolute HTTP and HTTPS links are interactive. They open in a new
-tab without an opener or referrer. Relative links remain text. Source files,
-table cells, JSON keys, and JSON values cannot execute scripts or Alpine directives.
+![A CSV file shown as a table, with an option to use the first row as the header](../screenshots/17-csv-preview.png){ width="1760" height="1180" }
 
-## ZIP archives
+Select **Show source** to see the text itself. FileMonk also shows the source when
+it cannot parse the file.
 
-The ZIP preview lists entry paths, sizes, and compressed sizes. Use an entry's
-**Download** button to retrieve that file. Directory entries and entries with
-unsafe paths, unsupported compression, or encryption have no download action.
+- A table shows up to 200 rows and 50 columns, and a notice says when there is
+  more. Sorting covers only the rows shown.
+- Markdown and JSON are formatted up to 256 KiB. Larger files open as source.
+- No text preview loads more than 2 MiB.
 
-The server reads archive metadata and selected entries through storage ranges.
-It never extracts an archive to the filesystem. It supports ordinary ZIP files
-with Store or Deflate compression. ZIP64, split archives, and self-extracting
-archives with adjusted offsets are outside this preview's supported formats.
+Markdown previews do not run HTML or load images. Links open only if they are full
+`http` or `https` addresses.
 
-Limits apply before or during processing:
+## ZIP files
 
-- Archive size below 4 GiB, at most 1,000 entries, and a central directory at most 2 MiB.
-- At most 128 KiB of entry names in a listing.
-- At most 32 MiB of compressed and uncompressed data for a selected entry.
-- A maximum compression ratio of 1,000 to 1.
-- Bounded storage reads and a 15-second processing deadline.
+You can download one file from a ZIP without downloading the archive. FileMonk reads
+only the parts it needs and never unpacks the archive on the server.
 
-The server verifies the selected entry's size and CRC in one bounded streaming
-pass, then streams it as an attachment in a second pass. It never buffers the
-entry whole. Corrupt entries return an error. The original archive remains
-available through the dialog's main **Download** button.
+This works for ordinary ZIP files under 4 GiB with up to 1,000 entries. A single
+file inside can be at most 32 MiB. Encrypted files, ZIP64, and split archives are
+not supported.
 
-### API access and share limits
+### Through the API
 
-The existing file download endpoints accept these query parameters:
+Add these to the address of a file download:
 
-- `archive=list` returns `data.entries`, with `index`, `name`, `size`, `compressed_size`, and `reason` fields.
-- `archive=entry&entry=0` downloads the entry with index zero. A nonempty `reason` means an entry is unavailable for download.
+- `?archive=list` returns `data.entries`. Each entry has an `index`, `name`, `size`,
+  `compressed_size`, and a `reason` if it cannot be downloaded.
+- `?archive=entry&entry=0` downloads the entry with that index.
 
-These operations use the parent file's existing project, grant, or public-link
-authorization. Public links still require their password, active status, valid
-expiry, and remaining downloads. Write-only links cannot browse archives.
+They work with a public link too, but not with a file drop. Listing does not use up
+a link's download limit. Downloading an entry uses one download.
 
-Listing does not increment the public-link download count. Downloading an entry
-consumes one download and records the parent file and entry path in the audit
-event. Concurrent requests cannot exceed the link's download limit. These API
-operations do not add a preview dialog to the anonymous share page.
+## Safety
 
-## Dependencies
+Files come from people you may not trust, so FileMonk limits what a preview can do.
 
-The browser uses pinned Papa Parse for quoted CSV/TSV fields and markdown-it
-with raw HTML disabled for Markdown. Both parsers load in the worker when
-a structured preview opens. ZIP processing uses Go's standard `archive/zip` package.
+- Only PDF files are served for display in the page, in a sandboxed frame. HTML
+  and SVG files are always sent as downloads.
+- Tables, Markdown, and JSON are parsed in a separate worker that stops after three
+  seconds. Their content is inserted as text and cannot run a script.

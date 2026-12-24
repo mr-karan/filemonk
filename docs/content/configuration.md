@@ -1,5 +1,8 @@
 ---
 title: Configuration
+description: >-
+  Every FileMonk setting, the HUML file and the FILEMONK_* environment
+  variables that set it, and the settings an administrator changes at runtime.
 ---
 
 # Configuration

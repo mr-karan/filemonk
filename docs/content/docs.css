@@ -1,0 +1,65 @@
+/* The product's palette and font stack (ui/src/css), mapped onto the theme. */
+:root {
+  --md-text-font: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --md-code-font: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+}
+
+[data-md-color-scheme="default"] {
+  --md-primary-fg-color: #2563eb;
+  --md-accent-fg-color: #1d4ed8;
+  --md-typeset-a-color: #1d4ed8;
+}
+
+[data-md-color-scheme="slate"] {
+  --md-primary-fg-color: #60a5fa;
+  --md-accent-fg-color: #93c5fd;
+  --md-typeset-a-color: #60a5fa;
+}
+
+.md-typeset img[src*="screenshots/"] {
+  height: auto;
+  border: 1px solid var(--md-default-fg-color--lightest);
+  border-radius: 6px;
+}
+
+/* Diagrams are inline SVG, so they follow the light and dark schemes. */
+.md-typeset .diagram {
+  display: block;
+  width: 100%;
+  min-width: 34rem;
+  height: auto;
+  margin-block: 1.5em;
+}
+
+.md-typeset .diagram-scroll {
+  overflow-x: auto;
+}
+
+.diagram .box rect {
+  fill: var(--md-code-bg-color);
+  stroke: var(--md-default-fg-color--lighter);
+}
+
+.diagram .line path {
+  fill: none;
+  stroke: var(--md-default-fg-color--light);
+  marker-end: url(#arrow);
+}
+
+.diagram .line .dashed {
+  stroke-dasharray: 5 4;
+}
+
+.diagram marker path {
+  fill: var(--md-default-fg-color--light);
+}
+
+.diagram text {
+  fill: var(--md-default-fg-color);
+  font-size: 13px;
+  text-anchor: middle;
+}
+
+.diagram .strong {
+  font-weight: 600;
+}

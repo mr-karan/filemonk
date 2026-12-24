@@ -330,7 +330,7 @@ groups:
             A sampled file's stored bytes no longer hash to the digest taken
             when it was uploaded. The file downloads, lists, and looks healthy
             everywhere — it is simply not the file that was uploaded. The
-            reconciler logs the id and storage key of each one at ERROR.
+            reconciler logs the file and project ids of each one at ERROR.
             Nothing repairs these automatically, on purpose: the correct bytes
             are not available to the job, and overwriting either side would
             destroy what a restore needs. Recover the file from a backup.

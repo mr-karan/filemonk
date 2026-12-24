@@ -1,21 +1,12 @@
 # Contributing
 
-FileMonk is a focused file-sharing server. Before you write a feature, open an
-issue and describe the problem you hit. I would rather talk about scope first
-than reject a finished pull request, and the fastest way to have a patch
-declined is for it to add a subsystem the project has decided not to grow.
+Bug fixes, tests, documentation, storage backends, and work on sharing, roles,
+and permissions are welcome without asking first.
 
-## What the project will not become
-
-- Not a Nextcloud replacement. No calendar, mail, office suite, or plugin
-  system.
-- Not multi-tenant. There is no `organizations` table and there will not be
-  one. One install serves one organisation.
-- Not a sync client host. FileMonk speaks HTTP and WebDAV. Desktop sync is
-  somebody else's project.
-
-Bug fixes, tests, documentation, storage backends, and work on the existing
-sharing and RBAC model are all welcome without asking first.
+For a new feature, open an issue first and describe the problem you hit, so we can
+agree on the approach before you write it. FileMonk covers projects, folders,
+files, sharing, and access control for one organisation per install. Features that
+build on those are the easiest to accept.
 
 ## Setting up
 
@@ -31,8 +22,9 @@ just dev
 ```
 
 `docker compose up -d` is the shortcut. It starts PostgreSQL, SeaweedFS, and the
-API, and seeds an administrator. See `docs/content/getting-started.md` for the
-detail and for how to create an administrator against a non-Docker database.
+API, and seeds an administrator. See
+[Development](https://filemonk.mrkaran.dev/development/) for the detail and for how
+to create an administrator against a non-Docker database.
 
 Run `just --list` to see the available targets.
 
@@ -63,6 +55,9 @@ just test-e2e-frontend   # in another
 Set `FILEMONK_URL` if the server is not on `http://localhost:8080`. A few specs
 write fixture rows straight to the database; they default to the Compose
 database, so set `FILEMONK_TEST_DATABASE_URL` when your server uses another one.
+
+For a change to the documentation, run `just docs-check`. It builds the site and
+checks its links, titles, and descriptions, and CI runs the same thing.
 
 ## Testing SSO locally
 

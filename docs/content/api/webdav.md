@@ -1,5 +1,8 @@
 ---
 title: WebDAV
+description: >-
+  Mount a FileMonk project over WebDAV at /dav/{slug}/, with client setup,
+  supported methods, and conditional writes.
 ---
 
 # WebDAV
