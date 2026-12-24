@@ -20,6 +20,12 @@ FileMonk uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
 - Rolling back migration `000006_signup_approval` leaves people who are waiting
   for approval deactivated.
 
+### Security
+
+- Go 1.27.5 for builds and the release image. It fixes six vulnerabilities in
+  the Go standard library that FileMonk could reach: GO-2026-7037, GO-2026-7038,
+  GO-2026-7039, GO-2026-7049, GO-2026-7051 and GO-2026-7052.
+
 ## v0.1.4 - 2026-12-09
 
 ### Added
