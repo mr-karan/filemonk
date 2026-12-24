@@ -3,6 +3,13 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 FileMonk uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Security
+
+- Go 1.27.5 for builds and the release image. It fixes GO-2026-7052 in
+  `net/http`.
+
 ## v0.1.4 - 2026-12-09
 
 ### Added
