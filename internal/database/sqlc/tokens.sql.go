@@ -43,7 +43,7 @@ func (q *Queries) CountPATsByUser(ctx context.Context, userID uuid.UUID) (int64,
 const createPAT = `-- name: CreatePAT :one
 INSERT INTO personal_access_tokens (id, user_id, name, token_hash, expires_at, project_id, read_only, admin)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-RETURNING id, user_id, name, token_hash, created_at, expires_at, last_used_at, revoked_at, project_id, read_only, admin
+RETURNING id, user_id, name, token_hash, created_at, expires_at, last_used_at, revoked_at, project_id, read_only, admin, expiry_notified
 `
 
 type CreatePATParams struct {
@@ -81,6 +81,7 @@ func (q *Queries) CreatePAT(ctx context.Context, arg CreatePATParams) (PersonalA
 		&i.ProjectID,
 		&i.ReadOnly,
 		&i.Admin,
+		&i.ExpiryNotified,
 	)
 	return i, err
 }
@@ -122,7 +123,7 @@ func (q *Queries) CreateRefreshToken(ctx context.Context, arg CreateRefreshToken
 }
 
 const getPATByHash = `-- name: GetPATByHash :one
-SELECT id, user_id, name, token_hash, created_at, expires_at, last_used_at, revoked_at, project_id, read_only, admin FROM personal_access_tokens
+SELECT id, user_id, name, token_hash, created_at, expires_at, last_used_at, revoked_at, project_id, read_only, admin, expiry_notified FROM personal_access_tokens
 WHERE token_hash = $1 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > NOW())
 `
 
@@ -141,6 +142,7 @@ func (q *Queries) GetPATByHash(ctx context.Context, tokenHash string) (PersonalA
 		&i.ProjectID,
 		&i.ReadOnly,
 		&i.Admin,
+		&i.ExpiryNotified,
 	)
 	return i, err
 }
@@ -198,7 +200,7 @@ func (q *Queries) GetRefreshTokenUser(ctx context.Context, tokenHash string) (uu
 }
 
 const listPATsByUser = `-- name: ListPATsByUser :many
-SELECT pat.id, pat.user_id, pat.name, pat.token_hash, pat.created_at, pat.expires_at, pat.last_used_at, pat.revoked_at, pat.project_id, pat.read_only, pat.admin, project.slug AS project_slug
+SELECT pat.id, pat.user_id, pat.name, pat.token_hash, pat.created_at, pat.expires_at, pat.last_used_at, pat.revoked_at, pat.project_id, pat.read_only, pat.admin, pat.expiry_notified, project.slug AS project_slug
 FROM personal_access_tokens pat
 LEFT JOIN projects project ON project.id = pat.project_id
 WHERE pat.user_id = $1 ORDER BY pat.created_at DESC LIMIT $2 OFFSET $3
@@ -236,6 +238,7 @@ func (q *Queries) ListPATsByUser(ctx context.Context, arg ListPATsByUserParams) 
 			&i.PersonalAccessToken.ProjectID,
 			&i.PersonalAccessToken.ReadOnly,
 			&i.PersonalAccessToken.Admin,
+			&i.PersonalAccessToken.ExpiryNotified,
 			&i.ProjectSlug,
 		); err != nil {
 			return nil, err
@@ -302,7 +305,7 @@ func (q *Queries) RevokeOtherRefreshFamilies(ctx context.Context, arg RevokeOthe
 const revokePAT = `-- name: RevokePAT :one
 UPDATE personal_access_tokens SET revoked_at = NOW()
 WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL
-RETURNING id, user_id, name, token_hash, created_at, expires_at, last_used_at, revoked_at, project_id, read_only, admin
+RETURNING id, user_id, name, token_hash, created_at, expires_at, last_used_at, revoked_at, project_id, read_only, admin, expiry_notified
 `
 
 type RevokePATParams struct {
@@ -325,6 +328,7 @@ func (q *Queries) RevokePAT(ctx context.Context, arg RevokePATParams) (PersonalA
 		&i.ProjectID,
 		&i.ReadOnly,
 		&i.Admin,
+		&i.ExpiryNotified,
 	)
 	return i, err
 }

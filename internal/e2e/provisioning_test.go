@@ -3,7 +3,6 @@ package e2e
 import (
 	"context"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -283,11 +282,7 @@ func TestProvisioning_JoinedAccountResetIsEmailOnly(t *testing.T) {
 		if to := msg.Header.Get("To"); to != "<"+user.Email+">" {
 			t.Errorf("reset email is addressed to %q, want %s", to, user.Email)
 		}
-		body, err := io.ReadAll(msg.Body)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for word := range strings.FieldsSeq(string(body)) {
+		for word := range strings.FieldsSeq(mailText(t, raw)) {
 			link, err := url.Parse(word)
 			if err == nil && link.Host == "localhost:8080" && link.Path == "/reset" {
 				token = link.Fragment
@@ -309,13 +304,12 @@ func TestProvisioning_JoinedAccountResetIsEmailOnly(t *testing.T) {
 	if err != nil || len(entries) != 1 || entries[0].Action != string(model.AuditUserInvite) {
 		t.Errorf("got %d reset issuance audit entries for the user, want 1: %v", len(entries), err)
 	}
-	// Closing the app drains its mail queue, so a second queued email would also arrive.
 	env.Close()
-	select {
-	case <-received:
-		t.Error("the relay received more than one reset email")
-	default:
+	notice := nextMail(t, received, user.Email, "Your password changed", "UTC")
+	if strings.Contains(notice, token) {
+		t.Fatal("password change notice included the spent reset link")
 	}
+	noMoreMail(t, received)
 }
 
 func TestProvisioning_JoinedAccountResetWithoutSMTPDoesNotIssueToken(t *testing.T) {

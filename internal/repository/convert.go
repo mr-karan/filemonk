@@ -172,6 +172,7 @@ func modelUser(row sqlc.User) *model.User {
 		AvatarURL:           row.AvatarUrl,
 		PasswordHash:        row.PasswordHash,
 		PasswordVersion:     row.PasswordVersion,
+		EmailNotifications:  row.EmailNotifications,
 		OIDCProvider:        row.OidcProvider,
 		OIDCIssuer:          row.OidcIssuer,
 		OIDCSubject:         row.OidcSubject,

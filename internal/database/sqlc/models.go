@@ -407,6 +407,14 @@ type File struct {
 	ContentCreatedAt time.Time          `db:"content_created_at" json:"content_created_at"`
 }
 
+type FileDropNotification struct {
+	LinkID       uuid.UUID          `db:"link_id" json:"link_id"`
+	FileCount    int64              `db:"file_count" json:"file_count"`
+	FileIds      []uuid.UUID        `db:"file_ids" json:"file_ids"`
+	LastUploadAt time.Time          `db:"last_upload_at" json:"last_upload_at"`
+	NotifiedAt   pgtype.Timestamptz `db:"notified_at" json:"notified_at"`
+}
+
 type FileRevision struct {
 	ID             uuid.UUID `db:"id" json:"id"`
 	FileID         uuid.UUID `db:"file_id" json:"file_id"`
@@ -500,6 +508,13 @@ type JobRun struct {
 	Log            *string            `db:"log" json:"log"`
 }
 
+type MailRecipient struct {
+	ID                 uuid.UUID `db:"id" json:"id"`
+	Email              string    `db:"email" json:"email"`
+	IsAdmin            bool      `db:"is_admin" json:"is_admin"`
+	EmailNotifications bool      `db:"email_notifications" json:"email_notifications"`
+}
+
 type PendingObjectDeletion struct {
 	ID                 uuid.UUID   `db:"id" json:"id"`
 	StorageKey         string      `db:"storage_key" json:"storage_key"`
@@ -513,17 +528,18 @@ type PendingObjectDeletion struct {
 }
 
 type PersonalAccessToken struct {
-	ID         uuid.UUID          `db:"id" json:"id"`
-	UserID     uuid.UUID          `db:"user_id" json:"user_id"`
-	Name       string             `db:"name" json:"name"`
-	TokenHash  string             `db:"token_hash" json:"token_hash"`
-	CreatedAt  pgtype.Timestamptz `db:"created_at" json:"created_at"`
-	ExpiresAt  pgtype.Timestamptz `db:"expires_at" json:"expires_at"`
-	LastUsedAt pgtype.Timestamptz `db:"last_used_at" json:"last_used_at"`
-	RevokedAt  pgtype.Timestamptz `db:"revoked_at" json:"revoked_at"`
-	ProjectID  pgtype.UUID        `db:"project_id" json:"project_id"`
-	ReadOnly   bool               `db:"read_only" json:"read_only"`
-	Admin      bool               `db:"admin" json:"admin"`
+	ID             uuid.UUID          `db:"id" json:"id"`
+	UserID         uuid.UUID          `db:"user_id" json:"user_id"`
+	Name           string             `db:"name" json:"name"`
+	TokenHash      string             `db:"token_hash" json:"token_hash"`
+	CreatedAt      pgtype.Timestamptz `db:"created_at" json:"created_at"`
+	ExpiresAt      pgtype.Timestamptz `db:"expires_at" json:"expires_at"`
+	LastUsedAt     pgtype.Timestamptz `db:"last_used_at" json:"last_used_at"`
+	RevokedAt      pgtype.Timestamptz `db:"revoked_at" json:"revoked_at"`
+	ProjectID      pgtype.UUID        `db:"project_id" json:"project_id"`
+	ReadOnly       bool               `db:"read_only" json:"read_only"`
+	Admin          bool               `db:"admin" json:"admin"`
+	ExpiryNotified bool               `db:"expiry_notified" json:"expiry_notified"`
 }
 
 type PersonalWorkspaceHistory struct {
@@ -552,6 +568,7 @@ type Project struct {
 	PersonalOwnerID   pgtype.UUID        `db:"personal_owner_id" json:"personal_owner_id"`
 	PersonalRetiredAt pgtype.Timestamptz `db:"personal_retired_at" json:"personal_retired_at"`
 	DefaultTtlDays    *int32             `db:"default_ttl_days" json:"default_ttl_days"`
+	StorageNotified   *bool              `db:"storage_notified" json:"storage_notified"`
 }
 
 type ProjectMember struct {
@@ -741,6 +758,7 @@ type User struct {
 	StorageQuotaBytes   *int64             `db:"storage_quota_bytes" json:"storage_quota_bytes"`
 	PersonalQuotaBytes  *int64             `db:"personal_quota_bytes" json:"personal_quota_bytes"`
 	ApprovalRequestedAt pgtype.Timestamptz `db:"approval_requested_at" json:"approval_requested_at"`
+	EmailNotifications  bool               `db:"email_notifications" json:"email_notifications"`
 }
 
 type UserAccountStatus struct {

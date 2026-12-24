@@ -306,6 +306,7 @@ func (h *AuthHandler) RedeemInvite(w http.ResponseWriter, r *http.Request) {
 	action := model.AuditUserInviteRedeem
 	if purpose == repository.PurposePasswordReset {
 		action = model.AuditUserPasswordResetCompleted
+		h.mail.SendPasswordChanged(user.ID)
 	}
 	h.auditService.Log(middleware.RequestFacts(r.Context()), service.AuditEntry{
 		UserID:       &user.ID,

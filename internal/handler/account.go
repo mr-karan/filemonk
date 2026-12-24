@@ -64,9 +64,31 @@ func (h *AuthHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 		InternalError(w, "failed to change password")
 		return
 	}
+	h.mail.SendPasswordChanged(user.ID)
 	h.auditService.Log(middleware.RequestFacts(r.Context()), service.AuditEntry{
 		UserID: &user.ID, ActorLabel: user.Email,
 		Action: model.AuditUserPasswordChange, ResourceType: "user", ResourceID: user.ID,
+	})
+	NoContent(w)
+}
+
+func (h *AuthHandler) SetEmailNotifications(w http.ResponseWriter, r *http.Request) {
+	user := middleware.User(r.Context())
+	var req struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Enabled == nil {
+		BadRequest(w, "enabled must be true or false")
+		return
+	}
+	if err := h.userRepo.SetEmailNotifications(r.Context(), user.ID, *req.Enabled); err != nil {
+		InternalError(w, "failed to save email preference")
+		return
+	}
+	h.auditService.Log(middleware.RequestFacts(r.Context()), service.AuditEntry{
+		UserID: &user.ID, ActorLabel: user.Email,
+		Action: model.AuditUserEmailNotifications, ResourceType: "user", ResourceID: user.ID,
+		Metadata: model.JSONB{"enabled": *req.Enabled},
 	})
 	NoContent(w)
 }

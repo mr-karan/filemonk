@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"strings"
 	"time"
 
@@ -43,7 +42,6 @@ type OIDCLogin struct {
 	Settings          *SettingsService
 	Audit             *AuditService
 	Mail              *MailService
-	Logger            *slog.Logger
 	AllowRegistration bool
 }
 
@@ -199,26 +197,12 @@ func (s OIDCLogin) Resolve(ctx context.Context, facts model.RequestFacts, provid
 	}
 
 	if pending {
-		s.notifyAdmins(ctx, created)
+		if s.Mail != nil {
+			s.Mail.SendApprovalRequest(created.ID)
+		}
 		return nil, &OIDCDeniedError{Reason: OIDCDenyPendingApproval}
 	}
 	return created, nil
-}
-
-// notifyAdmins never fails the sign-up: the request also shows on the users
-// page.
-func (s OIDCLogin) notifyAdmins(ctx context.Context, user *model.User) {
-	if s.Mail == nil || !s.Mail.Configured(ctx) {
-		return
-	}
-	admins, err := s.Users.AdminEmails(ctx)
-	if err != nil {
-		s.Logger.ErrorContext(ctx, "could not tell administrators about a sign-up waiting for approval", "error", err)
-		return
-	}
-	for _, admin := range admins {
-		s.Mail.SendApprovalRequest(admin, user.Name, user.Email)
-	}
 }
 
 func (s OIDCLogin) auditLink(facts model.RequestFacts, user *model.User, provider string, id auth.Identity) {

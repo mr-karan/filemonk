@@ -18,11 +18,13 @@ func (s *Server) AccountPage(w http.ResponseWriter, r *http.Request) {
 	}
 	s.render(w, r, "page-account", struct {
 		View
+		MailConfigured    bool
 		Storage           repository.UserStorageStats
 		MinPasswordLength int
 		MaxPasswordLength int
 	}{
 		View:              page,
+		MailConfigured:    s.deps.Mail != nil && s.deps.Mail.Configured(r.Context()),
 		Storage:           stats[page.User.ID],
 		MinPasswordLength: auth.MinPasswordLength,
 		MaxPasswordLength: auth.MaxPasswordLength,

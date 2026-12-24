@@ -81,7 +81,7 @@ func (h *SMTPHandler) Save(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if _, err := mail.ParseAddress(req.FromAddress); err != nil {
+	if addr, err := mail.ParseAddress(req.FromAddress); err != nil || addr.Address != req.FromAddress {
 		BadRequest(w, "from_address is not a valid email address")
 		return
 	}

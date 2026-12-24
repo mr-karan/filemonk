@@ -16,6 +16,7 @@ import (
 )
 
 type MemberHandler struct {
+	mail         *service.MailService
 	memberRepo   *repository.MemberRepository
 	userRepo     *repository.UserRepository
 	auditService *service.AuditService
@@ -29,8 +30,10 @@ func NewMemberHandler(
 	auditService *service.AuditService,
 	roles *repository.AuthorizationRepository,
 	authorizer *authorization.Evaluator,
+	mail *service.MailService,
 ) *MemberHandler {
 	return &MemberHandler{
+		mail:         mail,
 		memberRepo:   memberRepo,
 		userRepo:     userRepo,
 		auditService: auditService,
@@ -155,6 +158,7 @@ func (h *MemberHandler) Add(w http.ResponseWriter, r *http.Request) {
 		memberWithUser.Role = model.RoleViewer
 	}
 
+	h.mail.SendProjectAdded(currentUser, *member)
 	Created(w, memberWithUser)
 }
 

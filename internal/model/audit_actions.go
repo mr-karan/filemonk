@@ -72,6 +72,7 @@ const (
 	AuditUserOIDCLink               AuditAction = "user.oidc.link"
 	AuditUserOIDCLogin              AuditAction = "user.oidc.login"
 	AuditUserOIDCUnlink             AuditAction = "user.oidc.unlink"
+	AuditUserEmailNotifications     AuditAction = "user.email_notifications.update"
 	AuditUserPasswordChange         AuditAction = "user.password.change"
 	AuditUserPasswordResetCompleted AuditAction = "user.password.reset_completed"
 	AuditUserPasswordResetRequested AuditAction = "user.password.reset_requested"
@@ -180,6 +181,7 @@ var auditLabels = map[AuditAction]string{
 	AuditUserOIDCLink:               "Linked SSO identity",
 	AuditUserOIDCLogin:              "Signed in with SSO",
 	AuditUserOIDCUnlink:             "Unlinked SSO identity",
+	AuditUserEmailNotifications:     "Changed email notifications",
 	AuditUserPasswordChange:         "Changed password",
 	AuditUserPasswordResetCompleted: "Reset password",
 	AuditUserPasswordResetRequested: "Requested password reset",

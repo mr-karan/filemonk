@@ -259,3 +259,7 @@ ecr-create:
       --repository-name {{image}} \
       --image-scanning-configuration scanOnPush=true \
       --image-tag-mutability IMMUTABLE
+
+# Render sample email as HTML and plain text without an SMTP relay.
+mail-preview dir:
+    MAIL_PREVIEW_DIR=$(realpath -m {{quote(dir)}}) go test ./internal/service -run '^TestMailPreview$' -count=1

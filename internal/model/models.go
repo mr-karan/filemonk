@@ -36,6 +36,7 @@ const (
 
 // User is a registered account (human or service account).
 type User struct {
+	EmailNotifications bool       `json:"-"`
 	ID                 uuid.UUID  `json:"id"`
 	Email              string     `json:"email"`
 	Name               string     `json:"name"`

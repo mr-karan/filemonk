@@ -287,6 +287,7 @@ follow their share grants on `/api/v1/shared` routes.
 | Method | Path | Who | Notes |
 |---|---|---|---|
 | GET | `/users/me` | Any user | The authenticated user |
+| PUT | `/users/me/email-notifications` | Browser session or JWT | Set `enabled` to `true` or `false` for [optional emails](../deployment.md#optional-emails). Returns `204` |
 | PUT | `/users/me/password` | User signed in with a local password | Changes the local password. Returns `204` |
 | GET | `/users/search?q=` | Any user | By name or email, for pickers |
 | GET/POST | `/users` · GET/PATCH/DELETE `/users/{id}` | Instance admin | POST also issues an invite token. Demoting or deleting the last active instance admin returns `409` |

@@ -7,6 +7,16 @@ function component() {
     next: '',
     confirmation: '',
 
+    async saveNotifications(input) {
+      const enabled = input.checked;
+      try {
+        await api('notifications', '/users/me/email-notifications', 'PUT', { enabled });
+        toast('Email preference saved.');
+      } catch {
+        input.checked = !enabled;
+      }
+    },
+
     async changePassword() {
       if (this.next !== this.confirmation) {
         toast('The new passwords do not match.', 'danger');

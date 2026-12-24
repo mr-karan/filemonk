@@ -29,6 +29,7 @@ import (
 type PublicContentsRenderer func(http.ResponseWriter, *model.ShareLink, string, listing.Contents, *model.File) error
 
 type ShareHandler struct {
+	mail            *service.MailService
 	shareRepo       *repository.ShareRepository
 	tree            *repository.TreeStore
 	projectRepo     *repository.ProjectRepository
@@ -53,8 +54,10 @@ func NewShareHandler(
 	renderContents PublicContentsRenderer,
 	unlock ShareUnlock,
 	logger *slog.Logger,
+	mail *service.MailService,
 ) *ShareHandler {
 	return &ShareHandler{
+		mail:            mail,
 		shareRepo:       shareRepo,
 		tree:            tree,
 		projectRepo:     projectRepo,

@@ -181,6 +181,46 @@ the invitation link and send it yourself, and use the
 [command-line reset](features/authentication.md#password-recovery-without-smtp)
 for a forgotten password.
 
+## Email notifications
+
+Connect a relay under **Administration > Settings > Mail**. Each message names
+your FileMonk site and explains why it reached you.
+
+### Account and security
+
+These emails stay on while the relay is configured.
+
+| When | Who gets the email |
+| --- | --- |
+| An administrator invites someone or renews an invitation | The invited person gets a link to choose a password. |
+| Someone requests a password reset | The account owner gets a single-use link. |
+| A password changes, including after a reset | The account owner gets the time of the change and recovery steps. |
+| A sign-up needs approval | Active instance administrators get a link to the pending list. |
+| An administrator approves a sign-up | The new member gets a link to sign in. |
+| An administrator sends a relay test | The administrator selected on the Mail page gets the test. |
+
+### Optional emails
+
+These start on. To turn them off, open **Account** and clear **Email me
+about projects, shares and storage**. The link at the bottom of each optional
+email takes you there.
+
+| When | Who gets the email |
+| --- | --- |
+| Someone adds a person to a project | The new member sees who added them and their role. |
+| Someone shares a file or folder directly with a person | That person gets a link to the shared item or their shared files. |
+| Files arrive through a file drop | The link creator gets a count and up to ten file names after ten quiet minutes, at most once per hour per link. |
+| An access token has seven days or less left | The owner gets one reminder per token. For service accounts, active instance administrators get the reminder. Tokens made to last two weeks or less send none. |
+| A project reaches 90% of its storage limit | Project administrators get one warning. Another warning can follow once usage drops below 80% and reaches 90% again. |
+
+### Keep email out of spam
+
+Use a sender people associate with your site, such as `files@example.com`
+for `files.example.com`. Authorize your relay with SPF, enable DKIM signing
+and publish a DMARC policy for the sender domain. Select **Send test** on
+the Mail page. In your inbox, open **Show original** and check the SPF,
+DKIM and DMARC results.
+
 ## More than one replica
 
 Replicas share the database, the JWT secret, the encryption key, and the storage.

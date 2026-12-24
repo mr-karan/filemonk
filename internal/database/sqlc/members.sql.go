@@ -101,7 +101,7 @@ func (q *Queries) GetProjectMember(ctx context.Context, arg GetProjectMemberPara
 }
 
 const listProjectMembers = `-- name: ListProjectMembers :many
-SELECT pm.project_id, pm.user_id, pm.created_at, pm.role_id, u.id, u.email, u.name, u.avatar_url, u.password_hash, u.oidc_provider, u.oidc_subject, u.is_admin, u.is_service_account, u.created_at, u.updated_at, u.last_sign_in_at, u.deleted_at, u.password_version, u.oidc_issuer, u.deactivated_at, u.storage_quota_bytes, u.personal_quota_bytes, u.approval_requested_at,
+SELECT pm.project_id, pm.user_id, pm.created_at, pm.role_id, u.id, u.email, u.name, u.avatar_url, u.password_hash, u.oidc_provider, u.oidc_subject, u.is_admin, u.is_service_account, u.created_at, u.updated_at, u.last_sign_in_at, u.deleted_at, u.password_version, u.oidc_issuer, u.deactivated_at, u.storage_quota_bytes, u.personal_quota_bytes, u.approval_requested_at, u.email_notifications,
        rr.slug AS role_slug, rr.display_name AS role_name
 FROM project_members pm
 JOIN users u ON pm.user_id = u.id
@@ -153,6 +153,7 @@ func (q *Queries) ListProjectMembers(ctx context.Context, projectID uuid.UUID) (
 			&i.User.StorageQuotaBytes,
 			&i.User.PersonalQuotaBytes,
 			&i.User.ApprovalRequestedAt,
+			&i.User.EmailNotifications,
 			&i.RoleSlug,
 			&i.RoleName,
 		); err != nil {

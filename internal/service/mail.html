@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="supported-color-schemes" content="light dark">
+<title>FileMonk</title>
+<style>
+@media (prefers-color-scheme: dark) {
+  body, .page { background-color:#18181b !important }
+  .panel { background-color:#27272a !important; color:#fafafa !important; border-color:#52525b !important }
+  .muted { color:#d4d4d8 !important }
+  .link { color:#93c5fd !important }
+}
+</style>
+</head>
+<body style="margin:0;background-color:#fafafa;font:16px/1.55 Arial,sans-serif">
+<div style="display:none;max-height:0;overflow:hidden;opacity:0;mso-hide:all">{{unlinked .Preheader}}</div>
+<table role="presentation" class="page" width="100%" cellspacing="0" cellpadding="0" style="background-color:#fafafa">
+<tr><td align="center" style="padding:28px 12px">
+{{outlookStart}}
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:560px;table-layout:fixed">
+<tr><td class="panel" style="padding:28px;background-color:#ffffff;color:#18181b;border:1px solid #e4e4e7;border-radius:12px;overflow-wrap:anywhere;word-wrap:break-word">
+<table role="presentation" cellspacing="0" cellpadding="0"><tr>
+<td width="38" height="38" align="center" bgcolor="#2563eb" style="border-radius:9px;color:#ffffff;font:bold 16px Arial,sans-serif">FM</td>
+<td style="padding-left:10px;font:bold 19px Arial,sans-serif">FileMonk</td>
+</tr></table>
+<h1 style="margin:24px 0 14px;font:bold 24px/1.3 Arial,sans-serif">{{unlinked .Heading}}</h1>
+{{range .Paragraphs}}<p style="margin:0 0 14px">{{unlinked .}}</p>{{end}}
+{{if .Facts}}<table width="100%" cellspacing="0" cellpadding="0" style="table-layout:fixed;text-align:left">
+{{range .Facts}}<tr>
+<th class="muted" scope="row" width="32%" style="vertical-align:top;padding:8px 8px 8px 0;color:#5b5b64;font-weight:normal;border-bottom:1px solid #e4e4e7">{{.Label}}</th>
+<td style="padding:8px 0;border-bottom:1px solid #e4e4e7;overflow-wrap:anywhere">{{unlinked .Value}}</td>
+</tr>{{end}}
+</table>{{end}}
+<table role="presentation" cellspacing="0" cellpadding="0" style="margin-top:24px"><tr>
+<td bgcolor="#2563eb" style="border-radius:7px;mso-padding-alt:13px 20px">
+<a href="{{.URL}}" style="display:inline-block;padding:13px 20px;background-color:#2563eb;border-radius:7px;color:#ffffff;text-decoration:none;font:bold 16px Arial,sans-serif">{{.Button}}</a>
+</td></tr></table>
+{{if .TokenLink}}<p class="muted" style="margin:18px 0 0;font-size:14px;color:#5b5b64">Or copy this link into your browser</p>
+<p style="margin:4px 0 0;word-break:break-all;font-size:14px">{{.URL}}</p>{{end}}
+</td></tr>
+<tr><td class="muted" align="center" style="padding:20px 12px;color:#5b5b64;font:14px/1.55 Arial,sans-serif">
+<strong>FileMonk at {{.Host}}</strong><br>{{.Reason}}
+{{if .Preferences}}<br><a class="link" href="{{.Preferences}}" style="color:#2563eb">Turn off these emails</a>{{end}}
+</td></tr>
+</table>
+{{outlookEnd}}
+</td></tr></table>
+</body></html>

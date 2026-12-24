@@ -42,7 +42,7 @@ func (q *Queries) CountProjects(ctx context.Context, personalOwner pgtype.UUID) 
 const createProject = `-- name: CreateProject :one
 INSERT INTO projects (id, name, slug, description, owner_id, storage_backend, storage_quota_bytes, owner_group_id, created_by_user_id, default_ttl_days)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-RETURNING id, name, slug, description, owner_id, storage_backend, storage_quota_bytes, created_at, updated_at, owner_group_id, created_by_user_id, personal_owner_id, personal_retired_at, default_ttl_days
+RETURNING id, name, slug, description, owner_id, storage_backend, storage_quota_bytes, created_at, updated_at, owner_group_id, created_by_user_id, personal_owner_id, personal_retired_at, default_ttl_days, storage_notified
 `
 
 type CreateProjectParams struct {
@@ -87,6 +87,7 @@ func (q *Queries) CreateProject(ctx context.Context, arg CreateProjectParams) (P
 		&i.PersonalOwnerID,
 		&i.PersonalRetiredAt,
 		&i.DefaultTtlDays,
+		&i.StorageNotified,
 	)
 	return i, err
 }
@@ -104,7 +105,7 @@ func (q *Queries) DeleteProject(ctx context.Context, id uuid.UUID) (int64, error
 }
 
 const getProjectByID = `-- name: GetProjectByID :one
-SELECT id, name, slug, description, owner_id, storage_backend, storage_quota_bytes, created_at, updated_at, owner_group_id, created_by_user_id, personal_owner_id, personal_retired_at, default_ttl_days FROM projects WHERE id = $1
+SELECT id, name, slug, description, owner_id, storage_backend, storage_quota_bytes, created_at, updated_at, owner_group_id, created_by_user_id, personal_owner_id, personal_retired_at, default_ttl_days, storage_notified FROM projects WHERE id = $1
 `
 
 func (q *Queries) GetProjectByID(ctx context.Context, id uuid.UUID) (Project, error) {
@@ -125,12 +126,13 @@ func (q *Queries) GetProjectByID(ctx context.Context, id uuid.UUID) (Project, er
 		&i.PersonalOwnerID,
 		&i.PersonalRetiredAt,
 		&i.DefaultTtlDays,
+		&i.StorageNotified,
 	)
 	return i, err
 }
 
 const getProjectBySlug = `-- name: GetProjectBySlug :one
-SELECT id, name, slug, description, owner_id, storage_backend, storage_quota_bytes, created_at, updated_at, owner_group_id, created_by_user_id, personal_owner_id, personal_retired_at, default_ttl_days FROM projects WHERE slug = $1
+SELECT id, name, slug, description, owner_id, storage_backend, storage_quota_bytes, created_at, updated_at, owner_group_id, created_by_user_id, personal_owner_id, personal_retired_at, default_ttl_days, storage_notified FROM projects WHERE slug = $1
 `
 
 func (q *Queries) GetProjectBySlug(ctx context.Context, slug string) (Project, error) {
@@ -151,6 +153,7 @@ func (q *Queries) GetProjectBySlug(ctx context.Context, slug string) (Project, e
 		&i.PersonalOwnerID,
 		&i.PersonalRetiredAt,
 		&i.DefaultTtlDays,
+		&i.StorageNotified,
 	)
 	return i, err
 }
@@ -186,7 +189,7 @@ func (q *Queries) GetProjectStorageBackend(ctx context.Context, id uuid.UUID) (S
 }
 
 const listAccessibleProjects = `-- name: ListAccessibleProjects :many
-SELECT p.id, p.name, p.slug, p.description, p.owner_id, p.storage_backend, p.storage_quota_bytes, p.created_at, p.updated_at, p.owner_group_id, p.created_by_user_id, p.personal_owner_id, p.personal_retired_at, p.default_ttl_days
+SELECT p.id, p.name, p.slug, p.description, p.owner_id, p.storage_backend, p.storage_quota_bytes, p.created_at, p.updated_at, p.owner_group_id, p.created_by_user_id, p.personal_owner_id, p.personal_retired_at, p.default_ttl_days, p.storage_notified
 FROM projects p
 WHERE EXISTS (
     SELECT 1 FROM user_project_bindings b WHERE b.project_id = p.id AND b.user_id = $1
@@ -225,6 +228,7 @@ func (q *Queries) ListAccessibleProjects(ctx context.Context, arg ListAccessible
 			&i.PersonalOwnerID,
 			&i.PersonalRetiredAt,
 			&i.DefaultTtlDays,
+			&i.StorageNotified,
 		); err != nil {
 			return nil, err
 		}
@@ -237,7 +241,7 @@ func (q *Queries) ListAccessibleProjects(ctx context.Context, arg ListAccessible
 }
 
 const listAccessibleProjectsWithRoles = `-- name: ListAccessibleProjectsWithRoles :many
-SELECT p.id, p.name, p.slug, p.description, p.owner_id, p.storage_backend, p.storage_quota_bytes, p.created_at, p.updated_at, p.owner_group_id, p.created_by_user_id, p.personal_owner_id, p.personal_retired_at, p.default_ttl_days, selected.slug AS role, selected.display_name AS role_name
+SELECT p.id, p.name, p.slug, p.description, p.owner_id, p.storage_backend, p.storage_quota_bytes, p.created_at, p.updated_at, p.owner_group_id, p.created_by_user_id, p.personal_owner_id, p.personal_retired_at, p.default_ttl_days, p.storage_notified, selected.slug AS role, selected.display_name AS role_name
 FROM projects p
 JOIN LATERAL (
     SELECT rr.slug, rr.display_name
@@ -287,6 +291,7 @@ func (q *Queries) ListAccessibleProjectsWithRoles(ctx context.Context, arg ListA
 			&i.Project.PersonalOwnerID,
 			&i.Project.PersonalRetiredAt,
 			&i.Project.DefaultTtlDays,
+			&i.Project.StorageNotified,
 			&i.Role,
 			&i.RoleName,
 		); err != nil {
@@ -395,7 +400,7 @@ func (q *Queries) ListProjectStorageBackendSummary(ctx context.Context) ([]ListP
 }
 
 const listProjectsByName = `-- name: ListProjectsByName :many
-SELECT id, name, slug, description, owner_id, storage_backend, storage_quota_bytes, created_at, updated_at, owner_group_id, created_by_user_id, personal_owner_id, personal_retired_at, default_ttl_days FROM projects
+SELECT id, name, slug, description, owner_id, storage_backend, storage_quota_bytes, created_at, updated_at, owner_group_id, created_by_user_id, personal_owner_id, personal_retired_at, default_ttl_days, storage_notified FROM projects
 WHERE personal_owner_id IS NULL OR (personal_owner_id = $3::uuid AND personal_retired_at IS NULL)
 ORDER BY name, id LIMIT $1 OFFSET $2
 `
@@ -430,6 +435,7 @@ func (q *Queries) ListProjectsByName(ctx context.Context, arg ListProjectsByName
 			&i.PersonalOwnerID,
 			&i.PersonalRetiredAt,
 			&i.DefaultTtlDays,
+			&i.StorageNotified,
 		); err != nil {
 			return nil, err
 		}
@@ -518,7 +524,7 @@ UPDATE projects
 SET name = $2, description = $3, storage_backend = $4, storage_quota_bytes = $5, owner_group_id = $6, updated_at = NOW(),
     default_ttl_days = CASE WHEN $7::boolean THEN $8 ELSE default_ttl_days END
 WHERE id = $1 AND personal_owner_id IS NULL
-RETURNING id, name, slug, description, owner_id, storage_backend, storage_quota_bytes, created_at, updated_at, owner_group_id, created_by_user_id, personal_owner_id, personal_retired_at, default_ttl_days
+RETURNING id, name, slug, description, owner_id, storage_backend, storage_quota_bytes, created_at, updated_at, owner_group_id, created_by_user_id, personal_owner_id, personal_retired_at, default_ttl_days, storage_notified
 `
 
 type UpdateProjectParams struct {
@@ -559,6 +565,7 @@ func (q *Queries) UpdateProject(ctx context.Context, arg UpdateProjectParams) (P
 		&i.PersonalOwnerID,
 		&i.PersonalRetiredAt,
 		&i.DefaultTtlDays,
+		&i.StorageNotified,
 	)
 	return i, err
 }

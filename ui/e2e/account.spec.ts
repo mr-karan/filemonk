@@ -32,3 +32,31 @@ test('changes the password from Account and keeps the current browser signed in'
     await page.request.delete(`/api/v1/users/${data.user.id}`)
   }
 })
+
+test('Account saves optional email preferences when a relay is configured', async ({ page }) => {
+  await login(page)
+  const smtp = '/api/v1/admin/settings/smtp'
+  const original = (await (await page.request.get(smtp)).json()).data
+  const toggle = page.locator('[data-cy="email-notifications"]')
+  await page.goto('/account')
+  if (!original.configured) {
+    await expect(toggle).toHaveCount(0)
+    const response = await page.request.put(smtp, {
+      data: { host: 'relay.example.com', port: 587, from_address: 'files@example.com', tls_mode: 'starttls' },
+    })
+    expect(response.status()).toBe(200)
+  }
+  const preference = '/api/v1/users/me/email-notifications'
+  try {
+    await page.reload()
+    await expect(toggle).toBeChecked()
+    const saved = page.waitForResponse(response => response.url().endsWith(preference))
+    await toggle.uncheck()
+    expect((await saved).status()).toBe(204)
+    await page.reload()
+    await expect(toggle).not.toBeChecked()
+  } finally {
+    await page.request.put(preference, { data: { enabled: true } })
+    if (!original.configured) await page.request.delete(smtp)
+  }
+})
