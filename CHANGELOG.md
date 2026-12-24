@@ -15,6 +15,10 @@ FileMonk uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
 - `POST /users/approve`, `PUT /users/{id}/groups`, and `status` and `type`
   filters on `GET /users`.
 
+### Fixed
+
+- A share link downloaded once says "1 download" instead of "1 downloads".
+
 ### Deployment
 
 - Rolling back migration `000006_signup_approval` leaves people who are waiting

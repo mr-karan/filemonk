@@ -85,7 +85,7 @@ export function shareMixin({ slug, groups, defaultRole, expiry, linksEnabled }) 
       if (link.max_downloads) {
         parts.push(`${link.max_downloads - link.download_count} of ${link.max_downloads} downloads left`);
       } else if (link.download_count) {
-        parts.push(`${link.download_count} downloads`);
+        parts.push(link.download_count === 1 ? '1 download' : `${link.download_count} downloads`);
       }
       return parts.join(' · ') || 'No restrictions';
     },
