@@ -3,39 +3,17 @@ import * as u from '../utils.js';
 
 function component() {
   return {
-    form: { name: '', email: '' },
-    issuedToken: '',
-    tokenFor: '',
+    form: { name: '' },
 
     openNew() {
-      this.form = { name: '', email: '' };
+      this.form = { name: '' };
       this.$refs.dialog.showModal();
     },
 
     async submitNew() {
-      await api('sa', '/service-accounts', 'POST', this.form);
+      const account = await api('sa', '/service-accounts', 'POST', this.form);
       this.$refs.dialog.close();
-      u.reload(`Service account “${this.form.name}” created`);
-    },
-
-    async issueToken(id, name) {
-      const out = await api('sa', `/service-accounts/${id}/tokens`, 'POST', {
-        name: `${name} token`,
-        read_only: false,
-      });
-
-      this.tokenFor = name;
-      this.issuedToken = out.token;
-      this.$refs.tokenDialog.showModal();
-    },
-
-    closeToken() {
-      this.$refs.tokenDialog.close();
-    },
-
-    finishToken() {
-      this.issuedToken = '';
-      this.tokenFor = '';
+      u.redirect(`/admin/service-accounts/${account.id}/tokens`, `Service account “${this.form.name}” created`);
     },
 
     async remove(id, name) {

@@ -145,29 +145,6 @@ func (q *Queries) GetPATByHash(ctx context.Context, tokenHash string) (PersonalA
 	return i, err
 }
 
-const getPATByID = `-- name: GetPATByID :one
-SELECT id, user_id, name, token_hash, created_at, expires_at, last_used_at, revoked_at, project_id, read_only, admin FROM personal_access_tokens WHERE id = $1
-`
-
-func (q *Queries) GetPATByID(ctx context.Context, id uuid.UUID) (PersonalAccessToken, error) {
-	row := q.db.QueryRow(ctx, getPATByID, id)
-	var i PersonalAccessToken
-	err := row.Scan(
-		&i.ID,
-		&i.UserID,
-		&i.Name,
-		&i.TokenHash,
-		&i.CreatedAt,
-		&i.ExpiresAt,
-		&i.LastUsedAt,
-		&i.RevokedAt,
-		&i.ProjectID,
-		&i.ReadOnly,
-		&i.Admin,
-	)
-	return i, err
-}
-
 const getRefreshToken = `-- name: GetRefreshToken :one
 SELECT id, user_id, token_hash, expires_at, created_at, revoked_at, family_id, replaced_by FROM refresh_tokens
 WHERE token_hash = $1 AND revoked_at IS NULL AND expires_at > NOW()
@@ -322,13 +299,34 @@ func (q *Queries) RevokeOtherRefreshFamilies(ctx context.Context, arg RevokeOthe
 	return err
 }
 
-const revokePAT = `-- name: RevokePAT :exec
-UPDATE personal_access_tokens SET revoked_at = NOW() WHERE id = $1
+const revokePAT = `-- name: RevokePAT :one
+UPDATE personal_access_tokens SET revoked_at = NOW()
+WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL
+RETURNING id, user_id, name, token_hash, created_at, expires_at, last_used_at, revoked_at, project_id, read_only, admin
 `
 
-func (q *Queries) RevokePAT(ctx context.Context, id uuid.UUID) error {
-	_, err := q.db.Exec(ctx, revokePAT, id)
-	return err
+type RevokePATParams struct {
+	ID     uuid.UUID `db:"id" json:"id"`
+	UserID uuid.UUID `db:"user_id" json:"user_id"`
+}
+
+func (q *Queries) RevokePAT(ctx context.Context, arg RevokePATParams) (PersonalAccessToken, error) {
+	row := q.db.QueryRow(ctx, revokePAT, arg.ID, arg.UserID)
+	var i PersonalAccessToken
+	err := row.Scan(
+		&i.ID,
+		&i.UserID,
+		&i.Name,
+		&i.TokenHash,
+		&i.CreatedAt,
+		&i.ExpiresAt,
+		&i.LastUsedAt,
+		&i.RevokedAt,
+		&i.ProjectID,
+		&i.ReadOnly,
+		&i.Admin,
+	)
+	return i, err
 }
 
 const revokeRefreshToken = `-- name: RevokeRefreshToken :exec

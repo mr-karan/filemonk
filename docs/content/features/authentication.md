@@ -25,6 +25,12 @@ sign-in off once they have verified their own SSO access.
 - **Both together** is the default when OIDC is enabled. One account can hold
   both a local password and a linked SSO identity.
 
+For scripts and CI jobs, an instance administrator can create a
+[service account](../guides/service-accounts.md). It authenticates with an
+access token over REST or WebDAV. It has no password, invitation, or SSO
+sign-in. Only a signed-in instance administrator can issue, list, or revoke
+its tokens.
+
 By default, `features.enable_registration` is `false`. Turning on OIDC does not
 open self-registration: an administrator still invites each person, and their
 first SSO sign-in links the external identity to that invited account.
