@@ -25,7 +25,7 @@
 				</td>
 				<td{{ with .ResourcePath }} data-tooltip="{{ . }}"{{ end }}>
 					{{ Default (Default "—" .ResourceType) .ResourceName }}
-					{{ with .ResourcePath }}<span class="audit-subline audit-wide">{{ . }}</span>{{ end }}
+					{{ if and .ResourcePath (ne .ResourcePath (printf "/%s" .ResourceName)) }}<span class="audit-subline audit-wide">{{ .ResourcePath }}</span>{{ end }}
 					{{ if .Current.PersonalRedacted }}<span class="audit-subline audit-compact">Personal workspace</span>
 					{{ else }}{{ with .ProjectLabel }}<span class="audit-subline audit-compact">{{ . }}</span>{{ end }}{{ end }}
 				</td>

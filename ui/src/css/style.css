@@ -1641,6 +1641,15 @@ a:hover,
     margin-block-end: 0;
   }
 
+  /* Chrome pads the date text, which makes the field taller than a select. */
+  input[type="date"]::-webkit-datetime-edit {
+    padding-block: 0;
+  }
+
+  input[type="date"]::-webkit-datetime-edit-fields-wrapper {
+    padding-block: 0;
+  }
+
   .audit-filter-search {
     grid-column: 1 / -1;
   }
