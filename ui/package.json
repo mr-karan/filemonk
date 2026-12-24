@@ -12,12 +12,12 @@
     "test:e2e:ui": "playwright test --ui"
   },
   "dependencies": {
-    "@knadh/oat": "1.1.0",
+    "@knadh/oat": "1.1.1",
     "alpinejs": "3.17.6",
-    "markdown-it": "15.0.3",
-    "papaparse": "5.7.1"
+    "markdown-it": "15.2.1",
+    "papaparse": "5.7.2"
   },
   "devDependencies": {
-    "@playwright/test": "^1.65.2"
+    "@playwright/test": "^1.66.1"
   }
 }
