@@ -215,8 +215,15 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 
 	const uploadTTL = 24 * time.Hour
 
+	smtpRepo := repository.NewSMTPRepository(db)
+	mailService := service.NewMailService(smtpRepo, keyring, cfg.Server.BaseURL, logger)
+	cleanup.mail = mailService
+	if err := mailService.RotatePassword(ctx); err != nil {
+		return nil, fmt.Errorf("rotate smtp password: %w", err)
+	}
+
 	projectHandler := handler.NewProjectHandler(projectRepo, userRepo, groupRepo, auditService, storageMgr, limitsService)
-	memberHandler := handler.NewMemberHandler(memberRepo, userRepo, auditService, authorizationRepo, authorizer)
+	memberHandler := handler.NewMemberHandler(memberRepo, userRepo, auditService, authorizationRepo, authorizer, mailService)
 	folderHandler := handler.NewFolderHandler(operations, tree)
 	fileHandler := handler.NewFileHandler(operations, tree, auditRepo)
 	trashHandler := handler.NewTrashHandler(operations, tree)
@@ -248,15 +255,8 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 		}
 	}
 
-	shareGrantHandler := handler.NewShareGrantHandler(shareGrantRepo, tree, userRepo, groupRepo, auditService, authorizationRepo, authorizer)
+	shareGrantHandler := handler.NewShareGrantHandler(shareGrantRepo, tree, userRepo, groupRepo, auditService, authorizationRepo, authorizer, mailService)
 	sharedHandler := handler.NewSharedHandler(operations, shareGrantRepo, tree, projectRepo)
-	smtpRepo := repository.NewSMTPRepository(db)
-	mailService := service.NewMailService(smtpRepo, keyring, cfg.Server.BaseURL, logger)
-	cleanup.mail = mailService
-	if err := mailService.RotatePassword(ctx); err != nil {
-		return nil, fmt.Errorf("rotate smtp password: %w", err)
-	}
-
 	passwordLogin := service.PasswordLogin{
 		Users:    userRepo,
 		Tokens:   tokenRepo,
@@ -269,7 +269,6 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 		Settings:          settingsService,
 		Audit:             auditService,
 		Mail:              mailService,
-		Logger:            logger,
 		AllowRegistration: cfg.Features.EnableRegistration,
 	}
 	baseURLs := httpx.NewBaseURLs(cfg.Server.BaseURL, cfg.Server.AdditionalBaseURLs...)
@@ -343,7 +342,7 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 	if err != nil {
 		return nil, fmt.Errorf("failed to initialise frontend: %w", err)
 	}
-	shareHandler := handler.NewShareHandler(operations, shareLinkRepo, tree, projectRepo, auditService, settingsService, dropLimiter, sharePasswordLimiter, webServer.RenderPublicContents, handler.ShareUnlock{Key: cfg.Auth.JWTSecret, Secure: strings.HasPrefix(cfg.Server.BaseURL, "https://")}, logger)
+	shareHandler := handler.NewShareHandler(operations, shareLinkRepo, tree, projectRepo, auditService, settingsService, dropLimiter, sharePasswordLimiter, webServer.RenderPublicContents, handler.ShareUnlock{Key: cfg.Auth.JWTSecret, Secure: strings.HasPrefix(cfg.Server.BaseURL, "https://")}, logger, mailService)
 
 	r := chi.NewRouter()
 	// Deliberately not chi's RealIP: that one rewrites RemoteAddr from
@@ -407,6 +406,7 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 			ordinary := r.With(bodyLimit, middleware.RequireUnrestrictedPAT)
 			ordinary.Route("/users", func(r chi.Router) {
 				r.Get("/me", userHandler.GetMe)
+				r.With(middleware.RequireAccountAuth).Put("/me/email-notifications", authHandler.SetEmailNotifications)
 				r.With(middleware.RequireAccountAuth).Put("/me/password", authHandler.ChangePassword)
 				r.Get("/search", userHandler.Search)
 				r.Group(func(r chi.Router) {
@@ -628,6 +628,9 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 			QueuedOnly:  true,
 			Run:         fileTTLBackfill.Run,
 		},
+		jobs.NewFileDropJob(smtpRepo, mailService),
+		jobs.NewTokenExpiryJob(smtpRepo, mailService),
+		jobs.NewStorageWarningJob(smtpRepo, mailService),
 		jobs.NewTTLReaperJob(tree, settingsService.TrashRetentionDays, logger),
 		jobs.NewObjectReaperJob(objectDeletionRepo, storageMgr, logger),
 		jobs.NewTokenCleanupJob(tokenRepo, logger),

@@ -61,6 +61,7 @@ func (h *ShareHandler) uploadToLink(w http.ResponseWriter, r *http.Request, shar
 		writeJSONUploadError(w, err, "failed to upload file")
 		return
 	}
+	h.mail.RecordFileDrop(share.ID, record.ID)
 	metrics.UploadOperations.WithLabelValues("share_link", "completed").Inc()
 	metrics.UploadBytesTotal.AddInt64(record.SizeBytes)
 	Created(w, map[string]any{"name": record.Name, "size_bytes": record.SizeBytes})

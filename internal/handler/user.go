@@ -262,7 +262,7 @@ func (h *UserHandler) Invite(w http.ResponseWriter, r *http.Request) {
 			InternalError(w, "failed to load SMTP settings")
 			return
 		}
-		invite, token, err = h.userRepo.CreateInvite(ctx, user.ID, createdBy, inviteTTL, repository.PurposeInvite)
+		invite, token, err = h.userRepo.CreateInvite(ctx, user.ID, createdBy, inviteTTL, repository.PurposePasswordReset)
 	}
 	if errors.Is(err, repository.ErrUserNotFound) {
 		NotFound(w, "user not found")
@@ -579,7 +579,7 @@ func (h *UserHandler) Approve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, user := range users {
-		h.mail.SendApproved(r.Context(), user.Email)
+		h.mail.SendApproved(user.ID)
 	}
 	Success(w, users)
 }

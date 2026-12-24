@@ -8,8 +8,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
-	"net/mail"
 	"net/smtp"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -84,16 +84,6 @@ type MailService struct {
 	gen uint64
 }
 
-type mailJob struct {
-	// kind is a bounded label for metrics — "invitation", "password_reset",
-	// "approval_request", "approved", "test" — not the subject line. The subject is prose and would put
-	// unbounded cardinality into a time series.
-	kind    string
-	to      string
-	subject string
-	body    string
-}
-
 // mailQueueDepth is small on purpose. A backlog here means the relay is down,
 // and the useful behaviour then is to drop with a loud log rather than grow a
 // queue nobody will drain.
@@ -152,20 +142,15 @@ func (s *MailService) run() {
 	defer s.wg.Done()
 	for job := range s.queue {
 		metrics.MailQueueDepth.Set(float64(len(s.queue)))
-		started := time.Now()
 		ctx, cancel := context.WithTimeout(context.Background(), smtpTimeout)
-		err := s.send(ctx, job)
-		metrics.MailDeliveryDuration.WithLabelValues(job.kind).UpdateDuration(started)
-		if err != nil {
-			metrics.MailDeliveries.WithLabelValues(job.kind, "failure").Inc()
-			// Logged, never surfaced: the caller is often anonymous, and
-			// "delivery failed" tells a stranger the address exists.
-			s.logger.Error("could not deliver a message",
-				"kind", job.kind, "error", err)
-		} else {
-			metrics.MailDeliveries.WithLabelValues(job.kind, "success").Inc()
+		cfg, err := s.Relay(ctx)
+		if err == nil {
+			err = job.run(ctx, cfg)
 		}
 		cancel()
+		if err != nil && !errors.Is(err, repository.ErrSMTPNotConfigured) {
+			s.logger.Error("could not deliver a message", "kind", job.kind, "error", err)
+		}
 	}
 }
 
@@ -287,74 +272,6 @@ func (s *MailService) invalidateRelay() {
 	s.mu.Unlock()
 }
 
-// SendInvite queues the message an invited person receives. It never returns
-// an error the caller should act on: the invitation exists regardless, and the
-// link is on the administrator's screen.
-func (s *MailService) SendInvite(ctx context.Context, to, token string, ttl time.Duration) bool {
-	if !s.Configured(ctx) {
-		return false
-	}
-	s.enqueue(mailJob{kind: "invitation", to: to, subject: "You have been invited to FileMonk", body: strings.Join([]string{
-		"You have been given an account on FileMonk.",
-		"",
-		"Open this link to choose a password:",
-		s.InviteLink(token),
-		"",
-		"The link works once and expires in " + expiryDuration(ttl) + ". If it has expired, ask",
-		"whoever invited you for another.",
-	}, "\r\n")})
-	return true
-}
-
-// SendApprovalRequest tells an administrator that somebody signed up. The name
-// and address come from the identity provider, so whitespace is collapsed to
-// keep them from adding lines of their own to the message.
-func (s *MailService) SendApprovalRequest(to, name, email string) {
-	oneLine := func(v string) string { return strings.Join(strings.Fields(v), " ") }
-	s.enqueue(mailJob{kind: "approval_request", to: to, subject: "A FileMonk sign-up is waiting for approval", body: strings.Join([]string{
-		"Name:  " + oneLine(name),
-		"Email: " + oneLine(email),
-		"",
-		"They cannot sign in until an administrator approves them:",
-		s.baseURL + "/admin/users?status=pending",
-	}, "\r\n")})
-}
-
-// SendApproved tells somebody their sign-up was approved.
-func (s *MailService) SendApproved(ctx context.Context, to string) {
-	if !s.Configured(ctx) {
-		return
-	}
-	s.enqueue(mailJob{kind: "approved", to: to, subject: "Your FileMonk account is ready", body: strings.Join([]string{
-		"An administrator approved your account. Sign in here:",
-		s.baseURL + "/login",
-	}, "\r\n")})
-}
-
-func (s *MailService) SendPasswordReset(to, token string, ttl time.Duration) {
-	s.enqueue(s.passwordResetMessage(to, token, ttl))
-}
-
-func (s *MailService) DeliverPasswordReset(ctx context.Context, relay *repository.SMTPConfig, to, token string, ttl time.Duration) error {
-	ctx, cancel := context.WithTimeout(ctx, smtpTimeout)
-	defer cancel()
-	return s.sendWithRelay(ctx, relay, s.passwordResetMessage(to, token, ttl))
-}
-
-func (s *MailService) passwordResetMessage(to, token string, ttl time.Duration) mailJob {
-	return mailJob{kind: "password_reset", to: to, subject: "Reset your FileMonk password", body: strings.Join([]string{
-		"Someone asked to reset the password for this account.",
-		"",
-		"Open this link to choose a new one:",
-		s.baseURL + "/reset#" + token,
-		"",
-		"The link works once and expires in " + expiryDuration(ttl) + ". Setting a new password signs out",
-		"every device currently using the account.",
-		"",
-		"If this was not you, nothing has changed and you can ignore this.",
-	}, "\r\n")}
-}
-
 func expiryDuration(ttl time.Duration) string {
 	for _, unit := range []struct {
 		duration time.Duration
@@ -379,86 +296,40 @@ func expiryDuration(ttl time.Duration) string {
 // so synchronously so a misconfiguration is discovered here rather than in a
 // lost invitation.
 func (s *MailService) SendTest(ctx context.Context, to string) error {
-	ctx, cancel := context.WithTimeout(ctx, smtpTimeout)
-	defer cancel()
-
-	return s.send(ctx, mailJob{
-		kind:    "test",
-		to:      to,
-		subject: "FileMonk test message",
-		body:    "If you are reading this, FileMonk can send mail.",
+	return s.deliver(ctx, "test", func(context.Context) (string, message, error) {
+		return to, s.testMessage(), nil
 	})
 }
 
-func (s *MailService) enqueue(job mailJob) {
+func (s *MailService) enqueue(job mailJob) bool {
 	s.sendMu.RLock()
 	defer s.sendMu.RUnlock()
 	if s.closed {
 		metrics.MailDropped.WithLabelValues(job.kind, "shutting_down").Inc()
 		// Shutting down. A detached reset goroutine can still arrive here.
-		return
+		return false
 	}
 
 	select {
 	case s.queue <- job:
 		metrics.MailQueueDepth.Set(float64(len(s.queue)))
+		return true
 	default:
 		metrics.MailDropped.WithLabelValues(job.kind, "queue_full").Inc()
 		// Full means the relay is not keeping up. Dropping loudly beats
 		// blocking a request or growing without bound.
 		s.logger.Error("mail queue is full, dropping a message",
-			"subject", job.subject)
+			"kind", job.kind)
+		return false
 	}
 }
 
-// buildMessage is the only place headers are assembled.
-//
-// Every value that reaches a header passes the CR/LF check below. A newline in
-// a display name or subject would otherwise let whoever controls that value
-// add headers of their own — a Bcc to somewhere else being the obvious one.
-// Rejected rather than stripped: silently altering a name hides the attempt,
-// and there is no legitimate newline in any of these fields.
-func buildMessage(fromName, fromAddr, to, subject, body string) (string, error) {
-	for label, v := range map[string]string{
-		"sender name": fromName, "sender address": fromAddr,
-		"recipient": to, "subject": subject,
-	} {
-		if strings.ContainsAny(v, "\r\n") {
-			return "", fmt.Errorf("refusing to send: the %s contains a line break", label)
-		}
+func (s *MailService) sendWithRelay(ctx context.Context, cfg *repository.SMTPConfig, to string, m message) error {
+	base, err := url.Parse(s.baseURL)
+	if err != nil || base.Hostname() == "" {
+		return errors.New("invalid mail base URL")
 	}
-
-	if _, err := mail.ParseAddress(to); err != nil {
-		return "", fmt.Errorf("refusing to send: %q is not a valid address", to)
-	}
-
-	from := mail.Address{Name: fromName, Address: fromAddr}
-	rcpt := mail.Address{Address: to}
-
-	var b strings.Builder
-	fmt.Fprintf(&b, "From: %s\r\n", from.String())
-	fmt.Fprintf(&b, "To: %s\r\n", rcpt.String())
-	fmt.Fprintf(&b, "Subject: %s\r\n", subject)
-	fmt.Fprintf(&b, "Date: %s\r\n", time.Now().Format(time.RFC1123Z))
-	b.WriteString("MIME-Version: 1.0\r\n")
-	b.WriteString("Content-Type: text/plain; charset=utf-8\r\n")
-	b.WriteString("\r\n")
-	b.WriteString(body)
-	b.WriteString("\r\n")
-
-	return b.String(), nil
-}
-
-func (s *MailService) send(ctx context.Context, job mailJob) error {
-	cfg, err := s.Relay(ctx)
-	if err != nil {
-		return err
-	}
-	return s.sendWithRelay(ctx, cfg, job)
-}
-
-func (s *MailService) sendWithRelay(ctx context.Context, cfg *repository.SMTPConfig, job mailJob) error {
-	msg, err := buildMessage(cfg.FromName, cfg.FromAddress, job.to, job.subject, job.body)
+	msg, err := buildMessage(cfg.FromName, cfg.FromAddress, to, base.Host, m)
 	if err != nil {
 		return err
 	}
@@ -501,6 +372,9 @@ func (s *MailService) sendWithRelay(ctx context.Context, cfg *repository.SMTPCon
 		}
 	}()
 
+	if err := c.Hello(base.Hostname()); err != nil {
+		return fmt.Errorf("relay greeting failed: %w", err)
+	}
 	if cfg.TLSMode == repository.TLSStartTLS {
 		// Certificate verification is on. A relay with a self-signed
 		// certificate is a configuration to fix, not to work around silently —
@@ -523,7 +397,7 @@ func (s *MailService) sendWithRelay(ctx context.Context, cfg *repository.SMTPCon
 	if err := c.Mail(cfg.FromAddress); err != nil {
 		return fmt.Errorf("relay refused the sender: %w", err)
 	}
-	if err := c.Rcpt(job.to); err != nil {
+	if err := c.Rcpt(to); err != nil {
 		return fmt.Errorf("relay refused the recipient: %w", err)
 	}
 

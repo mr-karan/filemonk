@@ -127,15 +127,6 @@ func (r *UserRepository) CountPendingApprovals(ctx context.Context) (int, error)
 	return int(total), nil
 }
 
-// AdminEmails returns the addresses of administrators who have signed in.
-func (r *UserRepository) AdminEmails(ctx context.Context) ([]string, error) {
-	emails, err := r.db.Queries.ListAdminEmails(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("failed to list administrator addresses: %w", err)
-	}
-	return emails, nil
-}
-
 func (r *UserRepository) ListServiceAccounts(ctx context.Context, limit, offset int) ([]*model.User, int, error) {
 	total, err := r.db.Queries.CountServiceAccounts(ctx)
 	if err != nil {

@@ -1816,6 +1816,23 @@ paths:
       responses:
         '200': { $ref: '#/components/responses/UserWithStorage' }
         'default': { $ref: '#/components/responses/Error' }
+  /api/v1/users/me/email-notifications:
+    put:
+      operationId: setEmailNotifications
+      summary: Enable or disable optional email for the signed-in user
+      description: Requires a browser session or JWT. Account and security messages stay enabled.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [enabled]
+              properties:
+                enabled: { type: boolean }
+      responses:
+        '204': { description: Email preference saved }
+        'default': { $ref: '#/components/responses/Error' }
   /api/v1/users/me/password:
     put:
       operationId: changeCurrentUserPassword

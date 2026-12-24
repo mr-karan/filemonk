@@ -292,10 +292,11 @@ func TestApprovalMail(t *testing.T) {
 	}
 
 	person := newcomer("mailed")
-	person.Name = "Mailed\r\nhttps://phish.example"
+	person.Name = "Mailed\r\nhttps://phish.example.com"
 	assertSSOErrorRedirect(t, ssoSignIn(t, env, fake, person), "pending_approval")
 	request := next()
-	for _, want := range []string{"To: <admin@example.com>", "Name:  Mailed https://phish.example\r\n", "/admin/users?status=pending"} {
+	request += mailText(t, request)
+	for _, want := range []string{"To: <admin@example.com>", "Name: Mailed https://phish.example.com\r\n", "/admin/users?status=pending"} {
 		if !strings.Contains(request, want) {
 			t.Errorf("approval request is missing %q:\n%s", want, request)
 		}

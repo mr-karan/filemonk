@@ -1,7 +1,7 @@
 {{ define "page-account" }}
 {{ template "header" . }}
 
-<section>
+<section x-data="accountView">
 	<header class="page-header">
 		<div>
 			<h1 class="page-title">Account</h1>
@@ -18,7 +18,19 @@
 		<p>{{ FormatBytes .Storage.StorageUsed }} used{{ if .Storage.EffectiveStorageQuotaBytes }} of {{ FormatBytes .Storage.EffectiveStorageQuotaBytes }}{{ end }}</p>
 	</article>
 
-	<article class="card settings-section" x-data="accountView">
+	{{ if .MailConfigured }}
+	<article class="card settings-section">
+		<header><h2 class="card-title">Email</h2></header>
+		<label data-field>
+			<input type="checkbox" role="switch" data-cy="email-notifications" {{ if .User.EmailNotifications }}checked{{ end }}
+				@change="saveNotifications($event.target)" :disabled="isLoading('notifications')" aria-describedby="notifications-help" />
+			Email me about projects, shares and storage
+			<small data-hint id="notifications-help">Includes file drops and expiring access tokens. Account and security emails stay on.</small>
+		</label>
+	</article>
+	{{ end }}
+
+	<article class="card settings-section">
 		<header>
 			<h2 class="card-title">Password</h2>
 			{{ if .User.PasswordHash }}<p class="section-hint">Changing it signs you out on other devices.</p>{{ end }}

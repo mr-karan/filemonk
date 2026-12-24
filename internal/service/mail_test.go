@@ -30,7 +30,7 @@ func TestBuildMessageRefusesHeaderInjection(t *testing.T) {
 	}
 
 	for label, c := range cases {
-		if _, err := buildMessage(c.name, c.from, c.to, c.subject, "body"); err == nil {
+		if _, err := buildMessage(c.name, c.from, c.to, "example.com", message{Subject: c.subject}); err == nil {
 			t.Errorf("a line break in the %s was accepted — that is a header injection", label)
 		}
 	}
@@ -39,7 +39,7 @@ func TestBuildMessageRefusesHeaderInjection(t *testing.T) {
 // TestBuildMessageProducesOneRecipient is the positive case, and checks the
 // message has exactly the headers it should.
 func TestBuildMessageProducesOneRecipient(t *testing.T) {
-	msg, err := buildMessage("FileMonk", "noreply@example.com", "person@example.com", "Hello", "Body text")
+	msg, err := buildMessage("FileMonk", "noreply@example.com", "person@example.com", "example.com", message{Subject: "Hello", Heading: "Body text"})
 	if err != nil {
 		t.Fatalf("a legitimate message was refused: %v", err)
 	}
@@ -61,7 +61,7 @@ func TestBuildMessageProducesOneRecipient(t *testing.T) {
 // TestBuildMessageRejectsAnUnparseableRecipient stops a malformed address
 // reaching the relay as a bare string.
 func TestBuildMessageRejectsAnUnparseableRecipient(t *testing.T) {
-	if _, err := buildMessage("FileMonk", "noreply@example.com", "not-an-address", "Hi", "Body"); err == nil {
+	if _, err := buildMessage("FileMonk", "noreply@example.com", "not-an-address", "example.com", message{Subject: "Hi"}); err == nil {
 		t.Error("an address with no @ was accepted")
 	}
 }

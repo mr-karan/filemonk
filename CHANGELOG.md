@@ -7,6 +7,10 @@ FileMonk uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Password changes and completed resets now send a security notice.
+- **Account** lets you turn off email about project membership, direct shares,
+  file drops, expiring access tokens and project storage limits.
+- `just mail-preview DIR` writes HTML and plain-text samples for every email.
 - Instance administrators can issue, list, and revoke individual service
   account tokens under **Administration > Service accounts**. The form
   defaults to read-only access for 90 days and requires a project choice.
@@ -18,6 +22,9 @@ FileMonk uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Email now includes HTML and plain text, a specific subject, the public
+  site name and a reason for delivery. FileMonk sets a unique Message-ID
+  and greets the mail relay with the public hostname.
 - Updated the Go modules, UI packages, build tools, and the SeaweedFS and AWS
   CLI images in the Compose files.
 - The project page puts the file list first. Search and filters sit in one row

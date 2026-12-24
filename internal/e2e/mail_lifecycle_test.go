@@ -186,8 +186,8 @@ func smtpSink(t *testing.T) (addr string, received <-chan string) {
 					}
 					body.WriteString(l)
 				}
-				say("250 queued")
 				out <- body.String()
+				say("250 queued")
 			case cmd == "QUIT":
 				say("221 bye")
 				return
@@ -298,7 +298,7 @@ func TestMailClosesConnectionWhenRelayRejectsQuit(t *testing.T) {
 				return err
 			}
 			for _, exchange := range []struct{ command, reply string }{
-				{"EHLO ", "250 sink\r\n"},
+				{"EHLO files.example.com\r\n", "250 sink\r\n"},
 				{"MAIL FROM:", "550 sender refused\r\n"},
 				{"QUIT\r\n", "500 quit refused\r\n"},
 			} {
@@ -331,7 +331,7 @@ func TestMailClosesConnectionWhenRelayRejectsQuit(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("save relay config: %v", err)
 	}
-	mail := service.NewMailService(repo, nil, "https://files.example.test", slog.New(slog.DiscardHandler))
+	mail := service.NewMailService(repo, nil, "https://files.example.com:8443", slog.New(slog.DiscardHandler))
 	defer mail.Close()
 
 	var smtpErr *textproto.Error

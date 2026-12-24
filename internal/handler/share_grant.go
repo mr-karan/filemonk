@@ -19,6 +19,7 @@ import (
 
 // ShareGrantHandler manages authenticated grants to users and groups.
 type ShareGrantHandler struct {
+	mail         *service.MailService
 	shareRepo    *repository.ShareGrantRepository
 	tree         *repository.TreeStore
 	userRepo     *repository.UserRepository
@@ -36,8 +37,10 @@ func NewShareGrantHandler(
 	auditService *service.AuditService,
 	roles *repository.AuthorizationRepository,
 	authorizer *authorization.Evaluator,
+	mail *service.MailService,
 ) *ShareGrantHandler {
 	return &ShareGrantHandler{
+		mail:         mail,
 		shareRepo:    shareRepo,
 		tree:         tree,
 		userRepo:     userRepo,
@@ -157,9 +160,12 @@ func (h *ShareGrantHandler) Create(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	newIDs := make([]uuid.UUID, len(req.Subjects))
 	grants := make([]*model.ShareGrant, 0, len(req.Subjects))
-	for _, subject := range req.Subjects {
+	for i, subject := range req.Subjects {
+		newIDs[i] = repository.NewUUID()
 		grants = append(grants, &model.ShareGrant{
+			ID:           newIDs[i],
 			ProjectID:    project.ID,
 			ResourceType: req.ResourceType,
 			ResourceID:   req.ResourceID,
@@ -178,7 +184,11 @@ func (h *ShareGrantHandler) Create(w http.ResponseWriter, r *http.Request) {
 	}
 
 	recipients := make([]map[string]string, 0, len(grants))
-	for _, grant := range grants {
+	for i, grant := range grants {
+		// An upsert keeps the old ID when it only changes an existing role.
+		if grant.ID == newIDs[i] && grant.SubjectType == model.ShareSubjectUser && grant.SubjectID != user.ID {
+			h.mail.SendShared(user.Name, grant.ID)
+		}
 		recipients = append(recipients, map[string]string{
 			"type": string(grant.SubjectType), "id": grant.SubjectID.String(),
 			"name":     recipientLabels[ShareGrantSubject{Type: grant.SubjectType, ID: grant.SubjectID}],
