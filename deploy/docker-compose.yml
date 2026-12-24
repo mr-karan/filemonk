@@ -66,7 +66,7 @@ services:
     restart: unless-stopped
 
   seaweedfs:
-    image: chrislusf/seaweedfs:4.55
+    image: chrislusf/seaweedfs:4.59
     command: ["mini", "-dir=/data", "-s3.port=9000", "-s3.config=/etc/seaweedfs/s3.json"]
     configs:
       - source: seaweedfs_s3
@@ -78,7 +78,7 @@ services:
     restart: unless-stopped
 
   s3-init:
-    image: amazon/aws-cli:2.42.6
+    image: amazon/aws-cli:2.44.8
     environment:
       AWS_ENDPOINT_URL: http://seaweedfs:9000
       AWS_DEFAULT_REGION: us-east-1

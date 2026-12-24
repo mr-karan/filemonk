@@ -16,6 +16,16 @@ FileMonk uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
   and token issuance and revocation. File operations over REST, resumable
   uploads, and WebDAV include the calling token's ID.
 
+### Changed
+
+- Updated the Go modules, UI packages, build tools, and the SeaweedFS and AWS
+  CLI images in the Compose files.
+
+### Security
+
+- markdown-it 15.2.1 for Markdown previews. It fixes inputs that made parsing
+  very slow.
+
 ### Fixed
 
 - Expired access tokens now show **Expired** and have no revoke action.
