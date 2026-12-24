@@ -5,8 +5,20 @@ FileMonk uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+### Added
+
+- Instance administrators can issue, list, and revoke individual service
+  account tokens under **Administration > Service accounts**. The form
+  defaults to read-only access for 90 days and requires a project choice.
+- `GET /api/v1/service-accounts/{id}/tokens` lists token metadata.
+  `DELETE /api/v1/service-accounts/{id}/tokens/{tokenID}` revokes one token.
+- The audit log records service account creation, renaming, and deletion,
+  and token issuance and revocation. File operations over REST, resumable
+  uploads, and WebDAV include the calling token's ID.
+
 ### Fixed
 
+- Expired access tokens now show **Expired** and have no revoke action.
 - WebDAV could hide an edit or let a stale save overwrite it when two versions
   had the same size and timestamp. File ETags now identify the revision.
 - A slow WebDAV upload or copy could overwrite a file after someone moved it

@@ -258,8 +258,8 @@ is and is not:
   has no account to attribute the group to until the first administrator
   exists.
 - **Service accounts are excluded, deliberately.** "Everybody with an account
-  on this instance" describes people. A service account is a credential a
-  person made for a script. Putting it in the default team would silently
+  on this instance" describes people. A service account gives a script its own
+  identity. Putting it in the default team would silently
   grant that script whatever the team is granted, for as long as it exists.
   Access for a bot should be something someone decided: add it to a project
   or a real team by hand.
@@ -309,8 +309,12 @@ Every change lands in the audit log: `member.add`, `member.update`, and
 `/p/{slug}/audit` and `GET /api/v1/projects/{slug}/audit`, and to instance
 administrators at `/admin/audit`.
 
-Personal access tokens and service accounts act within their owner's roles and
-grants, further narrowed by the token's own scope: `read_only` (default
-`true`), optional single-project restriction (`project_slug`), and explicit
-`admin` scope for instance administration. Service accounts reach nothing until
-explicitly added to a project, team, or share grant.
+A token can only narrow the roles and grants of the account that owns it.
+Tokens default to read-only access. Set `project_slug` to restrict a token
+to one project. Only an instance administrator's personal token can include
+`admin` access, and only without a project restriction.
+
+A [service account](../guides/service-accounts.md) has its own memberships
+and grants. It inherits nothing from the administrator who creates it.
+Add its generated address to a project before issuing a token for that
+project. A share grant alone does not give the account project membership.
