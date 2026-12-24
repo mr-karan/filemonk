@@ -8,9 +8,10 @@ description: >-
 # Uploads
 
 Open a project folder and drop files or folders onto the listing. You can also
-select **Upload** or **Upload folder**. Your role needs permission to upload, and
-**Upload folder** also needs permission to create folders. FileMonk recreates the
-folder tree and reuses folders that exist.
+select **Upload**, or open the menu beside it for **Upload folder** and **Upload
+with an expiry**. Your role needs permission to upload, and **Upload folder** also
+needs permission to create folders. FileMonk recreates the folder tree and reuses
+folders that exist.
 
 There are other ways in:
 
@@ -40,16 +41,17 @@ are a single request. They cannot resume.
 
 ## When the name is taken
 
-Choose what happens in **On conflict** before you upload:
+FileMonk asks once, before anything uploads, and the answer covers every file
+whose name is taken. The other files upload as usual.
 
-- **Replace existing** adds a new version of the file and keeps the old one in
-  its [version history](versions.md). This is the default if you may delete files.
+- **Replace** adds a new version of the file and keeps the old one in its
+  [version history](versions.md). You see this choice if you may delete files.
 - **Keep both** stores the new file under a numbered name, such as
-  `report (1).pdf`. This is the default for everyone else.
-- **Skip existing** leaves the file in the folder alone.
+  `report (1).pdf`.
+- **Skip** leaves the file in the folder alone.
 
-You can change the choice for one file in the upload panel until it starts. A file
-and a folder cannot share a name in the same folder either.
+**Cancel** uploads nothing. A file and a folder cannot share a name in the same
+folder either.
 
 ## Limits
 

@@ -73,7 +73,7 @@ Open [http://localhost:8080](http://localhost:8080) and sign in.
    **Create link**.
 5. Open the link in a private window to see what the other person sees.
 
-![A project's file listing, with buttons to upload files, add a folder, manage members, and open the audit log and trash](screenshots/03-file-browser.png){ width="1760" height="1180" }
+![A project's file listing, with a search box above the list, buttons to add a folder and upload, and a menu for members, settings, the audit log, and trash](screenshots/03-file-browser.png){ width="1760" height="1180" }
 
 Links use the address in `FILEMONK_BASE_URL`, which is `http://localhost:8080`
 for now. They work for other people once you follow [Deployment](deployment.md).

@@ -94,7 +94,7 @@ export function folderUpload({ basePath, folderID, canCreateFolders, enabled }) 
         for (const { file, parents } of batch.files) {
           uploads.push({ file, folderID: await ensurePath(parents), relativeName: [...parents, file.name].join('/') });
         }
-        if (uploads.length) this.enqueueUploads(uploads);
+        if (uploads.length) await this.enqueueUploads(uploads);
         else if (batch.folders.length) u.reload('Folders uploaded');
       } catch (err) {
         u.toastError(err);

@@ -54,11 +54,31 @@ function folderActions({ basePath, createFolder, rename, recovery, removed }) {
 }
 
 function projectFolderView({
-  basePath, folderIDs, slug, folderID, userID, canUpload, canCreateFolders, replaceTargets, canDelete,
+  basePath, folderIDs, slug, folderID, userID, canUpload, canCreateFolders, canDelete,
   groups, memberRole, grantRole, shareExpiry, linksEnabled, ownerID, maxTTLDays = 0,
 }) {
   const folderSet = new Set(folderIDs);
-  const targetsByFolder = new Map([[folderID, new Map(replaceTargets?.map(target => [target.name, target]))]]);
+
+  // Ask once per batch, and only when a name is taken. The listing is read
+  // again because someone else may have added a file since the page loaded.
+  async function resolveConflicts(entries) {
+    try {
+      const taken = new Map();
+      for (const destination of new Set(entries.map(entry => entry.folderID || folderID))) {
+        const listing = await api('uploadTargets', `${basePath}/folders/${destination}`, 'GET', null, { silent: true });
+        taken.set(destination, new Map((listing.files || []).map(file => [file.name, file])));
+      }
+      const checked = entries.map(entry => ({ ...entry, target: taken.get(entry.folderID || folderID).get(entry.file.name) }));
+      const names = checked.filter(entry => entry.target).map(entry => entry.file.name);
+      if (!names.length) return checked;
+      const conflictPolicy = await this.askConflict(names, checked.length);
+      return conflictPolicy ? checked.map(entry => (entry.target ? { ...entry, conflictPolicy } : entry)) : [];
+    } catch (err) {
+      u.toastError(err);
+      return [];
+    }
+  }
+
   return mixin(
     folderActions({
       basePath,
@@ -70,12 +90,12 @@ function projectFolderView({
     moveEntries(basePath, folderSet),
     shareMixin({ slug, groups, defaultRole: grantRole, expiry: shareExpiry, linksEnabled }),
     membersMixin({ slug, ownerID, defaultRole: memberRole }),
-    uploadQueue({ canUpload, working: 'Checking file…', onBatchSettled: refreshAfterUpload }),
+    uploadQueue({ canUpload, working: 'Checking file…', prepare: resolveConflicts, onBatchSettled: refreshAfterUpload }),
     folderUpload({ basePath, folderID, canCreateFolders, enabled: canUpload }),
     {
       uploadScope: { slug, folderID, userID },
-      // Replacing keeps the previous version when the caller can delete files.
-      uploadConflictPolicy: canDelete ? 'replace' : 'keep_both',
+      uploadTTL: '',
+      conflict: { title: '', others: '', policy: canDelete ? 'replace' : 'keep_both', answer: null },
       expiryTarget: { id: null, name: '', isFolder: false },
       expiryForm: { days: '' },
 
@@ -85,13 +105,35 @@ function projectFolderView({
         u.reload('Project settings saved');
       },
 
+      pickFiles(ttlDays = '') {
+        this.uploadTTL = ttlDays;
+        this.$refs.fileInput.click();
+      },
+
+      askConflict(names, total) {
+        const others = total - names.length;
+        this.conflict.title = names.length === 1 ? `“${names[0]}” already exists` : `${names.length} files already exist`;
+        this.conflict.others = others ? `The other ${others === 1 ? 'file uploads' : `${others} files upload`} as usual.` : '';
+        this.$refs.conflictDialog.returnValue = '';
+        this.$refs.conflictDialog.showModal();
+        return new Promise(resolve => { this.conflict.answer = resolve; });
+      },
+
+      answerConflict(policy) {
+        this.conflict.answer?.(policy);
+        this.conflict.answer = null;
+      },
+
       searchUploaders: [],
       searchUploadersLoaded: false,
-      async loadSearchUploaders(open) {
-        if (!open || this.searchUploadersLoaded) return;
+      async openFilters() {
+        this.$refs.filterDialog.showModal();
+        if (this.searchUploadersLoaded) return;
         this.searchUploadersLoaded = true;
         try {
-          this.searchUploaders = await api('uploaders', `${basePath}/search/uploaders`, 'GET', null, { silent: true });
+          const uploaders = await api('uploaders', `${basePath}/search/uploaders`, 'GET', null, { silent: true });
+          const chosen = new URLSearchParams(window.location.search).get('uploader');
+          this.searchUploaders = uploaders.filter(person => person.id !== chosen);
         } catch {
           this.searchUploadersLoaded = false;
         }
@@ -130,19 +172,11 @@ function projectFolderView({
       async sendUpload(up) {
         const destination = up.folderID || folderID;
         const scope = { ...this.uploadScope, folderID: destination };
-        const metadata = { folder_id: destination, conflict_policy: up.record?.conflictPolicy || up.conflictPolicy || this.uploadConflictPolicy };
+        const metadata = { folder_id: destination, conflict_policy: up.record?.conflictPolicy || up.conflictPolicy || 'error' };
         if (up.ttlDays) metadata.ttl_days = up.ttlDays;
         if (metadata.conflict_policy === 'replace' && !up.record) {
-          if (!targetsByFolder.has(destination)) {
-            const listing = await api('uploadTargets', `${basePath}/folders/${destination}`, 'GET', null, { silent: true });
-            const targets = (listing.files || []).map(file => [file.name, { fileID: file.id, revisionID: file.revision_id }]);
-            targetsByFolder.set(destination, new Map(targets));
-          }
-          const target = targetsByFolder.get(destination).get(up.file.name);
-          if (target) {
-            metadata.replace_file_id = target.fileID;
-            metadata.expected_revision_id = target.revisionID;
-          } else { metadata.conflict_policy = 'error'; }
+          metadata.replace_file_id = up.target.id;
+          metadata.expected_revision_id = up.target.revision_id;
         }
         const result = await uploadFile({
           endpoint: uploadEndpoint(slug),

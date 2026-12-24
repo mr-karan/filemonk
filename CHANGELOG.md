@@ -20,6 +20,16 @@ FileMonk uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 - Updated the Go modules, UI packages, build tools, and the SeaweedFS and AWS
   CLI images in the Compose files.
+- The project page puts the file list first. Search and filters sit in one row
+  on top of the list, uploads are one button with a menu, and members, project
+  settings, the audit log, and trash are in the project menu (**⋮**).
+- Uploading a name that is taken now asks once what to do: replace, keep both,
+  or skip. The page checks the folder as it is at that moment. The **On
+  conflict** control and the per-file choices are gone.
+- The project page shows how long new files are kept, and **Upload with an
+  expiry** sets a different time for one batch.
+- Search filters offer choices for file type, size, and uploader in place of
+  free text, and each active filter can be removed on its own.
 
 ### Security
 

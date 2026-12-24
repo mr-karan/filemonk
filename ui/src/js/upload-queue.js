@@ -2,7 +2,9 @@ import { API_PREFIX } from './main.js';
 import { preflightUpload, uploadError, uploadStatusText } from './upload.js';
 import * as u from './utils.js';
 
-export function uploadQueue({ canUpload, waiting = 'Queued', working, onBatchSettled }) {
+// prepare can add a conflict policy to entries before they are queued, or
+// return none of them to call the upload off.
+export function uploadQueue({ canUpload, waiting = 'Queued', working, prepare, onBatchSettled }) {
   let nextID = 0;
   return {
     canUpload,
@@ -59,19 +61,19 @@ export function uploadQueue({ canUpload, waiting = 'Queued', working, onBatchSet
       this.enqueue([...(e.dataTransfer.files || [])]);
     },
 
-    enqueue(files) {
-      this.enqueueUploads(files.map(file => ({ file })));
+    enqueue(files, ttlDays = '') {
+      return this.enqueueUploads(files.map(file => ({ file, ttlDays })));
     },
 
-    enqueueUploads(entries) {
-      const ttlDays = this.$refs?.uploadTTL?.value || '';
-      for (const { file, folderID, relativeName } of entries) {
+    async enqueueUploads(selected) {
+      const entries = prepare ? await prepare.call(this, selected) : selected;
+      for (const { file, folderID, relativeName, ttlDays, conflictPolicy, target } of entries) {
         const preflight = preflightUpload(file);
         const up = {
           id: ++nextID, name: relativeName || file.name, folderID, file: preflight.allowed ? file : null,
           progress: 0, state: preflight.allowed ? 'queued' : 'error',
           statusText: preflight.allowed ? waiting : preflight.statusText,
-          controller: null, record: null, conflictPolicy: '', ttlDays,
+          controller: null, record: null, conflictPolicy, target, ttlDays,
         };
         this.uploads.push(up);
         this.pendingUploads.push(up);

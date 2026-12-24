@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test'
-import { login, createProject, deleteProject, uploadFile } from './helpers'
+import { answerConflict, login, createProject, deleteProject, uploadFile } from './helpers'
 
 test('skip preserves the original and keep-both shows the resulting filename', async ({ page }) => {
   await login(page)
@@ -7,12 +7,12 @@ test('skip preserves the original and keep-both shows the resulting filename', a
   try {
     await page.goto(`/p/${slug}`)
     await uploadFile(page, 'report.txt', 'original')
-    await page.locator('[data-cy="upload-conflict-policy"]').selectOption('skip')
     const input = page.locator('[data-cy="upload-input"]')
     await input.setInputFiles({ name: 'report.txt', mimeType: 'text/plain', buffer: Buffer.from('replacement') })
+    await answerConflict(page, 'skip')
     await expect(page.locator('[data-cy="upload-item"]').getByRole('status')).toContainText('Skipped')
-    await page.locator('[data-cy="upload-conflict-policy"]').selectOption('keep_both')
     await input.setInputFiles({ name: 'report.txt', mimeType: 'text/plain', buffer: Buffer.from('replacement') })
+    await answerConflict(page, 'keep-both')
     await expect(page.locator('[data-cy="upload-item"]').last().getByRole('status')).toHaveText('Uploaded as report (1).txt')
     await page.locator('[data-cy="upload-refresh"]').click()
     const original = page.locator('tr[data-name="report.txt"] [data-cy="file-link"]')
@@ -36,11 +36,12 @@ test('a batch choice skips every conflicting file and retains each outcome', asy
     await page.goto(`/p/${slug}`)
     await uploadFile(page, 'one.txt', 'one')
     await uploadFile(page, 'two.txt', 'two')
-    await page.locator('[data-cy="upload-conflict-policy"]').selectOption('skip')
     await page.locator('[data-cy="upload-input"]').setInputFiles([
       { name: 'one.txt', mimeType: 'text/plain', buffer: Buffer.from('new one') },
       { name: 'two.txt', mimeType: 'text/plain', buffer: Buffer.from('new two') },
     ])
+    await expect(page.locator('[data-cy="conflict-dialog"]')).toContainText('2 files already exist')
+    await answerConflict(page, 'skip')
     for (const [name, original] of [['one.txt', 'one'], ['two.txt', 'two']]) {
       const item = page.locator(`[data-cy="upload-item"][data-name="${name}"]`)
       await expect(item.getByRole('status')).toContainText('Skipped')
@@ -48,6 +49,68 @@ test('a batch choice skips every conflicting file and retains each outcome', asy
       const href = await link.getAttribute('href')
       expect(await (await page.request.get(href || '')).text()).toBe(original)
     }
+  } finally {
+    await deleteProject(page, slug)
+  }
+})
+
+test('only taken names ask, against the current listing, and cancel uploads nothing', async ({ page }) => {
+  await login(page)
+  const slug = await createProject(page, 'Conflict prompt')
+  try {
+    await page.goto(`/p/${slug}`)
+    await uploadFile(page, 'fresh.txt', 'no prompt for a new name')
+
+    // Added after this page loaded, as another person would.
+    const added = await page.request.post(`/api/v1/projects/${slug}/files`, {
+      multipart: { file: { name: 'late.txt', mimeType: 'text/plain', buffer: Buffer.from('theirs') } },
+    })
+    expect(added.status()).toBe(201)
+    const files = ['late.txt', 'new.txt'].map(name => ({ name, mimeType: 'text/plain', buffer: Buffer.from('mine') }))
+    const dialog = page.locator('[data-cy="conflict-dialog"]')
+    await page.locator('[data-cy="upload-input"]').setInputFiles(files)
+    await expect(dialog).toContainText('“late.txt” already exists')
+    await expect(dialog).toContainText('The other file uploads as usual.')
+    await page.keyboard.press('Escape')
+    await expect(dialog).toBeHidden()
+    await expect(page.locator('[data-cy="upload-item"]')).toHaveCount(0)
+
+    await page.locator('[data-cy="upload-input"]').setInputFiles(files)
+    await page.locator('[data-cy="conflict-cancel"]').click()
+    await expect(dialog).toBeHidden()
+    await expect(page.locator('[data-cy="upload-item"]')).toHaveCount(0)
+
+    // Enter takes the highlighted choice, not the Cancel button before it.
+    await page.locator('[data-cy="upload-input"]').setInputFiles(files)
+    await page.locator('[data-cy="conflict-replace"]').press('Enter')
+    await expect(page.locator('tr[data-name="new.txt"]')).toBeVisible()
+    const href = await page.locator('tr[data-name="late.txt"] [data-cy="file-link"]').getAttribute('href')
+    expect(await (await page.request.get(href || '')).text()).toBe('mine')
+  } finally {
+    await deleteProject(page, slug)
+  }
+})
+
+test('an expiry chosen for one upload does not carry over to the next', async ({ page }) => {
+  await login(page)
+  const slug = await createProject(page, 'Upload expiry')
+  try {
+    await page.goto(`/p/${slug}`)
+    await page.locator('[data-cy="btn-upload-menu"]').click()
+    await page.locator('[data-cy="btn-upload-ttl"]').click()
+    await page.locator('[data-cy="upload-ttl"]').selectOption('7')
+    let chooser = page.waitForEvent('filechooser')
+    await page.locator('[data-cy="btn-upload-ttl-pick"]').click()
+    await (await chooser).setFiles({ name: 'week.txt', mimeType: 'text/plain', buffer: Buffer.from('week') })
+    await expect(page.locator('tr[data-name="week.txt"]')).toContainText('Expires')
+    chooser = page.waitForEvent('filechooser')
+    await page.locator('[data-cy="btn-upload"]').click()
+    await (await chooser).setFiles({ name: 'plain.txt', mimeType: 'text/plain', buffer: Buffer.from('plain') })
+    await expect(page.locator('tr[data-name="plain.txt"]')).toBeVisible()
+    const listing = await (await page.request.get(`/api/v1/projects/${slug}/search?q=.txt`)).json()
+    const expiry = Object.fromEntries(listing.data.files.map((f: any) => [f.name, f.expires_at]))
+    expect(new Date(expiry['week.txt']).getTime()).toBeLessThan(Date.now() + 8 * 86400_000)
+    expect(expiry['plain.txt']).not.toBe(expiry['week.txt'])
   } finally {
     await deleteProject(page, slug)
   }

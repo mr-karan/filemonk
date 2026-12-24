@@ -1,9 +1,3 @@
-{{ define "upload-conflict-options" }}
-	{{ if . }}<option value="replace">Replace existing</option>{{ end }}
-	<option value="keep_both">Keep both</option>
-	<option value="skip">Skip existing</option>
-{{ end }}
-
 {{ define "upload-queue" }}
 {{ if not .Public }}
 	<div class="card mt-4" x-cloak x-show="uploads.length > 0">
@@ -27,9 +21,6 @@
 					:aria-label="`Upload progress for ${up.name}`"></progress>
 				<div class="upload-controls" x-show="['uploading', 'queued', 'paused'].includes(up.state)">
 					<span x-show="up.destinationName" x-text="`Destination: ${up.destinationName}`" data-cy="upload-destination"></span>
-					<label x-show="up.state === 'queued' && !up.record">Filename conflict
-						<select x-model="up.conflictPolicy"><option value="">Use batch choice</option>{{ template "upload-conflict-options" .CanReplace }}</select>
-					</label>
 					<button type="button" class="outline small" x-show="up.state === 'uploading'" @click="up.controller?.abort()" data-cy="upload-pause">Pause</button>
 					<label x-show="up.state === 'paused'">
 						Reselect file

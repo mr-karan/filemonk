@@ -1,5 +1,5 @@
 {{ define "entry-selection" }}
-<div class="toolbar" x-cloak x-show="numSelected > 0">
+<div class="toolbar" x-cloak x-show="numSelected > 0" data-cy="selection-toolbar">
 	<strong x-text="`${numSelected} selected`"></strong>
 	<button type="button" class="ghost small" @click="clear()">Clear</button>
 	<div class="toolbar-end">

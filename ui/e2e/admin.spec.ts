@@ -104,6 +104,7 @@ test.describe('Project members', () => {
     const slug = await createProject(page, 'E2E Members')
 
     await page.goto(`/p/${slug}`)
+    await page.click('[data-cy="btn-project-menu"]')
     await page.click('[data-cy="btn-members"]')
 
     const dialog = page.locator('dialog[open]')
