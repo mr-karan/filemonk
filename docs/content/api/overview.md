@@ -379,8 +379,8 @@ alone does not authorize project-wide search. Trashed and expired files are
 excluded. Permissions are checked on each request.
 
 The browser keeps filters and pagination in the URL. Each active filter has a
-clear link, and **Clear all** returns to the current folder. The uploader field
-suggests up to 100 users with live files in this project and also accepts a UUID.
+clear link, and **Clear all** returns to the current folder. The uploader filter
+lists up to 100 people with live files in this project.
 Search results use the server's order. Folder listings retain local sorting.
 
 ### Single-request upload

@@ -167,7 +167,7 @@
 	{{ if $perms.CanUpload }}{{ template "upload-queue" dict "Project" $project }}{{ end }}
 
 	{{ if and $project (not $emptyProject) }}
-		<dialog x-ref="filterDialog" closedby="any" data-cy="search-filters">
+		<dialog x-ref="filterDialog" closedby="any" @close="discardFilters" data-cy="search-filters">
 			<header><h3>Filter files</h3></header>
 			<div class="search-filter-fields">
 				<label data-field>Show
@@ -219,8 +219,8 @@
 	{{ if and $project $perms.CanUpload }}
 		<dialog x-ref="conflictDialog" @close="answerConflict($el.returnValue)" data-cy="conflict-dialog">
 			<form method="dialog">
-				<header><h3 x-text="conflict.title"></h3></header>
-				<div class="vstack gap-2">
+				<header><h3 id="conflict-title" x-text="conflict.title"></h3></header>
+				<div class="vstack gap-2" role="radiogroup" aria-labelledby="conflict-title">
 					<p x-show="conflict.others" x-text="conflict.others"></p>
 					{{ if $perms.CanDeleteFiles }}
 						<label><input type="radio" name="policy" value="replace" x-model="conflict.policy" data-cy="conflict-replace"> <span><strong>Replace</strong> with a new version</span></label>

@@ -6,7 +6,7 @@ import { membersMixin } from '../members.js';
 import { previewMixin } from '../preview.js';
 import { mixin } from '../lib.js';
 import { shareMixin } from '../share.js';
-import { terminateUpload, uploadFile, uploadStatusText } from '../upload.js';
+import { preflightUpload, terminateUpload, uploadFile, uploadStatusText } from '../upload.js';
 import { forgetUpload, savedUploads, uploadEndpoint } from '../upload-recovery.js';
 import { multipartUpload, uploadQueue } from '../upload-queue.js';
 import * as u from '../utils.js';
@@ -61,18 +61,40 @@ function projectFolderView({
 
   // Ask once per batch, and only when a name is taken. The listing is read
   // again because someone else may have added a file since the page loaded.
-  async function resolveConflicts(entries) {
+  // A folder upload creates its folders after the answer, so Cancel leaves
+  // nothing behind.
+  async function resolveConflicts(entries, createFolders) {
     try {
-      const taken = new Map();
-      for (const destination of new Set(entries.map(entry => entry.folderID || folderID))) {
+      const listings = new Map();
+      for (const destination of new Set(entries.map(entry => entry.folderID || (entry.newFolder ? null : folderID)))) {
+        if (!destination) continue;
         const listing = await api('uploadTargets', `${basePath}/folders/${destination}`, 'GET', null, { silent: true });
-        taken.set(destination, new Map((listing.files || []).map(file => [file.name, file])));
+        listings.set(destination, {
+          files: new Map((listing.files || []).map(file => [file.name, file])),
+          folders: new Set((listing.folders || []).map(folder => folder.name)),
+        });
       }
-      const checked = entries.map(entry => ({ ...entry, target: taken.get(entry.folderID || folderID).get(entry.file.name) }));
+      const queued = new Set(this.uploads.filter(up => ['queued', 'uploading'].includes(up.state))
+        .map(up => `${up.folderID || folderID}/${up.fileName}`));
+      let checked = entries.map(entry => {
+        const { name } = entry.file;
+        const destination = entry.folderID || folderID;
+        const listing = entry.newFolder ? null : listings.get(destination);
+        if (!listing || !preflightUpload(entry.file).allowed) return entry;
+        // A folder cannot be replaced by a file, and neither can a file that
+        // is still on its way.
+        const key = `${destination}/${name}`;
+        if (listing.folders.has(name) || queued.has(key)) return { ...entry, conflictPolicy: 'keep_both' };
+        queued.add(key);
+        return { ...entry, target: listing.files.get(name) };
+      });
       const names = checked.filter(entry => entry.target).map(entry => entry.file.name);
-      if (!names.length) return checked;
-      const conflictPolicy = await this.askConflict(names, checked.length);
-      return conflictPolicy ? checked.map(entry => (entry.target ? { ...entry, conflictPolicy } : entry)) : [];
+      if (names.length) {
+        const conflictPolicy = await this.askConflict(names, checked.length);
+        if (!conflictPolicy) return [];
+        checked = checked.map(entry => (entry.target ? { ...entry, conflictPolicy } : entry));
+      }
+      return createFolders ? await createFolders(checked) : checked;
     } catch (err) {
       u.toastError(err);
       return [];
@@ -137,6 +159,15 @@ function projectFolderView({
         } catch {
           this.searchUploadersLoaded = false;
         }
+      },
+
+      // Closing the dialog drops its edits. The fields belong to the search form,
+      // which would otherwise send them with the next search.
+      discardFilters() {
+        const form = document.getElementById('project-search-form');
+        const query = form.elements.q.value;
+        form.reset();
+        form.elements.q.value = query;
       },
 
       init() {
@@ -326,7 +357,7 @@ function refreshAfterUpload({ uploaded, failed, skipped, renamed, firstError }) 
   if (uploaded > 0 && failed === 0 && !renamed && skipped === 0) {
     u.reload(`Uploaded ${uploaded === 1 ? '1 file' : `${uploaded} files`}`);
   } else if (failed === 0 && (renamed || skipped > 0)) {
-    u.toast(`Uploaded ${uploaded}, skipped ${skipped}. Refresh the listing to see new files.`);
+    u.toast(`Uploaded ${uploaded}${skipped ? `, skipped ${skipped}` : ''}. Refresh to see the new files.`);
   } else if (uploaded > 0) {
     u.toast(`Uploaded ${uploaded}, ${failed} failed`, 'warning');
   } else if (failed > 0) {

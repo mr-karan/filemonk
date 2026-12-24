@@ -6,6 +6,9 @@ import * as u from './utils.js';
 // return none of them to call the upload off.
 export function uploadQueue({ canUpload, waiting = 'Queued', working, prepare, onBatchSettled }) {
   let nextID = 0;
+  // Batches are prepared one after another, so a second drop waits for the
+  // answer about the first.
+  let preparation = Promise.resolve();
   return {
     canUpload,
     isDragging: false,
@@ -65,12 +68,13 @@ export function uploadQueue({ canUpload, waiting = 'Queued', working, prepare, o
       return this.enqueueUploads(files.map(file => ({ file, ttlDays })));
     },
 
-    async enqueueUploads(selected) {
-      const entries = prepare ? await prepare.call(this, selected) : selected;
+    async enqueueUploads(selected, createFolders) {
+      if (prepare) preparation = preparation.then(() => prepare.call(this, selected, createFolders));
+      const entries = prepare ? await preparation : selected;
       for (const { file, folderID, relativeName, ttlDays, conflictPolicy, target } of entries) {
         const preflight = preflightUpload(file);
         const up = {
-          id: ++nextID, name: relativeName || file.name, folderID, file: preflight.allowed ? file : null,
+          id: ++nextID, name: relativeName || file.name, fileName: file.name, folderID, file: preflight.allowed ? file : null,
           progress: 0, state: preflight.allowed ? 'queued' : 'error',
           statusText: preflight.allowed ? waiting : preflight.statusText,
           controller: null, record: null, conflictPolicy, target, ttlDays,
@@ -86,8 +90,15 @@ export function uploadQueue({ canUpload, waiting = 'Queued', working, prepare, o
       const batch = { uploaded: 0, failed: 0, skipped: 0, renamed: false, firstError: null };
 
       // Files added during a transfer join the same batch. Finished rows stay
-      // visible, but only new work participates in the next batch.
-      while (this.pendingUploads.length) {
+      // visible, but only new work participates in the next batch. A batch still
+      // waiting for an answer belongs here too: settling reloads the page.
+      while (true) {
+        if (!this.pendingUploads.length) {
+          const waitingFor = preparation;
+          await waitingFor;
+          if (!this.pendingUploads.length && waitingFor === preparation) break;
+          continue;
+        }
         const up = this.pendingUploads.shift();
         if (up.state === 'error') {
           batch.failed += 1;

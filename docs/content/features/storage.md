@@ -75,9 +75,9 @@ Two periods follow each other:
 A file with a lifetime of 7 days and a trash retention of 30 days is kept for 37
 days in total. By default files never expire, and the trash keeps them for 30 days.
 
-Set a default lifetime on a folder, a project, a team, or the instance. Someone who
-uploads through the API can also set one for a single file. A folder with a default
-shows it in the listing.
+Set a default lifetime on a folder, a project, a team, or the instance. To set one
+for a single upload, open the menu next to **Upload** and select **Upload with an
+expiry**, or send it through the API. A folder with a default shows it in the listing.
 
 !!! warning "A trash retention of 0 keeps everything"
     `0` means that the trash is never emptied. Expired files then use storage

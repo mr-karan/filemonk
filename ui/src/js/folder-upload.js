@@ -89,13 +89,30 @@ export function folderUpload({ basePath, folderID, canCreateFolders, enabled }) 
           }
           return parent;
         };
-        for (const folder of batch.folders) await ensurePath(folder);
+        const findPath = async names => {
+          let parent = folderID;
+          for (const name of names) {
+            if (!children.has(parent)) children.set(parent, await listChildren(parent));
+            parent = children.get(parent).get(name);
+            if (!parent) return null;
+          }
+          return parent;
+        };
+        const createFolders = async entries => {
+          for (const folder of batch.folders) await ensurePath(folder);
+          for (const entry of entries) entry.folderID ||= await ensurePath(entry.parents);
+          return entries;
+        };
         const uploads = [];
         for (const { file, parents } of batch.files) {
-          uploads.push({ file, folderID: await ensurePath(parents), relativeName: [...parents, file.name].join('/') });
+          const destination = await findPath(parents);
+          uploads.push({ file, parents, folderID: destination, newFolder: !destination, relativeName: [...parents, file.name].join('/') });
         }
-        if (uploads.length) await this.enqueueUploads(uploads);
-        else if (batch.folders.length) u.reload('Folders uploaded');
+        if (uploads.length) await this.enqueueUploads(uploads, createFolders);
+        else if (batch.folders.length) {
+          await createFolders([]);
+          u.reload('Folders uploaded');
+        }
       } catch (err) {
         u.toastError(err);
       } finally {
