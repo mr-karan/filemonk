@@ -12,6 +12,7 @@ import (
 	"github.com/mr-karan/filemonk/internal/authorization"
 	"github.com/mr-karan/filemonk/internal/files"
 	"github.com/mr-karan/filemonk/internal/handler"
+	"github.com/mr-karan/filemonk/internal/httpx"
 	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/model"
 )
@@ -112,7 +113,7 @@ func TestWebDAVAuthorizationWithoutPolicyStore(t *testing.T) {
 	member := env.CreateUser("dav-member@example.com", "Member", false)
 	project := env.CreateProject(owner, "DAV", "dav-test")
 	operations := files.New(files.Dependencies{Tree: env.Tree, Authorizer: authorization.NewEvaluator(nil, env.AuthorizationRepo)})
-	h := handler.NewWebDAVHandler(operations, env.Tree, "")
+	h := handler.NewWebDAVHandler(operations, env.Tree, httpx.BaseURLs{})
 
 	for _, tc := range []struct {
 		user *model.User

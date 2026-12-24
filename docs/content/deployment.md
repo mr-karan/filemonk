@@ -30,6 +30,28 @@ browser POST's `Origin` is compared against it. Get it wrong behind a proxy and
 every login and upload returns 403 `cross-origin request rejected`, which looks
 like a broken app rather than a configuration error.
 
+### Several hostnames
+
+One instance can answer on more than one hostname. List the others in
+`server.additional_base_urls`:
+
+```huml
+server::
+  base_url: "https://files.example.com"
+  additional_base_urls::
+    - "https://files.example.net"
+```
+
+- Every entry must use the same scheme as `server.base_url`.
+- People sign in on each hostname separately. A session on one does not carry
+  over to another.
+- Register `https://<hostname>/api/v1/auth/callback/<name>` with each identity
+  provider for every hostname.
+- Emails, invitations, and share links always use `server.base_url`.
+- The proxy must pass the original `Host` header. A hostname that is not listed
+  is treated as `server.base_url`, so browser sign-in on it fails.
+- If the storage bucket has CORS rules, allow every hostname.
+
 ### Environment variables take a double underscore per level
 
 ```bash

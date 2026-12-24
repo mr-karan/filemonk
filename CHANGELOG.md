@@ -15,6 +15,17 @@ FileMonk uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
 - The audit log records service account creation, renaming, and deletion,
   and token issuance and revocation. File operations over REST, resumable
   uploads, and WebDAV include the calling token's ID.
+
+### Fixed
+
+- Expired access tokens now show **Expired** and have no revoke action.
+
+## v0.2.0 - 2026-12-24
+
+### Added
+
+- `server.additional_base_urls` lets one instance answer on several hostnames.
+  SSO, browser requests, and WebDAV moves work on each.
 - Administrator approval for self-registered SSO accounts, and a separate list
   of domains that can sign up. Both are in **Administration > Settings >
   Accounts**.
@@ -22,10 +33,6 @@ FileMonk uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
   each user's groups, and approves several sign-ups at once.
 - `POST /users/approve`, `PUT /users/{id}/groups`, and `status` and `type`
   filters on `GET /users`.
-
-### Fixed
-
-- Expired access tokens now show **Expired** and have no revoke action.
 
 ### Deployment
 

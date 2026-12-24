@@ -36,7 +36,7 @@ type AuthHandler struct {
 	userRepo     *repository.UserRepository
 	tokenRepo    *repository.TokenRepository
 	auditService *service.AuditService
-	baseURL      string
+	baseURLs     httpx.BaseURLs
 
 	// Without a limit, one unauthenticated caller can tie up CPU with bcrypt
 	// comparisons by repeatedly guessing passwords.
@@ -73,7 +73,7 @@ func NewAuthHandler(
 	userRepo *repository.UserRepository,
 	tokenRepo *repository.TokenRepository,
 	auditService *service.AuditService,
-	baseURL string,
+	baseURLs httpx.BaseURLs,
 	// The HTML form and JSON endpoint share the same password login service.
 	passwordLogin service.PasswordLogin,
 	resetAttempts *ratelimit.Limiter,
@@ -97,7 +97,7 @@ func NewAuthHandler(
 		userRepo:      userRepo,
 		tokenRepo:     tokenRepo,
 		auditService:  auditService,
-		baseURL:       baseURL,
+		baseURLs:      baseURLs,
 	}
 	go h.runPasswordResets(ctx)
 	return h
@@ -171,7 +171,7 @@ func (h *AuthHandler) ListProviders(w http.ResponseWriter, r *http.Request) {
 		result = append(result, ProviderInfo{
 			Name:        p.Name,
 			DisplayName: p.DisplayName,
-			LoginURL:    h.oidcManager.LoginURL(p.Name),
+			LoginURL:    h.oidcManager.LoginURL(h.baseURLs.For(r), p.Name),
 		})
 	}
 
@@ -324,7 +324,7 @@ func (h *AuthHandler) RedeemInvite(w http.ResponseWriter, r *http.Request) {
 	// The response remains useful to API clients, while the cookies complete
 	// the browser flow the page promised: setting a password signs the person
 	// in instead of sending them to type that new password a second time.
-	middleware.SetSession(w, h.baseURL, accessToken, refreshToken,
+	middleware.SetSession(w, h.baseURLs.Primary(), accessToken, refreshToken,
 		h.jwtManager.GetAccessExpiry(), time.Until(expiresAt))
 
 	Success(w, TokenResponse{
@@ -364,7 +364,7 @@ type oidcFlow struct {
 }
 
 func (h *AuthHandler) oidcFlowCookieName() string {
-	if isHTTPS(h.baseURL) {
+	if isHTTPS(h.baseURLs.Primary()) {
 		return "__Host-fm_oidc"
 	}
 	return "fm_oidc"
@@ -381,7 +381,7 @@ func (h *AuthHandler) setOIDCFlowCookie(w http.ResponseWriter, flow oidcFlow) er
 		Path:     "/",
 		MaxAge:   600, // 10 minutes
 		HttpOnly: true,
-		Secure:   isHTTPS(h.baseURL),
+		Secure:   isHTTPS(h.baseURLs.Primary()),
 		SameSite: http.SameSiteLaxMode,
 	})
 	return nil
@@ -410,7 +410,7 @@ func (h *AuthHandler) clearOIDCFlowCookie(w http.ResponseWriter) {
 		Path:     "/",
 		MaxAge:   -1,
 		HttpOnly: true,
-		Secure:   isHTTPS(h.baseURL),
+		Secure:   isHTTPS(h.baseURLs.Primary()),
 		SameSite: http.SameSiteLaxMode,
 	})
 }
@@ -452,7 +452,7 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	authURL := provider.AuthCodeURL(state, nonce, verifier)
+	authURL := provider.AuthCodeURL(h.baseURLs.For(r), state, nonce, verifier)
 	http.Redirect(w, r, authURL, http.StatusTemporaryRedirect)
 }
 
@@ -508,7 +508,7 @@ func (h *AuthHandler) Callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	token, err := provider.Exchange(r.Context(), code, flow.Verifier)
+	token, err := provider.Exchange(r.Context(), h.baseURLs.For(r), code, flow.Verifier)
 	if err != nil {
 		h.spendAttempt(r)
 		metrics.AuthAttempts.WithLabelValues("oidc", "failure").Inc()
@@ -614,7 +614,7 @@ func (h *AuthHandler) startSession(w http.ResponseWriter, r *http.Request, user 
 		return err
 	}
 
-	middleware.SetSession(w, h.baseURL, accessToken, refreshToken,
+	middleware.SetSession(w, h.baseURLs.Primary(), accessToken, refreshToken,
 		h.jwtManager.GetAccessExpiry(), time.Until(expiresAt))
 
 	return nil

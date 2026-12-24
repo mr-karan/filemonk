@@ -364,3 +364,68 @@ func TestOIDCProviderValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestAdditionalBaseURLs(t *testing.T) {
+	t.Setenv("FILEMONK_DATABASE__URL", "postgres://u:p@db:5432/filemonk?sslmode=disable")
+	t.Setenv("FILEMONK_AUTH__JWT_SECRET", "a-secret-long-enough-to-pass-validation-32")
+	t.Setenv("FILEMONK_SERVER__BASE_URL", "https://files.example.com")
+
+	t.Setenv("FILEMONK_SERVER__ADDITIONAL_BASE_URLS", "https://files.example.net, https://files.example.org/")
+	cfg, err := Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"https://files.example.net", "https://files.example.org/"}; !slices.Equal(cfg.Server.AdditionalBaseURLs, want) {
+		t.Fatalf("additional_base_urls = %q, want %q", cfg.Server.AdditionalBaseURLs, want)
+	}
+
+	for _, value := range []string{
+		"files.example.net",
+		"http://files.example.net",
+		"https://files.example.net/path",
+		"https://files.example.net//",
+		"https://files.example.net?",
+		"https://files.example.net#",
+		"https://user@files.example.net",
+		"https://files.example.net:443",
+		"https://files.example.net:",
+		"https://FILES.example.net",
+		"https://files.example.com",
+		"https://files.example.net,https://files.example.net/",
+		"https://bücher.example.net",
+		"https://files.example.net.",
+		"https://files.example.net:0443",
+		"https://files.example.net:08443",
+		"https://files.example.net:0",
+		"https://files.example.net:65536",
+		"https://:443",
+		"https://:8443",
+		"https://127.1:8443",
+		"https://0177.0.0.1:8443",
+		"https://[0:0:0:0:0:0:0:1]:8443",
+		"https://[2001:0db8::1]:8443",
+		"https://[2001:DB8::1]:8443",
+		"https://[::1%25eth0]:8443",
+		"https://[::ffff:10.0.0.7]",
+		"https://[::1]:443",
+	} {
+		t.Run("rejects "+value, func(t *testing.T) {
+			t.Setenv("FILEMONK_SERVER__ADDITIONAL_BASE_URLS", value)
+			if _, err := Load(""); err == nil {
+				t.Fatalf("additional_base_urls %q was accepted", value)
+			}
+		})
+	}
+
+	for _, value := range []string{
+		"https://files.example.net:8443", "https://xn--bcher-kva.example.net", "https://files_1.example.net", "https://files",
+		"https://10.0.0.7", "https://[::1]", "https://[2001:db8::1]:8443",
+	} {
+		t.Run("accepts "+value, func(t *testing.T) {
+			t.Setenv("FILEMONK_SERVER__ADDITIONAL_BASE_URLS", value)
+			if _, err := Load(""); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}

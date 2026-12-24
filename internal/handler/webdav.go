@@ -20,6 +20,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/mr-karan/filemonk/internal/files"
+	"github.com/mr-karan/filemonk/internal/httpx"
 	"github.com/mr-karan/filemonk/internal/metrics"
 	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/model"
@@ -159,17 +160,16 @@ type WebDAVHandler struct {
 	operations   *files.Operations
 	tree         *repository.TreeStore
 	pathResolver *service.PathResolver
-	baseOrigin   *url.URL
+	baseURLs     httpx.BaseURLs
 }
 
 func NewWebDAVHandler(
 	operations *files.Operations,
 	tree *repository.TreeStore,
-	baseURL string,
+	baseURLs httpx.BaseURLs,
 ) *WebDAVHandler {
-	baseOrigin, _ := url.Parse(baseURL)
 	return &WebDAVHandler{
-		baseOrigin:   baseOrigin,
+		baseURLs:     baseURLs,
 		operations:   operations,
 		tree:         tree,
 		pathResolver: service.NewPathResolver(tree),
@@ -638,7 +638,8 @@ func (h *WebDAVHandler) destinationPath(r *http.Request, project *model.Project)
 			scheme = "https"
 		}
 		requestOrigin := &url.URL{Scheme: scheme, Host: r.Host}
-		if !sameDAVOrigin(u, requestOrigin) && !sameDAVOrigin(u, h.baseOrigin) {
+		baseOrigin, _ := url.Parse(h.baseURLs.For(r))
+		if !sameDAVOrigin(u, requestOrigin) && !sameDAVOrigin(u, baseOrigin) {
 			return "", errCrossOriginDestination
 		}
 	}

@@ -13,6 +13,8 @@ import (
 	"github.com/mr-karan/filemonk/internal/testutil/oidcfake"
 )
 
+const testBaseURL = "https://files.example.com"
+
 func newFakeProvider(t *testing.T, fake *oidcfake.Server, configure ...func(*auth.OIDCProviderConfig)) *auth.OIDCProvider {
 	t.Helper()
 	cfg := auth.OIDCProviderConfig{
@@ -26,7 +28,7 @@ func newFakeProvider(t *testing.T, fake *oidcfake.Server, configure ...func(*aut
 	}
 	mgr, err := auth.NewOIDCManager(t.Context(), map[string]auth.OIDCProviderConfig{
 		"sso": cfg,
-	}, "https://files.example.com/api/v1/auth")
+	}, "/api/v1/auth")
 	if err != nil {
 		t.Fatalf("NewOIDCManager: %v", err)
 	}
@@ -41,9 +43,9 @@ func exchangeFake(t *testing.T, p *auth.OIDCProvider, fake *oidcfake.Server, u o
 	t.Helper()
 	verifier := oauth2.GenerateVerifier()
 	nonce := "nonce-value-123456"
-	authURL := p.AuthCodeURL("state-value-123456", nonce, verifier)
+	authURL := p.AuthCodeURL(testBaseURL, "state-value-123456", nonce, verifier)
 	code := fake.Code(authURL, u, opts...)
-	token, err := p.Exchange(t.Context(), code, verifier)
+	token, err := p.Exchange(t.Context(), testBaseURL, code, verifier)
 	if err != nil {
 		t.Fatalf("Exchange: %v", err)
 	}
@@ -239,7 +241,7 @@ func TestAuthCodeURLCarriesPKCEAndNonce(t *testing.T) {
 	p := newFakeProvider(t, fake)
 
 	verifier := oauth2.GenerateVerifier()
-	raw := p.AuthCodeURL("state-1", "nonce-1", verifier)
+	raw := p.AuthCodeURL(testBaseURL, "state-1", "nonce-1", verifier)
 	parsed, err := url.Parse(raw)
 	if err != nil {
 		t.Fatalf("parse AuthCodeURL: %v", err)
@@ -247,6 +249,9 @@ func TestAuthCodeURLCarriesPKCEAndNonce(t *testing.T) {
 	q := parsed.Query()
 	if q.Get("state") != "state-1" {
 		t.Errorf("state = %q, want state-1", q.Get("state"))
+	}
+	if want := testBaseURL + "/api/v1/auth/callback/sso"; q.Get("redirect_uri") != want {
+		t.Errorf("redirect_uri = %q, want %q", q.Get("redirect_uri"), want)
 	}
 	if q.Get("nonce") != "nonce-1" {
 		t.Errorf("nonce = %q, want nonce-1", q.Get("nonce"))
@@ -265,7 +270,7 @@ func TestProviderHonoursConfiguredScopesAndAlwaysSendsOpenID(t *testing.T) {
 		cfg.Scopes = []string{"email", "urn:zitadel:iam:org:project:roles"}
 	})
 
-	raw := p.AuthCodeURL("state-1", "nonce-1", oauth2.GenerateVerifier())
+	raw := p.AuthCodeURL(testBaseURL, "state-1", "nonce-1", oauth2.GenerateVerifier())
 	parsed, err := url.Parse(raw)
 	if err != nil {
 		t.Fatalf("parse AuthCodeURL: %v", err)
