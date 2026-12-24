@@ -3,6 +3,8 @@ package service
 import (
 	"encoding/base64"
 	"fmt"
+	"mime"
+	"net/mail"
 	"strings"
 	"testing"
 
@@ -113,5 +115,37 @@ func TestSMTPPasswordCanRebindOnlyToANewSender(t *testing.T) {
 	otherRelay.Host = "attacker.example.test"
 	if _, err := mail.RebindPassword(existing, &otherRelay); err == nil {
 		t.Fatal("password was rebound to a different relay host")
+	}
+}
+
+func TestMailHeadersFoldLongNamesAndKeepSubjectsLiteral(t *testing.T) {
+	m := message{Subject: "=?UTF-8?B?U1BPT0ZFRA==?= added you to Finance"}
+	raw, err := buildMessage(strings.Repeat("🗂", 60), strings.Repeat("a", 60)+"@example.com", "person@example.com", "example.com", m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	head, _, _ := strings.Cut(raw, "\r\n\r\n")
+	for _, line := range strings.Split(head, "\r\n") {
+		if len(line) > 200 {
+			t.Errorf("header line has %d bytes", len(line))
+		}
+	}
+	msg, err := mail.ReadMessage(strings.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	subject, err := new(mime.WordDecoder).DecodeHeader(msg.Header.Get("Subject"))
+	if err != nil || strings.Contains(subject, "SPOOFED") {
+		t.Errorf("subject decoded to %q: %v", subject, err)
+	}
+}
+
+func TestGreetingName(t *testing.T) {
+	for host, want := range map[string]string{
+		"files.example.com": "files.example.com", "192.0.2.1": "[192.0.2.1]", "2001:db8::1": "[IPv6:2001:db8::1]",
+	} {
+		if got := greetingName(host); got != want {
+			t.Errorf("greetingName(%q) = %q, want %q", host, got, want)
+		}
 	}
 }

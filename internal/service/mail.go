@@ -372,7 +372,7 @@ func (s *MailService) sendWithRelay(ctx context.Context, cfg *repository.SMTPCon
 		}
 	}()
 
-	if err := c.Hello(base.Hostname()); err != nil {
+	if err := c.Hello(greetingName(base.Hostname())); err != nil {
 		return fmt.Errorf("relay greeting failed: %w", err)
 	}
 	if cfg.TLSMode == repository.TLSStartTLS {
@@ -409,6 +409,19 @@ func (s *MailService) sendWithRelay(ctx context.Context, cfg *repository.SMTPCon
 		return fmt.Errorf("could not write the message: %w", err)
 	}
 	return w.Close()
+}
+
+// RFC 5321 wants an address in brackets where a name would go.
+func greetingName(host string) string {
+	ip := net.ParseIP(host)
+	switch {
+	case ip == nil:
+		return host
+	case ip.To4() != nil:
+		return "[" + host + "]"
+	default:
+		return "[IPv6:" + host + "]"
+	}
 }
 
 func (s *MailService) password(cfg *repository.SMTPConfig) (string, error) {

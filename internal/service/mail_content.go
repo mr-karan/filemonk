@@ -130,6 +130,9 @@ func (s *MailService) projectURL(slug string) string {
 }
 
 func (s *MailService) shared(actor, project, kind, item, id string) message {
+	if item == "" {
+		item = project
+	}
 	heading := mailName(actor) + " shared \"" + mailName(item) + "\" with you"
 	button, link := "View shared files", s.baseURL+"/shared"
 	if kind == "folder" {
@@ -200,10 +203,10 @@ func (s *MailService) storageWarning(project, slug string) message {
 		Subject:     heading,
 		Preheader:   "Free up space before uploads stop.",
 		Heading:     heading,
-		Paragraphs:  []string{"Remove files you no longer need or ask for a higher limit. Uploads stop when the project runs out of space."},
-		Button:      "Review project",
+		Paragraphs:  []string{"Remove files you no longer need or ask for a higher limit. Uploads stop when the storage is full."},
+		Button:      "Review files",
 		URL:         s.projectURL(slug),
-		Reason:      "You administer this project.",
+		Reason:      "You manage these files.",
 		Preferences: s.baseURL + "/account",
 	}
 }

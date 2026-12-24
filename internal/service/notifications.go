@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"os"
 	"time"
 
 	"github.com/google/uuid"
@@ -66,7 +67,8 @@ func (s *MailService) SendApprovalRequest(id uuid.UUID) {
 		}
 		var result error
 		for _, admin := range admins {
-			// One slow delivery must not use up the time of the others.
+			// A slow delivery must not use up the time of the others, but a relay
+			// that hangs would hold the queue once for every administrator.
 			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), smtpTimeout)
 			err := s.sendPrepared(ctx, cfg, "approval_request", func(ctx context.Context) (string, message, error) {
 				row, err := s.repo.ApprovalEmail(ctx, id, admin)
@@ -75,6 +77,9 @@ func (s *MailService) SendApprovalRequest(id uuid.UUID) {
 			cancel()
 			if err != nil {
 				result = errors.Join(result, err)
+			}
+			if errors.Is(err, os.ErrDeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) {
+				break
 			}
 		}
 		return result
@@ -114,15 +119,25 @@ func (s *MailService) SendShared(actor string, grant uuid.UUID) {
 	})
 }
 
-func (s *MailService) RecordFileDrop(link, file uuid.UUID) {
-	s.enqueue(mailJob{"file_drop_record", func(ctx context.Context, _ *repository.SMTPConfig) error {
-		return s.repo.RecordFileDrop(ctx, link, file)
-	}})
+// RecordFileDrop skips the mail queue, so anonymous uploads cannot push a
+// password reset out of it.
+func (s *MailService) RecordFileDrop(ctx context.Context, link, file uuid.UUID) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), smtpTimeout)
+	defer cancel()
+	if !s.Configured(ctx) {
+		return
+	}
+	if err := s.repo.RecordFileDrop(ctx, link, file); err != nil {
+		s.logger.Error("could not record a file drop", "error", err)
+	}
 }
 
 func (s *MailService) DeliverFileDrop(ctx context.Context, drop repository.FileDrop) error {
 	return s.deliver(ctx, "file_drop", func(ctx context.Context) (string, message, error) {
 		row, err := s.repo.FileDropEmail(ctx, drop)
+		if err == nil && len(row.Names) == 0 {
+			err = pgx.ErrNoRows
+		}
 		return row.Email, s.dropped(row.Project, row.Slug, row.Folder, row.FolderID.String(), drop.FileCount, row.Names), err
 	})
 }

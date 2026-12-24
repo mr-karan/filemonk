@@ -165,7 +165,7 @@ func TestDirectAccessMail(t *testing.T) {
 	}
 	nextMail(t, received, user.Email, "Sam added you to Finance", "Role: Viewer", "/p/finance/")
 	env.AssertStatus(env.Request(http.MethodPatch, path+"/members/"+user.ID.String(), map[string]string{"role": "editor"}, jwt), http.StatusOK)
-	for _, item := range []struct{ kind, id string }{{"folder", folder.ID.String()}, {"folder", folder.ID.String()}, {"file", file.ID.String()}} {
+	for _, item := range []struct{ kind, id string }{{"folder", folder.ID.String()}, {"folder", folder.ID.String()}, {"file", file.ID.String()}, {"folder", root.ID.String()}} {
 		env.AssertStatus(env.Request(http.MethodPost, path+"/shares", map[string]any{"resource_type": item.kind, "resource_id": item.id, "role": "viewer", "subjects": []map[string]any{
 			{"type": "user", "id": user.ID}, {"type": "user", "id": quiet.ID}, {"type": "user", "id": actor.ID}, {"type": "group", "id": team.ID},
 		}}, jwt), http.StatusCreated)
@@ -173,6 +173,7 @@ func TestDirectAccessMail(t *testing.T) {
 	env.Close()
 	nextMail(t, received, user.Email, `Sam shared "Contracts" with you`, "/shared/folders/"+folder.ID.String())
 	nextMail(t, received, user.Email, `Sam shared "draft.txt" with you`, "/shared")
+	nextMail(t, received, user.Email, `Sam shared "Finance" with you`, "/shared/folders/"+root.ID.String())
 	noMoreMail(t, received)
 }
 
@@ -257,19 +258,12 @@ func TestFileDropMail(t *testing.T) {
 			env.Router.ServeHTTP(res, multipartObjectWrite(t, "/api/v1/s/"+link+"/upload", fmt.Sprintf("report-%02d.txt", i), []byte("report")))
 			env.AssertStatus(res, http.StatusCreated)
 		}
-		deadline := time.Now().Add(4 * time.Second)
-		for {
-			var n int
-			if err := env.DB.Pool.QueryRow(t.Context(), "SELECT COALESCE(sum(file_count),0) FROM file_drop_notifications").Scan(&n); err != nil {
-				t.Fatal(err)
-			}
-			if n == count {
-				return
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("recorded %d of %d drops", n, count)
-			}
-			time.Sleep(10 * time.Millisecond)
+		var n int
+		if err := env.DB.Pool.QueryRow(t.Context(), "SELECT COALESCE(sum(file_count),0) FROM file_drop_notifications").Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n != count {
+			t.Fatalf("recorded %d of %d drops", n, count)
 		}
 	}
 	upload(1, 40)

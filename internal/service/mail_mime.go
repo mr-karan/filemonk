@@ -37,9 +37,11 @@ func buildMessage(fromName, fromAddr, to, host string, m message) (string, error
 	}
 	var b strings.Builder
 	parts := multipart.NewWriter(&b)
-	fmt.Fprintf(&b, "From: %s\r\nTo: %s\r\n", from.String(), rcpt.String())
-	subject := mime.BEncoding.Encode("UTF-8", m.Subject)
-	if subject != m.Subject {
+	fmt.Fprintf(&b, "From: %s\r\nTo: %s\r\n", strings.ReplaceAll(from.String(), "?= =?", "?=\r\n =?"), rcpt.String())
+	// A name must not decode into a different subject.
+	literal := strings.ReplaceAll(m.Subject, "=?", "= ?")
+	subject := mime.BEncoding.Encode("UTF-8", literal)
+	if subject != literal {
 		subject = strings.ReplaceAll(subject, " ", "\r\n ")
 	}
 	fmt.Fprintf(&b, "Subject: %s\r\nDate: %s\r\n", subject, time.Now().Format(time.RFC1123Z))
