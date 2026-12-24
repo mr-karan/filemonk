@@ -117,12 +117,6 @@ type crumb struct {
 	Last bool
 }
 
-type replaceTarget struct {
-	Name       string    `json:"name"`
-	FileID     uuid.UUID `json:"fileID"`
-	RevisionID uuid.UUID `json:"revisionID"`
-}
-
 type folderView struct {
 	ProjectView
 	MaxTTLDays     int
@@ -134,13 +128,14 @@ type folderView struct {
 	Entries        []listing.Entry
 	NumFiles       int
 	NumDirs        int
-	ReplaceTargets []replaceTarget
+	DefaultTTLDays int
 	Query          string
 	SearchActive   bool
 	SearchValues   url.Values
 	SearchTotal    int
 	SearchPage     pageNav
 	SearchFilters  []searchFilterLink
+	SearchUploader string
 	// ShareGroups populates the share dialog's group picker. Groups are
 	// few and already visible to members, so they ship with the page.
 	// People are searched on demand instead — embedding the directory would
@@ -225,22 +220,6 @@ func (s *Server) BrowserPage(w http.ResponseWriter, r *http.Request) {
 		contents = read.Contents
 	}
 
-	var replaceTargets []replaceTarget
-	if capabilities.CanUpload && capabilities.CanDeleteFiles {
-		currentFiles := contents.Files
-		if filters.Active {
-			currentFiles, err = s.deps.Tree.ListByFolder(r.Context(), folder.ID)
-			if err != nil {
-				s.handleError(w, r, err)
-				return
-			}
-		}
-		replaceTargets = make([]replaceTarget, 0, len(currentFiles))
-		for _, file := range currentFiles {
-			replaceTargets = append(replaceTargets, replaceTarget{Name: file.Name, FileID: file.ID, RevisionID: file.RevisionID})
-		}
-	}
-
 	viewer := listing.Viewer{Surface: listing.Project, Slug: project.Slug, Capabilities: capabilities}
 
 	crumbs, err := s.breadcrumbs(r, viewer, project, folder)
@@ -250,23 +229,29 @@ func (s *Server) BrowserPage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	data := folderView{
-		Viewer:         viewer,
-		MaxTTLDays:     s.deps.Settings.Get().FileTTLCap(project.PersonalOwnerID != nil),
-		ProjectView:    s.projectPage(r, project.Name, "project."+project.Slug, project, capabilities),
-		Folder:         folder,
-		Crumbs:         crumbs,
-		Entries:        contents.Entries(viewer, !filters.Active),
-		NumFiles:       len(contents.Files),
-		NumDirs:        len(contents.Folders),
-		ReplaceTargets: replaceTargets,
-		Query:          query,
-		SearchActive:   filters.Active,
-		SearchValues:   r.URL.Query(),
-		SearchTotal:    total,
-		SearchFilters:  searchFilterLinks(r.URL.Path, r.URL.Query()),
+		Viewer:       viewer,
+		MaxTTLDays:   s.deps.Settings.Get().FileTTLCap(project.PersonalOwnerID != nil),
+		ProjectView:  s.projectPage(r, project.Name, "project."+project.Slug, project, capabilities),
+		Folder:       folder,
+		Crumbs:       crumbs,
+		Entries:      contents.Entries(viewer, !filters.Active),
+		NumFiles:     len(contents.Files),
+		NumDirs:      len(contents.Folders),
+		Query:        query,
+		SearchActive: filters.Active,
+		SearchValues: r.URL.Query(),
+		SearchTotal:  total,
 	}
 	if filters.Active {
 		data.SearchPage = searchPageNav(r, filters.Offset, filters.PageSize, total)
+		data.SearchUploader, err = s.searchUploaderName(r.Context(), project.ID, filters.Uploader)
+		if err != nil {
+			s.handleError(w, r, err)
+			return
+		}
+		data.SearchFilters = searchFilterLinks(r.URL.Path, r.URL.Query(), data.SearchUploader)
+	} else if capabilities.CanUpload {
+		data.DefaultTTLDays = s.deps.Limits.InheritedTTLDays(r.Context(), project, folder.ID)
 	}
 
 	if data.Perms.CanCreateShares {

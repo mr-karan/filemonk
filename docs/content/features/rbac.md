@@ -27,7 +27,7 @@ through a team, the permissions add up.
 
 ### Add and remove members
 
-Project administrators open **Members** in the project. From a script:
+Project administrators open **Members** in the project menu (**⋮**). From a script:
 
 ```bash
 # Add someone by email address.

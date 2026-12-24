@@ -409,26 +409,33 @@ a:hover,
     flex-wrap: wrap;
   }
 
-  .folder-more {
-    display: none;
+  /* The empty character gives an icon button the height of a text button. */
+  .icon-only {
+    padding-inline: var(--space-2);
+    gap: 0;
+
+    &::before {
+      content: "\200b";
+    }
+  }
+
+  .split-button {
+    display: inline-flex;
+
+    > button:first-child {
+      border-start-end-radius: 0;
+      border-end-end-radius: 0;
+    }
+
+    > button:nth-child(2) {
+      border-start-start-radius: 0;
+      border-end-start-radius: 0;
+      border-inline-start-color: color-mix(in srgb, var(--primary-foreground) 20%, transparent);
+    }
   }
 
   .search-form fieldset.group {
     margin: 0;
-  }
-
-  .conflict-policy {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--space-2);
-    margin: 0;
-    white-space: nowrap;
-    color: var(--muted-foreground);
-  }
-
-  .conflict-policy select {
-    margin: 0;
-    width: auto;
   }
 
   .search-form input {
@@ -436,42 +443,19 @@ a:hover,
   }
 
   @media (max-width: 640px) {
-    .page-actions,
     .search-form,
     .search-form input {
       width: 100%;
       min-width: 0;
     }
+  }
 
-    .project-folder-actions .folder-action-desktop {
-      display: none;
-    }
+  .toolbar > .search-form {
+    flex: 1 1 10rem;
+    max-width: 22rem;
 
-    .folder-more {
-      display: block;
-    }
-
-    .project-folder-actions > button,
-    .folder-more > button {
-      padding-inline: var(--space-2);
-    }
-
-    /* A zero basis lets the picker take the space left beside Upload and
-       More instead of wrapping onto a third row; the select truncates. */
-    .project-folder-actions .conflict-policy {
-      flex: 1 1 0;
-      min-width: 9rem;
-      gap: var(--space-1);
-      font-size: var(--text-8);
-    }
-
-    .project-folder-actions .conflict-policy select {
-      flex: 1;
+    input {
       min-width: 0;
-      padding-inline: var(--space-2) var(--space-5);
-      background-position: right var(--space-1) center;
-      font-size: inherit;
-      text-overflow: ellipsis;
     }
   }
 }
@@ -540,7 +524,7 @@ a:hover,
     padding: var(--space-2) var(--space-3);
     border-bottom: 1px solid var(--border);
     background: var(--faint);
-    min-height: 2.75rem;
+    min-height: 3.5rem;
   }
 
   .toolbar-end {
@@ -875,6 +859,10 @@ a:hover,
     margin: 0;
   }
 
+  .breadcrumb > [aria-current]:first-child {
+    padding-inline-start: 0;
+  }
+
   .breadcrumb .sep {
     color: var(--faint-foreground);
     padding: 0;
@@ -1026,16 +1014,21 @@ a:hover,
     max-width: 100%;
   }
 
-  .search-filters {
-    margin-block-end: var(--space-4);
-  }
-
   .search-filter-fields {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
-    gap: var(--space-3);
-    margin-block: var(--space-3);
+    grid-template-columns: 1fr 1fr;
+    gap: var(--space-4) var(--space-3);
+
+    > * {
+      min-width: 0;
+      margin: 0;
+    }
+
+    > .wide {
+      grid-column: 1 / -1;
+    }
   }
+
   .upload-item[data-state="done"] .status { color: var(--success); }
 }
 

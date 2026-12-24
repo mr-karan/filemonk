@@ -13,7 +13,7 @@ S3-compatible bucket or a local directory.
 [Documentation](https://filemonk.mrkaran.dev/docs/) ·
 [Releases](https://github.com/mr-karan/filemonk/releases)
 
-![A FileMonk project with folders and files, and buttons to upload, manage members, and open the audit log and trash](docs/content/screenshots/03-file-browser.png)
+![A FileMonk project with folders and files, a search box, and buttons to add a folder and upload](docs/content/screenshots/03-file-browser.png)
 
 ## Features
 

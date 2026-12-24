@@ -25,8 +25,8 @@ and a project administrator to add members.
 2. Select **New service account**, enter `Release reporter`, and select **Create**.
 3. Copy the generated address on the account's token page. This address is
    also the WebDAV username. FileMonk sends no invitation.
-4. As a project administrator, open the project and select **Members**.
-   On a narrow screen, open **More > Members**.
+4. As a project administrator, open the project menu (**⋮**) and select
+   **Members**.
 5. Under **Add a member**, paste the address. Choose **Viewer** and select **Add**.
    Check that the service account appears in the member list.
 

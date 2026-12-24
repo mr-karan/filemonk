@@ -10,6 +10,7 @@
 {{- $share := SharePolicy -}}
 {{- $upload := UploadPolicy -}}
 {{- $maxTTL := .MaxTTLDays -}}
+{{- $emptyProject := and $project (not .Entries) (not .SearchActive) (not .Folder.ParentID) -}}
 
 <section
 	x-data="{{ if $project }}projectFolderView{{ else }}sharedFolderView{{ end }}({
@@ -21,7 +22,6 @@
 		folderIDs: {{ ToJSON .FolderIDs }},
 		slug: {{ ToJSON $p.Slug }},
 		userID: {{ ToJSON .User.ID }},
-		replaceTargets: {{ ToJSON .ReplaceTargets }},
 		canDelete: {{ $perms.CanDeleteFiles }},
 		groups: {{ ToJSON .ShareGroups }},
 		memberRole: {{ ToJSON (DefaultRole .ProjectRoles "") }},
@@ -51,6 +51,7 @@
 			<p class="page-subtitle">
 				{{ if $project }}
 					{{ Pluralize .NumDirs "folder" "folders" }} · {{ Pluralize .NumFiles "file" "files" }}
+					{{ with .DefaultTTLDays }}<span data-cy="folder-lifetime">· New files are deleted after {{ Pluralize . "day" "days" }}</span>{{ end }}
 				{{ else }}
 					Shared with you {{ with .ProjectName }}from {{ . }}{{ end }}
 					· <span class="badge" data-role="{{ .Role }}">{{ Title (printf "%s" .Role) }}</span>
@@ -58,99 +59,53 @@
 			</p>
 		</div>
 
-		<div class="page-actions{{ if $project }} project-folder-actions{{ end }}" data-cy="folder-toolbar">
-			{{ if $project }}
-			<form method="get" class="search-form" id="project-search-form">
-				<input type="hidden" name="search" value="1">
-				{{ if .SearchValues.Get "folder_id" }}<input type="hidden" name="folder_id" value="{{ .SearchValues.Get "folder_id" }}">{{ end }}
-				<fieldset class="group">
-					<input type="search" name="q" value="{{ .Query }}" placeholder="Search this project" aria-label="Search" data-cy="search" />
-					<button type="submit" class="outline" aria-label="Search">{{ Icon "search" }}</button>
-				</fieldset>
-			</form>
+		<div class="page-actions" data-cy="folder-toolbar">
+			{{ if $perms.CanCreateFolders }}
+				<button type="button" class="outline" @click="openNewFolder" data-cy="btn-new-folder">{{ Icon "folder-plus" }} New folder</button>
 			{{ end }}
-
-			{{ template "folder-secondary-actions" (dict "Page" . "Project" $project "Mobile" false) }}
-			{{ if $canUpload }}
-				<button type="button" @click="$refs.fileInput.click()" {{ if $project }}:disabled="preparingFolders"{{ end }} data-cy="btn-upload">
-					{{ Icon "upload" }} Upload
-				</button>
+			{{ if and $project $canUpload }}
+				<ot-dropdown class="split-button">
+					<button type="button" @click="pickFiles()" :disabled="preparingFolders" data-cy="btn-upload">{{ Icon "upload" }} Upload</button>
+					<button type="button" class="icon-only" popovertarget="upload-menu" aria-haspopup="menu" aria-expanded="false" aria-label="More ways to upload" data-cy="btn-upload-menu">{{ Icon "chevron-down" }}</button>
+					<menu id="upload-menu" popover role="menu" aria-label="More ways to upload">
+						{{ if $canUploadFolder }}
+							<button type="button" class="ghost" role="menuitem" @click="$refs.folderInput.click()" :disabled="preparingFolders || isUploading" :aria-busy="preparingFolders"
+								popovertarget="upload-menu" popovertargetaction="hide" data-cy="btn-upload-folder">{{ Icon "folder-plus" }} Upload folder</button>
+						{{ end }}
+						<button type="button" class="ghost" role="menuitem" @click="$refs.uploadTTLDialog.showModal()"
+							popovertarget="upload-menu" popovertargetaction="hide" data-cy="btn-upload-ttl">{{ Icon "clock" }} Upload with an expiry</button>
+					</menu>
+				</ot-dropdown>
+			{{ else if $canUpload }}
+				<button type="button" @click="$refs.fileInput.click()" data-cy="btn-upload">{{ Icon "upload" }} Upload</button>
 			{{ end }}
-			{{ if $canUploadFolder }}
-				{{ template "folder-upload-action" false }}
-			{{ end }}
-			{{ if and $project (or $perms.CanUpdateProject $perms.CanViewAuditLogs $perms.CanManageMembers $perms.CanCreateFolders $perms.CanViewTrash) }}
-				<ot-dropdown class="folder-more">
-					<button type="button" class="outline" popovertarget="folder-more-menu" aria-haspopup="menu" aria-expanded="false" data-cy="btn-folder-more">More</button>
-					<menu id="folder-more-menu" popover role="menu" aria-label="More folder actions">
-						{{ template "folder-secondary-actions" (dict "Page" . "Project" $project "Mobile" true) }}
-						{{ if $canUploadFolder }}{{ template "folder-upload-action" true }}{{ end }}
+			{{ if and $project (or $perms.CanUpdateProject $perms.CanViewAuditLogs $perms.CanManageMembers $perms.CanViewTrash) }}
+				<ot-dropdown>
+					<button type="button" class="outline icon-only" popovertarget="project-menu" aria-haspopup="menu" aria-expanded="false" aria-label="Project menu" data-cy="btn-project-menu">{{ Icon "more-vertical" }}</button>
+					<menu id="project-menu" popover role="menu" aria-label="Project menu">
+						{{ if $perms.CanManageMembers }}
+							<button type="button" class="ghost" role="menuitem" @click="openMembers" data-cy="btn-members">{{ Icon "users" }} Members</button>
+						{{ end }}
+						{{ if $perms.CanUpdateProject }}
+							<button type="button" class="ghost" role="menuitem" @click="$refs.projectSettings.showModal()" data-cy="btn-project-settings">{{ Icon "settings" }} Project settings</button>
+						{{ end }}
+						{{ if $perms.CanViewAuditLogs }}
+							<a href="/p/{{ $p.Slug }}/audit" class="button ghost" role="menuitem" data-cy="btn-project-audit">{{ Icon "activity" }} Audit log</a>
+						{{ end }}
+						{{ if $perms.CanViewTrash }}
+							<a href="/p/{{ $p.Slug }}/trash" class="button ghost" role="menuitem" data-cy="btn-trash">{{ Icon "trash-2" }} Trash</a>
+						{{ end }}
 					</menu>
 				</ot-dropdown>
 			{{ end }}
 			{{ if $canUpload }}
-				{{ if $project }}
-				<label class="conflict-policy" title="What happens when an uploaded filename already exists. Applies to uploads that have not started.">
-					<span>On conflict</span>
-					<select x-model="uploadConflictPolicy" aria-label="When a filename exists" data-cy="upload-conflict-policy">
-						{{ template "upload-conflict-options" $perms.CanDeleteFiles }}
-					</select>
-				</label>
-				{{ template "upload-ttl" dict "Days" $maxTTL "Personal" $personal }}
-				{{ end }}
-				<input type="file" x-ref="fileInput" multiple hidden accept="{{ UploadAccept $upload }}" @change="enqueue([...$event.target.files]); $event.target.value = ''" data-cy="upload-input" />
+				<input type="file" x-ref="fileInput" multiple hidden accept="{{ UploadAccept $upload }}" @change="enqueue([...$event.target.files]{{ if $project }}, uploadTTL{{ end }}); $event.target.value = ''" data-cy="upload-input" />
 				{{ if $canUploadFolder }}
-				<input type="file" x-ref="folderInput" webkitdirectory multiple hidden @change="pickFolder($event)" data-cy="upload-folder-input" />
+					<input type="file" x-ref="folderInput" webkitdirectory multiple hidden @change="pickFolder($event)" data-cy="upload-folder-input" />
 				{{ end }}
 			{{ end }}
 		</div>
 	</header>
-
-	{{ if $project }}
-	<details class="card search-filters" {{ if .SearchActive }}open{{ end }} x-init="loadSearchUploaders($el.open)" @toggle="loadSearchUploaders($event.target.open)">
-		<summary data-cy="search-filters-toggle">Search filters</summary>
-		<div class="search-filter-fields">
-			<label data-field>Entries
-				<select form="project-search-form" name="type" data-cy="search-kind">
-					<option value="">Files and folders</option>
-					<option value="file" {{ if eq (.SearchValues.Get "type") "file" }}selected{{ end }}>Files</option>
-					<option value="folder" {{ if eq (.SearchValues.Get "type") "folder" }}selected{{ end }}>Folders</option>
-				</select>
-			</label>
-			<label data-field>File type (MIME)
-				<input form="project-search-form" name="mime" value="{{ .SearchValues.Get "mime" }}" placeholder="image/* or application/pdf" data-cy="search-mime">
-			</label>
-			<label data-field>Uploader
-				<input form="project-search-form" name="uploader" list="search-uploaders" value="{{ .SearchValues.Get "uploader" }}" placeholder="Choose an uploader or enter a UUID" data-cy="search-uploader">
-				<datalist id="search-uploaders">
-					<template x-for="person in searchUploaders" :key="person.id"><option :value="person.id" x-text="person.name"></option></template>
-				</datalist>
-			</label>
-			<label data-field>Modified from (UTC)
-				<input type="date" form="project-search-form" name="modified_from" value="{{ .SearchValues.Get "modified_from" }}" data-cy="search-modified-from">
-			</label>
-			<label data-field>Modified through (UTC)
-				<input type="date" form="project-search-form" name="modified_to" value="{{ .SearchValues.Get "modified_to" }}" data-cy="search-modified-to">
-			</label>
-			<label data-field>Minimum size (bytes)
-				<input type="number" min="0" step="1" form="project-search-form" name="min_size" value="{{ .SearchValues.Get "min_size" }}" data-cy="search-min-size">
-			</label>
-			<label data-field>Maximum size (bytes)
-				<input type="number" min="0" step="1" form="project-search-form" name="max_size" value="{{ .SearchValues.Get "max_size" }}" data-cy="search-max-size">
-			</label>
-		</div>
-		<p>File type, uploader, and size filters return files only. Dates include the whole UTC day.</p>
-		<button type="submit" form="project-search-form" data-cy="search-apply">Apply filters</button>
-	</details>
-	{{ if .SearchActive }}
-		<div class="toolbar" data-cy="search-summary">
-			<strong>{{ .SearchTotal }} matching entries</strong>
-			{{ range .SearchFilters }}<a class="button ghost small" href="{{ .URL }}" data-cy="search-clear-filter" aria-label="Clear {{ .Label }}">{{ .Label }} {{ Icon "x" }}</a>{{ end }}
-			<a class="button outline small" href="{{ .CurrentURL }}" data-cy="search-clear-all">Clear all</a>
-		</div>
-	{{ end }}
-
-	{{ end }}
 
 	<div class="card page-content has-table dropzone" :data-dragging="isDragging || null">
 		{{ if and $perms.CanUpload (not .SearchActive) }}
@@ -161,10 +116,27 @@
 			</div>
 		{{ end }}
 
-		{{/* The page header already has a project-wide search, so this table
-	     gets sorting only: a second search box next to it would be two
-	     controls that look the same and do different things. */}}
 		<div x-data="table({ sort: {{ if or (not $project) .SearchActive }}''{{ else }}'name'{{ end }}, group: 'group' })" @change="onChange($event)" x-ref="tableRoot">
+			{{ if and $project (not $emptyProject) }}
+				<div class="toolbar" x-show="numSelected === 0" data-cy="list-toolbar">
+					<form method="get" class="search-form" id="project-search-form">
+						<input type="hidden" name="search" value="1">
+						{{ if .SearchValues.Get "folder_id" }}<input type="hidden" name="folder_id" value="{{ .SearchValues.Get "folder_id" }}">{{ end }}
+						<fieldset class="group">
+							<input type="search" name="q" value="{{ .Query }}" placeholder="Search this project" aria-label="Search" data-cy="search" />
+							<button type="submit" class="outline" aria-label="Search">{{ Icon "search" }}</button>
+						</fieldset>
+					</form>
+					<button type="button" class="outline" @click="openFilters" data-cy="search-filters-toggle">Filters</button>
+				</div>
+				{{ if .SearchActive }}
+					<div class="toolbar" data-cy="search-summary">
+						<strong>{{ Pluralize .SearchTotal "match" "matches" }}</strong>
+						{{ range .SearchFilters }}<a class="button outline small" href="{{ .URL }}" data-cy="search-clear-filter" aria-label="Clear {{ .Label }}">{{ .Label }} {{ Icon "x" }}</a>{{ end }}
+						<a class="button ghost small" href="{{ .CurrentURL }}" data-cy="search-clear-all">Clear all</a>
+					</div>
+				{{ end }}
+			{{ end }}
 			{{ template "entry-selection" dict "CanZip" $perms.CanDownload "CanMove" (or $perms.CanMoveFiles $perms.CanMoveFolders) "CanDelete" (and $project (or $perms.CanDeleteFiles $perms.CanDeleteFolders)) }}
 
 			{{ if .Entries }}
@@ -181,13 +153,7 @@
 					{{ else }}
 						<h2>This folder is empty</h2>
 						{{ if $perms.CanUpload }}
-						<p><span {{ if not $project }}class="fine-pointer-only"{{ end }}>Drop files anywhere on this page to upload them, or </span>use the buttons above.</p>
-						<div class="page-actions">
-							<button type="button" @click="$refs.fileInput.click()">{{ Icon "upload" }} Upload files</button>
-							{{ if $perms.CanCreateFolders }}
-								<button type="button" class="outline" @click="openNewFolder">{{ Icon "folder-plus" }} New folder</button>
-							{{ end }}
-						</div>
+						<p><span class="fine-pointer-only">Drop files here, or use</span><span class="touch-only">Use</span> the Upload button above.</p>
 						{{ else }}
 						<p>{{ if $project }}Nothing has been uploaded here yet.{{ else }}Nothing has been shared inside it.{{ end }}</p>
 						{{ end }}
@@ -198,7 +164,96 @@
 	</div>
 
 	{{ if .SearchActive }}{{ template "pager" .SearchPage }}{{ end }}
-	{{ if $perms.CanUpload }}{{ template "upload-queue" dict "Project" $project "CanReplace" $perms.CanDeleteFiles }}{{ end }}
+	{{ if $perms.CanUpload }}{{ template "upload-queue" dict "Project" $project }}{{ end }}
+
+	{{ if and $project (not $emptyProject) }}
+		<dialog x-ref="filterDialog" closedby="any" @close="discardFilters" data-cy="search-filters">
+			<header><h3>Filter files</h3></header>
+			<div class="search-filter-fields">
+				<label data-field>Show
+					<select form="project-search-form" name="type" data-cy="search-kind">
+						<option value="">Files and folders</option>
+						{{ template "filter-options" dict "Options" (SearchOptions "type") "Value" (.SearchValues.Get "type") }}
+					</select>
+				</label>
+				<label data-field>File type
+					<select form="project-search-form" name="mime" data-cy="search-mime">
+						<option value="">Any type</option>
+						{{ template "filter-options" dict "Options" (SearchOptions "mime") "Value" (.SearchValues.Get "mime") }}
+					</select>
+				</label>
+				<label data-field class="wide">Uploaded by
+					<select form="project-search-form" name="uploader" data-cy="search-uploader">
+						<option value="">Anyone</option>
+						{{ with .SearchValues.Get "uploader" }}<option value="{{ . }}" selected>{{ $.SearchUploader }}</option>{{ end }}
+						<template x-for="person in searchUploaders" :key="person.id"><option :value="person.id" x-text="person.name"></option></template>
+					</select>
+				</label>
+				<label data-field>Larger than
+					<select form="project-search-form" name="min_size" data-cy="search-min-size">
+						<option value="">Any size</option>
+						{{ template "filter-options" dict "Options" (SearchOptions "min_size") "Value" (.SearchValues.Get "min_size") }}
+					</select>
+				</label>
+				<label data-field>Smaller than
+					<select form="project-search-form" name="max_size" data-cy="search-max-size">
+						<option value="">Any size</option>
+						{{ template "filter-options" dict "Options" (SearchOptions "max_size") "Value" (.SearchValues.Get "max_size") }}
+					</select>
+				</label>
+				<label data-field>Modified from
+					<input type="date" form="project-search-form" name="modified_from" value="{{ .SearchValues.Get "modified_from" }}" data-cy="search-modified-from">
+				</label>
+				<label data-field>Modified until
+					<input type="date" form="project-search-form" name="modified_to" value="{{ .SearchValues.Get "modified_to" }}" data-cy="search-modified-to">
+				</label>
+				<small class="wide text-light">Dates are in UTC.</small>
+			</div>
+			<footer class="hstack justify-end gap-2">
+				<button type="button" class="outline" @click="$refs.filterDialog.close()">Cancel</button>
+				<button type="submit" form="project-search-form" data-cy="search-apply">Apply filters</button>
+			</footer>
+		</dialog>
+	{{ end }}
+
+	{{ if and $project $perms.CanUpload }}
+		<dialog x-ref="conflictDialog" @close="answerConflict($el.returnValue)" data-cy="conflict-dialog">
+			<form method="dialog">
+				<header><h3 id="conflict-title" x-text="conflict.title"></h3></header>
+				<div class="vstack gap-2" role="radiogroup" aria-labelledby="conflict-title">
+					<p x-show="conflict.others" x-text="conflict.others"></p>
+					{{ if $perms.CanDeleteFiles }}
+						<label><input type="radio" name="policy" value="replace" x-model="conflict.policy" data-cy="conflict-replace"> <span><strong>Replace</strong> with a new version</span></label>
+					{{ end }}
+					<label><input type="radio" name="policy" value="keep_both" x-model="conflict.policy" data-cy="conflict-keep-both"> <span><strong>Keep both</strong> and add a number to the new name</span></label>
+					<label><input type="radio" name="policy" value="skip" x-model="conflict.policy" data-cy="conflict-skip"> <span><strong>Skip</strong> and keep the existing file</span></label>
+				</div>
+				<footer class="hstack justify-end gap-2">
+					<button type="button" class="outline" @click="$refs.conflictDialog.close()" data-cy="conflict-cancel">Cancel</button>
+					<button type="submit" :value="conflict.policy" data-cy="conflict-continue">Upload</button>
+				</footer>
+			</form>
+		</dialog>
+	{{ end }}
+
+	{{ if and $project $canUpload }}
+		<dialog x-ref="uploadTTLDialog" closedby="any">
+			<form @submit.prevent="$refs.uploadTTLDialog.close(); pickFiles($refs.uploadTTL.value)">
+				<header><h3>Upload with an expiry</h3></header>
+				<label data-field>
+					Delete after
+					<select x-ref="uploadTTL" data-cy="upload-ttl">
+						{{ range FileExpiryOptions $maxTTL }}<option value="{{ .Value }}">{{ .Label }}</option>{{ end }}
+					</select>
+					{{ if $maxTTL }}<small data-hint>{{ if $personal }}Maximum lifetime{{ else }}Instance maximum{{ end }} is {{ Pluralize $maxTTL "day" "days" }}.</small>{{ end }}
+				</label>
+				<footer class="hstack justify-end gap-2">
+					<button type="button" class="outline" @click="$refs.uploadTTLDialog.close()">Cancel</button>
+					<button type="submit" data-cy="btn-upload-ttl-pick">Choose files</button>
+				</footer>
+			</form>
+		</dialog>
+	{{ end }}
 
 	{{ if $perms.CanCreateFolders }}
 		<dialog x-ref="folderDialog" closedby="any">
@@ -414,38 +469,9 @@
 {{ template "footer" . }}
 {{ end }}
 
-
-{{ define "folder-secondary-actions" }}
-{{- $perms := .Page.Perms -}}
-{{- if and .Project $perms.CanUpdateProject }}
-	<button type="button" @click="$refs.projectSettings.showModal()" {{ template "folder-action-style" .Mobile }}
-		data-cy="{{ if .Mobile }}more-{{ end }}btn-project-settings">Project settings</button>
-{{- end }}
-{{- if and .Project $perms.CanViewAuditLogs }}
-	<a href="/p/{{ .Page.Project.Slug }}/audit" {{ template "folder-action-style" .Mobile }} data-cy="{{ if .Mobile }}more-{{ end }}btn-project-audit">{{ Icon "clock" }} Audit log</a>
-{{- end }}
-{{- if and .Project $perms.CanManageMembers }}
-	<button type="button" @click="openMembers" {{ template "folder-action-style" .Mobile }} data-cy="{{ if .Mobile }}more-{{ end }}btn-members">
-		{{ Icon "users" }} Members
-	</button>
-{{- end }}
-{{- if $perms.CanCreateFolders }}
-	<button type="button" @click="openNewFolder" {{ template "folder-action-style" .Mobile }} data-cy="{{ if .Mobile }}more-{{ end }}btn-new-folder">
-		{{ Icon "folder-plus" }} New folder
-	</button>
-{{- end }}
-{{- if $perms.CanViewTrash }}
-	<a href="/p/{{ .Page.Project.Slug }}/trash" {{ template "folder-action-style" .Mobile }} data-cy="{{ if .Mobile }}more-{{ end }}btn-trash">{{ Icon "trash-2" }} Trash</a>
-{{- end }}
+{{/* Keeps a value that arrived in the URL and is not one of the choices. */}}
+{{ define "filter-options" }}
+{{- $value := .Value -}}{{- $known := not $value -}}
+{{- range .Options }}{{ if eq .Value $value }}{{ $known = true }}{{ end }}<option value="{{ .Value }}" {{ if eq .Value $value }}selected{{ end }}>{{ .Label }}</option>{{ end -}}
+{{- if not $known }}<option value="{{ $value }}" selected>{{ $value }}</option>{{ end -}}
 {{ end }}
-
-{{ define "folder-upload-action" }}
-<button type="button" @click="$refs.folderInput.click()" :disabled="preparingFolders || isUploading" :aria-busy="preparingFolders"
-	{{ template "folder-action-style" . }} {{ if . }}popovertarget="folder-more-menu" popovertargetaction="hide"{{ end }} data-cy="{{ if . }}more-{{ end }}btn-upload-folder">
-	{{ Icon "folder-plus" }} Upload folder
-</button>
-{{ end }}
-
-{{ define "folder-action-style" -}}
-{{ if . }}class="button ghost" role="menuitem"{{ else }}class="button outline folder-action-desktop"{{ end }}
-{{- end }}

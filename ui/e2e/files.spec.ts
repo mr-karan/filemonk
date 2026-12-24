@@ -158,7 +158,8 @@ test.describe('File operations', () => {
 
     await page.locator('tr[data-name="bulk-a.txt"] input[name="id"]').check()
     await page.locator('tr[data-name="bulk-b.txt"] input[name="id"]').check()
-    await expect(page.locator('.toolbar')).toContainText('2 selected')
+    await expect(page.locator('[data-cy="selection-toolbar"]')).toContainText('2 selected')
+    await expect(page.locator('[data-cy="list-toolbar"]')).toBeHidden()
 
     await page.click('[data-cy="btn-bulk-delete"]')
     await page.locator('dialog[open] [data-confirm-ok]').click()

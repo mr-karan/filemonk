@@ -6,7 +6,7 @@ import { membersMixin } from '../members.js';
 import { previewMixin } from '../preview.js';
 import { mixin } from '../lib.js';
 import { shareMixin } from '../share.js';
-import { terminateUpload, uploadFile, uploadStatusText } from '../upload.js';
+import { preflightUpload, terminateUpload, uploadFile, uploadStatusText } from '../upload.js';
 import { forgetUpload, savedUploads, uploadEndpoint } from '../upload-recovery.js';
 import { multipartUpload, uploadQueue } from '../upload-queue.js';
 import * as u from '../utils.js';
@@ -54,11 +54,53 @@ function folderActions({ basePath, createFolder, rename, recovery, removed }) {
 }
 
 function projectFolderView({
-  basePath, folderIDs, slug, folderID, userID, canUpload, canCreateFolders, replaceTargets, canDelete,
+  basePath, folderIDs, slug, folderID, userID, canUpload, canCreateFolders, canDelete,
   groups, memberRole, grantRole, shareExpiry, linksEnabled, ownerID, maxTTLDays = 0,
 }) {
   const folderSet = new Set(folderIDs);
-  const targetsByFolder = new Map([[folderID, new Map(replaceTargets?.map(target => [target.name, target]))]]);
+
+  // Ask once per batch, and only when a name is taken. The listing is read
+  // again because someone else may have added a file since the page loaded.
+  // A folder upload creates its folders after the answer, so Cancel leaves
+  // nothing behind.
+  async function resolveConflicts(entries, createFolders) {
+    try {
+      const listings = new Map();
+      for (const destination of new Set(entries.map(entry => entry.folderID || (entry.newFolder ? null : folderID)))) {
+        if (!destination) continue;
+        const listing = await api('uploadTargets', `${basePath}/folders/${destination}`, 'GET', null, { silent: true });
+        listings.set(destination, {
+          files: new Map((listing.files || []).map(file => [file.name, file])),
+          folders: new Set((listing.folders || []).map(folder => folder.name)),
+        });
+      }
+      const queued = new Set(this.uploads.filter(up => ['queued', 'uploading'].includes(up.state))
+        .map(up => `${up.folderID || folderID}/${up.fileName}`));
+      let checked = entries.map(entry => {
+        const { name } = entry.file;
+        const destination = entry.folderID || folderID;
+        const listing = entry.newFolder ? null : listings.get(destination);
+        if (!listing || !preflightUpload(entry.file).allowed) return entry;
+        // A folder cannot be replaced by a file, and neither can a file that
+        // is still on its way.
+        const key = `${destination}/${name}`;
+        if (listing.folders.has(name) || queued.has(key)) return { ...entry, conflictPolicy: 'keep_both' };
+        queued.add(key);
+        return { ...entry, target: listing.files.get(name) };
+      });
+      const names = checked.filter(entry => entry.target).map(entry => entry.file.name);
+      if (names.length) {
+        const conflictPolicy = await this.askConflict(names, checked.length);
+        if (!conflictPolicy) return [];
+        checked = checked.map(entry => (entry.target ? { ...entry, conflictPolicy } : entry));
+      }
+      return createFolders ? await createFolders(checked) : checked;
+    } catch (err) {
+      u.toastError(err);
+      return [];
+    }
+  }
+
   return mixin(
     folderActions({
       basePath,
@@ -70,12 +112,12 @@ function projectFolderView({
     moveEntries(basePath, folderSet),
     shareMixin({ slug, groups, defaultRole: grantRole, expiry: shareExpiry, linksEnabled }),
     membersMixin({ slug, ownerID, defaultRole: memberRole }),
-    uploadQueue({ canUpload, working: 'Checking file…', onBatchSettled: refreshAfterUpload }),
+    uploadQueue({ canUpload, working: 'Checking file…', prepare: resolveConflicts, onBatchSettled: refreshAfterUpload }),
     folderUpload({ basePath, folderID, canCreateFolders, enabled: canUpload }),
     {
       uploadScope: { slug, folderID, userID },
-      // Replacing keeps the previous version when the caller can delete files.
-      uploadConflictPolicy: canDelete ? 'replace' : 'keep_both',
+      uploadTTL: '',
+      conflict: { title: '', others: '', policy: canDelete ? 'replace' : 'keep_both', answer: null },
       expiryTarget: { id: null, name: '', isFolder: false },
       expiryForm: { days: '' },
 
@@ -85,16 +127,47 @@ function projectFolderView({
         u.reload('Project settings saved');
       },
 
+      pickFiles(ttlDays = '') {
+        this.uploadTTL = ttlDays;
+        this.$refs.fileInput.click();
+      },
+
+      askConflict(names, total) {
+        const others = total - names.length;
+        this.conflict.title = names.length === 1 ? `“${names[0]}” already exists` : `${names.length} files already exist`;
+        this.conflict.others = others ? `The other ${others === 1 ? 'file uploads' : `${others} files upload`} as usual.` : '';
+        this.$refs.conflictDialog.returnValue = '';
+        this.$refs.conflictDialog.showModal();
+        return new Promise(resolve => { this.conflict.answer = resolve; });
+      },
+
+      answerConflict(policy) {
+        this.conflict.answer?.(policy);
+        this.conflict.answer = null;
+      },
+
       searchUploaders: [],
       searchUploadersLoaded: false,
-      async loadSearchUploaders(open) {
-        if (!open || this.searchUploadersLoaded) return;
+      async openFilters() {
+        this.$refs.filterDialog.showModal();
+        if (this.searchUploadersLoaded) return;
         this.searchUploadersLoaded = true;
         try {
-          this.searchUploaders = await api('uploaders', `${basePath}/search/uploaders`, 'GET', null, { silent: true });
+          const uploaders = await api('uploaders', `${basePath}/search/uploaders`, 'GET', null, { silent: true });
+          const chosen = new URLSearchParams(window.location.search).get('uploader');
+          this.searchUploaders = uploaders.filter(person => person.id !== chosen);
         } catch {
           this.searchUploadersLoaded = false;
         }
+      },
+
+      // Closing the dialog drops its edits. The fields belong to the search form,
+      // which would otherwise send them with the next search.
+      discardFilters() {
+        const form = document.getElementById('project-search-form');
+        const query = form.elements.q.value;
+        form.reset();
+        form.elements.q.value = query;
       },
 
       init() {
@@ -130,19 +203,11 @@ function projectFolderView({
       async sendUpload(up) {
         const destination = up.folderID || folderID;
         const scope = { ...this.uploadScope, folderID: destination };
-        const metadata = { folder_id: destination, conflict_policy: up.record?.conflictPolicy || up.conflictPolicy || this.uploadConflictPolicy };
+        const metadata = { folder_id: destination, conflict_policy: up.record?.conflictPolicy || up.conflictPolicy || 'error' };
         if (up.ttlDays) metadata.ttl_days = up.ttlDays;
         if (metadata.conflict_policy === 'replace' && !up.record) {
-          if (!targetsByFolder.has(destination)) {
-            const listing = await api('uploadTargets', `${basePath}/folders/${destination}`, 'GET', null, { silent: true });
-            const targets = (listing.files || []).map(file => [file.name, { fileID: file.id, revisionID: file.revision_id }]);
-            targetsByFolder.set(destination, new Map(targets));
-          }
-          const target = targetsByFolder.get(destination).get(up.file.name);
-          if (target) {
-            metadata.replace_file_id = target.fileID;
-            metadata.expected_revision_id = target.revisionID;
-          } else { metadata.conflict_policy = 'error'; }
+          metadata.replace_file_id = up.target.id;
+          metadata.expected_revision_id = up.target.revision_id;
         }
         const result = await uploadFile({
           endpoint: uploadEndpoint(slug),
@@ -292,7 +357,7 @@ function refreshAfterUpload({ uploaded, failed, skipped, renamed, firstError }) 
   if (uploaded > 0 && failed === 0 && !renamed && skipped === 0) {
     u.reload(`Uploaded ${uploaded === 1 ? '1 file' : `${uploaded} files`}`);
   } else if (failed === 0 && (renamed || skipped > 0)) {
-    u.toast(`Uploaded ${uploaded}, skipped ${skipped}. Refresh the listing to see new files.`);
+    u.toast(`Uploaded ${uploaded}${skipped ? `, skipped ${skipped}` : ''}. Refresh to see the new files.`);
   } else if (uploaded > 0) {
     u.toast(`Uploaded ${uploaded}, ${failed} failed`, 'warning');
   } else if (failed > 0) {

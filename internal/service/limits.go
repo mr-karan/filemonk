@@ -169,22 +169,8 @@ func (s *LimitsService) expiresAt(ctx context.Context, projectID, folderID uuid.
 		return nil, nil
 	}
 
-	if days == nil {
-		// A folder lookup failure falls through to the project default rather
-		// than to "keep forever": losing the policy is the worse outcome.
-		if inherited, err := s.folders.GetInheritedTTL(ctx, folderID); err == nil {
-			if inherited != nil {
-				d := clampInheritedTTLDays(*inherited, capDays)
-				days = &d
-			}
-		} else {
-			s.logger.Warn("failed to resolve inherited TTL, using project default",
-				"folder", folderID, "error", err)
-		}
-	}
-
 	if days == nil || (capDays == 0 && *days <= 0) {
-		d := clampInheritedTTLDays(s.ForProject(ctx, projectID).DefaultTTLDays, capDays)
+		d := s.inheritedTTLDays(ctx, projectID, folderID, capDays)
 		days = &d
 	}
 	if *days <= 0 {
@@ -197,6 +183,27 @@ func (s *LimitsService) expiresAt(ctx context.Context, projectID, folderID uuid.
 	}
 	at := now.AddDate(0, 0, *days)
 	return &at, nil
+}
+
+// InheritedTTLDays is the lifetime an upload to the folder gets when it sets
+// none of its own. Zero means that files do not expire.
+func (s *LimitsService) InheritedTTLDays(ctx context.Context, project *model.Project, folderID uuid.UUID) int {
+	return s.inheritedTTLDays(ctx, project.ID, folderID, s.settings.Get().FileTTLCap(project.PersonalOwnerID != nil))
+}
+
+func (s *LimitsService) inheritedTTLDays(ctx context.Context, projectID, folderID uuid.UUID, capDays int) int {
+	inherited, err := s.folders.GetInheritedTTL(ctx, folderID)
+	if err != nil {
+		// A folder lookup failure falls through to the project default rather
+		// than to "keep forever": losing the policy is the worse outcome.
+		s.logger.Warn("failed to resolve inherited TTL, using project default",
+			"folder", folderID, "error", err)
+	} else if inherited != nil {
+		if days := clampInheritedTTLDays(*inherited, capDays); days > 0 {
+			return days
+		}
+	}
+	return max(0, clampInheritedTTLDays(s.ForProject(ctx, projectID).DefaultTTLDays, capDays))
 }
 
 // ForGroup resolves the limits a team's projects inherit from it: the team's

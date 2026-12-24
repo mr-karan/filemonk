@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test'
-import { login, createProject, deleteProject, uploadFile } from './helpers'
+import { answerConflict, login, createProject, deleteProject, uploadFile } from './helpers'
 
 test('upload, download and restore versions retain the logical file', async ({ page }) => {
   await login(page)
@@ -41,8 +41,8 @@ test('upload, download and restore versions retain the logical file', async ({ p
     await page.getByRole('link', { name: 'Back to files' }).click()
     const report = row.getByRole('link', { name: 'report.txt' })
     await expect(report).toHaveAttribute('href', href)
-    await page.locator('[data-cy="upload-conflict-policy"]').selectOption('replace')
     await page.locator('[data-cy="upload-input"]').setInputFiles({ name: 'report.txt', mimeType: 'text/plain', buffer: Buffer.from('batch replacement') })
+    await answerConflict(page, 'replace')
     await expect(page.getByText('Uploaded 1 file', { exact: true })).toBeVisible()
     expect(await (await page.request.get(href)).text()).toBe('batch replacement')
     await page.getByRole('button', { name: 'Actions for report.txt' }).click()
@@ -69,6 +69,7 @@ for (const filename of ['report.txt', '__proto__']) {
         return transfer
       }, filename)
       await page.locator('main').dispatchEvent('drop', { dataTransfer: files })
+      await answerConflict(page, 'replace')
 
       await expect.poll(async () => {
         const response = await page.request.get(`/api/v1/projects/${slug}/files/${fileID}/download?preview=1`)

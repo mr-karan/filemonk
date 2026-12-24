@@ -19,7 +19,7 @@ can open the list. People who only have a link or access to a shared folder cann
 
 Select **Upload a new version** on the version page. The file you choose can have a
 different name. You can also upload a file with the same name into the folder and
-choose **Replace existing**. Saving a file over WebDAV adds a version too.
+choose **Replace**. Saving a file over WebDAV adds a version too.
 
 Replacing a file needs permission to upload and to delete. If someone else replaced
 the file while you were uploading, FileMonk refuses yours with `revision_conflict`.

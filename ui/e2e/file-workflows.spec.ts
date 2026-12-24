@@ -91,6 +91,7 @@ test.describe('File workflows', () => {
     mkdirSync(join(directory, 'Notes'), { recursive: true })
     writeFileSync(join(directory, 'Notes', 'picked.txt'), 'picked folder bytes')
     const chooser = page.waitForEvent('filechooser')
+    await page.locator('[data-cy="btn-upload-menu"]').click()
     await page.locator('[data-cy="btn-upload-folder"]').click()
     await (await chooser).setFiles(directory)
     await expect(page.getByText('Uploaded 1 file', { exact: true })).toBeVisible()
@@ -182,6 +183,7 @@ test.describe('File workflows', () => {
     }
 
     await page.goto(`/p/${slug}`)
+    await page.locator('[data-cy="btn-project-menu"]').click()
     await page.locator('[data-cy="btn-project-audit"]').click()
     await expect(page.getByRole('heading', { name: 'Audit log' })).toBeVisible()
     await expect.poll(async () => {

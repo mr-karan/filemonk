@@ -52,7 +52,7 @@ type SharePolicy struct {
 	AllowUploadLinks  bool `json:"allowUploadLinks"`
 }
 
-type expiryOption struct {
+type selectOption struct {
 	Value string
 	Label string
 }
@@ -68,7 +68,7 @@ func (p SharePolicy) DefaultExpiry() string {
 	return strconv.Itoa(days)
 }
 
-func (p SharePolicy) ExpiryOptions() []expiryOption {
+func (p SharePolicy) ExpiryOptions() []selectOption {
 	days := map[int]struct{}{}
 	for _, day := range []int{1, 7, 30, 90, p.DefaultExpiryDays, p.MaxExpiryDays} {
 		if day > 0 && (p.MaxExpiryDays == 0 || day <= p.MaxExpiryDays) {
@@ -81,9 +81,9 @@ func (p SharePolicy) ExpiryOptions() []expiryOption {
 	}
 	sort.Ints(sorted)
 
-	options := make([]expiryOption, 0, len(sorted)+1)
+	options := make([]selectOption, 0, len(sorted)+1)
 	if p.MaxExpiryDays == 0 {
-		options = append(options, expiryOption{Label: "Never"})
+		options = append(options, selectOption{Label: "Never"})
 	}
 	for _, day := range sorted {
 		label := "In " + Pluralize(day, "day", "days")
@@ -97,7 +97,7 @@ func (p SharePolicy) ExpiryOptions() []expiryOption {
 		if len(tags) > 0 {
 			label += " (" + strings.Join(tags, ", ") + ")"
 		}
-		options = append(options, expiryOption{Value: strconv.Itoa(day), Label: label})
+		options = append(options, selectOption{Value: strconv.Itoa(day), Label: label})
 	}
 	return options
 }

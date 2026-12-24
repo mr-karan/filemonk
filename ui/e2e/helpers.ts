@@ -65,3 +65,8 @@ export async function uploadFile(page: Page, name: string, body: string | Buffer
   // The page reloads once the whole batch settles.
   await expect(page.locator(`tr[data-name="${name}"]`)).toBeVisible({ timeout: 30_000 })
 }
+
+export async function answerConflict(page: Page, choice: 'replace' | 'keep-both' | 'skip') {
+  await page.locator(`[data-cy="conflict-${choice}"]`).check()
+  await page.locator('[data-cy="conflict-continue"]').click()
+}

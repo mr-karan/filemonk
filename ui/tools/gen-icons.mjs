@@ -13,7 +13,7 @@ import path from 'node:path';
 
 const ICONS = [
   'menu', 'x', 'search', 'plus', 'more-vertical',
-  'chevron-right', 'chevron-left', 'arrow-left', 'refresh-cw',
+  'chevron-right', 'chevron-left', 'chevron-down', 'arrow-left', 'refresh-cw',
   'sun', 'moon', 'monitor', 'log-out', 'settings',
   'folder', 'folder-open', 'folder-plus',
   'file', 'file-text', 'file-code', 'file-archive',
