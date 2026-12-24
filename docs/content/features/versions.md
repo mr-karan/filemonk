@@ -69,7 +69,9 @@ metadata:
 - `filename` and `folder_id`: the current name and folder of the file
 
 When it finishes, `X-File-Id` holds the UUID of the file and not of the upload.
-Lifetime metadata has no effect on a replacement.
+A replacement keeps the file's expiry date. If the project has a maximum lifetime,
+a replacement can only bring that date closer, and a `ttl_days` over the maximum
+gets a `400`.
 
 The audit log records `file.revision.create`, `file.revision.download`,
 `file.revision.restore`, and `file.revision.purge`.

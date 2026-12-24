@@ -25,7 +25,7 @@ Nobody can choose another one for a project, and FileMonk cannot move files
 between backends.
 
 These downloads pass through FileMonk even on S3: links with a password or a
-download limit, and PDF previews.
+download limit, personal workspaces, ZIP files, and PDF previews.
 
 ### Settings that become permanent
 

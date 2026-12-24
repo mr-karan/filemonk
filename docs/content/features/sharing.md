@@ -74,8 +74,9 @@ These limits always apply to visitors:
 
 - Each file can be at most 2 GiB, or the project's file-size limit if that is
   smaller.
-- Each visitor address can send 30 files to a link in ten minutes. An
-  administrator can change this in the [configuration](../configuration.md).
+- A link accepts 30 files in ten minutes from all visitors together, and one
+  address can send 30 files in ten minutes across all links. An administrator can
+  change this number in the [configuration](../configuration.md).
 - A file whose name is already in the folder is refused.
 - An interrupted upload starts again from the beginning.
 
@@ -140,8 +141,8 @@ the visitor's address, each file-drop upload, and each change to a person's
 access. The actions are `share.create`, `share.revoke`, `share.access`,
 `share.upload`, and `share.grant`.
 
-The download count on a link without a limit is a guide. If the server cannot save
-the count, the download still goes ahead.
+Every download through a link adds to its count. If the server cannot save the
+count, it refuses the download.
 
 ## From a script
 

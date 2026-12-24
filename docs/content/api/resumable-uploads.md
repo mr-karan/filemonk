@@ -44,7 +44,7 @@ SESSION=$(curl -fsS -D - -o /dev/null -X POST "$BASE/api/v1/projects/marketing/u
   -H "Authorization: Bearer $FILEMONK_TOKEN" \
   -H "Tus-Resumable: 1.0.0" \
   -H "Upload-Length: $SIZE" \
-  -H "Upload-Metadata: filename $(printf %s "$FILE" | base64)" |
+  -H "Upload-Metadata: filename $(printf %s "$FILE" | base64 | tr -d '\n')" |
   tr -d '\r' | awk 'tolower($1) == "location:" { print $2 }')
 
 # 2. Send each chunk at the offset that the server reports.

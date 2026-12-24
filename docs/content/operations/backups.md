@@ -59,7 +59,8 @@ who has them and the database can read the stored credentials:
 
 !!! warning
     Without the encryption key, a restored server does not start if a storage
-    location or the mail server uses stored credentials.
+    location uses stored credentials. If only the mail server does, FileMonk starts
+    but cannot send mail.
 
 ### Back up another setup
 
@@ -86,7 +87,13 @@ hours, raise the period in the SQL function `object_deletion_grace()`.
 
 ## Restore a backup
 
-Try this on a spare machine before you need it.
+Try this on a spare machine before you need it. On a new machine, or after losing
+the volumes, start the database and the store and create the bucket first:
+
+```bash
+docker compose up -d --wait db seaweedfs
+docker compose run --rm --no-deps -T s3-init
+```
 
 !!! danger "This replaces the live data"
     The steps drop the current database and overwrite files in storage. Check the

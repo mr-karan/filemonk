@@ -71,7 +71,7 @@ you know otherwise.
 
 | Alert | Severity | What it means and what to do |
 |---|---|---|
-| `FilemonkFilesWithoutObjects` | Critical | A file is listed but its contents are missing. The log names the storage key at `ERROR`. Restore it from a [backup](backups.md). |
+| `FilemonkFilesWithoutObjects` | Critical | A file is listed but its contents are missing. The log names the file and project IDs at `ERROR`. Restore it from a [backup](backups.md). |
 | `FilemonkChecksumMismatch` | Critical | The contents of a file changed after the upload. FileMonk does not repair it. Restore it from a backup. |
 | `FilemonkObjectDeletionsNotDraining` | Warning | More than 1,000 deletions have waited for an hour. Check that FileMonk can delete from the store. |
 | `FilemonkStalledFinalizingUploads` | Warning | An upload has made no progress for a day. If the log says that all bytes arrived, they use storage without a file. |
@@ -168,7 +168,7 @@ In `path`, an ID becomes `:id`.
 | `filemonk_upload_bytes_total` | none | Bytes that landed as files |
 | `filemonk_share_access_total` | `result` | `success`, `not_found`, `invalid_password`, `rate_limited` |
 | `filemonk_share_password_attempts_total` | `result` | `success`, `failure`, `missing`, `rate_limited` |
-| `filemonk_auth_attempts_total` | `method`, `result` | Methods: `password`, `invite`, `password_reset`, `refresh`. Results: `success`, `failure`, `rate_limited`, `account_cooldown`, `queue_full` |
+| `filemonk_auth_attempts_total` | `method`, `result` | Methods: `password`, `invite`, `password_reset`, `refresh`, `oidc`. Results: `success`, `failure`, `denied`, `rate_limited`, `account_cooldown`, `queue_full` |
 
 ### Background jobs
 
@@ -185,7 +185,7 @@ In `path`, an ID becomes `:id`.
 | `object_reaper` | every 5 min | Deletes objects whose 2-hour grace period has passed |
 | `token_cleanup` | hourly | Removes expired refresh tokens |
 | `job_run_cleanup` | daily 03:00 | Prunes job-run history (30 days) |
-| `storage_reconciler` | every 30 min | The integrity check, see below |
+| `storage_reconciler` | every 30 min | The [integrity check](../features/storage.md#integrity-checks) |
 
 ### Audit log
 
@@ -203,7 +203,7 @@ In `path`, an ID becomes `:id`.
 | `filemonk_webdav_requests_total` | `method`, `status` |
 | `filemonk_webdav_request_duration_seconds` | `method` |
 | `filemonk_webdav_bytes_in_total` / `filemonk_webdav_bytes_out_total` | none |
-| `filemonk_webdav_propfind_children_total` | Entries returned by PROPFINDs |
+| `filemonk_webdav_propfind_children_total` | none |
 
 ### Database connections
 
