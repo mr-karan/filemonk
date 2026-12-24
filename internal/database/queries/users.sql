@@ -1,12 +1,15 @@
 -- name: CreateUser :one
-INSERT INTO users (id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject, is_admin, is_service_account, oidc_issuer)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+INSERT INTO users (id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject, is_admin, is_service_account, oidc_issuer,
+                   deactivated_at, approval_requested_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
+        CASE WHEN sqlc.arg(pending_approval)::boolean THEN statement_timestamp() END,
+        CASE WHEN sqlc.arg(pending_approval)::boolean THEN statement_timestamp() END)
 RETURNING id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject,
-          is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version, oidc_issuer, deactivated_at, storage_quota_bytes, personal_quota_bytes;
+          is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version, oidc_issuer, deactivated_at, storage_quota_bytes, personal_quota_bytes, approval_requested_at;
 
 -- name: GetUserByOIDCIdentity :one
 SELECT id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject,
-       is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version, oidc_issuer, deactivated_at, storage_quota_bytes, personal_quota_bytes
+       is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version, oidc_issuer, deactivated_at, storage_quota_bytes, personal_quota_bytes, approval_requested_at
 FROM users
 WHERE oidc_issuer = $1 AND oidc_subject = $2 AND deleted_at IS NULL;
 
@@ -15,7 +18,7 @@ UPDATE users SET oidc_issuer = sqlc.arg(issuer), updated_at = NOW()
 WHERE oidc_provider = sqlc.arg(provider) AND oidc_subject = sqlc.arg(subject)
   AND oidc_issuer IS NULL AND deleted_at IS NULL AND deactivated_at IS NULL
 RETURNING id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject,
-          is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version, oidc_issuer, deactivated_at, storage_quota_bytes, personal_quota_bytes;
+          is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version, oidc_issuer, deactivated_at, storage_quota_bytes, personal_quota_bytes, approval_requested_at;
 
 -- name: UnlinkUserOIDC :execrows
 UPDATE users SET oidc_provider = NULL, oidc_issuer = NULL, oidc_subject = NULL, updated_at = NOW()
@@ -37,7 +40,7 @@ SET name = $2, avatar_url = $3, is_admin = $4, updated_at = NOW(),
     personal_quota_bytes = CASE WHEN sqlc.arg(set_personal_quota)::boolean THEN sqlc.narg(personal_quota_bytes) ELSE personal_quota_bytes END
 WHERE id = $1 AND deleted_at IS NULL
 RETURNING id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject,
-          is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version, oidc_issuer, deactivated_at, storage_quota_bytes, personal_quota_bytes;
+          is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version, oidc_issuer, deactivated_at, storage_quota_bytes, personal_quota_bytes, approval_requested_at;
 
 -- name: UpdateUserPassword :execrows
 UPDATE users u SET password_hash = $2, password_version = password_version + 1, updated_at = NOW()
@@ -45,13 +48,13 @@ WHERE u.id = $1 AND u.deleted_at IS NULL AND u.deactivated_at IS NULL;
 
 -- name: GetUsersByIDs :many
 SELECT id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject,
-       is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version, oidc_issuer, deactivated_at, storage_quota_bytes, personal_quota_bytes
+       is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version, oidc_issuer, deactivated_at, storage_quota_bytes, personal_quota_bytes, approval_requested_at
 FROM users
 WHERE id = ANY($1::uuid[]) AND deleted_at IS NULL;
 
 -- name: ListUsers :many
 SELECT id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject,
-       is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version, oidc_issuer, deactivated_at, storage_quota_bytes, personal_quota_bytes
+       is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version, oidc_issuer, deactivated_at, storage_quota_bytes, personal_quota_bytes, approval_requested_at
 FROM users
 WHERE is_service_account = FALSE AND deleted_at IS NULL
 ORDER BY created_at DESC
@@ -59,7 +62,7 @@ LIMIT $1 OFFSET $2;
 
 -- name: ListServiceAccounts :many
 SELECT id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject,
-       is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version, oidc_issuer, deactivated_at, storage_quota_bytes, personal_quota_bytes
+       is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version, oidc_issuer, deactivated_at, storage_quota_bytes, personal_quota_bytes, approval_requested_at
 FROM users
 WHERE is_service_account = TRUE AND deleted_at IS NULL
 ORDER BY created_at DESC
@@ -70,38 +73,48 @@ SELECT COUNT(*) FROM users WHERE is_service_account = TRUE AND deleted_at IS NUL
 
 -- name: GetActiveUserByID :one
 SELECT id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject,
-       is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version, oidc_issuer, deactivated_at, storage_quota_bytes, personal_quota_bytes
+       is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version, oidc_issuer, deactivated_at, storage_quota_bytes, personal_quota_bytes, approval_requested_at
 FROM users
 WHERE id = $1 AND deleted_at IS NULL;
 
 -- name: GetActiveUserByEmail :one
 SELECT id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject,
-       is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version, oidc_issuer, deactivated_at, storage_quota_bytes, personal_quota_bytes
+       is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version, oidc_issuer, deactivated_at, storage_quota_bytes, personal_quota_bytes, approval_requested_at
 FROM users
 WHERE lower(email) = lower($1) AND deleted_at IS NULL;
 
--- name: CountActiveUsers :one
-SELECT COUNT(*) FROM users WHERE deleted_at IS NULL;
+-- name: CountUsersMatching :one
+SELECT COUNT(*)
+FROM users u JOIN user_account_status st ON st.user_id = u.id
+WHERE (sqlc.arg(pattern)::text = '' OR u.email ILIKE sqlc.arg(pattern)::text OR u.name ILIKE sqlc.arg(pattern)::text)
+  AND (sqlc.arg(status)::text = '' OR st.status = sqlc.arg(status)::text)
+  AND NOT (sqlc.arg(exclude_pending)::boolean AND st.status = 'pending')
+  AND (sqlc.arg(kind)::text = ''
+       OR sqlc.arg(kind)::text = CASE WHEN u.is_admin THEN 'admin' WHEN u.is_service_account THEN 'service' ELSE 'member' END);
 
--- name: CountActiveUsersBySearch :one
-SELECT COUNT(*) FROM users
-WHERE deleted_at IS NULL AND (email ILIKE $1 OR name ILIKE $1);
+-- name: ListUsersMatching :many
+SELECT sqlc.embed(u)
+FROM users u JOIN user_account_status st ON st.user_id = u.id
+WHERE (sqlc.arg(pattern)::text = '' OR u.email ILIKE sqlc.arg(pattern)::text OR u.name ILIKE sqlc.arg(pattern)::text)
+  AND (sqlc.arg(status)::text = '' OR st.status = sqlc.arg(status)::text)
+  AND NOT (sqlc.arg(exclude_pending)::boolean AND st.status = 'pending')
+  AND (sqlc.arg(kind)::text = ''
+       OR sqlc.arg(kind)::text = CASE WHEN u.is_admin THEN 'admin' WHEN u.is_service_account THEN 'service' ELSE 'member' END)
+ORDER BY u.email
+LIMIT sqlc.arg(row_limit) OFFSET sqlc.arg(row_offset);
 
--- name: ListActiveUsers :many
-SELECT id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject,
-       is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version, oidc_issuer, deactivated_at, storage_quota_bytes, personal_quota_bytes
-FROM users
-WHERE deleted_at IS NULL
-ORDER BY email
-LIMIT $1 OFFSET $2;
+-- name: CountUsersByStatus :many
+SELECT status, COUNT(*) AS total FROM user_account_status GROUP BY status;
 
--- name: ListActiveUsersBySearch :many
-SELECT id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject,
-       is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version, oidc_issuer, deactivated_at, storage_quota_bytes, personal_quota_bytes
-FROM users
-WHERE deleted_at IS NULL AND (email ILIKE $1 OR name ILIKE $1)
-ORDER BY email
-LIMIT $2 OFFSET $3;
+-- name: CountPendingApprovals :one
+SELECT COUNT(*) FROM users WHERE approval_requested_at IS NOT NULL AND deleted_at IS NULL;
+
+-- name: ListAdminEmails :many
+-- An administrator who has never signed in may not be at that address yet.
+SELECT u.email
+FROM users u JOIN user_account_status st ON st.user_id = u.id
+WHERE u.is_admin AND NOT u.is_service_account AND st.status = 'active'
+ORDER BY u.email;
 
 -- name: ListMailableAdmins :many
 SELECT *
@@ -169,6 +182,7 @@ removed_invites AS (DELETE FROM user_invites WHERE user_id = $1 RETURNING 1)
 UPDATE users
 SET email = 'deleted+' || id::text || '@filemonk.invalid', name = 'Deleted user', avatar_url = NULL,
     password_hash = '', oidc_provider = NULL, oidc_issuer = NULL, oidc_subject = NULL, is_admin = FALSE,
+    approval_requested_at = NULL,
     deleted_at = NOW(), last_sign_in_at = NULL, updated_at = NOW()
 WHERE users.id = $1 AND users.deleted_at IS NULL;
 
@@ -208,9 +222,15 @@ WHERE user_id = $1 AND id <> $2 AND redeemed_at IS NULL AND expires_at > NOW();
 
 -- name: SetUserActivation :one
 UPDATE users SET deactivated_at = CASE WHEN sqlc.arg(active)::boolean THEN NULL
-    ELSE COALESCE(deactivated_at, statement_timestamp()) END
+    ELSE COALESCE(deactivated_at, statement_timestamp()) END,
+    approval_requested_at = NULL
 WHERE id = sqlc.arg(id) AND deleted_at IS NULL AND NOT is_service_account
 RETURNING *;
 
 -- name: LockUserForDeletion :one
 SELECT id FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE;
+
+-- name: ApproveUser :one
+UPDATE users SET deactivated_at = NULL, approval_requested_at = NULL, updated_at = NOW()
+WHERE id = $1 AND deleted_at IS NULL AND approval_requested_at IS NOT NULL
+RETURNING *;

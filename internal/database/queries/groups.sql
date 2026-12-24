@@ -55,6 +55,21 @@ JOIN group_members gm ON u.id = gm.user_id
 WHERE gm.group_id = ANY($1::uuid[]) AND u.deleted_at IS NULL
 ORDER BY gm.group_id, u.name;
 
+-- name: ListGroupsForUsers :many
+SELECT gm.user_id, g.id, g.name
+FROM group_members gm JOIN groups g ON g.id = gm.group_id
+WHERE gm.user_id = ANY(sqlc.arg(user_ids)::uuid[])
+ORDER BY g.name;
+
+-- name: AddUserToGroups :exec
+INSERT INTO group_members (group_id, user_id)
+SELECT group_id, sqlc.arg(user_id)::uuid FROM unnest(sqlc.arg(group_ids)::uuid[]) AS group_id
+ON CONFLICT DO NOTHING;
+
+-- name: RemoveUserFromOtherGroups :exec
+DELETE FROM group_members
+WHERE user_id = sqlc.arg(user_id) AND NOT (group_id = ANY(sqlc.arg(group_ids)::uuid[]));
+
 -- name: ListTeamProjects :many
 SELECT sqlc.embed(p), COALESCE(p.owner_group_id = $1::uuid, FALSE)::boolean AS owned,
        tpa.role_id, rr.slug AS role_slug, rr.display_name AS role_name

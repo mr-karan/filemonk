@@ -1,10 +1,12 @@
 {{ define "page-admin-users" }}
 {{ template "header" . }}
 
+{{ $approving := eq .Status "pending" }}
 <section x-data="usersView({{ ToJSON .InviteURL }})">
 	{{/* The table component needs both the header controls and the card rows
 	     in the same Alpine scope. */}}
-	<div class="table-scope" {{ if eq .Page.Pages 1 }}x-data="table({ sort: 'name' })"{{ end }}>
+	<div class="table-scope" {{ if eq .Page.Pages 1 }}x-data="table({ sort: 'name' })"{{ else if $approving }}x-data="table()"{{ end }}
+		{{ if $approving }}@change="onChange($event)"{{ end }}>
 	<header class="page-header">
 		<div>
 			<h1 class="page-title">Users <span>({{ .Total }})</span></h1>
@@ -13,21 +15,22 @@
 		<div class="page-actions">
 			{{/* Local filtering requires a single page of results. The GET form
 			     works without JavaScript. */}}
-				<form method="get" class="search-form">
+			<form method="get" class="search-form hstack gap-2">
+				{{ with .Status }}<input type="hidden" name="status" value="{{ . }}" />{{ end }}
 				<fieldset class="group">
 					<input type="search" name="q" value="{{ .Query }}" placeholder="Search name or email" aria-label="Search users" data-cy="search"
 						{{ if eq .Page.Pages 1 }}x-model="query" @keydown.escape="resetFilters()"{{ end }} />
 					<button type="submit" class="outline" aria-label="Search">{{ Icon "search" }}</button>
 				</fieldset>
+				<select name="type" class="table-facet" aria-label="Filter by type" data-cy="facet-type"
+					@change="$el.form.submit()">
+					<option value="">All types</option>
+					<option value="admin" {{ if eq .Kind "admin" }}selected{{ end }}>Admins</option>
+					<option value="member" {{ if eq .Kind "member" }}selected{{ end }}>Members</option>
+					<option value="service" {{ if eq .Kind "service" }}selected{{ end }}>Service accounts</option>
+				</select>
 			</form>
 			{{ if eq .Page.Pages 1 }}
-			<select class="table-facet" aria-label="Filter by type" data-cy="facet-type"
-				@change="setFacet('type', $event.target.value)">
-				<option value="">All types</option>
-				<option value="admin">Admins</option>
-				<option value="member">Members</option>
-				<option value="service">Service accounts</option>
-			</select>
 			<span class="table-count" role="status" aria-live="polite" data-cy="match-count"
 				x-cloak x-show="filtered" x-text="`${matches} of ${total}`"></span>
 			{{ end }}
@@ -39,14 +42,37 @@
 
 	{{ template "admin-nav" . }}
 
+	<nav class="subnav" data-level="2" aria-label="Account status">
+		{{ range .Tabs }}
+			<a href="{{ .URL }}" {{ if eq .Status $.Status }}aria-current="page"{{ end }}
+				data-cy="tab-{{ or .Status "all" }}">{{ .Label }} ({{ .Count }})</a>
+		{{ end }}
+	</nav>
+
 	{{ if .Users }}
 		<div class="card page-content has-table">
+			{{ if $approving }}
+				<div class="toolbar" x-cloak x-show="numSelected > 0">
+					<strong x-text="`${numSelected} selected`"></strong>
+					<button type="button" class="ghost small" @click="clear()">Clear</button>
+					<div class="toolbar-end">
+						<button type="button" class="small" data-cy="btn-approve-selected"
+							@click="openApprove(selected, `${numSelected} ${numSelected === 1 ? 'person' : 'people'}`)">
+							{{ Icon "check" }} Approve
+						</button>
+					</div>
+				</div>
+			{{ end }}
 			<table>
 				<thead>
 					<tr>
+						{{ if $approving }}
+							<th class="col-check"><label class="check-hit"><input type="checkbox" aria-label="Select all" /></label></th>
+						{{ end }}
 						<th>{{ template "sort-label" dict "Key" "name" "Label" "User" "Page" .Page }}</th>
 						<th class="hide-sm">{{ template "sort-label" dict "Key" "status" "Label" "Status" "Page" .Page }}</th>
 						<th>{{ template "sort-label" dict "Key" "type" "Label" "Type" "Page" .Page }}</th>
+						<th class="hide-md">Groups</th>
 						<th class="hide-md">{{ template "sort-label" dict "Key" "created" "Label" "Created" "Page" .Page }}</th>
 						<th class="hide-sm">{{ template "sort-label" dict "Key" "signed" "Label" "Last signed in" "Page" .Page }}</th>
 						<th>Storage</th>
@@ -55,13 +81,17 @@
 				</thead>
 				<tbody>
 					{{ range .Users }}
+						{{ $status := .Status }}
 						<tr data-cy="user-row"
 							data-search="{{ .Name }} {{ .Email }}"
 							data-name="{{ .Name }}"
-							data-status="{{ if .DeactivatedAt }}deactivated{{ else if .IsServiceAccount }}active{{ else if .HasJoined }}joined{{ else }}pending{{ end }}"
+							data-status="{{ $status }}"
 							data-type="{{ if .IsAdmin }}admin{{ else if .IsServiceAccount }}service{{ else }}member{{ end }}"
 							data-created="{{ SortDate .CreatedAt }}"
 							data-signed="{{ SortDate .LastSignInAt }}">
+							{{ if $approving }}
+								<td><label class="check-hit"><input type="checkbox" name="id" value="{{ .ID }}" aria-label="Select {{ .Name }}" /></label></td>
+							{{ end }}
 							<td>
 								<div class="entry">
 									<span class="user-avatar">
@@ -74,16 +104,15 @@
 								</div>
 							</td>
 							<td class="hide-sm">
-								{{ if .DeactivatedAt }}
+								{{ if eq $status "pending" }}
+									<span class="badge" data-variant="warning" data-cy="badge-pending">{{ Icon "clock" }} Waiting for approval</span>
+								{{ else if eq $status "deactivated" }}
 									<span class="badge" data-cy="badge-deactivated">Deactivated</span>
-								{{ else if .PasswordHash }}
-									<span class="badge" data-variant="success" data-cy="badge-joined">{{ Icon "check" }} Joined · Password</span>
-								{{ else if .OIDCProvider }}
-									<span class="badge" data-variant="success" data-cy="badge-joined">{{ Icon "check" }} Joined · SSO</span>
 								{{ else if .IsServiceAccount }}
 									<span class="badge outline">{{ Icon "key-round" }} Active · Token</span>
-								{{ else if .HasJoined }}
-									<span class="badge" data-variant="success" data-cy="badge-joined">{{ Icon "check" }} Joined</span>
+								{{ else if eq $status "active" }}
+									<span class="badge" data-variant="success" data-cy="badge-joined">{{ Icon "check" }}
+										Active{{ if and .PasswordHash .OIDCProvider }} · Password, SSO{{ else if .PasswordHash }} · Password{{ else if .OIDCProvider }} · SSO{{ end }}</span>
 								{{ else }}
 									<span class="badge" data-variant="warning" data-cy="badge-invited">{{ Icon "mail" }} Invitation pending</span>
 								{{ end }}
@@ -97,6 +126,11 @@
 									<span class="badge" data-role="viewer">Member</span>
 								{{ end }}
 							</td>
+							<td class="hide-md" data-cy="user-groups">
+								<div class="hstack gap-1">
+									{{ range .Groups }}<span class="badge outline">{{ .Name }}</span>{{ end }}
+								</div>
+							</td>
 							<td class="hide-md num" title="{{ NiceDateTime .CreatedAt }}">{{ NiceDate .CreatedAt }}</td>
 							<td class="hide-sm num" title="{{ NiceDateTime .LastSignInAt }}">
 								{{ if .LastSignInAt }}{{ TimeAgo .LastSignInAt }}{{ else }}Never{{ end }}
@@ -105,12 +139,26 @@
 								{{ FormatBytes .StorageUsed }} / {{ if .EffectiveStorageQuotaBytes }}{{ FormatBytes .EffectiveStorageQuotaBytes }}{{ else }}Unlimited{{ end }}
 							</td>
 							<td class="actions">
-								<div class="row-actions">
+								<div class="row-actions" {{ if eq $status "pending" }}data-visible{{ end }}>
+									{{ if eq $status "pending" }}
+										<button type="button" class="small" data-cy="btn-approve"
+											@click="openApprove([{{ ToJSON .ID }}], {{ ToJSON .Name }})">Approve</button>
+									{{ end }}
 									<ot-dropdown>
 										<button popovertarget="user-menu-{{ .ID }}" type="button" class="ghost small" aria-label="Actions for {{ .Name }}" data-cy="btn-user-actions">
 											{{ Icon "more-vertical" }}
 										</button>
 										<menu popover id="user-menu-{{ .ID }}">
+											{{ if eq $status "pending" }}
+												<button type="button" role="menuitem" class="ghost" data-variant="danger" data-cy="btn-decline"
+													@click="decline({{ ToJSON .ID }}, {{ ToJSON .Name }})">
+													Decline
+												</button>
+											{{ else }}
+											<button type="button" role="menuitem" class="ghost" data-cy="btn-edit-groups"
+												@click="openGroups({{ ToJSON .ID }}, {{ ToJSON .Name }}, {{ ToJSON .GroupIDs }})">
+												{{ Icon "users" }} Edit groups
+											</button>
 											<button type="button" role="menuitem" class="ghost" data-cy="btn-user-quotas"
 												@click="openQuotas({{ ToJSON .ID }}, {{ ToJSON .Name }}, {{ ToJSON .StorageQuotaBytes }}, {{ ToJSON .PersonalQuotaBytes }}, {{ .IsServiceAccount }})">
 												Storage quotas
@@ -148,6 +196,7 @@
 													</button>
 												{{ end }}
 											{{ end }}
+											{{ end }}
 										</menu>
 									</ot-dropdown>
 								</div>
@@ -156,7 +205,7 @@
 					{{ end }}
 					{{ if eq .Page.Pages 1 }}
 					<tr class="table-no-matches" data-table-skip x-cloak x-show="matches === 0">
-						<td colspan="7">
+						<td colspan="{{ if $approving }}9{{ else }}8{{ end }}">
 							No user matches this filter.
 							<button type="button" class="ghost small" @click="resetFilters()">Clear</button>
 						</td>
@@ -169,15 +218,14 @@
 		<div class="card">
 			<div class="empty">
 				{{ Icon "users" }}
-				<h2>{{ if .Query }}No matches{{ else }}No users{{ end }}</h2>
-				<p>
-					{{ if .Query }}
-						No user matches “{{ .Query }}”.
-					{{ else }}
-						Invite someone, or let them sign in through SSO — either way they appear here.
-					{{ end }}
-				</p>
-				{{ if not .Query }}
+				{{ if and $approving (not .Query) (not .Kind) }}
+					<h2>Nobody is waiting for approval</h2>
+				{{ else if or .Query .Kind .Status }}
+					<h2>No matches</h2>
+					<p>No user matches this filter. <a href="/admin/users">Show all users</a></p>
+				{{ else }}
+					<h2>No users</h2>
+					<p>Invite someone, or let them sign in through SSO — either way they appear here.</p>
 					<div class="page-actions">
 						<button type="button" @click="openNew">{{ Icon "user-plus" }} Invite user</button>
 					</div>
@@ -187,6 +235,30 @@
 	{{ end }}
 	</div>
 
+	<dialog x-ref="groupsDialog" closedby="any" data-cy="groups-dialog">
+		<form @submit.prevent="saveGroups">
+			<header><h3><span x-text="approving.length ? 'Approve' : 'Groups for'"></span> <span x-text="groupsFor"></span></h3></header>
+			<div class="stack gap-2">
+				{{ if .AllGroups }}
+					<p x-show="approving.length">Add to groups:</p>
+					{{ range .AllGroups }}
+						<label class="hstack gap-2">
+							<input type="checkbox" value="{{ .ID }}" x-model="groupIDs" data-cy="group-option" data-name="{{ .Name }}" />
+							<span>{{ .Name }}{{ with .Description }} <small class="entry-meta">{{ . }}</small>{{ end }}</span>
+						</label>
+					{{ end }}
+				{{ else }}
+					<p>There are no groups yet. <a href="/admin/groups">Create a group</a></p>
+				{{ end }}
+			</div>
+			<footer class="hstack justify-end gap-2">
+				<button type="button" class="outline" @click="$refs.groupsDialog.close()">Cancel</button>
+				<button type="submit" data-spinner="small" :aria-busy="isLoading('userGroups')"
+					:disabled="isLoading('userGroups')" data-cy="btn-save-groups"
+					x-text="approving.length ? 'Approve' : 'Save'"></button>
+			</footer>
+		</form>
+	</dialog>
 
 	<dialog x-ref="quotaDialog" closedby="any" data-cy="user-quota-dialog">
 		<form @submit.prevent="saveQuotas">

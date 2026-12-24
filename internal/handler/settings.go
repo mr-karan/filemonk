@@ -87,6 +87,7 @@ func (h *SettingsHandler) Update(w http.ResponseWriter, r *http.Request) {
 	in := before
 	in.AllowedFileExtensions = slices.Clone(before.AllowedFileExtensions)
 	in.AllowedEmailDomains = slices.Clone(before.AllowedEmailDomains)
+	in.RegistrationEmailDomains = slices.Clone(before.RegistrationEmailDomains)
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		BadRequest(w, "invalid request body")
 		return

@@ -3,6 +3,7 @@ package e2e
 import (
 	"testing"
 
+	"github.com/mr-karan/filemonk/internal/repository"
 	"github.com/mr-karan/filemonk/internal/testutil"
 )
 
@@ -14,7 +15,7 @@ func TestDirectorySearchTreatsWildcardsLiterally(t *testing.T) {
 	group := env.CreateGroup(owner, "Finance %_ group")
 	env.CreateGroup(owner, "Finance XY group")
 
-	users, total, err := env.UserRepo.ListUsers(t.Context(), "%_", 10, 0)
+	users, total, err := env.UserRepo.ListUsers(t.Context(), repository.UserFilter{Search: "%_"}, 10, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

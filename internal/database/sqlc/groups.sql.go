@@ -38,6 +38,22 @@ func (q *Queries) AddGroupMember(ctx context.Context, arg AddGroupMemberParams) 
 	return err
 }
 
+const addUserToGroups = `-- name: AddUserToGroups :exec
+INSERT INTO group_members (group_id, user_id)
+SELECT group_id, $1::uuid FROM unnest($2::uuid[]) AS group_id
+ON CONFLICT DO NOTHING
+`
+
+type AddUserToGroupsParams struct {
+	UserID   uuid.UUID   `db:"user_id" json:"user_id"`
+	GroupIds []uuid.UUID `db:"group_ids" json:"group_ids"`
+}
+
+func (q *Queries) AddUserToGroups(ctx context.Context, arg AddUserToGroupsParams) error {
+	_, err := q.db.Exec(ctx, addUserToGroups, arg.UserID, arg.GroupIds)
+	return err
+}
+
 const countGroups = `-- name: CountGroups :one
 SELECT COUNT(*) FROM groups
 `
@@ -205,7 +221,7 @@ func (q *Queries) GrantTeamProjectAccessWithRoleID(ctx context.Context, arg Gran
 }
 
 const listGroupMembers = `-- name: ListGroupMembers :many
-SELECT u.id, u.email, u.name, u.avatar_url, u.password_hash, u.oidc_provider, u.oidc_subject, u.is_admin, u.is_service_account, u.created_at, u.updated_at, u.last_sign_in_at, u.deleted_at, u.password_version, u.oidc_issuer, u.deactivated_at, u.storage_quota_bytes, u.personal_quota_bytes
+SELECT u.id, u.email, u.name, u.avatar_url, u.password_hash, u.oidc_provider, u.oidc_subject, u.is_admin, u.is_service_account, u.created_at, u.updated_at, u.last_sign_in_at, u.deleted_at, u.password_version, u.oidc_issuer, u.deactivated_at, u.storage_quota_bytes, u.personal_quota_bytes, u.approval_requested_at
 FROM users u
 JOIN group_members gm ON u.id = gm.user_id
 WHERE gm.group_id = $1 AND u.deleted_at IS NULL
@@ -240,6 +256,7 @@ func (q *Queries) ListGroupMembers(ctx context.Context, groupID uuid.UUID) ([]Us
 			&i.DeactivatedAt,
 			&i.StorageQuotaBytes,
 			&i.PersonalQuotaBytes,
+			&i.ApprovalRequestedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -252,7 +269,7 @@ func (q *Queries) ListGroupMembers(ctx context.Context, groupID uuid.UUID) ([]Us
 }
 
 const listGroupMembersForGroups = `-- name: ListGroupMembersForGroups :many
-SELECT gm.group_id, u.id, u.email, u.name, u.avatar_url, u.password_hash, u.oidc_provider, u.oidc_subject, u.is_admin, u.is_service_account, u.created_at, u.updated_at, u.last_sign_in_at, u.deleted_at, u.password_version, u.oidc_issuer, u.deactivated_at, u.storage_quota_bytes, u.personal_quota_bytes
+SELECT gm.group_id, u.id, u.email, u.name, u.avatar_url, u.password_hash, u.oidc_provider, u.oidc_subject, u.is_admin, u.is_service_account, u.created_at, u.updated_at, u.last_sign_in_at, u.deleted_at, u.password_version, u.oidc_issuer, u.deactivated_at, u.storage_quota_bytes, u.personal_quota_bytes, u.approval_requested_at
 FROM users u
 JOIN group_members gm ON u.id = gm.user_id
 WHERE gm.group_id = ANY($1::uuid[]) AND u.deleted_at IS NULL
@@ -293,6 +310,7 @@ func (q *Queries) ListGroupMembersForGroups(ctx context.Context, dollar_1 []uuid
 			&i.User.DeactivatedAt,
 			&i.User.StorageQuotaBytes,
 			&i.User.PersonalQuotaBytes,
+			&i.User.ApprovalRequestedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -388,6 +406,39 @@ func (q *Queries) ListGroupsByName(ctx context.Context, arg ListGroupsByNamePara
 	return items, nil
 }
 
+const listGroupsForUsers = `-- name: ListGroupsForUsers :many
+SELECT gm.user_id, g.id, g.name
+FROM group_members gm JOIN groups g ON g.id = gm.group_id
+WHERE gm.user_id = ANY($1::uuid[])
+ORDER BY g.name
+`
+
+type ListGroupsForUsersRow struct {
+	UserID uuid.UUID `db:"user_id" json:"user_id"`
+	ID     uuid.UUID `db:"id" json:"id"`
+	Name   string    `db:"name" json:"name"`
+}
+
+func (q *Queries) ListGroupsForUsers(ctx context.Context, userIds []uuid.UUID) ([]ListGroupsForUsersRow, error) {
+	rows, err := q.db.Query(ctx, listGroupsForUsers, userIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListGroupsForUsersRow{}
+	for rows.Next() {
+		var i ListGroupsForUsersRow
+		if err := rows.Scan(&i.UserID, &i.ID, &i.Name); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listTeamProjects = `-- name: ListTeamProjects :many
 SELECT p.id, p.name, p.slug, p.description, p.owner_id, p.storage_backend, p.storage_quota_bytes, p.created_at, p.updated_at, p.owner_group_id, p.created_by_user_id, p.personal_owner_id, p.personal_retired_at, p.default_ttl_days, COALESCE(p.owner_group_id = $1::uuid, FALSE)::boolean AS owned,
        tpa.role_id, rr.slug AS role_slug, rr.display_name AS role_name
@@ -456,6 +507,21 @@ type RemoveGroupMemberParams struct {
 
 func (q *Queries) RemoveGroupMember(ctx context.Context, arg RemoveGroupMemberParams) error {
 	_, err := q.db.Exec(ctx, removeGroupMember, arg.GroupID, arg.UserID)
+	return err
+}
+
+const removeUserFromOtherGroups = `-- name: RemoveUserFromOtherGroups :exec
+DELETE FROM group_members
+WHERE user_id = $1 AND NOT (group_id = ANY($2::uuid[]))
+`
+
+type RemoveUserFromOtherGroupsParams struct {
+	UserID   uuid.UUID   `db:"user_id" json:"user_id"`
+	GroupIds []uuid.UUID `db:"group_ids" json:"group_ids"`
+}
+
+func (q *Queries) RemoveUserFromOtherGroups(ctx context.Context, arg RemoveUserFromOtherGroupsParams) error {
+	_, err := q.db.Exec(ctx, removeUserFromOtherGroups, arg.UserID, arg.GroupIds)
 	return err
 }
 

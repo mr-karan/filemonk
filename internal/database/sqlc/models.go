@@ -722,24 +722,30 @@ type UploadReceipt struct {
 }
 
 type User struct {
-	ID                 uuid.UUID          `db:"id" json:"id"`
-	Email              string             `db:"email" json:"email"`
-	Name               string             `db:"name" json:"name"`
-	AvatarUrl          *string            `db:"avatar_url" json:"avatar_url"`
-	PasswordHash       string             `db:"password_hash" json:"password_hash"`
-	OidcProvider       *string            `db:"oidc_provider" json:"oidc_provider"`
-	OidcSubject        *string            `db:"oidc_subject" json:"oidc_subject"`
-	IsAdmin            bool               `db:"is_admin" json:"is_admin"`
-	IsServiceAccount   bool               `db:"is_service_account" json:"is_service_account"`
-	CreatedAt          pgtype.Timestamptz `db:"created_at" json:"created_at"`
-	UpdatedAt          pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
-	LastSignInAt       pgtype.Timestamptz `db:"last_sign_in_at" json:"last_sign_in_at"`
-	DeletedAt          pgtype.Timestamptz `db:"deleted_at" json:"deleted_at"`
-	PasswordVersion    int64              `db:"password_version" json:"password_version"`
-	OidcIssuer         *string            `db:"oidc_issuer" json:"oidc_issuer"`
-	DeactivatedAt      pgtype.Timestamptz `db:"deactivated_at" json:"deactivated_at"`
-	StorageQuotaBytes  *int64             `db:"storage_quota_bytes" json:"storage_quota_bytes"`
-	PersonalQuotaBytes *int64             `db:"personal_quota_bytes" json:"personal_quota_bytes"`
+	ID                  uuid.UUID          `db:"id" json:"id"`
+	Email               string             `db:"email" json:"email"`
+	Name                string             `db:"name" json:"name"`
+	AvatarUrl           *string            `db:"avatar_url" json:"avatar_url"`
+	PasswordHash        string             `db:"password_hash" json:"password_hash"`
+	OidcProvider        *string            `db:"oidc_provider" json:"oidc_provider"`
+	OidcSubject         *string            `db:"oidc_subject" json:"oidc_subject"`
+	IsAdmin             bool               `db:"is_admin" json:"is_admin"`
+	IsServiceAccount    bool               `db:"is_service_account" json:"is_service_account"`
+	CreatedAt           pgtype.Timestamptz `db:"created_at" json:"created_at"`
+	UpdatedAt           pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
+	LastSignInAt        pgtype.Timestamptz `db:"last_sign_in_at" json:"last_sign_in_at"`
+	DeletedAt           pgtype.Timestamptz `db:"deleted_at" json:"deleted_at"`
+	PasswordVersion     int64              `db:"password_version" json:"password_version"`
+	OidcIssuer          *string            `db:"oidc_issuer" json:"oidc_issuer"`
+	DeactivatedAt       pgtype.Timestamptz `db:"deactivated_at" json:"deactivated_at"`
+	StorageQuotaBytes   *int64             `db:"storage_quota_bytes" json:"storage_quota_bytes"`
+	PersonalQuotaBytes  *int64             `db:"personal_quota_bytes" json:"personal_quota_bytes"`
+	ApprovalRequestedAt pgtype.Timestamptz `db:"approval_requested_at" json:"approval_requested_at"`
+}
+
+type UserAccountStatus struct {
+	UserID uuid.UUID `db:"user_id" json:"user_id"`
+	Status string    `db:"status" json:"status"`
 }
 
 type UserGrantBinding struct {

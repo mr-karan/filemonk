@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -22,6 +24,10 @@ const (
 	OIDCDenyNoAccount         OIDCDenial = "no_account"
 	OIDCDenyAllowlistRequired OIDCDenial = "allowlist_required"
 	OIDCDenyIdentityConflict  OIDCDenial = "identity_conflict"
+	// OIDCDenyRegistrationDomain is an address that may hold an account but may
+	// not create its own.
+	OIDCDenyRegistrationDomain OIDCDenial = "registration_domain_not_allowed"
+	OIDCDenyPendingApproval    OIDCDenial = "pending_approval"
 )
 
 // OIDCDeniedError reports a policy denial after an ID token has been verified.
@@ -36,6 +42,8 @@ type OIDCLogin struct {
 	Users             *repository.UserRepository
 	Settings          *SettingsService
 	Audit             *AuditService
+	Mail              *MailService
+	Logger            *slog.Logger
 	AllowRegistration bool
 }
 
@@ -90,6 +98,9 @@ func (s OIDCLogin) Resolve(ctx context.Context, facts model.RequestFacts, provid
 		return nil, err
 	}
 	if user != nil {
+		if user.PendingApproval() {
+			return deny(OIDCDenyPendingApproval, user.ID)
+		}
 		if user.DeactivatedAt != nil {
 			return deny(OIDCDenyNoAccount, uuid.Nil)
 		}
@@ -110,6 +121,9 @@ func (s OIDCLogin) Resolve(ctx context.Context, facts model.RequestFacts, provid
 		return nil, err
 	}
 	if existing != nil {
+		if existing.PendingApproval() {
+			return deny(OIDCDenyPendingApproval, existing.ID)
+		}
 		if existing.IsServiceAccount || existing.DeactivatedAt != nil {
 			return deny(OIDCDenyNoAccount, uuid.Nil)
 		}
@@ -132,8 +146,12 @@ func (s OIDCLogin) Resolve(ctx context.Context, facts model.RequestFacts, provid
 	if !s.AllowRegistration {
 		return deny(OIDCDenyNoAccount, uuid.Nil)
 	}
+	mayRegister, restricted := s.Settings.RegistrationDomainAllowed(email)
 	if !restricted {
 		return deny(OIDCDenyAllowlistRequired, uuid.Nil)
+	}
+	if !mayRegister {
+		return deny(OIDCDenyRegistrationDomain, uuid.Nil)
 	}
 
 	var avatarURL *string
@@ -153,6 +171,11 @@ func (s OIDCLogin) Resolve(ctx context.Context, facts model.RequestFacts, provid
 		OIDCIssuer:   &id.Issuer,
 		OIDCSubject:  &id.Subject,
 	}
+	pending := s.Settings.Get().RegistrationRequiresApproval
+	if pending {
+		now := time.Now()
+		created.DeactivatedAt, created.ApprovalRequestedAt = &now, &now
+	}
 	if err := s.Users.Create(ctx, created); err != nil {
 		if errors.Is(err, repository.ErrEmailNotAllowed) {
 			return deny(OIDCDenyDomainNotAllowed, uuid.Nil)
@@ -168,13 +191,34 @@ func (s OIDCLogin) Resolve(ctx context.Context, facts model.RequestFacts, provid
 			ResourceType: "user",
 			ResourceID:   created.ID,
 			Metadata: model.JSONB{
-				"provider": provider,
-				"issuer":   id.Issuer,
+				"provider":         provider,
+				"issuer":           id.Issuer,
+				"pending_approval": pending,
 			},
 		})
 	}
 
+	if pending {
+		s.notifyAdmins(ctx, created)
+		return nil, &OIDCDeniedError{Reason: OIDCDenyPendingApproval}
+	}
 	return created, nil
+}
+
+// notifyAdmins never fails the sign-up: the request also shows on the users
+// page.
+func (s OIDCLogin) notifyAdmins(ctx context.Context, user *model.User) {
+	if s.Mail == nil || !s.Mail.Configured(ctx) {
+		return
+	}
+	admins, err := s.Users.AdminEmails(ctx)
+	if err != nil {
+		s.Logger.ErrorContext(ctx, "could not tell administrators about a sign-up waiting for approval", "error", err)
+		return
+	}
+	for _, admin := range admins {
+		s.Mail.SendApprovalRequest(admin, user.Name, user.Email)
+	}
 }
 
 func (s OIDCLogin) auditLink(facts model.RequestFacts, user *model.User, provider string, id auth.Identity) {

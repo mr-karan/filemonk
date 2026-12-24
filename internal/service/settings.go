@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -61,6 +62,14 @@ type Settings struct {
 	// the handover does that. This stops a typo or a stranger's address
 	// becoming an account, nothing more.
 	AllowedEmailDomains []string `json:"allowed_email_domains"`
+
+	// RegistrationEmailDomains narrows which verified SSO addresses may create
+	// their own account. Empty uses AllowedEmailDomains. Administrators can
+	// still invite anyone AllowedEmailDomains admits.
+	RegistrationEmailDomains []string `json:"registration_email_domains"`
+	// RegistrationRequiresApproval keeps a self-registered account out until an
+	// administrator approves it.
+	RegistrationRequiresApproval bool `json:"registration_requires_approval"`
 
 	// PasswordLoginEnabled allows password sign-in alongside OIDC. Takes
 	// effect only while OIDC is active; when OIDC is disabled in config,
@@ -162,8 +171,19 @@ func (s *Settings) validate(loadingStoredSettings bool) error {
 		}
 		s.PersonalDefaultTTLDays = capDays
 	}
-	if err := s.normaliseDomains(); err != nil {
+	var err error
+	if s.AllowedEmailDomains, err = normaliseDomains(s.AllowedEmailDomains); err != nil {
 		return err
+	}
+	if s.RegistrationEmailDomains, err = normaliseDomains(s.RegistrationEmailDomains); err != nil {
+		return err
+	}
+	if len(s.AllowedEmailDomains) > 0 && !loadingStoredSettings {
+		for _, domain := range s.RegistrationEmailDomains {
+			if !slices.Contains(s.AllowedEmailDomains, domain) {
+				return fmt.Errorf("sign-up domain %s must also be an allowed email domain", domain)
+			}
+		}
 	}
 	if err := s.normaliseFileExtensions(); err != nil {
 		return err
@@ -179,7 +199,7 @@ func (s Settings) FileTTLCap(personal bool) int {
 	return s.MaxTTLDays
 }
 
-// normaliseDomains reduces the allowlist to bare, lowercase, unique domains.
+// normaliseDomains reduces a domain list to bare, lowercase, unique domains.
 //
 // Here rather than in the browser, because the comparison this list feeds is a
 // plain domain match: an entry of "someone@example.com" matches nothing, so a
@@ -190,18 +210,11 @@ func (s Settings) FileTTLCap(personal bool) int {
 //
 // What somebody actually types is an address, or a domain with the @ still
 // attached. Both mean the same thing and both are kept.
-func (s *Settings) normaliseDomains() error {
-	if len(s.AllowedEmailDomains) == 0 {
-		// nil rather than an empty slice, so "no restriction" has one
-		// representation instead of two that compare unequal.
-		s.AllowedEmailDomains = nil
-		return nil
-	}
+func normaliseDomains(domains []string) ([]string, error) {
+	seen := make(map[string]bool, len(domains))
+	out := make([]string, 0, len(domains))
 
-	seen := make(map[string]bool, len(s.AllowedEmailDomains))
-	out := make([]string, 0, len(s.AllowedEmailDomains))
-
-	for _, raw := range s.AllowedEmailDomains {
+	for _, raw := range domains {
 		d := strings.ToLower(strings.TrimSpace(raw))
 		if at := strings.LastIndex(d, "@"); at >= 0 {
 			d = d[at+1:]
@@ -214,7 +227,7 @@ func (s *Settings) normaliseDomains() error {
 		// that is not a domain should be told, not left believing a list they
 		// cannot see the effect of.
 		if strings.ContainsAny(d, " \t/\\:") || !strings.Contains(d, ".") {
-			return fmt.Errorf("%q is not a domain name", raw)
+			return nil, fmt.Errorf("%q is not a domain name", raw)
 		}
 		if seen[d] {
 			continue
@@ -225,11 +238,11 @@ func (s *Settings) normaliseDomains() error {
 
 	sort.Strings(out)
 	if len(out) == 0 {
-		s.AllowedEmailDomains = nil
-		return nil
+		// nil rather than an empty slice, so "no restriction" has one
+		// representation instead of two that compare unequal.
+		return nil, nil
 	}
-	s.AllowedEmailDomains = out
-	return nil
+	return out, nil
 }
 
 // normaliseFileExtensions makes the stored upload allowlist deterministic and
@@ -414,8 +427,19 @@ func (s *SettingsService) EmailDomainAllowed(email string) (allowed, restricted 
 	return EmailDomainIn(email, list), true
 }
 
+// RegistrationDomainAllowed reports whether email's domain may create its own
+// account, and whether any domain list restricts that. Self-registration needs
+// a list, so an unrestricted instance registers nobody.
+func (s *SettingsService) RegistrationDomainAllowed(email string) (allowed, restricted bool) {
+	list := s.Get().RegistrationEmailDomains
+	if len(list) == 0 {
+		return s.EmailDomainAllowed(email)
+	}
+	return EmailDomainIn(email, list), true
+}
+
 // EmailDomainIn reports whether email's domain is in list. It is a plain
-// comparison: lists are normalised on the way in by Settings.normaliseDomains,
+// comparison: lists are normalised on the way in by normaliseDomains,
 // so anything stored is already a bare lowercase domain. A hand-edited row
 // that is not simply fails to match, which refuses an account rather than
 // admitting one.
