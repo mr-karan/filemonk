@@ -180,9 +180,12 @@ func (s *AuditService) writeBatch(ctx context.Context, entries []*model.AuditLog
 // and dropped visibly, so a caller had nothing useful to do with an error.
 func (s *AuditService) Log(facts model.RequestFacts, entry AuditEntry) {
 	entry.fillFromRequest(facts)
-	if facts.Via != "" || (facts.ActorName != "" && entry.UserID != nil) {
+	if facts.TokenID != uuid.Nil || facts.Via != "" || (facts.ActorName != "" && entry.UserID != nil) {
 		if entry.Metadata == nil {
 			entry.Metadata = make(model.JSONB)
+		}
+		if facts.TokenID != uuid.Nil {
+			entry.Metadata["token_id"] = facts.TokenID
 		}
 		if _, exists := entry.Metadata["via"]; !exists && facts.Via != "" {
 			entry.Metadata["via"] = facts.Via

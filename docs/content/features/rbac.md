@@ -134,8 +134,12 @@ is `0`, that never happens.
 
 ## Tokens and service accounts
 
-Personal access tokens and service accounts act within their owner's roles and
-grants, further narrowed by the token's own scope: `read_only` (default
-`true`), optional single-project restriction (`project_slug`), and explicit
-`admin` scope for instance administration. Service accounts reach nothing until
-explicitly added to a project, team, or share grant.
+A token can only narrow the roles and grants of the account that owns it.
+Tokens default to read-only access. Set `project_slug` to restrict a token
+to one project. Only an instance administrator's personal token can include
+`admin` access, and only without a project restriction.
+
+A [service account](../guides/service-accounts.md) has its own memberships
+and grants. It inherits nothing from the administrator who creates it.
+Add its generated address to a project before issuing a token for that
+project. A share grant alone does not give the account project membership.

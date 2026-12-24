@@ -84,24 +84,15 @@ func (r *PersonalAccessTokenRepository) ListByUser(ctx context.Context, userID u
 	return tokens, int(total), nil
 }
 
-func (r *PersonalAccessTokenRepository) Revoke(ctx context.Context, id uuid.UUID, userID uuid.UUID) error {
-	pat, err := r.db.Queries.GetPATByID(ctx, id)
+func (r *PersonalAccessTokenRepository) Revoke(ctx context.Context, id, userID uuid.UUID) (*model.PersonalAccessToken, error) {
+	pat, err := r.db.Queries.RevokePAT(ctx, sqlc.RevokePATParams{ID: id, UserID: userID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrPersonalAccessTokenNotFound
+	}
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrPersonalAccessTokenNotFound
-		}
-		return fmt.Errorf("failed to get personal access token: %w", err)
+		return nil, fmt.Errorf("failed to revoke personal access token: %w", err)
 	}
-
-	if pat.UserID != userID {
-		return ErrPersonalAccessTokenNotFound
-	}
-
-	err = r.db.Queries.RevokePAT(ctx, id)
-	if err != nil {
-		return fmt.Errorf("failed to revoke personal access token: %w", err)
-	}
-	return nil
+	return patToModel(pat), nil
 }
 
 func (r *PersonalAccessTokenRepository) TouchLastUsed(ctx context.Context, id uuid.UUID) error {

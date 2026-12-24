@@ -15,17 +15,19 @@ import (
 	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
+	"github.com/mr-karan/filemonk/internal/service"
 )
 
-// PersonalAccessTokenHandler scopes tokens to the current user.
+// PersonalAccessTokenHandler manages credentials for the signed-in user or a validated service account.
 type PersonalAccessTokenHandler struct {
 	patRepo    *repository.PersonalAccessTokenRepository
 	projects   *repository.ProjectRepository
 	authorizer *authorization.Evaluator
+	audit      *service.AuditService
 }
 
-func NewPersonalAccessTokenHandler(patRepo *repository.PersonalAccessTokenRepository, projects *repository.ProjectRepository, authorizer *authorization.Evaluator) *PersonalAccessTokenHandler {
-	return &PersonalAccessTokenHandler{patRepo: patRepo, projects: projects, authorizer: authorizer}
+func NewPersonalAccessTokenHandler(patRepo *repository.PersonalAccessTokenRepository, projects *repository.ProjectRepository, authorizer *authorization.Evaluator, audit *service.AuditService) *PersonalAccessTokenHandler {
+	return &PersonalAccessTokenHandler{patRepo: patRepo, projects: projects, authorizer: authorizer, audit: audit}
 }
 
 func (h *PersonalAccessTokenHandler) RegisterRoutes(r chi.Router) {
@@ -48,13 +50,7 @@ type CreatePATResponse struct {
 }
 
 func (h *PersonalAccessTokenHandler) Create(w http.ResponseWriter, r *http.Request) {
-	user := middleware.GetUserFromContext(r.Context())
-	if user == nil {
-		Unauthorized(w, "not authenticated")
-		return
-	}
-
-	h.mint(w, r, user)
+	h.mint(w, r, middleware.User(r.Context()))
 }
 
 func (h *PersonalAccessTokenHandler) mint(w http.ResponseWriter, r *http.Request, user *model.User) {
@@ -82,7 +78,7 @@ func (h *PersonalAccessTokenHandler) mint(w http.ResponseWriter, r *http.Request
 
 	scope := model.PATScope{ReadOnly: req.ReadOnly == nil || *req.ReadOnly, Admin: req.Admin}
 	slug := strings.TrimSpace(req.ProjectSlug)
-	if scope.Admin && !user.IsAdmin {
+	if scope.Admin && (!user.IsAdmin || user.IsServiceAccount) {
 		Forbidden(w, "only instance administrators can create admin tokens")
 		return
 	}
@@ -123,16 +119,15 @@ func (h *PersonalAccessTokenHandler) mint(w http.ResponseWriter, r *http.Request
 	if scope.ProjectID != nil {
 		pat.ProjectSlug = &slug
 	}
+	h.auditToken(r, model.AuditTokenIssue, user, pat)
 	Created(w, CreatePATResponse{Token: token, PAT: pat})
 }
 
 func (h *PersonalAccessTokenHandler) List(w http.ResponseWriter, r *http.Request) {
-	user := middleware.GetUserFromContext(r.Context())
-	if user == nil {
-		Unauthorized(w, "not authenticated")
-		return
-	}
+	h.list(w, r, middleware.User(r.Context()))
+}
 
+func (h *PersonalAccessTokenHandler) list(w http.ResponseWriter, r *http.Request, user *model.User) {
 	limit, offset := pageParams(r, 50, 100)
 
 	tokens, total, err := h.patRepo.ListByUser(r.Context(), user.ID, limit, offset)
@@ -145,20 +140,18 @@ func (h *PersonalAccessTokenHandler) List(w http.ResponseWriter, r *http.Request
 }
 
 func (h *PersonalAccessTokenHandler) Revoke(w http.ResponseWriter, r *http.Request) {
-	user := middleware.GetUserFromContext(r.Context())
-	if user == nil {
-		Unauthorized(w, "not authenticated")
-		return
-	}
+	h.revoke(w, r, middleware.User(r.Context()), chi.URLParam(r, "id"))
+}
 
-	idStr := chi.URLParam(r, "id")
+func (h *PersonalAccessTokenHandler) revoke(w http.ResponseWriter, r *http.Request, user *model.User, idStr string) {
 	id, err := uuid.Parse(idStr)
 	if err != nil {
 		BadRequest(w, "invalid token ID")
 		return
 	}
 
-	if err := h.patRepo.Revoke(r.Context(), id, user.ID); err != nil {
+	pat, err := h.patRepo.Revoke(r.Context(), id, user.ID)
+	if err != nil {
 		if errors.Is(err, repository.ErrPersonalAccessTokenNotFound) {
 			NotFound(w, "token not found")
 			return
@@ -167,5 +160,13 @@ func (h *PersonalAccessTokenHandler) Revoke(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	h.auditToken(r, model.AuditTokenRevoke, user, pat)
 	NoContent(w)
+}
+
+func (h *PersonalAccessTokenHandler) auditToken(r *http.Request, action model.AuditAction, owner *model.User, pat *model.PersonalAccessToken) {
+	h.audit.Log(middleware.RequestFacts(r.Context()), service.AuditEntry{
+		Action: action, ResourceType: "token", ResourceID: pat.ID,
+		Metadata: pat.AuditMetadata(owner.Name),
+	})
 }

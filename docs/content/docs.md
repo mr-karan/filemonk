@@ -46,6 +46,7 @@ file and ends with your first shared folder.
 - [Resumable uploads](api/resumable-uploads.md) describes the upload protocol for
   large files.
 - [WebDAV](api/webdav.md) mounts a project in a file manager or rclone.
+- [Service accounts](guides/service-accounts.md) give CI jobs their own tokens.
 
 ## Operate
 

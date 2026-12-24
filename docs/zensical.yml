@@ -45,19 +45,6 @@ extra_css:
 
 extra:
   homepage: /
-  # Each page sets its own title and description in front matter. These pages
-  # are being rewritten elsewhere, so their descriptions sit here for now. Move
-  # them to front matter with the next edit of each page.
-  descriptions:
-    configuration/: >-
-      Every FileMonk setting, the HUML file and the FILEMONK_* environment
-      variables that set it, and the settings an administrator changes at runtime.
-    features/authentication/: >-
-      Set up FileMonk invitations, passwords, OIDC single sign-on, and sign-up with
-      approval, and recover an account that cannot sign in.
-    api/webdav/: >-
-      Mount a FileMonk project over WebDAV at /dav/{slug}/, with client setup,
-      supported methods, and known limits.
 
 markdown_extensions:
   - admonition
@@ -94,8 +81,7 @@ nav:
       - REST API: api/overview.md
       - Resumable uploads: api/resumable-uploads.md
       - WebDAV: api/webdav.md
-      # Reserved: add the page and uncomment.
-      # - Service accounts and automation: guides/service-accounts.md
+      - Service accounts and automation: guides/service-accounts.md
   - Operate:
       - Upgrading: operations/upgrading.md
       - Backups and restore drills: operations/backups.md

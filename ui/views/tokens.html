@@ -1,20 +1,37 @@
 {{ define "page-tokens" }}
 {{ template "header" . }}
 
-<section x-data="tokensView">
+<section class="tokens-page" x-data="tokensView({{ with .ServiceAccount }}{{ ToJSON .ID }}{{ end }})">
 	<header class="page-header">
 		<div>
-			<h1 class="page-title">Access tokens <span>({{ .Page.Total }})</span></h1>
-			<p class="page-subtitle">
-				<a href="/account">Account</a> / Personal access tokens for the API, scripts, and WebDAV.
-			</p>
+			{{ with .ServiceAccount }}
+				<p class="page-subtitle"><a href="/admin/service-accounts" data-cy="sa-back">Service accounts</a> / {{ .Name }}</p>
+				<h1 class="page-title">Access tokens <span>({{ $.Page.Total }})</span></h1>
+			{{ else }}
+				<h1 class="page-title">Access tokens <span>({{ .Page.Total }})</span></h1>
+				<p class="page-subtitle">
+					<a href="/account">Account</a> / Personal access tokens for the API, scripts, and WebDAV.
+				</p>
+			{{ end }}
 		</div>
 		<div class="page-actions">
-			<button type="button" @click="openNew" data-cy="btn-new-token">
-				{{ Icon "plus" }} New token
+			<button type="button" @click="openNew" {{ if .ServiceAccount }}data-cy="btn-issue-token"{{ else }}data-cy="btn-new-token"{{ end }}>
+				{{ Icon "plus" }} {{ if .ServiceAccount }}Issue token{{ else }}New token{{ end }}
 			</button>
 		</div>
 	</header>
+
+	{{ if .ServiceAccount }}
+		{{ template "admin-nav" . }}
+		<div class="card mb-4">
+			<strong>WebDAV username and address to add to a project</strong>
+			<div class="service-address gap-2">
+				<span class="mono" data-cy="sa-address">{{ .ServiceAccount.Email }}</span>
+				<button type="button" class="ghost small" @click="copyToClipboard({{ ToJSON .ServiceAccount.Email }})"
+					aria-label="Copy service account address" data-cy="sa-copy">{{ Icon "copy" }}</button>
+			</div>
+		</div>
+	{{ end }}
 
 	{{ if .Tokens }}
 		<div class="card page-content has-table token-table" {{ if eq .Page.Pages 1 }}x-data="table()"{{ end }}>
@@ -31,20 +48,25 @@
 				</thead>
 				<tbody>
 					{{ range .Tokens }}
+						{{ $status := .Status }}
 						<tr data-cy="token-row"
 							data-search="{{ .Name }}"
 							data-name="{{ .Name }}"
 							data-created="{{ SortDate .CreatedAt }}"
 							data-lastused="{{ SortDate .LastUsedAt }}"
 							data-expires="{{ SortDate .ExpiresAt }}"
-							data-status="{{ if .RevokedAt }}revoked{{ else }}active{{ end }}">
+							data-status="{{ $status }}">
 							<td>
 								<div class="entry">
-									<span class="entry-icon">{{ Icon "key-round" }}</span>
+									<span class="entry-icon hide-sm">{{ Icon "key-round" }}</span>
 									<div>
 										<span class="entry-name">{{ .Name }}</span>
 										<small class="token-scope">{{ if .ReadOnly }}Read only{{ else }}Read and write{{ end }}
-											{{ if .Admin }} · Instance admin{{ else if .ProjectSlug }} · {{ .ProjectSlug }}{{ end }}</small>
+											· {{ if .Admin }}Instance admin{{ else if .ProjectSlug }}{{ .ProjectSlug }}{{ else }}All projects{{ end }}</small>
+										<small class="token-scope token-dates">
+											{{ if .ExpiresAt }}Expires {{ NiceDate .ExpiresAt }}{{ else }}Never expires{{ end }}
+											<span class="token-last-used">Last used {{ if .LastUsedAt }}{{ TimeAgo .LastUsedAt }}{{ else }}never{{ end }}</span>
+										</small>
 									</div>
 								</div>
 							</td>
@@ -52,15 +74,17 @@
 							<td class="hide-sm num">{{ if .LastUsedAt }}{{ TimeAgo .LastUsedAt }}{{ else }}Never{{ end }}</td>
 							<td class="hide-md num">{{ if .ExpiresAt }}{{ NiceDate .ExpiresAt }}{{ else }}Never{{ end }}</td>
 							<td>
-								{{ if .RevokedAt }}
+								{{ if eq $status "revoked" }}
 									<span class="badge" data-variant="danger">Revoked</span>
+								{{ else if eq $status "expired" }}
+									<span class="badge" data-variant="warning">Expired</span>
 								{{ else }}
 									<span class="badge" data-variant="success">Active</span>
 								{{ end }}
 							</td>
 							<td class="actions">
-								{{ if not .RevokedAt }}
-									<div class="row-actions">
+								{{ if eq $status "active" }}
+									<div class="row-actions" data-visible>
 										<button type="button" class="ghost small" data-variant="danger"
 											@click="revoke({{ ToJSON .ID }}, {{ ToJSON .Name }})" data-cy="btn-revoke">
 											{{ Icon "trash-2" }} Revoke
@@ -79,17 +103,23 @@
 			<div class="empty">
 				{{ Icon "key-round" }}
 				<h2>No access tokens</h2>
-				<p>Create a token to use FileMonk from the CLI, a script, or a WebDAV client like Finder or rclone.</p>
-				<div class="page-actions">
-					<button type="button" @click="openNew">{{ Icon "plus" }} New token</button>
-				</div>
+				{{ if .ServiceAccount }}
+					<p>Add the address above to a project, then issue a token for your script or CI job.</p>
+				{{ else }}
+					<p>Create a token to use FileMonk from the CLI, a script, or a WebDAV client like Finder or rclone.</p>
+				{{ end }}
+				{{ if not .ServiceAccount }}
+					<div class="page-actions">
+						<button type="button" @click="openNew">{{ Icon "plus" }} New token</button>
+					</div>
+				{{ end }}
 			</div>
 		</div>
 	{{ end }}
 
 	<dialog x-ref="dialog" closedby="any">
 		<form @submit.prevent="submitNew">
-			<header><h3>New access token</h3></header>
+			<header><h3>{{ if .ServiceAccount }}Issue token for {{ .ServiceAccount.Name }}{{ else }}New access token{{ end }}</h3></header>
 			<div>
 				<label data-field>
 					Name
@@ -99,9 +129,24 @@
 
 				<label data-field>
 					Project slug
-					<input type="text" x-model.trim="form.projectSlug" :disabled="form.admin" data-cy="token-project" />
-					<small data-hint>Leave blank to use all projects you can access through project memberships.</small>
+					<input type="text" x-model.trim="form.projectSlug" @input="projectMissing = false" :disabled="form.admin || form.allProjects"
+						{{ if .ServiceAccount }}:required="!form.allProjects" pattern=".*\S.*"{{ end }} data-cy="token-project" />
+					{{ if .ServiceAccount }}
+						<small data-hint>Use the slug from the project URL. Add this account to the project first.</small>
+					{{ else }}
+						<small data-hint>Leave blank to use all projects you can access through project memberships.</small>
+					{{ end }}
 				</label>
+
+				{{ if .ServiceAccount }}
+					<label data-field>
+						<input type="checkbox" x-model="form.allProjects" @change="projectMissing = false" data-cy="token-all-projects" />
+						All projects this account can access, including future projects
+					</label>
+					<div role="alert" data-variant="warning" x-show="projectMissing" x-cloak data-cy="token-project-error">
+						Check the project slug and add this service account as a project member before issuing a token.
+					</div>
+				{{ end }}
 
 				<label data-field>
 					Access
@@ -111,7 +156,7 @@
 					</select>
 				</label>
 
-				{{ if .IsAdmin }}
+				{{ if and .IsAdmin (not .ServiceAccount) }}
 					<label data-field>
 						<input type="checkbox" x-model="form.admin" data-cy="token-admin" />
 						Include instance administration
@@ -120,7 +165,7 @@
 
 				<label data-field>
 					Expires
-					<select x-model="form.expiry">
+					<select x-model="form.expiry" data-cy="token-expiry">
 						<option value="30">In 30 days</option>
 						<option value="90">In 90 days</option>
 						<option value="365">In 1 year</option>
@@ -150,13 +195,13 @@
 			<fieldset class="group copy-field">
 				<input type="text" class="mono" x-ref="tokenField" :value="createdToken" readonly
 					@click="$event.target.select()" data-cy="token-value" />
-				<button type="button" class="outline" @click="copyToClipboard(createdToken)" aria-label="Copy token">
+				<button type="button" class="outline" @click="copyToClipboard(createdToken)" aria-label="Copy token" data-cy="token-copy">
 					{{ Icon "copy" }}
 				</button>
 			</fieldset>
 		</div>
 		<footer class="hstack justify-end gap-2">
-			<button type="button" @click="closeReveal">Done</button>
+			<button type="button" @click="closeReveal" data-cy="token-done">Done</button>
 		</footer>
 	</dialog>
 	{{ template "pager" .Page }}
