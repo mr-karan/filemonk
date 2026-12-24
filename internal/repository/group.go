@@ -138,6 +138,19 @@ func (r *GroupRepository) ListMembersForGroups(ctx context.Context, groupIDs []u
 	return members, nil
 }
 
+// ListForUsers returns each account's groups, holding only their IDs and names.
+func (r *GroupRepository) ListForUsers(ctx context.Context, userIDs []uuid.UUID) (map[uuid.UUID][]model.Group, error) {
+	rows, err := r.db.Queries.ListGroupsForUsers(ctx, userIDs)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list groups for users: %w", err)
+	}
+	groups := make(map[uuid.UUID][]model.Group, len(userIDs))
+	for _, row := range rows {
+		groups[row.UserID] = append(groups[row.UserID], model.Group{ID: row.ID, Name: row.Name})
+	}
+	return groups, nil
+}
+
 func (r *GroupRepository) AddMember(ctx context.Context, groupID, userID uuid.UUID) error {
 	if err := r.db.Queries.AddGroupMember(ctx, sqlc.AddGroupMemberParams{
 		GroupID: groupID,

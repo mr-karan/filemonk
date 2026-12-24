@@ -594,6 +594,7 @@ a:hover,
   }
 
   tr:hover td.actions .row-actions,
+  td.actions .row-actions[data-visible],
   td.actions .row-actions:focus-within,
   td.actions .row-actions:has([popover]:popover-open) {
     opacity: 1;

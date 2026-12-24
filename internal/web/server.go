@@ -176,8 +176,20 @@ func (s *Server) page(r *http.Request, title, pageID string) View {
 	user := middleware.GetUserFromContext(r.Context())
 	return View{
 		Title: title, PageID: pageID, User: user, SidebarProjects: s.sidebarProjects(r, user),
-		ShowMyFiles: s.deps.PersonalWorkspace.ShowNavigation(user),
+		ShowMyFiles:      s.deps.PersonalWorkspace.ShowNavigation(user),
+		PendingApprovals: s.pendingApprovals(r, user),
 	}
+}
+
+func (s *Server) pendingApprovals(r *http.Request, user *model.User) int {
+	if user == nil || !user.IsAdmin {
+		return 0
+	}
+	count, err := s.deps.UserRepo.CountPendingApprovals(r.Context())
+	if err != nil {
+		s.deps.Logger.Warn("failed to count accounts waiting for approval", "error", err)
+	}
+	return count
 }
 
 func (s *Server) projectPage(r *http.Request, title, pageID string, project *model.Project, capabilities authorization.Capabilities) ProjectView {

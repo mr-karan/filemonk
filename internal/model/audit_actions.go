@@ -55,8 +55,11 @@ const (
 	AuditStorageCredentialUpdate    AuditAction = "storage.credential.update"
 	AuditStorageLocationCreate      AuditAction = "storage.location.create"
 	AuditStorageLocationUpdate      AuditAction = "storage.location.update"
+	AuditUserApprove                AuditAction = "user.approve"
 	AuditUserCreate                 AuditAction = "user.create"
 	AuditUserDeactivate             AuditAction = "user.deactivate"
+	AuditUserDecline                AuditAction = "user.decline"
+	AuditUserGroupsUpdate           AuditAction = "user.groups.update"
 	AuditUserReactivate             AuditAction = "user.reactivate"
 	AuditUserInvite                 AuditAction = "user.invite"
 	AuditUserInviteRedeem           AuditAction = "user.invite.redeem"
@@ -144,8 +147,11 @@ var auditLabels = map[AuditAction]string{
 	AuditStorageCredentialUpdate:    "Updated storage credentials",
 	AuditStorageLocationCreate:      "Added storage location",
 	AuditStorageLocationUpdate:      "Updated storage location",
+	AuditUserApprove:                "Approved user",
 	AuditUserCreate:                 "Created user",
 	AuditUserDeactivate:             "Deactivated user",
+	AuditUserDecline:                "Declined user",
+	AuditUserGroupsUpdate:           "Changed user's groups",
 	AuditUserReactivate:             "Reactivated user",
 	AuditUserInvite:                 "Invited user",
 	AuditUserInviteRedeem:           "Redeemed invitation",

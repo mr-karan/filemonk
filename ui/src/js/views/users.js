@@ -24,6 +24,44 @@ function component(inviteBase) {
       u.reload('Storage quotas saved');
     },
 
+    // One dialog picks groups for both jobs. approving holds the accounts being
+    // approved, and is empty while editing one existing account.
+    approving: [],
+    groupsUserID: '',
+    groupsFor: '',
+    groupIDs: [],
+
+    openApprove(ids, label) {
+      this.approving = [...ids];
+      this.groupsFor = label;
+      this.groupIDs = [];
+      this.$refs.groupsDialog.showModal();
+    },
+
+    openGroups(id, name, groupIDs) {
+      this.approving = [];
+      this.groupsUserID = id;
+      this.groupsFor = name;
+      this.groupIDs = groupIDs;
+      this.$refs.groupsDialog.showModal();
+    },
+
+    async saveGroups() {
+      if (this.approving.length) {
+        await api('userGroups', '/users/approve', 'POST', { user_ids: this.approving, group_ids: this.groupIDs });
+        u.reload(`Approved ${this.groupsFor}`);
+        return;
+      }
+      await api('userGroups', `/users/${this.groupsUserID}/groups`, 'PUT', { group_ids: this.groupIDs });
+      u.reload(`Groups saved for ${this.groupsFor}`);
+    },
+
+    async decline(id, name) {
+      if (!await u.confirm(`Decline ${name}? They stay unable to sign in and move to Deactivated.`, 'Decline', 'danger')) return;
+      await api('userActivation', `/users/${id}/activation`, 'PUT', { active: false });
+      u.reload(`${name} declined`);
+    },
+
     // The invitation token lives only in this component between the server's
     // reply and the Done button — it is never persisted or logged, because
     // the server keeps only a hash and cannot show it again.

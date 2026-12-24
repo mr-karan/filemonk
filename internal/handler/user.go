@@ -3,6 +3,7 @@ package handler
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -38,18 +39,32 @@ func NewUserHandler(userRepo *repository.UserRepository, mailService *service.Ma
 func (h *UserHandler) RegisterRoutes(r chi.Router) {
 	r.Get("/", h.List)
 	r.Post("/", h.Create)
+	r.Post("/approve", h.Approve)
 	r.Get("/{id}", h.Get)
 	r.Patch("/{id}", h.Update)
 	r.Delete("/{id}", h.Delete)
 	r.Put("/{id}/activation", h.SetActivation)
+	r.Put("/{id}/groups", h.SetGroups)
 	r.Post("/{id}/invite", h.Invite)
 	r.Delete("/{id}/identity", h.UnlinkIdentity)
 }
 
 func (h *UserHandler) List(w http.ResponseWriter, r *http.Request) {
+	filter := repository.UserFilter{
+		Status: model.AccountStatus(r.URL.Query().Get("status")),
+		Kind:   model.AccountKind(r.URL.Query().Get("type")),
+	}
+	if filter.Status != "" && !filter.Status.Valid() {
+		BadRequest(w, "status must be pending, active, invited or deactivated")
+		return
+	}
+	if filter.Kind != "" && !filter.Kind.Valid() {
+		BadRequest(w, "type must be admin, member or service")
+		return
+	}
 	limit, offset := pageParams(r, 50, 100)
 
-	users, total, err := h.userRepo.ListUsers(r.Context(), "", limit, offset)
+	users, total, err := h.userRepo.ListUsers(r.Context(), filter, limit, offset)
 	if err != nil {
 		InternalError(w, "failed to list users")
 		return
@@ -80,7 +95,9 @@ func (h *UserHandler) Search(w http.ResponseWriter, r *http.Request) {
 
 	limit, offset := pageParams(r, 50, 100)
 
-	users, total, err := h.userRepo.ListUsers(r.Context(), query, limit, offset)
+	// Any account can search, and somebody waiting for approval is not a
+	// colleague to share with yet.
+	users, total, err := h.userRepo.ListUsers(r.Context(), repository.UserFilter{Search: query, ExcludePending: true}, limit, offset)
 	if err != nil {
 		InternalError(w, "failed to search users")
 		return
@@ -137,6 +154,10 @@ func (h *UserHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if existing != nil {
+		if existing.PendingApproval() {
+			Conflict(w, repository.ErrPendingApproval.Error())
+			return
+		}
 		Conflict(w, "user with this email already exists")
 		return
 	}
@@ -204,6 +225,10 @@ func (h *UserHandler) Invite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if user.PendingApproval() {
+		Conflict(w, repository.ErrPendingApproval.Error())
+		return
+	}
 	if user.DeactivatedAt != nil {
 		Conflict(w, "account is deactivated")
 		return
@@ -493,7 +518,7 @@ func (h *UserHandler) SetActivation(w http.ResponseWriter, r *http.Request) {
 	}
 	updated, err := h.userRepo.SetActivation(r.Context(), id, *req.Active, middleware.RequestFacts(r.Context()))
 	switch {
-	case errors.Is(err, repository.ErrLastInstanceAdmin):
+	case errors.Is(err, repository.ErrLastInstanceAdmin), errors.Is(err, repository.ErrPendingApproval):
 		Conflict(w, err.Error())
 	case errors.Is(err, repository.ErrUserNotFound):
 		NotFound(w, "user not found")
@@ -502,4 +527,87 @@ func (h *UserHandler) SetActivation(w http.ResponseWriter, r *http.Request) {
 	default:
 		Success(w, updated)
 	}
+}
+
+// maxApprovals is one page of the users screen.
+const maxApprovals = 100
+
+type ApproveUsersRequest struct {
+	UserIDs  []uuid.UUID `json:"user_ids"`
+	GroupIDs []uuid.UUID `json:"group_ids"`
+}
+
+// Approve lets sign-ups waiting for approval in, and adds them to groups.
+func (h *UserHandler) Approve(w http.ResponseWriter, r *http.Request) {
+	var req ApproveUsersRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		BadRequest(w, "invalid request body")
+		return
+	}
+	userIDs, groupIDs := uniqueIDs(req.UserIDs), uniqueIDs(req.GroupIDs)
+	if len(userIDs) == 0 || len(userIDs) > maxApprovals {
+		BadRequest(w, fmt.Sprintf("user_ids must name between 1 and %d users", maxApprovals))
+		return
+	}
+
+	users, err := h.userRepo.Approve(r.Context(), userIDs, groupIDs, middleware.RequestFacts(r.Context()))
+	switch {
+	case errors.Is(err, repository.ErrNotPendingApproval):
+		Conflict(w, "one of these accounts is no longer waiting for approval; nobody was approved")
+		return
+	case errors.Is(err, repository.ErrGroupNotFound):
+		BadRequest(w, "group not found")
+		return
+	case err != nil:
+		InternalError(w, "failed to approve users")
+		return
+	}
+	for _, user := range users {
+		h.mail.SendApproved(r.Context(), user.Email)
+	}
+	Success(w, users)
+}
+
+type SetUserGroupsRequest struct {
+	GroupIDs *[]uuid.UUID `json:"group_ids"`
+}
+
+// SetGroups replaces the groups a user belongs to.
+func (h *UserHandler) SetGroups(w http.ResponseWriter, r *http.Request) {
+	id, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		BadRequest(w, "invalid user ID")
+		return
+	}
+	var req SetUserGroupsRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.GroupIDs == nil {
+		BadRequest(w, "group_ids is required")
+		return
+	}
+
+	err = h.userRepo.SetGroups(r.Context(), id, uniqueIDs(*req.GroupIDs), middleware.RequestFacts(r.Context()))
+	switch {
+	case errors.Is(err, repository.ErrUserNotFound):
+		NotFound(w, "user not found")
+	case errors.Is(err, repository.ErrGroupNotFound):
+		BadRequest(w, "group not found")
+	case err != nil:
+		InternalError(w, "failed to change the user's groups")
+	default:
+		NoContent(w)
+	}
+}
+
+// uniqueIDs never returns nil: a nil slice reaches PostgreSQL as NULL, and
+// NOT (x = ANY(NULL)) matches no row instead of every row.
+func uniqueIDs(ids []uuid.UUID) []uuid.UUID {
+	seen := make(map[uuid.UUID]bool, len(ids))
+	out := make([]uuid.UUID, 0, len(ids))
+	for _, id := range ids {
+		if !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	return out
 }

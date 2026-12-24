@@ -56,6 +56,9 @@ type View struct {
 	User            *model.User
 	ShowMyFiles     bool
 	SidebarProjects []model.Project
+	// PendingApprovals counts sign-ups waiting for an administrator. It is zero
+	// for everybody who is not one.
+	PendingApprovals int
 }
 
 func (v View) IsAdmin() bool {

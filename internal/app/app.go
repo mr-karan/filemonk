@@ -267,6 +267,8 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 		Users:             userRepo,
 		Settings:          settingsService,
 		Audit:             auditService,
+		Mail:              mailService,
+		Logger:            logger,
 		AllowRegistration: cfg.Features.EnableRegistration,
 	}
 	authHandler := handler.NewAuthHandler(oidcMgr, oidcLogin, jwtMgr, userRepo, tokenRepo, auditService, cfg.Server.BaseURL, passwordLogin, resetAttempts, resetCooldown, mailService, logger)

@@ -117,6 +117,11 @@ function accounts(opts) {
   const baseReset = base.reset;
 
   return mixin(base, {
+    syncDomainInputs() {
+      this.$refs.domains.value = this.form.allowed_email_domains || [];
+      this.$refs.signupDomains.value = this.form.registration_email_domains || [];
+    },
+
     async save() {
       await baseSave.call(this);
       // The server normalises the list — an address becomes its domain,
@@ -124,16 +129,12 @@ function accounts(opts) {
       // to be replaced with what was actually stored. Without this the input
       // keeps showing "someone@example.com" while the instance holds
       // "example.com", and only a reload would tell you.
-      if (this.$refs.domains) {
-        this.$refs.domains.value = this.form.allowed_email_domains || [];
-      }
+      this.syncDomainInputs();
     },
 
     reset() {
       baseReset.call(this);
-      if (this.$refs.domains) {
-        this.$refs.domains.value = this.form.allowed_email_domains || [];
-      }
+      this.syncDomainInputs();
     },
 
   });

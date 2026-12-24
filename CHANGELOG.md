@@ -5,6 +5,21 @@ FileMonk uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+### Added
+
+- Administrator approval for self-registered SSO accounts, and a separate list
+  of domains that can sign up. Both are in **Administration > Settings >
+  Accounts**.
+- **Administration > Users** has a tab for each account status, shows and edits
+  each user's groups, and approves several sign-ups at once.
+- `POST /users/approve`, `PUT /users/{id}/groups`, and `status` and `type`
+  filters on `GET /users`.
+
+### Deployment
+
+- Rolling back migration `000006_signup_approval` leaves people who are waiting
+  for approval deactivated.
+
 ### Security
 
 - Go 1.27.5 for builds and the release image. It fixes six vulnerabilities in

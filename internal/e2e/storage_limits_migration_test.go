@@ -66,7 +66,7 @@ func TestStorageLimitsMigrationRoundTrip(t *testing.T) {
 	check("SELECT user_storage_used(id) FROM users WHERE name = 'Editor'", 7)
 	check("SELECT user_storage_quota(id) FROM users WHERE name = 'Creator'", 0)
 
-	if err := migrations.Steps(-1); err != nil {
+	if err := migrations.Migrate(4); err != nil {
 		t.Fatal(err)
 	}
 	checkColumns(0)

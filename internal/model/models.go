@@ -50,9 +50,65 @@ type User struct {
 	StorageQuotaBytes  *int64     `json:"-"`
 	PersonalQuotaBytes *int64     `json:"-"`
 	DeactivatedAt      *time.Time `json:"deactivated_at,omitempty"`
-	LastSignInAt       *time.Time `json:"last_sign_in_at,omitempty"`
-	CreatedAt          time.Time  `json:"created_at"`
-	UpdatedAt          time.Time  `json:"updated_at"`
+	// ApprovalRequestedAt is set while a sign-up waits for an administrator.
+	// DeactivatedAt is set with it, so nothing else has to check this field to
+	// keep the account out.
+	ApprovalRequestedAt *time.Time `json:"approval_requested_at,omitempty"`
+	LastSignInAt        *time.Time `json:"last_sign_in_at,omitempty"`
+	CreatedAt           time.Time  `json:"created_at"`
+	UpdatedAt           time.Time  `json:"updated_at"`
+}
+
+// AccountStatus is where an account stands. The user_account_status view
+// computes the same values for filtering.
+type AccountStatus string
+
+const (
+	AccountPending     AccountStatus = "pending"
+	AccountDeactivated AccountStatus = "deactivated"
+	AccountActive      AccountStatus = "active"
+	AccountInvited     AccountStatus = "invited"
+)
+
+func (s AccountStatus) Valid() bool {
+	switch s {
+	case AccountPending, AccountDeactivated, AccountActive, AccountInvited:
+		return true
+	default:
+		return false
+	}
+}
+
+type AccountKind string
+
+const (
+	AccountAdmin   AccountKind = "admin"
+	AccountMember  AccountKind = "member"
+	AccountService AccountKind = "service"
+)
+
+func (k AccountKind) Valid() bool {
+	switch k {
+	case AccountAdmin, AccountMember, AccountService:
+		return true
+	default:
+		return false
+	}
+}
+
+func (u User) PendingApproval() bool { return u.ApprovalRequestedAt != nil }
+
+func (u User) Status() AccountStatus {
+	switch {
+	case u.PendingApproval():
+		return AccountPending
+	case u.DeactivatedAt != nil:
+		return AccountDeactivated
+	case u.IsServiceAccount || u.HasJoined():
+		return AccountActive
+	default:
+		return AccountInvited
+	}
 }
 
 func (u User) HasJoined() bool {

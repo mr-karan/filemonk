@@ -25,6 +25,8 @@ var migrationHashes = map[string]string{
 	"000004_personal_workspaces.up.sql":   "3530eb3c9a3c9d90d7b69b88928b4d8aa060ed0db24e1542aa41a96a7bcf539a",
 	"000005_storage_limits.up.sql":        "ee5d6d0eeedc6c1775d5bb1e95884d20c0b05a928034a65f11eda5b0cab7f13e",
 	"000005_storage_limits.down.sql":      "87a3d3a552b909362192ddb29c66fae9f69b8571b1b740a07093df8454f4128d",
+	"000006_signup_approval.up.sql":       "e82fe4bfab45f126c80b6f2050aa1594ba0ca76caf4f24c72bafb35e4c6dfc42",
+	"000006_signup_approval.down.sql":     "ff37c31bda3d361c4604bf0ab5cfa1dc570b458ca4955e8aa06589a744b51076",
 }
 
 func TestMigrationsArePairedNumberedAndPinned(t *testing.T) {

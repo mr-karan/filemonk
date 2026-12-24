@@ -4,7 +4,7 @@
 {{ define "admin-nav" }}
 <nav class="subnav" aria-label="Administration">
 	<a href="/admin/users" {{ IsNav .PageID "admin.users" }} data-cy="subnav-users">
-		{{ Icon "users" }} Users
+		{{ Icon "users" }} Users {{ with .PendingApprovals }}<span class="badge" data-variant="warning" data-cy="subnav-pending">{{ . }}<span class="sr-only"> waiting for approval</span></span>{{ end }}
 	</a>
 	<a href="/admin/groups" {{ IsNav .PageID "admin.groups" }} data-cy="subnav-groups">
 		{{ Icon "user-plus" }} Groups

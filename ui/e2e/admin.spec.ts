@@ -228,6 +228,45 @@ test.describe('User invitations', () => {
   })
 })
 
+test.describe('User management', () => {
+  test('changes the groups a user belongs to', async ({ page }) => {
+    await login(page)
+    const stamp = Date.now()
+    const email = `e2e-groups-${stamp}@example.com`
+    const groupName = `E2E Group ${stamp}`
+    const user = (await (await page.request.post('/api/v1/users', {
+      data: { name: 'E2E Grouped', email, is_admin: false },
+    })).json()).data.user
+    const group = (await (await page.request.post('/api/v1/groups', { data: { name: groupName } })).json()).data
+
+    try {
+      await page.goto('/admin/users')
+      await page.locator('[data-cy="tab-invited"]').click()
+      await expect(page).toHaveURL(/status=invited/)
+      const row = page.locator('[data-cy="user-row"]', { hasText: email })
+      const option = page.locator(`[data-cy="group-option"][data-name="${groupName}"]`)
+      const openGroups = async () => {
+        await row.locator('.row-actions > ot-dropdown > button').click()
+        await row.locator('[data-cy="btn-edit-groups"]').click()
+      }
+
+      await openGroups()
+      await option.check()
+      await page.locator('[data-cy="btn-save-groups"]').click()
+      await expect(row.locator('[data-cy="user-groups"]')).toHaveText(groupName, { timeout: 15_000 })
+
+      await openGroups()
+      await expect(option).toBeChecked()
+      await option.uncheck()
+      await page.locator('[data-cy="btn-save-groups"]').click()
+      await expect(row.locator('[data-cy="user-groups"]')).toHaveText('', { timeout: 15_000 })
+    } finally {
+      await page.request.delete(`/api/v1/users/${user.id}`)
+      await page.request.delete(`/api/v1/groups/${group.id}`)
+    }
+  })
+})
+
 test.describe('Audit log', () => {
   test('filters survive the URL and feed the export link', async ({ page }) => {
     await login(page)
@@ -377,6 +416,27 @@ test.describe('Admin pages render', () => {
     })
     await page.reload()
     await expect(page.locator('[data-cy="allowlist-empty"]')).toBeVisible()
+  })
+
+  test('the sign-up rules can be edited', async ({ page }) => {
+    await login(page)
+    const clear = { registration_email_domains: [], registration_requires_approval: false }
+    await page.request.put('/api/v1/admin/settings', { data: clear })
+
+    try {
+      await page.goto('/admin/settings/accounts')
+      await page.locator('[data-cy="signup-approval-toggle"]').check()
+      await page.locator('[data-cy="signup-domains-input"] input').fill('Someone@Signup-Test.example')
+      await page.locator('[data-cy="signup-domains-input"] input').press('Enter')
+      await saveSettings(page)
+      await expect(page.locator('[data-cy="signup-domains-input"]')).not.toContainText('Someone@')
+
+      await page.reload()
+      await expect(page.locator('[data-cy="signup-approval-toggle"]')).toBeChecked()
+      await expect(page.locator('[data-cy="signup-domains-input"]')).toContainText('signup-test.example')
+    } finally {
+      await page.request.put('/api/v1/admin/settings', { data: clear })
+    }
   })
 
   test('password sign-in cannot be turned off without an identity provider', async ({ page }) => {

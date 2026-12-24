@@ -14,9 +14,11 @@ import (
 
 type loginView struct {
 	View
-	Next          string
-	Error         string
-	SSOError      bool
+	Next     string
+	Error    string
+	SSOError bool
+	// Notice replaces Error when nothing went wrong and the person has to wait.
+	Notice        string
 	Providers     []auth.ProviderInfo
 	PasswordLogin bool
 	// Email is echoed back so a failed attempt doesn't clear the field.
@@ -40,13 +42,19 @@ func (s *Server) LoginPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ssoMsg := ssoErrorMessages[r.URL.Query().Get("sso_error")]
+	ssoCode := r.URL.Query().Get("sso_error")
+	ssoMsg := ssoErrorMessages[ssoCode]
+	notice := ""
+	if ssoCode == "pending_approval" {
+		notice = "Your account is waiting for an administrator to approve it."
+	}
 	passwordEnabled := s.deps.PasswordLogin.IsEnabled()
 	data := loginView{
 		View:                   s.page(r, "Sign in", "login"),
 		Next:                   httpx.SafeNext(r.URL.Query().Get("next")),
 		Error:                  ssoMsg,
 		SSOError:               ssoMsg != "",
+		Notice:                 notice,
 		Providers:              s.deps.OIDCProviders,
 		PasswordLogin:          passwordEnabled,
 		PasswordResetAvailable: passwordEnabled && s.deps.Mail != nil && s.deps.Mail.Configured(r.Context()),
