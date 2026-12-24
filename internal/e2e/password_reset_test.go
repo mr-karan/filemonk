@@ -19,6 +19,7 @@ import (
 	"github.com/mr-karan/filemonk/internal/config"
 	"github.com/mr-karan/filemonk/internal/database/sqlc"
 	"github.com/mr-karan/filemonk/internal/handler"
+	"github.com/mr-karan/filemonk/internal/httpx"
 	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/ratelimit"
 	"github.com/mr-karan/filemonk/internal/repository"
@@ -173,7 +174,7 @@ func newPasswordResetHandler(env *testutil.TestEnv, mail *service.MailService, r
 	})}
 	logger := slog.New(slog.DiscardHandler)
 	login := service.PasswordLogin{Users: env.UserRepo, Tokens: env.TokenRepo, JWT: env.JWTManager, Attempts: ratelimit.New(10, time.Minute)}
-	h := handler.NewAuthHandler(nil, service.OIDCLogin{}, env.JWTManager, repository.NewUserRepository(db, nil), env.TokenRepo, env.AuditService, "http://localhost:8080",
+	h := handler.NewAuthHandler(nil, service.OIDCLogin{}, env.JWTManager, repository.NewUserRepository(db, nil), env.TokenRepo, env.AuditService, httpx.NewBaseURLs("http://localhost:8080"),
 		login, ratelimit.New(reqLimit, time.Minute), ratelimit.New(3, time.Minute), mail, logger)
 	return h, h.Close
 }

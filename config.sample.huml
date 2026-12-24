@@ -15,6 +15,12 @@ server::
   # session cookies are marked Secure.
   base_url: "http://localhost:8080"
 
+  # Other addresses that reach this same instance. Sign-in and uploads work on
+  # each. Emails, invitations and share links always use base_url.
+  #
+  # additional_base_urls::
+  #   - "https://files.example.net"
+
   # Networks whose X-Forwarded-For and X-Real-IP headers are believed.
   #
   # REQUIRED if this server sits behind a reverse proxy or load balancer.

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mr-karan/filemonk/internal/httpx"
 	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/testutil"
 )
@@ -84,7 +85,7 @@ func TestCSRFRejectsForeignOrigins(t *testing.T) {
 // all, and nothing said so. Config validation now rejects that at startup, and
 // the middleware refuses rather than waves traffic through if it ever sees it.
 func TestCSRFFailsClosedWithoutABaseURL(t *testing.T) {
-	handler := middleware.CSRF("")(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := middleware.CSRF(httpx.BaseURLs{})(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
 

@@ -48,6 +48,7 @@ func DescribeSystem(c *config.Config) SystemInfo {
 			Items: []SystemItem{
 				{Key: "server.host / server.port", Label: "Listen address", Value: fmt.Sprintf("%s:%d", c.Server.Host, c.Server.Port)},
 				{Key: "server.base_url", Label: "Base URL", Value: c.Server.BaseURL},
+				{Key: "server.additional_base_urls", Label: "Additional base URLs", Value: orNone(strings.Join(c.Server.AdditionalBaseURLs, ", "), "none")},
 				{Key: "server.trusted_proxies", Label: "Trusted proxies", Value: orNone(strings.Join(c.Server.TrustedProxies, ", "), "none — X-Forwarded-For is ignored")},
 				{Key: "server.read_timeout", Label: "Read timeout", Value: c.Server.ReadTimeout.String()},
 				{Key: "server.idle_timeout", Label: "Idle timeout", Value: c.Server.IdleTimeout.String()},
