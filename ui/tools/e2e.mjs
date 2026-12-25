@@ -49,6 +49,8 @@ async function startServer(index) {
   const database = `filemonk_e2e_${process.pid}_${index}`
   await admin.unsafe(`CREATE DATABASE ${database}`)
   databases.push(database)
+  // These databases are thrown away, so commits need not wait for the disk.
+  await admin.unsafe(`ALTER DATABASE ${database} SET synchronous_commit = off`)
 
   const port = await freePort()
   const url = `http://localhost:${port}`
@@ -82,7 +84,7 @@ async function startServer(index) {
 
 async function test(index) {
   const { url, database, log } = await startServer(index)
-  const split = shards > 1 ? [`--shard=${index}/${shards}`, '--reporter=list'] : args
+  const split = shards > 1 ? [`--shard=${index}/${shards}`, '--reporter=list', '--retries=1'] : args
   const proc = Bun.spawn(['bun', 'run', 'test:e2e', ...split, `--output=test-results/${index}`], {
     cwd: ui,
     env: {

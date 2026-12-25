@@ -56,6 +56,8 @@ export async function deleteProject(page: Page, slug: string) {
 
 // Upload a file through the browser UI and wait for the listing to show it.
 export async function uploadFile(page: Page, name: string, body: string | Buffer, mimeType = 'text/plain') {
+  // A file chosen before the page's script runs is ignored.
+  await page.waitForLoadState()
   await page.setInputFiles('input[type="file"]', {
     name,
     mimeType,
@@ -64,6 +66,7 @@ export async function uploadFile(page: Page, name: string, body: string | Buffer
 
   // The page reloads once the whole batch settles.
   await expect(page.locator(`tr[data-name="${name}"]`)).toBeVisible({ timeout: 30_000 })
+  await page.waitForLoadState()
 }
 
 export async function answerConflict(page: Page, choice: 'replace' | 'keep-both' | 'skip') {
