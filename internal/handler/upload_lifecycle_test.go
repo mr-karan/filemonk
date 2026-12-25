@@ -20,6 +20,7 @@ import (
 	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/repository"
 	"github.com/mr-karan/filemonk/internal/service"
+	"github.com/mr-karan/filemonk/internal/testutil"
 )
 
 type unavailableUploadAuthorization struct{ authorization.AccessStore }
@@ -104,6 +105,7 @@ func TestUploadCleanupRunsWithoutNewUploads(t *testing.T) {
 }
 
 func TestUploadCancellationCountsOnlyDeletedSessions(t *testing.T) {
+	testutil.Serial(t) // reads process-wide metrics
 	env := handlerTestEnv(t)
 	owner := env.CreateUser("discard-owner@example.com", "Owner", false)
 	project := env.CreateProject(owner, "Discard", "discard-test")

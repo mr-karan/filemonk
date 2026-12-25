@@ -53,16 +53,17 @@ test-backend:
 
 # Run backend E2E tests (requires test database)
 test-e2e-backend:
-    @docker compose exec -T db psql -U filemonk -d filemonk -c "CREATE DATABASE filemonk_test;" 2>/dev/null || true
     go test -v ./internal/e2e/... -count=1
 
-# The suite signs in as fixed accounts that are absent from a fresh stack.
-# Seed the fixtures and run browser tests against a running server.
-test-e2e-frontend: seed
-    cd ui && bun install && bun run test:e2e
+# Starts its own servers and databases, so only the database from `just db-up`
+# must be running. Takes Playwright arguments: e2e/files.spec.ts -g "move"
+# Run frontend E2E tests
+[positional-arguments]
+test-e2e-frontend *args:
+    @cd ui && bun tools/e2e.mjs "$@"
 
-# Run frontend E2E tests with the Playwright UI
-test-e2e-frontend-ui:
+# Run frontend E2E tests with the Playwright UI, against a running server
+test-e2e-frontend-ui: seed
     cd ui && bun install && bun run test:e2e:ui
 
 # Run all tests

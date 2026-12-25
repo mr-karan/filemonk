@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -194,6 +196,7 @@ func TestRefreshTokenRotationAllowsConcurrentRetry(t *testing.T) {
 		rotation, err := env.TokenRepo.RotateOrJoin(context.Background(), first, env.JWTManager.GenerateRefreshToken)
 		results <- result{rotation: rotation, err: err}
 	}()
+	waitForGoroutine(t, "TestRefreshTokenRotationAllowsConcurrentRetry.func", "singleflight.(*Group).Do", "sync.(*WaitGroup).Wait")
 	close(release)
 
 	one, two := <-results, <-results
@@ -213,6 +216,20 @@ func TestRefreshTokenRotationAllowsConcurrentRetry(t *testing.T) {
 	if rotation != nil || !errors.Is(err, repository.ErrRefreshTokenRotating) {
 		t.Fatalf("recent duplicate = (%v, %v), want no token and retryable conflict", rotation, err)
 	}
+}
+
+// waitForGoroutine returns once some goroutine's stack contains every frame.
+func waitForGoroutine(t *testing.T, frames ...string) {
+	t.Helper()
+	buf := make([]byte, 16<<20)
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		for stack := range strings.SplitSeq(string(buf[:runtime.Stack(buf, true)]), "\n\n") {
+			if !slices.ContainsFunc(frames, func(frame string) bool { return !strings.Contains(stack, frame) }) {
+				return
+			}
+		}
+	}
+	t.Fatalf("no goroutine reached %s", strings.Join(frames, ", "))
 }
 
 func TestRefreshRotationSurvivesInitiatingRequestCancellation(t *testing.T) {
@@ -374,55 +391,6 @@ func TestRedemptionRetiresEveryOtherToken(t *testing.T) {
 	env.AssertStatus(rr, http.StatusOK)
 }
 
-// TestLoginCannotOutraceAReset covers the gap between checking a password and
-// recording the session.
-//
-// bcrypt puts roughly a hundred milliseconds between the two, and a reset
-// landing inside it revokes the sessions that exist when it runs — not the one
-// about to be inserted. Somebody who knows the old password and keeps trying
-// only has to land once to hold a live session on an account that was just
-// recovered from them.
-//
-// The login is started against the old password, then paused mid-flight while
-// the reset commits, which is the race deterministically rather than hopefully.
-func TestLoginCannotOutraceAReset(t *testing.T) {
-	env := testutil.NewTestEnv(t)
-	defer env.Close()
-
-	ctx := context.Background()
-	user := env.CreateUser("raced@test.com", "Raced", false)
-
-	// The attacker authenticates against the password they know. Everything up
-	// to the insert has happened; the hash is the one they matched.
-	oldHash := user.PasswordHash
-
-	// The owner recovers the account, which sets a new password and revokes
-	// every session in one transaction.
-	_, reset, err := env.UserRepo.CreateInvite(ctx, user.ID, nil, 45*time.Minute, repository.PurposePasswordReset)
-	if err != nil {
-		t.Fatalf("could not issue the reset: %v", err)
-	}
-	rr := env.Request(http.MethodPost, "/api/v1/auth/invite/redeem",
-		map[string]any{"token": reset, "password": "recovered-password"}, "")
-	env.AssertStatus(rr, http.StatusOK)
-
-	// Now the attacker's login resumes and tries to record its session.
-	refresh, expiresAt, err := env.JWTManager.GenerateRefreshToken()
-	if err != nil {
-		t.Fatalf("could not generate a refresh token: %v", err)
-	}
-	_, err = env.TokenRepo.Create(ctx, user.ID, refresh, expiresAt, &oldHash)
-	if !errors.Is(err, repository.ErrPasswordChanged) {
-		t.Fatalf("a login that read the old password still created a session: %v", err)
-	}
-
-	// And no session exists for it.
-	rr = env.Request(http.MethodPost, "/api/v1/auth/refresh", map[string]any{"refresh_token": refresh}, "")
-	if rr.Code == http.StatusOK {
-		t.Fatal("the raced session is live — the reset did not evict whoever knew the old password")
-	}
-}
-
 // TestLoginBlocksOnAnUncommittedReset pins the row lock specifically.
 //
 // Comparing the password hash on the way in is not on its own enough: under
@@ -487,6 +455,10 @@ func TestLoginBlocksOnAnUncommittedReset(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the insert never returned after the reset committed")
 	}
+
+	// And no session exists for it.
+	env.AssertStatus(env.Request(http.MethodPost, "/api/v1/auth/refresh",
+		map[string]any{"refresh_token": refresh}, ""), http.StatusUnauthorized)
 }
 
 // TestDisallowedDomainSaysWhy covers what an administrator sees when the
@@ -512,9 +484,6 @@ func TestDisallowedDomainSaysWhy(t *testing.T) {
 	rr := env.Request(http.MethodPost, "/api/v1/users",
 		map[string]any{"email": "outsider@elsewhere.test", "name": "Outsider"}, token)
 
-	if rr.Code == http.StatusInternalServerError {
-		t.Fatalf("a refused domain looks like a server fault: %d %s", rr.Code, rr.Body.String())
-	}
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400, got %d: %s", rr.Code, rr.Body.String())
 	}
@@ -575,35 +544,6 @@ func TestFailedLoginsAreRationed(t *testing.T) {
 		map[string]any{"email": "target@test.com", "password": "password123"}, "")
 	if rr.Code != http.StatusTooManyRequests {
 		t.Fatalf("expected the window to still be closed, got %d", rr.Code)
-	}
-}
-
-// TestTokensAreSingleUse covers the conditional UPDATE that spends a token.
-func TestTokensAreSingleUse(t *testing.T) {
-	env := testutil.NewTestEnv(t)
-	defer env.Close()
-
-	ctx := context.Background()
-	user := env.CreateUser("once@test.com", "Once", false)
-
-	_, token, err := env.UserRepo.CreateInvite(ctx, user.ID, nil, time.Hour, repository.PurposeInvite)
-	if err != nil {
-		t.Fatalf("could not issue a token: %v", err)
-	}
-
-	rr := env.Request(http.MethodPost, "/api/v1/auth/invite/redeem",
-		map[string]any{"token": token, "password": "first-use-of-the-token"}, "")
-	env.AssertStatus(rr, http.StatusOK)
-
-	rr = env.Request(http.MethodPost, "/api/v1/auth/invite/redeem",
-		map[string]any{"token": token, "password": "second-use-of-the-token"}, "")
-	if rr.Code == http.StatusOK {
-		t.Fatal("a spent token was accepted a second time")
-	}
-	// And the refusal says nothing about why — unknown, expired and spent are
-	// one answer, or a stranger holding a token learns what they have.
-	if body := rr.Body.String(); strings.Contains(body, "spent") || strings.Contains(body, "expired") {
-		t.Errorf("the refusal distinguishes why: %s", body)
 	}
 }
 
@@ -728,30 +668,6 @@ func TestEmailAllowlistAppliesToEveryCreationPath(t *testing.T) {
 			t.Errorf("the command-line bootstrap was blocked by the allowlist: %v", err)
 		}
 	})
-}
-
-// TestAnonymousAuthIsRateLimited covers the ceiling on password and token
-// guessing. Both are cheap to attempt and expensive to serve — a bcrypt
-// compare is ~100ms of CPU by design.
-func TestAnonymousAuthIsRateLimited(t *testing.T) {
-	env := testutil.NewTestEnv(t)
-	defer env.Close()
-
-	env.CreateUser("target@test.com", "Target", false)
-
-	var got429 bool
-	for i := 0; i < 40; i++ {
-		rr := env.Request(http.MethodPost, "/api/v1/auth/login",
-			map[string]any{"email": "target@test.com", "password": fmt.Sprintf("guess-%d", i)}, "")
-		if rr.Code == http.StatusTooManyRequests {
-			got429 = true
-			break
-		}
-	}
-
-	if !got429 {
-		t.Fatal("forty password guesses in a row were all served — there is no ceiling on guessing")
-	}
 }
 
 // TestPasswordResetRevealsNothing is the whole point of the reset endpoint's

@@ -77,7 +77,19 @@ func (r *ShareRepository) GetInProject(ctx context.Context, id, projectID uuid.U
 }
 
 func (r *ShareRepository) ListByProject(ctx context.Context, projectID uuid.UUID) ([]*model.ShareLink, error) {
-	rows, err := r.db.Queries.ListActiveShareLinksByProject(ctx, projectID)
+	return r.listActive(ctx, sqlc.ListActiveShareLinksByProjectParams{ProjectID: projectID})
+}
+
+func (r *ShareRepository) ListByResource(ctx context.Context, projectID uuid.UUID, resourceType model.ResourceType, resourceID uuid.UUID) ([]*model.ShareLink, error) {
+	return r.listActive(ctx, sqlc.ListActiveShareLinksByProjectParams{
+		ProjectID:    projectID,
+		ResourceType: new(sqlc.ResourceType(resourceType)),
+		ResourceID:   UUIDToNullable(&resourceID),
+	})
+}
+
+func (r *ShareRepository) listActive(ctx context.Context, params sqlc.ListActiveShareLinksByProjectParams) ([]*model.ShareLink, error) {
+	rows, err := r.db.Queries.ListActiveShareLinksByProject(ctx, params)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list share links: %w", err)
 	}

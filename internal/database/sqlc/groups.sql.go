@@ -220,6 +220,52 @@ func (q *Queries) GrantTeamProjectAccessWithRoleID(ctx context.Context, arg Gran
 	return result.RowsAffected(), nil
 }
 
+const listGroupMemberPreviews = `-- name: ListGroupMemberPreviews :many
+SELECT group_id, name, email, member_count
+FROM (
+    SELECT gm.group_id, u.name, u.email,
+           COUNT(*) OVER (PARTITION BY gm.group_id) AS member_count,
+           ROW_NUMBER() OVER (PARTITION BY gm.group_id ORDER BY u.name, u.id) AS position
+    FROM users u
+    JOIN group_members gm ON u.id = gm.user_id
+    WHERE gm.group_id = ANY($1::uuid[]) AND u.deleted_at IS NULL
+) ranked
+WHERE position <= 5
+ORDER BY group_id, position
+`
+
+type ListGroupMemberPreviewsRow struct {
+	GroupID     uuid.UUID `db:"group_id" json:"group_id"`
+	Name        string    `db:"name" json:"name"`
+	Email       string    `db:"email" json:"email"`
+	MemberCount int64     `db:"member_count" json:"member_count"`
+}
+
+func (q *Queries) ListGroupMemberPreviews(ctx context.Context, groupIds []uuid.UUID) ([]ListGroupMemberPreviewsRow, error) {
+	rows, err := q.db.Query(ctx, listGroupMemberPreviews, groupIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListGroupMemberPreviewsRow{}
+	for rows.Next() {
+		var i ListGroupMemberPreviewsRow
+		if err := rows.Scan(
+			&i.GroupID,
+			&i.Name,
+			&i.Email,
+			&i.MemberCount,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listGroupMembers = `-- name: ListGroupMembers :many
 SELECT u.id, u.email, u.name, u.avatar_url, u.password_hash, u.oidc_provider, u.oidc_subject, u.is_admin, u.is_service_account, u.created_at, u.updated_at, u.last_sign_in_at, u.deleted_at, u.password_version, u.oidc_issuer, u.deactivated_at, u.storage_quota_bytes, u.personal_quota_bytes, u.approval_requested_at, u.email_notifications
 FROM users u
@@ -258,61 +304,6 @@ func (q *Queries) ListGroupMembers(ctx context.Context, groupID uuid.UUID) ([]Us
 			&i.PersonalQuotaBytes,
 			&i.ApprovalRequestedAt,
 			&i.EmailNotifications,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listGroupMembersForGroups = `-- name: ListGroupMembersForGroups :many
-SELECT gm.group_id, u.id, u.email, u.name, u.avatar_url, u.password_hash, u.oidc_provider, u.oidc_subject, u.is_admin, u.is_service_account, u.created_at, u.updated_at, u.last_sign_in_at, u.deleted_at, u.password_version, u.oidc_issuer, u.deactivated_at, u.storage_quota_bytes, u.personal_quota_bytes, u.approval_requested_at, u.email_notifications
-FROM users u
-JOIN group_members gm ON u.id = gm.user_id
-WHERE gm.group_id = ANY($1::uuid[]) AND u.deleted_at IS NULL
-ORDER BY gm.group_id, u.name
-`
-
-type ListGroupMembersForGroupsRow struct {
-	GroupID uuid.UUID `db:"group_id" json:"group_id"`
-	User    User      `db:"user" json:"user"`
-}
-
-func (q *Queries) ListGroupMembersForGroups(ctx context.Context, dollar_1 []uuid.UUID) ([]ListGroupMembersForGroupsRow, error) {
-	rows, err := q.db.Query(ctx, listGroupMembersForGroups, dollar_1)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []ListGroupMembersForGroupsRow{}
-	for rows.Next() {
-		var i ListGroupMembersForGroupsRow
-		if err := rows.Scan(
-			&i.GroupID,
-			&i.User.ID,
-			&i.User.Email,
-			&i.User.Name,
-			&i.User.AvatarUrl,
-			&i.User.PasswordHash,
-			&i.User.OidcProvider,
-			&i.User.OidcSubject,
-			&i.User.IsAdmin,
-			&i.User.IsServiceAccount,
-			&i.User.CreatedAt,
-			&i.User.UpdatedAt,
-			&i.User.LastSignInAt,
-			&i.User.DeletedAt,
-			&i.User.PasswordVersion,
-			&i.User.OidcIssuer,
-			&i.User.DeactivatedAt,
-			&i.User.StorageQuotaBytes,
-			&i.User.PersonalQuotaBytes,
-			&i.User.ApprovalRequestedAt,
-			&i.User.EmailNotifications,
 		); err != nil {
 			return nil, err
 		}

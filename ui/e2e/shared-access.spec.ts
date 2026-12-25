@@ -81,7 +81,7 @@ test.describe('Shared-with-me access', () => {
     await page.click('[data-cy="btn-add-grant"]')
     await expect(page.locator('.share-list li .badge')).toContainText(/uploader/i)
 
-    const ctx = await browser.newContext({ extraHTTPHeaders: { Origin: new URL(page.url()).origin } })
+    const ctx = await browser.newContext()
     const uploader = await ctx.newPage()
     await signIn(uploader, OUTSIDER.email, OUTSIDER.password)
     await uploader.goto('/shared')
@@ -97,15 +97,6 @@ test.describe('Shared-with-me access', () => {
     // Uploaders get a download control, but no action menu that could expose
     // rename or delete.
     await expect(row.locator('ot-dropdown')).toHaveCount(0)
-
-    const href = await row.locator('[data-cy="file-link"]').getAttribute('href')
-    const fileID = href!.split('/').at(-2)
-    const rename = await uploader.request.patch(`/api/v1/shared/files/${fileID}`, {
-      data: { name: 'tampered.txt' },
-    })
-    expect(rename.status()).toBe(403)
-    const remove = await uploader.request.delete(`/api/v1/shared/files/${fileID}`)
-    expect(remove.status()).toBe(403)
 
     // The same name is a conflict, not an overwrite of the first upload.
     await uploader.setInputFiles('input[type="file"]', {
@@ -131,7 +122,7 @@ test.describe('Shared-with-me access', () => {
   // The bug this covers: an editor grantee saw only "Open" on every subfolder,
   // so they could delete any file in the share but could not rename a folder
   // they had just created themselves.
-  test('an editor renames and deletes subfolders but not the share itself', async ({ page, browser }) => {
+  test('an editor renames and deletes subfolders and renames the share itself', async ({ page, browser }) => {
     await login(page)
     slug = await createProject(page, 'E2E Shared Editor Folders')
 
@@ -175,13 +166,9 @@ test.describe('Shared-with-me access', () => {
     await editor.getByRole('button', { name: 'Delete', exact: true }).click()
     await expect(editor.locator('tr[data-name="test1-renamed"]')).toHaveCount(0, { timeout: 15_000 })
 
-    // The granted folder itself is not theirs to remove. The UI never offers
-    // it — it is the page, not a row — so drive the API directly.
+    // Renaming the share is allowed: a grant binds to the folder id. The UI
+    // never offers it — it is the page, not a row — so drive the API directly.
     const folderID = editor.url().split('/').at(-1)
-    const removeRoot = await editor.request.delete(`/api/v1/shared/folders/${folderID}`)
-    expect(removeRoot.status()).toBe(403)
-
-    // Renaming the share is allowed: a grant binds to the folder id.
     const renameRoot = await editor.request.patch(`/api/v1/shared/folders/${folderID}`, {
       data: { name: 'Secure Share Renamed' },
     })

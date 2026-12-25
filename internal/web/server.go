@@ -15,6 +15,7 @@ import (
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
 	"github.com/mr-karan/filemonk/internal/service"
+	"github.com/mr-karan/filemonk/ui"
 )
 
 // Server renders the HTML frontend. It reads through the same repositories
@@ -77,7 +78,7 @@ func NewServer(d Deps) (*Server, error) {
 func (s *Server) Routes() http.Handler {
 	r := chi.NewRouter()
 
-	r.Handle("/static/*", http.StripPrefix("/static/", s.staticHandler()))
+	r.Handle("/static/*", http.StripPrefix("/static/", staticHandler(ui.FS, ui.Embedded, s.deps.AssetVersion)))
 
 	// Sign-in is public, but it still needs to know when the visitor already has
 	// a session. Loading it optionally makes the redirect in LoginPage real and
@@ -168,7 +169,7 @@ func (s *Server) requireAdmin(next http.Handler) http.Handler {
 
 func (s *Server) render(w http.ResponseWriter, r *http.Request, name string, data any) {
 	if err := s.renderer.HTML(w, http.StatusOK, name, data); err != nil {
-		s.deps.Logger.Error("failed to render page", "template", name, "path", r.URL.Path, "error", err)
+		s.deps.Logger.Error("failed to render page", "template", name, "path", middleware.RedactPath(r.URL.Path), "error", err)
 		http.Error(w, "internal server error", http.StatusInternalServerError)
 	}
 }

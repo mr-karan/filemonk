@@ -6,7 +6,7 @@ import { membersMixin } from '../members.js';
 import { previewMixin } from '../preview.js';
 import { mixin } from '../lib.js';
 import { shareMixin } from '../share.js';
-import { preflightUpload, terminateUpload, uploadFile, uploadStatusText } from '../upload.js';
+import { chunkSize, preflightUpload, terminateUpload, uploadFile, uploadStatusText } from '../upload.js';
 import { forgetUpload, savedUploads, uploadEndpoint } from '../upload-recovery.js';
 import { multipartUpload, uploadQueue } from '../upload-queue.js';
 import * as u from '../utils.js';
@@ -53,7 +53,7 @@ function folderActions({ basePath, createFolder, rename, recovery, removed }) {
 }
 
 function projectFolderView({
-  basePath, folderIDs, slug, folderID, userID, canUpload, canCreateFolders, canDelete,
+  basePath, folderIDs, rootID, slug, folderID, userID, canUpload, canCreateFolders, canDelete,
   groups, memberRole, grantRole, shareExpiry, linksEnabled, ownerID, maxTTLDays = 0,
 }) {
   const folderSet = new Set(folderIDs);
@@ -63,7 +63,12 @@ function projectFolderView({
   // A folder upload creates its folders after the answer, so Cancel leaves
   // nothing behind.
   async function resolveConflicts(entries, createFolders) {
+    const unfinished = () => this.uploads.filter(up => ['queued', 'uploading'].includes(up.state))
+      .map(up => `${up.folderID || folderID}/${up.fileName}`);
     try {
+      // An upload can finish after the server read the listing and before the
+      // listing arrives, so the names are taken on both sides of the request.
+      const queued = new Set(unfinished());
       const listings = new Map();
       for (const destination of new Set(entries.map(entry => entry.folderID || (entry.newFolder ? null : folderID)))) {
         if (!destination) continue;
@@ -73,8 +78,7 @@ function projectFolderView({
           folders: new Set((listing.folders || []).map(folder => folder.name)),
         });
       }
-      const queued = new Set(this.uploads.filter(up => ['queued', 'uploading'].includes(up.state))
-        .map(up => `${up.folderID || folderID}/${up.fileName}`));
+      for (const key of unfinished()) queued.add(key);
       let checked = entries.map(entry => {
         const { name } = entry.file;
         const destination = entry.folderID || folderID;
@@ -100,6 +104,16 @@ function projectFolderView({
     }
   }
 
+  // One file must finish before the next starts where they could compete for a
+  // name: the same name twice, or a numbered copy beside a file that must keep
+  // its own name. A file of several chunks uploads alone.
+  function canOverlap(up, other) {
+    if (Math.max(up.file.size, other.file.size) > chunkSize()) return false;
+    if ((up.folderID || folderID) !== (other.folderID || folderID)) return true;
+    const keepsBoth = ({ record, conflictPolicy }) => (record?.conflictPolicy || conflictPolicy) === 'keep_both';
+    return up.fileName !== other.fileName && keepsBoth(up) === keepsBoth(other);
+  }
+
   return mixin(
     folderActions({
       basePath,
@@ -108,10 +122,10 @@ function projectFolderView({
       recovery: 'You can restore it from the trash.',
       removed: 'moved to trash',
     }),
-    moveEntries(basePath, folderSet),
+    moveEntries(basePath, folderSet, rootID),
     shareMixin({ slug, groups, defaultRole: grantRole, expiry: shareExpiry, linksEnabled }),
     membersMixin({ slug, ownerID, defaultRole: memberRole }),
-    uploadQueue({ canUpload, working: 'Checking file…', prepare: resolveConflicts, onBatchSettled: refreshAfterUpload }),
+    uploadQueue({ canUpload, working: 'Checking file…', prepare: resolveConflicts, canOverlap, onBatchSettled: refreshAfterUpload }),
     folderUpload({ basePath, folderID, canCreateFolders, enabled: canUpload }),
     {
       uploadScope: { slug, folderID, userID },
@@ -319,13 +333,16 @@ function projectFolderView({
           return;
         }
 
-        const results = await Promise.allSettled(ids.map(id => api(
-          'delete',
-          `${basePath}/${folderSet.has(id) ? 'folders' : 'files'}/${id}`,
-          'DELETE',
-        )));
-
-        const failed = results.filter((res) => res.status === 'rejected').length;
+        // Every delete waits for the same project lock on the server, so
+        // sending them together would only hold a connection for each.
+        let failed = 0;
+        for (const id of ids) {
+          try {
+            await api('delete', `${basePath}/${folderSet.has(id) ? 'folders' : 'files'}/${id}`, 'DELETE');
+          } catch {
+            failed += 1;
+          }
+        }
         if (failed === 0) {
           u.reload(`Deleted ${label}`);
         } else {

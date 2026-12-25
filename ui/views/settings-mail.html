@@ -86,7 +86,8 @@
 		     comes here for, and because the answer needs to stay on screen —
 		     a toast that vanishes is no use when the message is a TLS error you
 		     want to read twice. */}}
-		<div {{ if not .Relay.Configured }}hidden{{ end }} class="stack gap-2 mt-6">
+		{{ if .Relay.Configured }}
+		<div class="vstack gap-2 mt-6">
 			<h3 class="card-title">Send a test message</h3>
 
 			<div class="add-row">
@@ -116,6 +117,7 @@
 				<div class="entry-meta" x-text="testResult.at"></div>
 			</div>
 		</div>
+		{{ end }}
 	</article>
 	</div>
 </section>

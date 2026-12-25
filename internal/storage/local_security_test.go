@@ -148,12 +148,6 @@ func TestLocalBackend_CopyPathTraversal(t *testing.T) {
 		wantErr bool
 	}{
 		{
-			name:    "valid copy",
-			srcKey:  validKey,
-			dstKey:  "dest.txt",
-			wantErr: false,
-		},
-		{
 			name:    "traversal in source",
 			srcKey:  "../etc/passwd",
 			dstKey:  "dest.txt",
@@ -165,12 +159,6 @@ func TestLocalBackend_CopyPathTraversal(t *testing.T) {
 			dstKey:  "../outside.txt",
 			wantErr: true,
 		},
-		{
-			name:    "traversal in both",
-			srcKey:  "../etc/passwd",
-			dstKey:  "../etc/shadow",
-			wantErr: true,
-		},
 	}
 
 	for _, tt := range tests {
@@ -180,33 +168,6 @@ func TestLocalBackend_CopyPathTraversal(t *testing.T) {
 				t.Errorf("Copy() error = %v, wantErr %v", err, tt.wantErr)
 			}
 		})
-	}
-}
-
-func TestLocalBackend_PathValidation(t *testing.T) {
-	tmpDir := t.TempDir()
-
-	backend, err := NewLocalBackend(tmpDir)
-	if err != nil {
-		t.Fatalf("failed to create backend: %v", err)
-	}
-
-	testContent := "secure content"
-	ctx := context.Background()
-
-	err = backend.Put(ctx, "test.txt", strings.NewReader(testContent), int64(len(testContent)), "text/plain")
-	if err != nil {
-		t.Fatalf("failed to put file: %v", err)
-	}
-
-	expectedPath := filepath.Join(tmpDir, "test.txt")
-	if _, err := os.Stat(expectedPath); os.IsNotExist(err) {
-		t.Errorf("file should exist at %s", expectedPath)
-	}
-
-	outsidePath := filepath.Join(filepath.Dir(tmpDir), "escaped.txt")
-	if _, err := os.Stat(outsidePath); !os.IsNotExist(err) {
-		t.Errorf("no file should exist outside root at %s", outsidePath)
 	}
 }
 

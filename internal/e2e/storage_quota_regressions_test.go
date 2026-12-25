@@ -36,6 +36,7 @@ func TestAbandonedReplacementReservesOnlyUploaderQuota(t *testing.T) {
 }
 
 func TestTUSTerminalPublicationFailureReleasesUserQuota(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		status int
@@ -143,6 +144,7 @@ func TestOverQuotaUsersCanShrinkDeleteAndRestoreEmptyFiles(t *testing.T) {
 }
 
 func TestTrashRestoreChargesEachVersionUploader(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"files", "folders"} {
 		t.Run(kind, func(t *testing.T) {
 			env := testutil.NewTestEnv(t)

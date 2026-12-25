@@ -145,7 +145,9 @@ func serveZIP(w http.ResponseWriter, r *http.Request, archive files.ZIP) {
 		writer = zip.NewWriter(w)
 		return true
 	}
-	for _, file := range archive.Entries {
+	reader := archive.Reader(ctx)
+	defer reader.Close()
+	for i, file := range archive.Entries {
 		if strings.HasSuffix(file.Path, "/") {
 			if writer == nil && !start() {
 				return
@@ -155,7 +157,7 @@ func serveZIP(w http.ResponseWriter, r *http.Request, archive files.ZIP) {
 			}
 			continue
 		}
-		reader, err := file.Open(ctx)
+		content, err := reader.Open(i)
 		if err != nil {
 			if writer == nil {
 				InternalError(w, "failed to get file")
@@ -165,14 +167,14 @@ func serveZIP(w http.ResponseWriter, r *http.Request, archive files.ZIP) {
 			return
 		}
 		if writer == nil && !start() {
-			_ = reader.Close()
+			_ = content.Close()
 			return
 		}
 		entry, err := writer.Create(file.Path)
 		if err == nil {
-			_, err = io.Copy(entry, reader)
+			_, err = io.Copy(entry, content)
 		}
-		_ = reader.Close()
+		_ = content.Close()
 		if err == nil {
 			err = file.Record(ctx, len(archive.Entries))
 		}

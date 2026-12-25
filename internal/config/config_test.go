@@ -111,6 +111,20 @@ func TestBaseURLIsRequired(t *testing.T) {
 	}
 }
 
+func TestBaseURLSchemeIsLowercased(t *testing.T) {
+	t.Setenv("FILEMONK_DATABASE__URL", "postgres://u:p@db:5432/filemonk?sslmode=disable")
+	t.Setenv("FILEMONK_AUTH__JWT_SECRET", "a-secret-long-enough-to-pass-validation-32")
+	t.Setenv("FILEMONK_SERVER__BASE_URL", "HTTPS://files.example.com/")
+
+	cfg, err := Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "https://files.example.com/"; cfg.Server.BaseURL != want {
+		t.Errorf("base_url = %q, want %q", cfg.Server.BaseURL, want)
+	}
+}
+
 func TestUnknownEnvironmentVariablesAreRejected(t *testing.T) {
 	t.Setenv("FILEMONK_DATABASE__URL", "postgres://u:p@db:5432/filemonk?sslmode=disable")
 	t.Setenv("FILEMONK_AUTH__JWT_SECRET", "a-secret-long-enough-to-pass-validation-32")

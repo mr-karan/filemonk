@@ -16,10 +16,8 @@ func TestHashTokenMatchesStoredSHA256(t *testing.T) {
 		{"this-is-a-very-long-token-that-should-still-hash-to-64-characters", "7deb95b73f5b0de14212075d45758fd436d5b6e674667a2db4b2c003f29d75f3"},
 	} {
 		t.Run(tc.token, func(t *testing.T) {
-			for range 2 {
-				if got := repository.HashToken(tc.token); got != tc.want {
-					t.Errorf("HashToken(%q) = %q, want %q", tc.token, got, tc.want)
-				}
+			if got := repository.HashToken(tc.token); got != tc.want {
+				t.Errorf("HashToken(%q) = %q, want %q", tc.token, got, tc.want)
 			}
 		})
 	}

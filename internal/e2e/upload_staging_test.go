@@ -16,6 +16,7 @@ import (
 )
 
 func TestTUSStagedRecovery(t *testing.T) {
+	testutil.Serial(t) // measures the memory the whole process allocates
 	env := testutil.NewTestEnv(t)
 	defer env.Close()
 	owner := env.CreateUser("staging@test.com", "Uploader", false)

@@ -52,7 +52,7 @@ type View struct {
 	// PageID selects the active sidebar item, e.g. "projects" or
 	// "admin.users". Dotted values also expand their parent nav group.
 	PageID string
-	// User is the authenticated user, nil on public pages.
+	// User is the authenticated user, nil on public and error pages.
 	User            *model.User
 	ShowMyFiles     bool
 	SidebarProjects []model.Project

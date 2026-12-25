@@ -157,6 +157,24 @@ func (q *Queries) GetJob(ctx context.Context, id string) (BackgroundJob, error) 
 	return i, err
 }
 
+const getRecentReconciliationFindings = `-- name: GetRecentReconciliationFindings :one
+SELECT last_cycle_findings
+FROM reconciliation_cursors
+WHERE name = $1 AND last_created_at IS NULL AND updated_at > $2
+`
+
+type GetRecentReconciliationFindingsParams struct {
+	Name  string    `db:"name" json:"name"`
+	Since time.Time `db:"since" json:"since"`
+}
+
+func (q *Queries) GetRecentReconciliationFindings(ctx context.Context, arg GetRecentReconciliationFindingsParams) (int64, error) {
+	row := q.db.QueryRow(ctx, getRecentReconciliationFindings, arg.Name, arg.Since)
+	var last_cycle_findings int64
+	err := row.Scan(&last_cycle_findings)
+	return last_cycle_findings, err
+}
+
 const getReconciliationCursor = `-- name: GetReconciliationCursor :one
 SELECT last_created_at, last_id
 FROM reconciliation_cursors
@@ -512,10 +530,11 @@ func (q *Queries) RenewJobLease(ctx context.Context, arg RenewJobLeaseParams) (i
 }
 
 const saveReconciliationCursor = `-- name: SaveReconciliationCursor :one
-INSERT INTO reconciliation_cursors (name, last_created_at, last_id, cycle_findings, last_cycle_findings)
+INSERT INTO reconciliation_cursors (name, last_created_at, last_id, cycle_findings, last_cycle_findings, updated_at)
 VALUES ($1, $2, $3,
         CASE WHEN $2::timestamptz IS NULL THEN 0 ELSE $4::bigint END,
-        CASE WHEN $2::timestamptz IS NULL THEN $4::bigint ELSE 0 END)
+        CASE WHEN $2::timestamptz IS NULL THEN $4::bigint ELSE 0 END,
+        CASE WHEN $5::boolean THEN '-infinity'::timestamptz ELSE NOW() END)
 ON CONFLICT (name) DO UPDATE
 SET last_created_at = EXCLUDED.last_created_at,
     last_id = EXCLUDED.last_id,
@@ -524,7 +543,8 @@ SET last_created_at = EXCLUDED.last_created_at,
     last_cycle_findings = CASE WHEN EXCLUDED.last_created_at IS NULL
                                THEN reconciliation_cursors.cycle_findings + EXCLUDED.last_cycle_findings
                                ELSE reconciliation_cursors.last_cycle_findings END,
-    updated_at = NOW()
+    updated_at = CASE WHEN reconciliation_cursors.last_created_at IS NOT NULL AND reconciliation_cursors.updated_at = '-infinity'
+                      THEN '-infinity' ELSE EXCLUDED.updated_at END
 RETURNING greatest(cycle_findings, last_cycle_findings)::bigint
 `
 
@@ -533,14 +553,18 @@ type SaveReconciliationCursorParams struct {
 	LastCreatedAt pgtype.Timestamptz `db:"last_created_at" json:"last_created_at"`
 	LastID        pgtype.UUID        `db:"last_id" json:"last_id"`
 	Findings      int64              `db:"findings" json:"findings"`
+	HasUnread     bool               `db:"has_unread" json:"has_unread"`
 }
 
+// A pass that could not read every object keeps updated_at at -infinity, so it
+// never counts as a recent pass.
 func (q *Queries) SaveReconciliationCursor(ctx context.Context, arg SaveReconciliationCursorParams) (int64, error) {
 	row := q.db.QueryRow(ctx, saveReconciliationCursor,
 		arg.Name,
 		arg.LastCreatedAt,
 		arg.LastID,
 		arg.Findings,
+		arg.HasUnread,
 	)
 	var column_1 int64
 	err := row.Scan(&column_1)

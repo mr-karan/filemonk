@@ -22,18 +22,21 @@
 					No maximum
 				</label>
 				<div class="input-unit">
-					<input type="number" x-model.number="form.maxFileSizeGiB" min="0.5" step="0.5"
+					<input type="number" x-model.number="form.maxFileSize" min="0" step="any"
 						:disabled="form.maxFileSizeUnlimited" {{ if eq .Settings.MaxFileSizeBytes 0 }}disabled{{ end }}
-						:required="!form.maxFileSizeUnlimited" aria-label="Maximum file size in GiB"
+						:required="!form.maxFileSizeUnlimited" aria-label="Maximum file size"
 						data-cy="max-file-size" />
-					<span class="text-light">GiB</span>
+					<select x-model="form.maxFileSizeUnit" :disabled="form.maxFileSizeUnlimited" {{ if eq .Settings.MaxFileSizeBytes 0 }}disabled{{ end }}
+						aria-label="Maximum file size unit" data-cy="max-file-size-unit">
+						{{ template "quota-units" "GiB" }}
+					</select>
 				</div>
 			</div>
 
 			<label data-field>
 				Upload chunk size
 				<div class="input-unit">
-					<input type="number" x-model.number="form.chunkSizeMiB" min="5" step="1"
+					<input type="number" x-model.number="form.chunkSizeMiB" min="5" step="any"
 						data-cy="chunk-size" />
 					<span class="text-light">MiB</span>
 				</div>

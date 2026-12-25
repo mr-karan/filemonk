@@ -360,6 +360,8 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 	r.Use(middleware.CSRF(baseURLs))
 	r.Use(middleware.Logging(logger))
 	r.Use(chimw.Recoverer)
+	// Inside Logging, so logs and metrics count the bytes sent.
+	r.Use(httpx.Compress)
 
 	healthHandler := handler.NewHealthHandler(db, storageMgr, opts.Version)
 	r.Get("/health", healthHandler.Health)

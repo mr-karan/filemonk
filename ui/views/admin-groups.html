@@ -44,7 +44,7 @@
 						<tr data-cy="group-row"
 							data-search="{{ .Name }} {{ .Description }}"
 							data-name="{{ .Name }}"
-							data-members="{{ len .Members }}"
+							data-members="{{ .MemberCount }}"
 							data-created="{{ SortDate .CreatedAt }}">
 							<td>
 								<div class="entry">
@@ -61,6 +61,7 @@
 										{{ range .Members }}
 											<span class="badge outline" title="{{ .Email }}">{{ .Name }}</span>
 										{{ end }}
+										{{ with .MoreMembers }}<span class="text-light">+{{ . }} more</span>{{ end }}
 									</div>
 								{{ else }}
 									<span class="text-lighter">No members</span>
@@ -75,7 +76,7 @@
 										</button>
 										<menu popover id="group-menu-{{ .ID }}">
 											<button type="button" role="menuitem" class="ghost"
-												@click="openMembers({{ ToJSON .ID }}, {{ ToJSON .Name }}, {{ ToJSON .Members }})">
+												@click="openMembers({{ ToJSON .ID }}, {{ ToJSON .Name }})">
 												{{ Icon "user-plus" }} Manage members
 											</button>
 											<button type="button" role="menuitem" class="ghost"
@@ -156,7 +157,7 @@
 		     this wrapper or the list would sit flush against the edge. */}}
 		<div>
 			<p class="text-light" role="status" aria-live="polite" x-show="membersLoading">Loading members…</p>
-			<template x-if="memberTarget.members.length === 0">
+			<template x-if="memberTarget.loaded && memberTarget.members.length === 0">
 				<p class="text-light">No members yet.</p>
 			</template>
 

@@ -3,12 +3,12 @@
 {{- $p := .Project -}}
 {{- $perms := .Perms -}}
 
-<section x-data="trashView({ slug: {{ ToJSON $p.Slug }} })">
+<section x-data="trashView({ slug: {{ ToJSON $p.Slug }}, paths: { {{ range .Entries }}{{ ToJSON .ID }}: {{ ToJSON .OriginalPath }}, {{ end }} } })">
 	<header class="page-header">
 		<div>
 			<h1 class="page-title">Trash</h1>
 			<p class="page-subtitle">
-				{{ Pluralize (len .Entries) "item" "items" }}
+				{{ if .Truncated }}Newest {{ end }}{{ Pluralize (len .Entries) "item" "items" }}
 				{{ if .RetentionDays }}
 					· Deleted for good after {{ Pluralize .RetentionDays "day" "days" }}
 				{{ end }}
@@ -33,9 +33,9 @@
 							</button>
 						{{ end }}
 						{{ if $perms.CanPurgeTrash }}
-							<button type="button" class="small" data-variant="danger" @click="purgeSelected(selected)"
+							<button type="button" class="small" data-variant="danger" @click="{{ if .Truncated }}numSelected === {{ len .Entries }} && !hasFilters ? emptyTrash({{ ToJSON (index .Entries 0).DeletedAt }}) : {{ end }}purgeSelected(selected)"
 								:disabled="bulkBusy" data-cy="btn-empty-trash">
-								{{ Icon "trash-2" }} <span x-text="numSelected === {{ len .Entries }} ? 'Empty trash' : 'Delete for good'"></span>
+								{{ Icon "trash-2" }} <span x-text="numSelected === {{ len .Entries }} && !hasFilters ? 'Empty trash' : 'Delete for good'"></span>
 							</button>
 						{{ end }}
 					</div>

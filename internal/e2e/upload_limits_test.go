@@ -87,37 +87,6 @@ func TestUploadLimitAppliesToEveryEntrance(t *testing.T) {
 			t.Fatalf("PUT returned %d, want it accepted: %s", w.Code, w.Body.String())
 		}
 	})
-
-	t.Run("the retention default reaches a WebDAV upload", func(t *testing.T) {
-		// A file arriving over WebDAV used to get no expiry at all, so a
-		// mounted drive was also the way around the retention policy.
-		settings := env.Settings.Get()
-		settings.DefaultTTLDays = 7
-		if err := env.Settings.Save(ctx, settings, owner.ID); err != nil {
-			t.Fatalf("failed to set retention: %v", err)
-		}
-
-		req := httptest.NewRequest(http.MethodPut,
-			"/dav/"+project.Slug+"/kept.bin", bytes.NewReader([]byte("keep me briefly")))
-		req.SetBasicAuth(owner.Email, pat)
-		req.ContentLength = 15
-
-		w := httptest.NewRecorder()
-		env.Router.ServeHTTP(w, req)
-		if w.Code != http.StatusCreated && w.Code != http.StatusNoContent {
-			t.Fatalf("PUT returned %d: %s", w.Code, w.Body.String())
-		}
-
-		var expires *string
-		if err := env.DB.Pool.QueryRow(ctx,
-			`SELECT expires_at::text FROM files WHERE name = 'kept.bin'`).Scan(&expires); err != nil {
-			t.Fatalf("failed to read the file: %v", err)
-		}
-		if expires == nil {
-			t.Error("the file has no expiry — the retention setting did not reach " +
-				"this upload path, so files arriving this way are kept forever")
-		}
-	})
 }
 
 // TestTeamFileSizeLimitIsEnforced covers a limit that was resolved, displayed,

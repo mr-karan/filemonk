@@ -10,14 +10,11 @@ import (
 	"io"
 	"log/slog"
 	"net/http/httptest"
-	"net/url"
-	"os"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/mr-karan/filemonk/internal/app"
@@ -32,6 +29,7 @@ import (
 type TestEnv struct {
 	*app.Application
 	T           *testing.T
+	DatabaseURL string
 	StoragePath string
 }
 
@@ -39,20 +37,19 @@ type TestEnv struct {
 // behaves as it would in a real deployment.
 const testBaseURL = "http://localhost:8080"
 
+// NewTestEnv starts the application on an empty database of its own.
+//
+// A top-level test that calls it runs in parallel with the others. A test that
+// measures the whole process calls Serial first. Subtests that each create an
+// environment do not run in parallel by themselves; their parent calls
+// t.Parallel.
 func NewTestEnv(t *testing.T, configure ...func(*config.Config)) *TestEnv {
 	t.Helper()
 
-	connStr := os.Getenv("TEST_DATABASE_URL")
-	if connStr == "" {
-		connStr = "postgres://filemonk:devpassword@localhost:5432/filemonk_test?sslmode=disable"
+	if _, done := scheduled.LoadOrStore(t, true); !done && !strings.Contains(t.Name(), "/") {
+		t.Parallel()
 	}
-
-	ensureTestDatabase(t, connStr)
-
-	// Concurrent test processes would truncate each other's fixtures. A
-	// PostgreSQL session advisory lock is released when the connection
-	// closes, including when a test process is killed.
-	lockTestDatabase(t, connStr)
+	connStr := acquireDatabase(t)
 
 	ctx := context.Background()
 	storagePath := t.TempDir()
@@ -62,7 +59,7 @@ func NewTestEnv(t *testing.T, configure ...func(*config.Config)) *TestEnv {
 	}
 	cfg.Database.URL = connStr
 	cfg.Database.MaxConns = 5
-	cfg.Database.AutoMigrate = true
+	cfg.Database.AutoMigrate = false // acquireDatabase already did
 	cfg.Server.BaseURL = testBaseURL
 	cfg.Auth.JWTSecret = "test-secret-key-for-testing-only"
 	cfg.Storage.Local.RootDir = storagePath
@@ -85,8 +82,16 @@ func NewTestEnv(t *testing.T, configure ...func(*config.Config)) *TestEnv {
 		t.Fatalf("Failed to initialize application: %v", err)
 	}
 	t.Cleanup(application.Close)
-	return &TestEnv{Application: application, T: t, StoragePath: storagePath}
+	return &TestEnv{Application: application, T: t, DatabaseURL: connStr, StoragePath: storagePath}
 }
+
+// scheduled holds the tests that NewTestEnv must not mark as parallel, either
+// because it already has or because they called Serial.
+var scheduled sync.Map
+
+// Serial keeps a test that uses NewTestEnv from running alongside others. It
+// is for tests that read process-wide state, such as memory statistics.
+func Serial(t *testing.T) { scheduled.Store(t, true) }
 
 // background_jobs and job_runs are included because a job lease outlives the
 // test that took it: a run that ends without releasing leaves the row claimed
@@ -110,18 +115,26 @@ func cleanDatabase(ctx context.Context, db *repository.DB) error {
 	return nil
 }
 
+// userPasswordHash is what CreateUser stores for "password123". The minimum
+// cost keeps hashing, which the race detector slows further, out of tests that
+// only need an account.
+var userPasswordHash = sync.OnceValue(func() string {
+	hash, err := bcrypt.GenerateFromPassword([]byte("password123"), bcrypt.MinCost)
+	if err != nil {
+		panic(err)
+	}
+	return string(hash)
+})
+
 func (e *TestEnv) CreateUser(email, name string, isAdmin bool) *model.User {
 	e.T.Helper()
 	ctx := context.Background()
-
-	passwordHash, _ := bcrypt.GenerateFromPassword([]byte("password123"), bcrypt.DefaultCost)
-	hashStr := string(passwordHash)
 
 	user := &model.User{
 		ID:           repository.NewUUID(),
 		Email:        email,
 		Name:         name,
-		PasswordHash: hashStr,
+		PasswordHash: userPasswordHash(),
 		IsAdmin:      isAdmin,
 	}
 
@@ -362,85 +375,6 @@ func (e *TestEnv) GetRootFolder(project *model.Project) *model.Folder {
 	}
 
 	return folder
-}
-
-// testDBLock is held for the lifetime of the test process, not per TestEnv:
-// acquiring it once and keeping it is what serializes whole runs against each
-// other.
-var (
-	testDBLockOnce sync.Once
-
-	// testDBLockConn holds the advisory-lock connection open. Without a
-	// reachable reference the GC's finalizer closes the socket and silently
-	// drops the lock between test binaries.
-	testDBLockConn *pgx.Conn
-)
-
-// lockTestDatabaseKey is an arbitrary constant; only its uniqueness matters.
-const lockTestDatabaseKey = 918273
-
-func lockTestDatabase(t *testing.T, connStr string) {
-	t.Helper()
-
-	testDBLockOnce.Do(func() {
-		ctx := context.Background()
-
-		conn, err := pgx.Connect(ctx, connStr)
-		if err != nil {
-			t.Fatalf("Failed to connect for the test lock: %v", err)
-		}
-
-		if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock($1)`, lockTestDatabaseKey); err != nil {
-			t.Fatalf("Failed to lock the test database: %v", err)
-		}
-
-		testDBLockConn = conn
-	})
-	if testDBLockConn == nil {
-		t.Fatal("test database lock connection was not initialized")
-	}
-}
-
-// ensureTestDatabase lets tests recover from a development database volume
-// removed by docker compose down -v.
-func ensureTestDatabase(t *testing.T, connStr string) {
-	t.Helper()
-
-	ctx := context.Background()
-
-	if conn, err := pgx.Connect(ctx, connStr); err == nil {
-		_ = conn.Close(ctx) // the probe only asked whether the server answered
-		return
-	}
-
-	u, err := url.Parse(connStr)
-	if err != nil {
-		t.Fatalf("Failed to parse the test database URL: %v", err)
-	}
-
-	name := strings.TrimPrefix(u.Path, "/")
-	if name == "" {
-		t.Fatal("The test database URL has no database name")
-	}
-
-	admin := *u
-	admin.Path = "/postgres"
-
-	conn, err := pgx.Connect(ctx, admin.String())
-	if err != nil {
-		t.Fatalf("Failed to connect to create %q: %v", name, err)
-	}
-	defer func() { _ = conn.Close(ctx) }()
-
-	// Quoted, because the name comes from configuration.
-	if _, err := conn.Exec(ctx, `CREATE DATABASE "`+strings.ReplaceAll(name, `"`, `""`)+`"`); err != nil {
-		// A parallel test process may have won the race; that is fine.
-		if c, connErr := pgx.Connect(ctx, connStr); connErr == nil {
-			_ = c.Close(ctx) // the winner is already connected; closing ours is cleanup
-			return
-		}
-		t.Fatalf("Failed to create the test database %q: %v", name, err)
-	}
 }
 
 // DrainObjectDeletions lets tests assert that bytes are gone without waiting

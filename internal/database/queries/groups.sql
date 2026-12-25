@@ -48,12 +48,18 @@ JOIN group_members gm ON u.id = gm.user_id
 WHERE gm.group_id = $1 AND u.deleted_at IS NULL
 ORDER BY u.name;
 
--- name: ListGroupMembersForGroups :many
-SELECT gm.group_id, sqlc.embed(u)
-FROM users u
-JOIN group_members gm ON u.id = gm.user_id
-WHERE gm.group_id = ANY($1::uuid[]) AND u.deleted_at IS NULL
-ORDER BY gm.group_id, u.name;
+-- name: ListGroupMemberPreviews :many
+SELECT group_id, name, email, member_count
+FROM (
+    SELECT gm.group_id, u.name, u.email,
+           COUNT(*) OVER (PARTITION BY gm.group_id) AS member_count,
+           ROW_NUMBER() OVER (PARTITION BY gm.group_id ORDER BY u.name, u.id) AS position
+    FROM users u
+    JOIN group_members gm ON u.id = gm.user_id
+    WHERE gm.group_id = ANY(sqlc.arg(group_ids)::uuid[]) AND u.deleted_at IS NULL
+) ranked
+WHERE position <= 5
+ORDER BY group_id, position;
 
 -- name: ListGroupsForUsers :many
 SELECT gm.user_id, g.id, g.name

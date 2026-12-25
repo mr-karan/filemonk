@@ -197,9 +197,11 @@ func writeUploadError(w http.ResponseWriter, r *http.Request, err error) {
 			http.Error(w, sessionErr.Message, http.StatusRequestEntityTooLarge)
 		case files.UploadStateUnavailable:
 			slog.ErrorContext(r.Context(), sessionErr.Message, "error", sessionErr.Cause)
+			recordUploadFailure(r, "tus", http.StatusInternalServerError)
 			http.Error(w, sessionErr.Message, http.StatusInternalServerError)
 		default:
 			slog.ErrorContext(r.Context(), sessionErr.Message, "error", sessionErr.Cause)
+			recordUploadFailure(r, "tus", http.StatusInternalServerError)
 			InternalError(w, sessionErr.Message)
 		}
 		return

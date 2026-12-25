@@ -9,7 +9,7 @@ function component() {
     editing: null,
     form: { name: '', description: '' },
 
-    memberTarget: { id: null, name: '', members: [] },
+    memberTarget: { id: null, name: '', members: [], loaded: false },
     addUserID: '',
     memberLoadID: 0,
     membersLoading: false,
@@ -58,9 +58,9 @@ function component() {
       u.reload(`Team “${name}” deleted`);
     },
 
-    async openMembers(id, name, members) {
+    async openMembers(id, name) {
       const loadID = ++this.memberLoadID;
-      this.memberTarget = { id, name, members: members || [] };
+      this.memberTarget = { id, name, members: [], loaded: false };
       this.addUserID = '';
       this.$refs.membersDialog.showModal();
 
@@ -71,6 +71,7 @@ function component() {
           return;
         }
         this.memberTarget.members = Array.isArray(fresh) ? fresh : [];
+        this.memberTarget.loaded = true;
       } finally {
         if (loadID === this.memberLoadID) {
           this.membersLoading = false;
@@ -103,6 +104,7 @@ function component() {
       const fresh = await api('members', `/groups/${id}/members`);
       if (loadID === this.memberLoadID && this.memberTarget.id === id) {
         this.memberTarget.members = Array.isArray(fresh) ? fresh : [];
+        this.memberTarget.loaded = true;
       }
     },
   };

@@ -241,7 +241,13 @@ func (h *ShareGrantHandler) List(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !h.resourceBelongsToProject(r, project.ID, resourceType, resourceID) {
+	belongs, err := h.resourceBelongsToProject(r, project.ID, resourceType, resourceID)
+	if err != nil {
+		slog.ErrorContext(r.Context(), "failed to get resource for share grants", "error", err)
+		InternalError(w, "failed to get resource")
+		return
+	}
+	if !belongs {
 		NotFound(w, "resource not found")
 		return
 	}
@@ -389,25 +395,25 @@ func (h *ShareGrantHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	NoContent(w)
 }
 
-func (h *ShareGrantHandler) resourceBelongsToProject(r *http.Request, projectID uuid.UUID, resourceType model.ResourceType, resourceID uuid.UUID) bool {
+func (h *ShareGrantHandler) resourceBelongsToProject(r *http.Request, projectID uuid.UUID, resourceType model.ResourceType, resourceID uuid.UUID) (bool, error) {
 	switch resourceType {
 	case model.ResourceTypeFile:
 		file, err := h.tree.GetFile(r.Context(), resourceID)
 		if err != nil || file == nil {
-			return false
+			return false, err
 		}
 		folder, err := h.tree.GetFolder(r.Context(), file.FolderID)
 		if err != nil || folder == nil {
-			return false
+			return false, err
 		}
-		return folder.ProjectID == projectID
+		return folder.ProjectID == projectID, nil
 	case model.ResourceTypeFolder:
 		folder, err := h.tree.GetFolder(r.Context(), resourceID)
 		if err != nil || folder == nil {
-			return false
+			return false, err
 		}
-		return folder.ProjectID == projectID
+		return folder.ProjectID == projectID, nil
 	default:
-		return false
+		return false, nil
 	}
 }

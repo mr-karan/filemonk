@@ -648,6 +648,33 @@ func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	reject := func() {
+		h.spendAttempt(r)
+		metrics.AuthAttempts.WithLabelValues("refresh", "failure").Inc()
+		Unauthorized(w, "invalid or expired refresh token")
+	}
+
+	// Load the account before spending the token, so that a failed lookup
+	// leaves the client able to retry with it.
+	userID, err := h.tokenRepo.RefreshUserID(r.Context(), req.RefreshToken)
+	if errors.Is(err, repository.ErrInvalidRefreshToken) {
+		reject()
+		return
+	}
+	if err != nil {
+		InternalError(w, "failed to load refresh token")
+		return
+	}
+	user, err := h.userRepo.GetByID(r.Context(), userID)
+	if err != nil {
+		InternalError(w, "failed to load account")
+		return
+	}
+	if user == nil || user.DeactivatedAt != nil {
+		reject()
+		return
+	}
+
 	rotation, err := h.tokenRepo.RotateOrJoin(r.Context(), req.RefreshToken, h.jwtManager.GenerateRefreshToken)
 	if err != nil {
 		if errors.Is(err, repository.ErrRefreshTokenRotating) {
@@ -659,19 +686,7 @@ func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 			InternalError(w, "failed to rotate refresh token")
 			return
 		}
-		h.spendAttempt(r)
-		metrics.AuthAttempts.WithLabelValues("refresh", "failure").Inc()
-		Unauthorized(w, "invalid or expired refresh token")
-		return
-	}
-
-	user, err := h.userRepo.GetByID(r.Context(), rotation.Stored.UserID)
-	if err != nil || user == nil || user.DeactivatedAt != nil {
-		if err == nil {
-			h.spendAttempt(r)
-			metrics.AuthAttempts.WithLabelValues("refresh", "failure").Inc()
-		}
-		Unauthorized(w, "user not found")
+		reject()
 		return
 	}
 
