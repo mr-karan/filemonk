@@ -2,9 +2,12 @@ import { API_PREFIX } from './main.js';
 import { preflightUpload, uploadError, uploadStatusText } from './upload.js';
 import * as u from './utils.js';
 
+const MAX_ACTIVE_UPLOADS = 3;
+
 // prepare can add a conflict policy to entries before they are queued, or
-// return none of them to call the upload off.
-export function uploadQueue({ canUpload, waiting = 'Queued', working, prepare, onBatchSettled }) {
+// return none of them to call the upload off. Uploads run one at a time unless
+// canOverlap allows a pair to run together.
+export function uploadQueue({ canUpload, waiting = 'Queued', working, prepare, canOverlap = () => false, onBatchSettled }) {
   let nextID = 0;
   // Batches are prepared one after another, so a second drop waits for the
   // answer about the first.
@@ -89,24 +92,8 @@ export function uploadQueue({ canUpload, waiting = 'Queued', working, prepare, o
       this.isUploading = true;
       const batch = { uploaded: 0, failed: 0, skipped: 0, renamed: false, firstError: null };
 
-      // Files added during a transfer join the same batch. Finished rows stay
-      // visible, but only new work participates in the next batch. A batch still
-      // waiting for an answer belongs here too: settling reloads the page.
-      while (true) {
-        if (!this.pendingUploads.length) {
-          const waitingFor = preparation;
-          await waitingFor;
-          if (!this.pendingUploads.length && waitingFor === preparation) break;
-          continue;
-        }
-        const up = this.pendingUploads.shift();
-        if (up.state === 'error') {
-          batch.failed += 1;
-          batch.firstError ||= Object.assign(new Error(up.statusText.replace(/^Not uploaded · /, '')), { status: 415 });
-          continue;
-        }
-        if (up.state !== 'queued') continue;
-
+      const active = new Map();
+      const send = async up => {
         up.state = 'uploading';
         up.statusText = working;
         up.controller = new AbortController();
@@ -133,7 +120,33 @@ export function uploadQueue({ canUpload, waiting = 'Queued', working, prepare, o
         } finally {
           up.controller = null;
           up.file = null;
+          active.delete(up);
         }
+      };
+      const mustWait = up => up.state === 'queued'
+        && (active.size === MAX_ACTIVE_UPLOADS || [...active.keys()].some(other => !canOverlap(up, other)));
+
+      // Files added during a transfer join the same batch. Finished rows stay
+      // visible, but only new work participates in the next batch. A batch still
+      // waiting for an answer belongs here too: settling reloads the page.
+      while (true) {
+        if (active.size && (!this.pendingUploads.length || mustWait(this.pendingUploads[0]))) {
+          await Promise.race(active.values());
+          continue;
+        }
+        if (!this.pendingUploads.length) {
+          const waitingFor = preparation;
+          await waitingFor;
+          if (!this.pendingUploads.length && waitingFor === preparation) break;
+          continue;
+        }
+        const up = this.pendingUploads.shift();
+        if (up.state === 'error') {
+          batch.failed += 1;
+          batch.firstError ||= Object.assign(new Error(up.statusText.replace(/^Not uploaded · /, '')), { status: 415 });
+          continue;
+        }
+        if (up.state === 'queued') active.set(up, send(up));
       }
 
       this.isUploading = false;

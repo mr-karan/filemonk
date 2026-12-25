@@ -374,7 +374,12 @@ func (s *Server) allProjects(ctx context.Context) ([]model.Project, error) {
 
 type groupRow struct {
 	model.Group
-	Members []model.User
+	Members     []model.User
+	MemberCount int
+}
+
+func (g groupRow) MoreMembers() int {
+	return g.MemberCount - len(g.Members)
 }
 
 type adminGroupsView struct {
@@ -399,16 +404,17 @@ func (s *Server) AdminGroupsPage(w http.ResponseWriter, r *http.Request) {
 	for _, g := range groups {
 		groupIDs = append(groupIDs, g.ID)
 	}
-	membersByGroup, err := s.deps.GroupRepo.ListMembersForGroups(r.Context(), groupIDs)
+	previews, err := s.deps.GroupRepo.PreviewMembers(r.Context(), groupIDs)
 	if err != nil {
 		// A group whose members can't be read is still worth listing.
 		s.deps.Logger.Warn("failed to list group members", "error", err)
-		membersByGroup = nil
+		previews = nil
 	}
 
 	rows := make([]groupRow, 0, len(groups))
 	for _, g := range groups {
-		rows = append(rows, groupRow{Group: *g, Members: derefAll(membersByGroup[g.ID])})
+		preview := previews[g.ID]
+		rows = append(rows, groupRow{Group: *g, Members: preview.Members, MemberCount: preview.Count})
 	}
 
 	data := adminGroupsView{

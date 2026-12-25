@@ -242,7 +242,8 @@ implement it.
 
 `RangeReader` is optional. `RangeSeeker` reads objects in 8 MiB windows so
 `http.ServeContent` can serve range requests without reading the rest of the
-object. WebDAV uses this when a client seeks within a file.
+object. WebDAV uses this when a client seeks within a file. Other full
+downloads that FileMonk serves from S3 use one request for the whole object.
 
 `Backend.PresignedURLsExpire` reports whether a presigned URL genuinely
 expires. S3 signs its expiry with SigV4 (two minutes for downloads, set in
@@ -324,7 +325,9 @@ metrics until a clean full pass completes. It reports rather than repairs:
 - **Checksum verification**: 10 entries per pass (skipping anything over
   64 MiB) re-read and hashed against the SHA-256 recorded at upload. Walking
   in small batches bounds S3 egress per pass while covering every eligible file
-  across passes. A mismatch is reported and never repaired. The correct bytes
+  across passes. After a full pass that read every object, scheduled runs skip
+  this scan for 7 days and report the saved findings. A manual run always
+  scans. A mismatch is reported and never repaired. The correct bytes
   are not available to the job, and overwriting either side would destroy what
   a restore needs.
 

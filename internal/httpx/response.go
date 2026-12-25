@@ -1,6 +1,7 @@
 package httpx
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 )
@@ -10,11 +11,11 @@ type Failure struct {
 	Code  string `json:"code,omitempty"`
 }
 
-// JSON cannot report an encoding failure after committing the HTTP status.
+// JSON sends an empty body if data cannot be encoded.
 func JSON(w http.ResponseWriter, status int, data any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(data)
+	var buf bytes.Buffer
+	_ = json.NewEncoder(&buf).Encode(data)
+	_ = WriteBody(w, status, "application/json", buf.Bytes())
 }
 
 func Error(w http.ResponseWriter, status int, message string) {

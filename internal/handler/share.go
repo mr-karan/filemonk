@@ -232,7 +232,19 @@ func (h *ShareHandler) Create(w http.ResponseWriter, r *http.Request) {
 func (h *ShareHandler) List(w http.ResponseWriter, r *http.Request) {
 	project := middleware.Project(r.Context())
 
-	shares, err := h.shareRepo.ListByProject(r.Context(), project.ID)
+	var shares []*model.ShareLink
+	var err error
+	if query := r.URL.Query(); query.Has("resource_type") || query.Has("resource_id") {
+		resourceType := model.ResourceType(query.Get("resource_type"))
+		resourceID, parseErr := uuid.Parse(query.Get("resource_id"))
+		if parseErr != nil || !resourceType.IsValid() {
+			BadRequest(w, "resource_type and resource_id must name one file or folder")
+			return
+		}
+		shares, err = h.shareRepo.ListByResource(r.Context(), project.ID, resourceType, resourceID)
+	} else {
+		shares, err = h.shareRepo.ListByProject(r.Context(), project.ID)
+	}
 	if err != nil {
 		InternalError(w, "failed to list share links")
 		return

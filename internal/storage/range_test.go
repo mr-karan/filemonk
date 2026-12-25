@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 )
@@ -398,4 +399,59 @@ func TestRangeSeekerDoesNotFetchTheWholeObject(t *testing.T) {
 				len(spy.requests))
 		}
 	})
+}
+
+// TestOpenSeekableReusesTheOpenObject counts the requests S3 receives, because
+// the response is the same however many times the object is fetched.
+func TestOpenSeekableReusesTheOpenObject(t *testing.T) {
+	content := bytes.Repeat([]byte("0123456789abcdef"), 3*rangeWindow/16)
+
+	var ranges []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			ranges = append(ranges, r.Header.Get("Range"))
+		}
+		http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(content))
+	}))
+	defer server.Close()
+
+	backend, err := NewS3Backend(t.Context(), S3Config{
+		Endpoint: server.URL, Region: "us-east-1", Bucket: "bucket",
+		AccessKeyID: "test", SecretAccessKey: "test", ForcePathStyle: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name, rangeHeader string
+		want              []byte
+		wantRanges        []string
+	}{
+		{"a full download is one request", "", content, []string{""}},
+		{"a range leaves the open body for one window", "bytes=5-9", content[5:10], []string{"", "bytes=5-8388612"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ranges = nil
+			reader, err := OpenSeekable(t.Context(), backend, "file.bin", int64(len(content)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = reader.Close() }()
+
+			req := httptest.NewRequest(http.MethodGet, "/file.bin", nil)
+			if tc.rangeHeader != "" {
+				req.Header.Set("Range", tc.rangeHeader)
+			}
+			w := httptest.NewRecorder()
+			http.ServeContent(w, req, "file.bin", time.Time{}, reader)
+
+			if !bytes.Equal(w.Body.Bytes(), tc.want) {
+				t.Errorf("served %d bytes that differ from the %d expected", w.Body.Len(), len(tc.want))
+			}
+			if !slices.Equal(ranges, tc.wantRanges) {
+				t.Errorf("S3 received GETs with ranges %q, want %q", ranges, tc.wantRanges)
+			}
+		})
+	}
 }

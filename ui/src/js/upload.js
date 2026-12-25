@@ -21,7 +21,7 @@ const CONFLICT_MESSAGES = {
 
 // Chunk size is a browser transfer preference, independent of storage blocks.
 const FALLBACK_CHUNK_SIZE = 5 * 1024 * 1024;
-function chunkSize() {
+export function chunkSize() {
   const configured = config.limits?.chunkSize;
   return typeof configured === 'number' && configured > 0 ? configured : FALLBACK_CHUNK_SIZE;
 }

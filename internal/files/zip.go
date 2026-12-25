@@ -44,10 +44,11 @@ type ZIPEntry struct {
 	Path     string
 	backend  storage.Backend
 	key      string
+	size     int64
 	download *Download
 }
 
-func (e ZIPEntry) Open(ctx context.Context) (io.ReadCloser, error) {
+func (e ZIPEntry) open(ctx context.Context) (io.ReadCloser, error) {
 	return e.backend.Get(ctx, e.key)
 }
 
@@ -80,6 +81,7 @@ func (z *zipPlan) addFile(entry ZIPEntry, size int64) error {
 		return ErrZIPBytes
 	}
 	z.bytes += size
+	entry.size = size
 	z.Entries = append(z.Entries, entry)
 	return nil
 }
