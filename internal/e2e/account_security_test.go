@@ -90,6 +90,80 @@ func TestRefreshTokenRotationRejectsReplayAndRevokesFamily(t *testing.T) {
 	env.AssertStatus(rr, http.StatusUnauthorized)
 }
 
+func TestTokenCleanupKeepsReplayDetectionForRecentTokens(t *testing.T) {
+	env := testutil.NewTestEnv(t)
+	defer env.Close()
+
+	ctx := t.Context()
+	user := env.CreateUser("token-cleanup@test.com", "Token Cleanup", false)
+	token, expiry, err := env.JWTManager.GenerateRefreshToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.TokenRepo.Create(ctx, user.ID, token, expiry, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	// The successor of the unexpired token expired long before it, as happens
+	// after an operator shortens auth.refresh_token_expiry.
+	var spent []string
+	for _, expiresIn := range []string{"-9 days", "-8 days", "-6 days", "1 day", "-8 days"} {
+		rotation, err := env.TokenRepo.RotateOrJoin(ctx, token, env.JWTManager.GenerateRefreshToken)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := env.DB.Pool.Exec(ctx, `
+			UPDATE refresh_tokens SET expires_at = NOW() + $2::text::interval, revoked_at = NOW() - INTERVAL '10 seconds'
+			WHERE token_hash = $1`, repository.HashToken(token), expiresIn); err != nil {
+			t.Fatal(err)
+		}
+		spent = append(spent, token)
+		token = rotation.Token
+	}
+	old, recent, unexpired, successor := spent[:2], spent[2], spent[3], spent[4]
+
+	// Enough old tokens that one batch cannot delete them all.
+	if _, err := env.DB.Pool.Exec(ctx, `
+		INSERT INTO refresh_tokens (user_id, token_hash, expires_at, revoked_at, family_id, replaced_by)
+		SELECT user_id, 'old-' || n, NOW() - INTERVAL '8 days', NOW() - INTERVAL '9 days', family_id, id
+		FROM refresh_tokens, generate_series(1, 1000) n WHERE token_hash = $1`, repository.HashToken(token)); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := env.TokenRepo.CleanupExpired(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	var kept int
+	if err := env.DB.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM refresh_tokens`).Scan(&kept); err != nil {
+		t.Fatal(err)
+	}
+	if kept != 4 {
+		t.Errorf("cleanup kept %d tokens, want 4: recent, unexpired, its successor and live", kept)
+	}
+	for _, raw := range []string{recent, unexpired, successor, token} {
+		if _, err := env.TokenRepo.RefreshUserID(ctx, raw); err != nil {
+			t.Errorf("cleanup removed a token it must keep: %v", err)
+		}
+	}
+
+	for _, raw := range old {
+		if _, err := env.TokenRepo.RotateOrJoin(ctx, raw, env.JWTManager.GenerateRefreshToken); !errors.Is(err, repository.ErrInvalidRefreshToken) {
+			t.Errorf("replay of a deleted token = %v, want invalid", err)
+		}
+	}
+	if live, err := env.TokenRepo.GetByToken(ctx, token); err != nil || !live.IsValid() {
+		t.Fatalf("the live token must survive the cleanup and the old replays: %v", err)
+	}
+
+	if _, err := env.TokenRepo.RotateOrJoin(ctx, unexpired, env.JWTManager.GenerateRefreshToken); !errors.Is(err, repository.ErrRefreshTokenReplay) {
+		t.Errorf("replay of an unexpired spent token = %v, want replay", err)
+	}
+	if live, err := env.TokenRepo.GetByToken(ctx, token); err != nil || live.IsValid() {
+		t.Errorf("replay of an unexpired spent token left the family alive: %v", err)
+	}
+}
+
 func TestRefreshTokenRotationAllowsConcurrentRetry(t *testing.T) {
 	env := testutil.NewTestEnv(t)
 	defer env.Close()

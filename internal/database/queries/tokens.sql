@@ -9,16 +9,34 @@ WHERE token_hash = $1 AND revoked_at IS NULL AND expires_at > NOW();
 
 -- name: RevokeRefreshToken :exec
 UPDATE refresh_tokens SET revoked_at = NOW() WHERE token_hash = $1;
--- name: CleanupExpiredRefreshTokens :exec
-DELETE FROM refresh_tokens rt
-WHERE (rt.revoked_at IS NOT NULL AND rt.replaced_by IS NULL)
-   OR (
-     rt.expires_at < NOW()
-     AND NOT EXISTS (
-       SELECT 1 FROM refresh_tokens live
-       WHERE live.family_id = rt.family_id AND live.expires_at > NOW()
-     )
-   );
+
+-- name: DeleteRevokedRefreshTokens :exec
+DELETE FROM refresh_tokens
+WHERE revoked_at IS NOT NULL AND replaced_by IS NULL;
+
+-- name: DeleteExpiredRefreshTokens :execrows
+-- Replaying a spent token revokes its family, so tokens in a live family stay
+-- for 7 days after they expire. A token's successor stays as long as the token
+-- does: deleting it would clear replaced_by, which is how a replay is noticed.
+DELETE FROM refresh_tokens
+WHERE id IN (
+  SELECT rt.id FROM refresh_tokens rt
+  WHERE rt.expires_at < NOW()
+    AND (
+      NOT EXISTS (
+        SELECT 1 FROM refresh_tokens live
+        WHERE live.family_id = rt.family_id AND live.expires_at > NOW()
+      )
+      OR (
+        rt.expires_at < NOW() - INTERVAL '7 days'
+        AND NOT EXISTS (
+          SELECT 1 FROM refresh_tokens parent
+          WHERE parent.replaced_by = rt.id AND parent.expires_at >= NOW() - INTERVAL '7 days'
+        )
+      )
+    )
+  LIMIT sqlc.arg(batch_size)
+);
 
 -- name: CreatePAT :one
 INSERT INTO personal_access_tokens (id, user_id, name, token_hash, expires_at, project_id, read_only, admin)
