@@ -99,8 +99,9 @@ the database with `just db-up` first.
 | `just test-e2e-backend` | The Go end-to-end tests only | The database |
 | `just test-e2e-frontend` | The Playwright browser tests | A running server |
 
-The Go tests use a database named `filemonk_test` on `localhost:5432`. Set
-`TEST_DATABASE_URL` to use another one.
+The Go tests use the PostgreSQL server on `localhost:5432`. They create and keep
+the databases `filemonk_test_1`, `filemonk_test_2` and so on, one for each test
+that runs at the same time. Set `TEST_DATABASE_URL` to use another server or name.
 
 ## Build a release binary
 

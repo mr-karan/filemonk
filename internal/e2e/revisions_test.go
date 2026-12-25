@@ -187,6 +187,7 @@ func TestFileRevisions(t *testing.T) {
 }
 
 func TestWebDAVFileReplacementMethods(t *testing.T) {
+	t.Parallel()
 	for _, method := range []string{"COPY", "MOVE"} {
 		t.Run(method, func(t *testing.T) {
 			env := testutil.NewTestEnv(t)
