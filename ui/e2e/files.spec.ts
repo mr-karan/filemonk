@@ -205,6 +205,46 @@ test.describe('File operations', () => {
     await expect(page.locator('tr[data-name="restore-a.txt"]')).toHaveCount(0, { timeout: 15_000 })
   })
 
+  test('purging a trashed folder also counts a file trashed earlier from it', async ({ page }) => {
+    const api = `/api/v1/projects/${slug}`
+    const folder = await page.request.post(`${api}/folders`, { data: { name: 'reports' } })
+    expect(folder.status()).toBe(201)
+    const { id } = (await folder.json()).data
+    await page.goto(`/p/${slug}/folders/${id}`)
+    await uploadFile(page, 'q3.txt', 'quarterly')
+    const file = await page.locator('tr[data-name="q3.txt"] [data-cy="file-link"]').getAttribute('data-id')
+    expect((await page.request.delete(`${api}/files/${file}`)).status()).toBe(204)
+    expect((await page.request.delete(`${api}/folders/${id}`)).status()).toBe(204)
+
+    await page.goto(`/p/${slug}/trash`)
+    await expect(page.locator('tr[data-cy="trash-row"]')).toHaveCount(2)
+    await page.getByRole('checkbox', { name: 'Select all trash items' }).check()
+    await page.click('[data-cy="btn-empty-trash"]')
+    await page.locator('dialog[open] [data-confirm-ok]').click()
+    await expect(page.getByRole('heading', { name: 'The trash is empty' })).toBeVisible({ timeout: 15_000 })
+    await expect(page.getByText('2 items deleted for good')).toBeVisible()
+  })
+
+  test('emptying the trash includes items past the listed 500', async ({ page }) => {
+    test.setTimeout(120_000)
+    const api = `/api/v1/projects/${slug}/folders`
+    for (let made = 0; made < 501; made += 10) {
+      await Promise.all(Array.from({ length: Math.min(10, 501 - made) }, async (_, i) => {
+        const folder = await page.request.post(api, { data: { name: `old-${made + i}` } })
+        expect(folder.status()).toBe(201)
+        expect((await page.request.delete(`${api}/${(await folder.json()).data.id}`)).status()).toBe(204)
+      }))
+    }
+
+    await page.goto(`/p/${slug}/trash`)
+    await expect(page.locator('tr[data-cy="trash-row"]')).toHaveCount(500)
+    await page.getByRole('checkbox', { name: 'Select all trash items' }).check()
+    await page.click('[data-cy="btn-empty-trash"]')
+    await page.locator('dialog[open] [data-confirm-ok]').click()
+    await expect(page.getByText(/items? deleted for good/)).toBeVisible({ timeout: 60_000 })
+    await expect(page.getByRole('heading', { name: 'The trash is empty' })).toBeVisible()
+  })
+
   test('shows distinct icons for images and code files', async ({ page }) => {
     await uploadFile(page, 'photo.png', Buffer.alloc(64), 'image/png')
     await uploadFile(page, 'script.js', 'console.log(1)', 'text/javascript')
