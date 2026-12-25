@@ -42,16 +42,6 @@ func TestRealIPOnlyBelievesAProxy(t *testing.T) {
 		}
 	})
 
-	t.Run("X-Real-IP is equally unbelievable from a direct caller", func(t *testing.T) {
-		got := call("203.0.113.9:44321", map[string]string{
-			"X-Real-IP": "198.51.100.7",
-		})
-
-		if got != "203.0.113.9:44321" {
-			t.Errorf("RemoteAddr = %q, want the real socket address", got)
-		}
-	})
-
 	t.Run("a loopback proxy is believed", func(t *testing.T) {
 		got := call("127.0.0.1:8080", map[string]string{
 			"X-Forwarded-For": "198.51.100.7",

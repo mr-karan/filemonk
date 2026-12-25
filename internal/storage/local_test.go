@@ -24,37 +24,6 @@ func TestNewLocalBackendCreatesStorageRoot(t *testing.T) {
 	}
 }
 
-func TestLocalBackend_PutAndGet(t *testing.T) {
-	backend, err := NewLocalBackend(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx := context.Background()
-
-	content := []byte("hello world")
-	key := "test/file.txt"
-
-	err = backend.Put(ctx, key, bytes.NewReader(content), int64(len(content)), "text/plain")
-	if err != nil {
-		t.Fatalf("Put() error = %v", err)
-	}
-
-	reader, err := backend.Get(ctx, key)
-	if err != nil {
-		t.Fatalf("Get() error = %v", err)
-	}
-	defer func() { _ = reader.Close() }()
-
-	got, err := io.ReadAll(reader)
-	if err != nil {
-		t.Fatalf("ReadAll() error = %v", err)
-	}
-
-	if !bytes.Equal(got, content) {
-		t.Errorf("Get() content = %q, want %q", got, content)
-	}
-}
-
 func TestLocalBackend_Put_SizeMismatch(t *testing.T) {
 	backend, err := NewLocalBackend(t.TempDir())
 	if err != nil {

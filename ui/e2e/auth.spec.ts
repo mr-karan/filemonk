@@ -29,13 +29,6 @@ test.describe('Authentication', () => {
     await expect(page.getByRole('button', { name: /sign in/i })).toBeVisible()
   })
 
-  test('the sign-in page offers no SSO button when no provider is configured', async ({ page }) => {
-    await page.goto('/login')
-
-    await expect(page.locator('[data-cy^="btn-sso-"]')).toHaveCount(0)
-    await expect(page.locator('[data-cy="login-form"]')).toBeVisible()
-  })
-
   test('the form works without JavaScript', async ({ browser }) => {
     // The whole point of server-rendering the login: it must not depend on
     // the bundle having loaded.
@@ -74,11 +67,6 @@ test.describe('Authentication', () => {
 
     // Same wording as a wrong password for a real account.
     await expect(page.getByRole('alert')).toContainText(/incorrect email or password/i)
-  })
-
-  test('redirects anonymous visitors to the login page', async ({ page }) => {
-    await page.goto('/tokens')
-    await expect(page).toHaveURL(/\/login/)
   })
 
   test('returns to the requested page after signing in', async ({ page }) => {

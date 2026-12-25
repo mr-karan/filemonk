@@ -177,6 +177,11 @@ func TestProvisioning_InviteIsSingleUse(t *testing.T) {
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("Expected 400 redeeming a spent invitation, got %d. Body: %s", rr.Code, rr.Body.String())
 	}
+	// Unknown, expired and spent are one answer, or a stranger holding a token
+	// learns what they have.
+	if body := rr.Body.String(); strings.Contains(body, "spent") || strings.Contains(body, "expired") {
+		t.Errorf("the refusal distinguishes why: %s", body)
+	}
 
 	// The second attempt must not have changed the password either.
 	if rr := login(env, "once@test.com", "a-different-password"); rr.Code != http.StatusUnauthorized {

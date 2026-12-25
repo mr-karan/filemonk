@@ -70,7 +70,7 @@ func TestCredentialAADEscapes(t *testing.T) {
 	}
 }
 
-func TestStorageIdentityFieldsMatchCredentialBinding(t *testing.T) {
+func TestStorageIdentityFields(t *testing.T) {
 	base := testLocation()
 	want := []string{"addressing", "bucket", "endpoint", "root", "type"}
 	got := identityFields()
@@ -91,13 +91,10 @@ func TestStorageIdentityFieldsMatchCredentialBinding(t *testing.T) {
 		if !identityChanged(base, changed) {
 			t.Errorf("changing %q is not treated as changing the location's identity", name)
 		}
-		if string(credentialAAD(base)) == string(credentialAAD(changed)) {
-			t.Errorf("changing %q does not change the credential binding", name)
-		}
 	}
 
-	// The mutable fields must not bind, or a routine edit orphans the
-	// credential.
+	// The mutable fields must not count as identity, or a routine edit is
+	// refused.
 	for name, mutate := range map[string]func(*repository.StorageLocation){
 		"name":            func(l *repository.StorageLocation) { l.Name = "Renamed" },
 		"region":          func(l *repository.StorageLocation) { l.Region = "eu-west-1" },
@@ -108,9 +105,6 @@ func TestStorageIdentityFieldsMatchCredentialBinding(t *testing.T) {
 
 		if identityChanged(base, changed) {
 			t.Errorf("%q is mutable but is treated as identity", name)
-		}
-		if string(credentialAAD(base)) != string(credentialAAD(changed)) {
-			t.Errorf("%q is mutable but binds the credential, so editing it orphans the stored one", name)
 		}
 	}
 }

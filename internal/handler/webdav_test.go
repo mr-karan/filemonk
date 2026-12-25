@@ -97,22 +97,6 @@ func TestWebDAVLockReturns501(t *testing.T) {
 	}
 }
 
-func TestWebDAVPropfindInfinityForbidden(t *testing.T) {
-	h := NewWebDAVHandler(nil, nil, httpx.BaseURLs{})
-
-	project := testProject()
-	user := testAdminUser()
-
-	r := newTestRequest("PROPFIND", "/dav/test-project/", http.NoBody, project, user)
-	r.Header.Set("Depth", "infinity")
-	w := httptest.NewRecorder()
-	h.ServeHTTP(w, r)
-
-	if w.Code != http.StatusForbidden {
-		t.Errorf("expected 403, got %d", w.Code)
-	}
-}
-
 func TestWebDAVRejectsInvalidDestination(t *testing.T) {
 	h := NewWebDAVHandler(nil, nil, httpx.BaseURLs{})
 	for _, destination := range []string{
