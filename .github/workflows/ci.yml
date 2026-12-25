@@ -1,10 +1,23 @@
 name: CI
 
+# No job here reads the documentation; docs.yml checks it.
 on:
   pull_request:
+    paths-ignore:
+      - "docs/**"
+      - "*.md"
   push:
     branches:
       - main
+    paths-ignore:
+      - "docs/**"
+      - "*.md"
+
+# A new push to a pull request makes the run for the previous one useless.
+# Every commit on main keeps its own result.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
 
 env:
   GO_VERSION: "1.27.5"
@@ -13,11 +26,12 @@ permissions:
   contents: read
 
 jobs:
-  backend:
+  # Runs every Go test once, with the race detector.
+  test:
     runs-on: ubuntu-latest
-    services: &test_services
-      # The e2e package in `go test ./...` expects a database at
-      # TEST_DATABASE_URL and fails (does not skip) without one.
+    services:
+      # The database-backed tests fail (do not skip) without a server at
+      # TEST_DATABASE_URL.
       postgres:
         image: postgres:17-alpine
         env:
@@ -31,26 +45,33 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
-    env: &test_environment
+    env:
       TEST_DATABASE_URL: postgres://filemonk:devpassword@localhost:5432/filemonk_test?sslmode=disable
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-go
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-name: race
+      - name: Run Go tests with the race detector
+        run: go test -race -timeout 20m ./...
+
+  build:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
           tool: just@1.59.0
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - uses: ./.github/actions/setup-go
         with:
           go-version: ${{ env.GO_VERSION }}
-      - name: Install frontend deps
-        working-directory: ui
-        run: bun install --frozen-lockfile
+          cache-name: build
       - name: Generated code matches queries
         run: just sqlc-check
       - name: Validate the OpenAPI document
         run: bunx @redocly/cli@2.88.0 lint --extends minimal openapi.yaml
-      - name: Run backend tests and check OpenAPI routes
-        run: go test ./...
       - name: Build production binary
         run: just build-prod
 
@@ -71,36 +92,60 @@ jobs:
 
   frontend-e2e:
     runs-on: ubuntu-latest
+    # The specs share accounts, so they run in order within one stack. Each
+    # shard starts a stack of its own.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - uses: ./.github/actions/setup-go
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-name: build
+          read-only: "true"
       - name: Install frontend dependencies
         working-directory: ui
         run: bun install --frozen-lockfile
-      - name: Install Playwright browser
-        working-directory: ui
-        run: bunx playwright install --with-deps chromium
+      # Compiling here reuses the Go build cache, which a Docker build cannot.
+      # The binary replaces the Dockerfile's builder stage; the image job
+      # builds every stage.
+      - name: Build the application image
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          (cd ui && bun run build)
+          go build -tags embed -ldflags="-w -s" -o "$RUNNER_TEMP/builder/filemonk" ./cmd/server
+          docker build --build-context "builder=$RUNNER_TEMP/builder" --tag filemonk-server:dev .
       - name: Start isolated application stack
-        run: docker compose up -d --build --wait
+        run: docker compose up -d --wait
+      # playwright.config.ts uses the Chromium that the runner image has.
       - name: Run browser tests
         working-directory: ui
         env:
           FILEMONK_TEST_EMAIL: admin@example.com
-        run: bun run test:e2e
+        run: bun run test:e2e --shard=${{ matrix.shard }}/4
       - name: Capture service logs
         if: failure()
         run: docker compose logs --no-color
-      - name: Stop application stack
-        if: always()
-        run: docker compose down --volumes
+
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build the release image
+        run: docker build .
 
   lint:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - uses: ./.github/actions/setup-go
         with:
           go-version: ${{ env.GO_VERSION }}
+          cache-name: lint
       - name: Formatting
         # golangci-lint's default set does not include gofmt, so a rename that
         # rewrites import paths can leave every import block unsorted without
@@ -116,26 +161,13 @@ jobs:
         with:
           version: v2.16.0
 
-  race:
-    runs-on: ubuntu-latest
-    services: *test_services
-    env: *test_environment
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: ${{ env.GO_VERSION }}
-      - name: Run race-enabled backend coverage
-        # The packages take turns on one database and e2e alone needs most of
-        # Go's default 10 minutes, so a slow runner would time out.
-        run: go test -race -timeout 20m ./internal/{auth,authorization,e2e,files,handler,jobs,middleware,ratelimit,repository,service,storage}
-
   vulnerability-check:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - uses: ./.github/actions/setup-go
         with:
           go-version: ${{ env.GO_VERSION }}
+          cache-name: vulnerability-check
       - name: Scan reachable Go vulnerabilities
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...

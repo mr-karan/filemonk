@@ -8,6 +8,9 @@ built with bun. There is no SPA and no frontend dev server. Config is HUML.
 code, and the tests, which also hold the project's conventions. The Go tests
 need the database from `just db-up`. `just --list` shows the rest.
 
+`just test-e2e-frontend [playwright args]` runs the browser tests against servers
+and databases it starts and removes itself. Do not build a stack by hand for it.
+
 Frontend rules no check holds:
 
 - The server renders the page; Alpine handles what happens after a click.

@@ -104,11 +104,19 @@ func (q *Queries) GetShareLinkByToken(ctx context.Context, token string) (ShareL
 const listActiveShareLinksByProject = `-- name: ListActiveShareLinksByProject :many
 SELECT id, token, resource_type, resource_id, password_hash, expires_at, max_downloads, download_count, created_by, created_at, is_active, allow_upload, project_id FROM share_links
 WHERE is_active = TRUE AND project_id = $1
+  AND ($2::resource_type IS NULL OR resource_type = $2)
+  AND ($3::uuid IS NULL OR resource_id = $3)
 ORDER BY created_at DESC
 `
 
-func (q *Queries) ListActiveShareLinksByProject(ctx context.Context, projectID uuid.UUID) ([]ShareLink, error) {
-	rows, err := q.db.Query(ctx, listActiveShareLinksByProject, projectID)
+type ListActiveShareLinksByProjectParams struct {
+	ProjectID    uuid.UUID     `db:"project_id" json:"project_id"`
+	ResourceType *ResourceType `db:"resource_type" json:"resource_type"`
+	ResourceID   pgtype.UUID   `db:"resource_id" json:"resource_id"`
+}
+
+func (q *Queries) ListActiveShareLinksByProject(ctx context.Context, arg ListActiveShareLinksByProjectParams) ([]ShareLink, error) {
+	rows, err := q.db.Query(ctx, listActiveShareLinksByProject, arg.ProjectID, arg.ResourceType, arg.ResourceID)
 	if err != nil {
 		return nil, err
 	}

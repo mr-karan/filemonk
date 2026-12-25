@@ -22,6 +22,10 @@ const (
 	// their hashes can incur S3 egress charges.
 	ReconcilerVerifyBatch = 10
 
+	// reconcilerVerifyInterval is how long scheduled runs wait after reading
+	// every object before they start again, for the same reason.
+	reconcilerVerifyInterval = 7 * 24 * time.Hour
+
 	// reconcilerVerifyMaxBytes skips objects too large to be worth streaming
 	// for a sample. A corrupt 4 GiB video is no less corrupt, but reading it
 	// every pass would dominate the bill, and the small files it makes room
@@ -99,7 +103,19 @@ func (j *reconciler) run(ctx context.Context) (int, error) {
 // verifyChecksums reports mismatches. Overwriting either side would destroy
 // evidence needed for recovery from a backup.
 func (j *reconciler) verifyChecksums(ctx context.Context) (int, error) {
-	return j.scan(ctx, "checksum", ReconcilerVerifyBatch,
+	const name = "checksum"
+	if ctx.Value(scheduledRun{}) != nil {
+		findings, recent, err := j.store.RecentReconciliationFindings(ctx, name, time.Now().Add(-reconcilerVerifyInterval))
+		if err != nil {
+			return 0, err
+		}
+		if recent {
+			// The gauge starts at zero in a new process.
+			metrics.ReconcilerChecksumMismatches.Set(float64(findings))
+			return 0, nil
+		}
+	}
+	return j.scan(ctx, name, ReconcilerVerifyBatch,
 		func(ctx context.Context, after repository.ReconciliationCursor, before time.Time, limit int) ([]repository.ReconciliationCandidate, error) {
 			return j.store.ChecksumCandidates(ctx, after, before, reconcilerVerifyMaxBytes, limit)
 		},
@@ -107,14 +123,14 @@ func (j *reconciler) verifyChecksums(ctx context.Context) (int, error) {
 	)
 }
 
-func (j *reconciler) checkChecksum(ctx context.Context, backend storage.Backend, c repository.ReconciliationCandidate) bool {
+func (j *reconciler) checkChecksum(ctx context.Context, backend storage.Backend, c repository.ReconciliationCandidate) (bool, error) {
 	reader, err := backend.Get(ctx, c.StorageKey)
 	if err != nil {
 		// Absent or unreachable is findMissingObjects' question, not this
 		// one. Reporting it here too would double-count the same file.
 		j.logger.Debug("could not read an object to verify it",
 			"file_id", c.FileID, "project_id", c.ProjectID)
-		return false
+		return false, err
 	}
 
 	hasher := sha256.New()
@@ -123,19 +139,19 @@ func (j *reconciler) checkChecksum(ctx context.Context, backend storage.Backend,
 	if copyErr != nil {
 		j.logger.Debug("could not finish reading an object to verify it",
 			"file_id", c.FileID, "project_id", c.ProjectID)
-		return false
+		return false, copyErr
 	}
 
 	got := hex.EncodeToString(hasher.Sum(nil))
 	if got == c.ChecksumSHA256 {
-		return false
+		return false, nil
 	}
 
 	j.logger.Error("stored bytes do not match the checksum recorded at upload",
 		"file_id", c.FileID,
 		"project_id", c.ProjectID,
 	)
-	return true
+	return true, nil
 }
 
 // findMissingObjects compares file references with the storage backend.
@@ -152,22 +168,22 @@ func (j *reconciler) findMissingObjects(ctx context.Context) (int, error) {
 		j.store.MissingObjectCandidates, j.checkMissing, metrics.ReconcilerMissingObjects.Set)
 }
 
-func (j *reconciler) checkMissing(ctx context.Context, backend storage.Backend, ref repository.ReconciliationCandidate) bool {
+func (j *reconciler) checkMissing(ctx context.Context, backend storage.Backend, ref repository.ReconciliationCandidate) (bool, error) {
 	exists, err := backend.Exists(ctx, ref.StorageKey)
 	if err != nil {
 		// An unavailable store gives no evidence that the object is missing.
 		j.logger.Debug("could not check object", "file_id", ref.FileID, "project_id", ref.ProjectID)
-		return false
+		return false, err
 	}
 	if exists {
-		return false
+		return false, nil
 	}
 
 	j.logger.Error("file row has no object in storage",
 		"file_id", ref.FileID,
 		"project_id", ref.ProjectID,
 	)
-	return true
+	return true, nil
 }
 
 func (j *reconciler) scan(
@@ -175,7 +191,7 @@ func (j *reconciler) scan(
 	name string,
 	batch int,
 	fetch func(context.Context, repository.ReconciliationCursor, time.Time, int) ([]repository.ReconciliationCandidate, error),
-	check func(context.Context, storage.Backend, repository.ReconciliationCandidate) bool,
+	check func(context.Context, storage.Backend, repository.ReconciliationCandidate) (bool, error),
 	report func(float64),
 ) (int, error) {
 	position, err := j.store.ReconciliationCursor(ctx, name)
@@ -188,6 +204,7 @@ func (j *reconciler) scan(
 	}
 
 	findings := 0
+	hasUnread := false
 	var unavailable map[model.StorageBackend]bool
 	for _, row := range rows {
 		if err := ctx.Err(); err != nil {
@@ -195,6 +212,7 @@ func (j *reconciler) scan(
 		}
 		backend := j.storageManager.GetBackend(row.StorageBackend)
 		if backend == nil {
+			hasUnread = true
 			if unavailable == nil {
 				unavailable = make(map[model.StorageBackend]bool)
 			}
@@ -204,7 +222,11 @@ func (j *reconciler) scan(
 			}
 			continue
 		}
-		if check(ctx, backend, row) {
+		found, err := check(ctx, backend, row)
+		if err != nil {
+			hasUnread = true
+		}
+		if found {
 			findings++
 		}
 	}
@@ -213,7 +235,7 @@ func (j *reconciler) scan(
 	if len(rows) == batch {
 		cursor = rows[len(rows)-1].Position
 	}
-	total, err := j.store.SaveReconciliationCursor(ctx, name, cursor, findings)
+	total, err := j.store.SaveReconciliationCursor(ctx, name, cursor, findings, hasUnread)
 	if err != nil {
 		return findings, err
 	}

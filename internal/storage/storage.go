@@ -57,10 +57,10 @@ type RangeReader interface {
 // caller can hand it to http.ServeContent and get correct Range, If-Range and
 // 206 handling rather than reimplementing the protocol.
 //
-// Reads are lazy: no request is made until the first Read, and a Seek simply
-// discards the open body so the next Read starts a new ranged request. That
-// suits how clients actually behave — seek, read a little, seek again — and
-// costs one request per seek rather than one per byte.
+// Reads are lazy: no request is made until the first Read, and a Read after a
+// Seek to a new position starts a new ranged request. That suits how clients
+// actually behave — seek, read a little, seek again — and costs one request per
+// seek rather than one per byte.
 func NewRangeSeeker(ctx context.Context, b RangeReader, key string, size int64) *RangeSeeker {
 	return &RangeSeeker{ctx: ctx, backend: b, key: key, size: size}
 }
@@ -86,9 +86,10 @@ type RangeSeeker struct {
 	key     string
 	size    int64
 
-	offset    int64
-	body      io.ReadCloser
-	remaining int64
+	offset     int64
+	body       io.ReadCloser
+	bodyOffset int64
+	remaining  int64
 }
 
 func (s *RangeSeeker) Read(p []byte) (int, error) {
@@ -96,6 +97,9 @@ func (s *RangeSeeker) Read(p []byte) (int, error) {
 		return 0, io.EOF
 	}
 
+	if s.bodyOffset != s.offset {
+		s.closeBody()
+	}
 	if s.body == nil {
 		if err := s.openWindow(); err != nil {
 			return 0, err
@@ -104,6 +108,7 @@ func (s *RangeSeeker) Read(p []byte) (int, error) {
 
 	n, err := s.body.Read(p)
 	s.offset += int64(n)
+	s.bodyOffset = s.offset
 	s.remaining -= int64(n)
 
 	if errors.Is(err, io.EOF) && s.remaining <= 0 && s.offset < s.size {
@@ -143,6 +148,7 @@ func (s *RangeSeeker) openWindow() error {
 	}
 
 	s.body = body
+	s.bodyOffset = s.offset
 	s.remaining = length
 	return nil
 }
@@ -174,14 +180,10 @@ func (s *RangeSeeker) Seek(offset int64, whence int) (int64, error) {
 		return 0, fmt.Errorf("negative position")
 	}
 
-	// Only drop the open body when the position actually moves. ServeContent
-	// seeks to 0 before serving from 0, and re-requesting for that would double
-	// every download.
-	if abs != s.offset {
-		s.closeBody()
-		s.offset = abs
-	}
-
+	// Read decides whether the open body still fits. ServeContent seeks to the
+	// end and back to size the content, and dropping the body here would request
+	// every download twice.
+	s.offset = abs
 	return abs, nil
 }
 

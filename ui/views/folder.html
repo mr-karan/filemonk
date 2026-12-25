@@ -20,6 +20,7 @@
 		canUpload: {{ $perms.CanUpload }},{{ if $project }}
 		canCreateFolders: {{ $perms.CanCreateFolders }},
 		folderIDs: {{ ToJSON .FolderIDs }},
+		rootID: {{ ToJSON .RootID }},
 		slug: {{ ToJSON $p.Slug }},
 		userID: {{ ToJSON .User.ID }},
 		canDelete: {{ $perms.CanDeleteFiles }},

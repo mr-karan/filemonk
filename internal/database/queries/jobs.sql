@@ -77,6 +77,11 @@ SELECT last_created_at, last_id
 FROM reconciliation_cursors
 WHERE name = $1;
 
+-- name: GetRecentReconciliationFindings :one
+SELECT last_cycle_findings
+FROM reconciliation_cursors
+WHERE name = sqlc.arg('name') AND last_created_at IS NULL AND updated_at > sqlc.arg('since');
+
 -- name: ListFilesForMissingObjectReconciliation :many
 (
 SELECT f.id, f.id AS file_id, p.id AS project_id, f.storage_key, p.storage_backend, f.content_created_at AS created_at
@@ -144,10 +149,13 @@ ORDER BY created_at, id
 LIMIT sqlc.arg('batch_size');
 
 -- name: SaveReconciliationCursor :one
-INSERT INTO reconciliation_cursors (name, last_created_at, last_id, cycle_findings, last_cycle_findings)
+-- A pass that could not read every object keeps updated_at at -infinity, so it
+-- never counts as a recent pass.
+INSERT INTO reconciliation_cursors (name, last_created_at, last_id, cycle_findings, last_cycle_findings, updated_at)
 VALUES (sqlc.arg('name'), sqlc.narg('last_created_at'), sqlc.narg('last_id'),
         CASE WHEN sqlc.narg('last_created_at')::timestamptz IS NULL THEN 0 ELSE sqlc.arg('findings')::bigint END,
-        CASE WHEN sqlc.narg('last_created_at')::timestamptz IS NULL THEN sqlc.arg('findings')::bigint ELSE 0 END)
+        CASE WHEN sqlc.narg('last_created_at')::timestamptz IS NULL THEN sqlc.arg('findings')::bigint ELSE 0 END,
+        CASE WHEN sqlc.arg('has_unread')::boolean THEN '-infinity'::timestamptz ELSE NOW() END)
 ON CONFLICT (name) DO UPDATE
 SET last_created_at = EXCLUDED.last_created_at,
     last_id = EXCLUDED.last_id,
@@ -156,7 +164,8 @@ SET last_created_at = EXCLUDED.last_created_at,
     last_cycle_findings = CASE WHEN EXCLUDED.last_created_at IS NULL
                                THEN reconciliation_cursors.cycle_findings + EXCLUDED.last_cycle_findings
                                ELSE reconciliation_cursors.last_cycle_findings END,
-    updated_at = NOW()
+    updated_at = CASE WHEN reconciliation_cursors.last_created_at IS NOT NULL AND reconciliation_cursors.updated_at = '-infinity'
+                      THEN '-infinity' ELSE EXCLUDED.updated_at END
 RETURNING greatest(cycle_findings, last_cycle_findings)::bigint;
 
 -- name: CountStalledUploads :one

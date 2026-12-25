@@ -123,19 +123,30 @@ func (r *GroupRepository) ListMembers(ctx context.Context, groupID uuid.UUID) ([
 	return users, nil
 }
 
-func (r *GroupRepository) ListMembersForGroups(ctx context.Context, groupIDs []uuid.UUID) (map[uuid.UUID][]*model.User, error) {
+// GroupMemberPreview is a group's size and its first five members by name,
+// holding only their names and emails.
+type GroupMemberPreview struct {
+	Count   int
+	Members []model.User
+}
+
+// PreviewMembers leaves out groups that have no members.
+func (r *GroupRepository) PreviewMembers(ctx context.Context, groupIDs []uuid.UUID) (map[uuid.UUID]GroupMemberPreview, error) {
 	if len(groupIDs) == 0 {
-		return map[uuid.UUID][]*model.User{}, nil
+		return map[uuid.UUID]GroupMemberPreview{}, nil
 	}
-	rows, err := r.db.Queries.ListGroupMembersForGroups(ctx, groupIDs)
+	rows, err := r.db.Queries.ListGroupMemberPreviews(ctx, groupIDs)
 	if err != nil {
-		return nil, fmt.Errorf("failed to list group members: %w", err)
+		return nil, fmt.Errorf("failed to preview group members: %w", err)
 	}
-	members := make(map[uuid.UUID][]*model.User, len(groupIDs))
+	previews := make(map[uuid.UUID]GroupMemberPreview, len(groupIDs))
 	for _, row := range rows {
-		members[row.GroupID] = append(members[row.GroupID], modelUser(row.User))
+		preview := previews[row.GroupID]
+		preview.Count = int(row.MemberCount)
+		preview.Members = append(preview.Members, model.User{Name: row.Name, Email: row.Email})
+		previews[row.GroupID] = preview
 	}
-	return members, nil
+	return previews, nil
 }
 
 // ListForUsers returns each account's groups, holding only their IDs and names.

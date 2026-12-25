@@ -5,10 +5,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"mime"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -276,6 +278,43 @@ func TestAdminTeamPageListsGrantedProjects(t *testing.T) {
 	env.Router.ServeHTTP(response, req)
 	if response.Code != http.StatusOK || !bytes.Contains(response.Body.Bytes(), []byte(project.Name)) {
 		t.Fatalf("team page did not list granted project: %d", response.Code)
+	}
+}
+
+func TestAdminTeamsPagePreviewsMembers(t *testing.T) {
+	env := testutil.NewTestEnv(t)
+	admin := env.CreateUser("teams-admin@example.com", "Admin", true)
+	big, small := env.CreateGroup(admin, "Big Team"), env.CreateGroup(admin, "Small Team")
+	for i := range 7 {
+		user := env.CreateUser(fmt.Sprintf("teammate-%d@example.com", i), fmt.Sprintf("Teammate %d", i), false)
+		env.AddGroupMember(big.ID, user.ID)
+		if i >= 5 {
+			env.AddGroupMember(small.ID, user.ID)
+		}
+	}
+
+	page := workspaceSession(env, "/admin/groups", env.GetToken(admin))
+	env.AssertStatus(page, http.StatusOK)
+	_, rows, _ := strings.Cut(page.Body.String(), `data-name="Big Team"`)
+	bigRow, smallRow, found := strings.Cut(rows, `data-name="Small Team"`)
+	if !found {
+		t.Fatal("teams page did not list both teams")
+	}
+	for _, want := range []string{`data-members="7"`, "Teammate 0", "Teammate 4", "+2 more"} {
+		if !strings.Contains(bigRow, want) {
+			t.Errorf("big team row is missing %q", want)
+		}
+	}
+	if strings.Contains(bigRow, "Teammate 5") {
+		t.Error("big team row lists more than five members")
+	}
+	for _, want := range []string{`data-members="2"`, "Teammate 5", "Teammate 6"} {
+		if !strings.Contains(smallRow, want) {
+			t.Errorf("small team row is missing %q", want)
+		}
+	}
+	if strings.Contains(smallRow, " more</span>") {
+		t.Error("small team row claims hidden members")
 	}
 }
 

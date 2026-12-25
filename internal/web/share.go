@@ -46,7 +46,7 @@ func (s *Server) SharePage(w http.ResponseWriter, r *http.Request) {
 	public := shareDetails(share)
 	public.NeedsPassword = share.HasPassword
 	data := publicShareView{
-		View:   s.page(r, "Shared file", ""),
+		View:   View{Title: "Shared file"},
 		Viewer: listing.Viewer{Surface: listing.Public, Token: token},
 	}
 

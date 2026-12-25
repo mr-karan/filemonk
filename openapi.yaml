@@ -1161,6 +1161,10 @@ paths:
     get:
       operationId: getProjectsBySlugShareLinks
       summary: List public share links
+      description: Lists every active link in the project. Send resource_type and resource_id together to list only the links to one file or folder.
+      parameters:
+        - { name: resource_type, in: query, required: false, schema: { type: string, enum: [file, folder] } }
+        - { name: resource_id, in: query, required: false, schema: { type: string, format: uuid } }
       responses:
         '200': { $ref: '#/components/responses/JSON' }
         'default': { $ref: '#/components/responses/Error' }

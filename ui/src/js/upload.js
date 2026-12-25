@@ -21,7 +21,7 @@ const CONFLICT_MESSAGES = {
 
 // Chunk size is a browser transfer preference, independent of storage blocks.
 const FALLBACK_CHUNK_SIZE = 5 * 1024 * 1024;
-function chunkSize() {
+export function chunkSize() {
   const configured = config.limits?.chunkSize;
   return typeof configured === 'number' && configured > 0 ? configured : FALLBACK_CHUNK_SIZE;
 }
@@ -297,7 +297,11 @@ async function transferFile({ endpoint, file, metadata = {}, onProgress = () => 
   const size = chunkSize();
 
   try {
-    let { offset, published } = await getOffset(location, file.size, signal, setName);
+    // A new session starts at 0. An empty one has no bytes to send, so only
+    // HEAD can tell whether the server has already published it.
+    let { offset, published } = resume || !file.size
+      ? await getOffset(location, file.size, signal, setName)
+      : { offset: 0, published: false };
     onProgress(file.size ? Math.floor(offset / file.size * 100) : 100);
     let recoveries = 0;
     while (offset < file.size) {

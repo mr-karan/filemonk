@@ -2,6 +2,7 @@ import { test, expect } from '@playwright/test'
 import { login, createProject, deleteProject } from './helpers'
 
 test('an interrupted upload resumes after reload and rejects different bytes', async ({ page }) => {
+  test.slow() // The waits below allow 30 seconds each.
   await login(page)
   const slug = await createProject(page, 'Upload recovery')
   try {

@@ -239,23 +239,13 @@ func (s *Server) AdminProjectsPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ids := make([]uuid.UUID, 0, len(projects))
 	ownerIDs := make([]uuid.UUID, 0, len(projects))
 	seenOwners := make(map[uuid.UUID]struct{}, len(projects))
 	for _, p := range projects {
-		ids = append(ids, p.ID)
 		if _, ok := seenOwners[p.OwnerID]; !ok {
 			seenOwners[p.OwnerID] = struct{}{}
 			ownerIDs = append(ownerIDs, p.OwnerID)
 		}
-	}
-
-	stats, err := s.deps.ProjectRepo.GetProjectsStats(r.Context(), ids)
-	if err != nil {
-		// Usage is the point of this page, but a stats failure should degrade
-		// the numbers, not take down the listing.
-		s.deps.Logger.Warn("failed to load project stats", "error", err)
-		stats = map[uuid.UUID]repository.ProjectStats{}
 	}
 
 	owners, err := s.deps.UserRepo.GetByIDs(r.Context(), ownerIDs)
@@ -273,18 +263,10 @@ func (s *Server) AdminProjectsPage(w http.ResponseWriter, r *http.Request) {
 		teamNames[t.ID] = t.Name
 	}
 
-	limits, limitsErr := s.deps.ProjectRepo.ResolveLimitsFor(r.Context(), ids)
-	if limitsErr != nil {
-		s.deps.Logger.Warn("failed to resolve project limits", "error", limitsErr)
-	}
-
 	rows := make([]adminProjectRow, 0, len(projects))
+	ids := make([]uuid.UUID, 0, len(projects))
 	for _, p := range projects {
 		row := adminProjectRow{Project: p}
-		if st, ok := stats[p.ID]; ok {
-			row.FileCount = st.FileCount
-			row.StorageUsed = st.StorageUsed
-		}
 		if owner := owners[p.OwnerID]; owner != nil {
 			row.OwnerName = owner.Name
 			row.OwnerEmail = owner.Email
@@ -293,18 +275,39 @@ func (s *Server) AdminProjectsPage(w http.ResponseWriter, r *http.Request) {
 			row.TeamName = teamNames[*p.OwnerGroupID]
 		}
 
-		if l, ok := limits[p.ID]; ok {
-			row.EffectiveQuota = l.StorageQuotaBytes
-			row.QuotaFromTeam = l.QuotaFromTeam
-		} else {
-			row.EffectiveQuota = p.StorageQuotaBytes
-		}
-
 		if query != "" && !matchesProjectQuery(row, query) {
 			continue
 		}
 
 		rows = append(rows, row)
+		ids = append(ids, p.ID)
+	}
+
+	stats, err := s.deps.ProjectRepo.GetProjectsStats(r.Context(), ids)
+	if err != nil {
+		// Usage is the point of this page, but a stats failure should degrade
+		// the numbers, not take down the listing.
+		s.deps.Logger.Warn("failed to load project stats", "error", err)
+		stats = map[uuid.UUID]repository.ProjectStats{}
+	}
+
+	limits, limitsErr := s.deps.ProjectRepo.ResolveLimitsFor(r.Context(), ids)
+	if limitsErr != nil {
+		s.deps.Logger.Warn("failed to resolve project limits", "error", limitsErr)
+	}
+
+	for i := range rows {
+		row := &rows[i]
+		if st, ok := stats[row.ID]; ok {
+			row.FileCount = st.FileCount
+			row.StorageUsed = st.StorageUsed
+		}
+		if l, ok := limits[row.ID]; ok {
+			row.EffectiveQuota = l.StorageQuotaBytes
+			row.QuotaFromTeam = l.QuotaFromTeam
+		} else {
+			row.EffectiveQuota = row.StorageQuotaBytes
+		}
 	}
 
 	// Fullest first: quota'd projects by fraction used, the unlimited ones
@@ -371,7 +374,12 @@ func (s *Server) allProjects(ctx context.Context) ([]model.Project, error) {
 
 type groupRow struct {
 	model.Group
-	Members []model.User
+	Members     []model.User
+	MemberCount int
+}
+
+func (g groupRow) MoreMembers() int {
+	return g.MemberCount - len(g.Members)
 }
 
 type adminGroupsView struct {
@@ -396,16 +404,17 @@ func (s *Server) AdminGroupsPage(w http.ResponseWriter, r *http.Request) {
 	for _, g := range groups {
 		groupIDs = append(groupIDs, g.ID)
 	}
-	membersByGroup, err := s.deps.GroupRepo.ListMembersForGroups(r.Context(), groupIDs)
+	previews, err := s.deps.GroupRepo.PreviewMembers(r.Context(), groupIDs)
 	if err != nil {
 		// A group whose members can't be read is still worth listing.
 		s.deps.Logger.Warn("failed to list group members", "error", err)
-		membersByGroup = nil
+		previews = nil
 	}
 
 	rows := make([]groupRow, 0, len(groups))
 	for _, g := range groups {
-		rows = append(rows, groupRow{Group: *g, Members: derefAll(membersByGroup[g.ID])})
+		preview := previews[g.ID]
+		rows = append(rows, groupRow{Group: *g, Members: preview.Members, MemberCount: preview.Count})
 	}
 
 	data := adminGroupsView{

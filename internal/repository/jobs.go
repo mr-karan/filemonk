@@ -181,10 +181,24 @@ func (r *JobRepository) ReconciliationCursor(ctx context.Context, name string) (
 	return ReconciliationCursor{CreatedAt: TimestamptzToTime(row.LastCreatedAt), ID: uuid.UUID(row.LastID.Bytes)}, nil
 }
 
-func (r *JobRepository) SaveReconciliationCursor(ctx context.Context, name string, cursor ReconciliationCursor, findings int) (int64, error) {
+// RecentReconciliationFindings returns the findings of a pass that finished
+// after since and read every object. It reports false if there is no such pass
+// or a new one has started.
+func (r *JobRepository) RecentReconciliationFindings(ctx context.Context, name string, since time.Time) (int64, bool, error) {
+	findings, err := r.q.GetRecentReconciliationFindings(ctx, sqlc.GetRecentReconciliationFindingsParams{Name: name, Since: since})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, fmt.Errorf("loading reconciliation findings %q: %w", name, err)
+	}
+	return findings, true, nil
+}
+
+func (r *JobRepository) SaveReconciliationCursor(ctx context.Context, name string, cursor ReconciliationCursor, findings int, hasUnread bool) (int64, error) {
 	count, err := r.q.SaveReconciliationCursor(ctx, sqlc.SaveReconciliationCursorParams{
 		Name: name, LastCreatedAt: TimeToTimestamptz(cursor.CreatedAt),
-		LastID: pgtype.UUID{Bytes: cursor.ID, Valid: !cursor.CreatedAt.IsZero()}, Findings: int64(findings),
+		LastID: pgtype.UUID{Bytes: cursor.ID, Valid: !cursor.CreatedAt.IsZero()}, Findings: int64(findings), HasUnread: hasUnread,
 	})
 	if err != nil {
 		return 0, fmt.Errorf("saving reconciliation cursor %q: %w", name, err)
