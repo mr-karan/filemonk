@@ -3,6 +3,26 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 FileMonk uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+This release changes the database (migration 8). Take a backup before you
+upgrade. Rolling the migration back revokes every public share link.
+
+### Changed
+
+- A public link's address is shown only when you create the link. Links that
+  exist keep working, but the share dialog no longer shows their address.
+- `GET /api/v1/projects/{slug}/share-links` no longer returns `token`, and
+  `DELETE /api/v1/projects/{slug}/share-links/{id}` takes the link's `id`
+  instead of its token.
+
+### Security
+
+- The database stores a SHA-256 hash of each public link's token instead of the
+  token, so a leaked database or backup does not open the links. Backups made
+  before the upgrade still contain the tokens. Revoke and replace the links if
+  one of those may have leaked.
+
 ## v0.3.0 - 2026-12-24
 
 This release changes the database (migration 7). Take a backup before you

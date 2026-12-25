@@ -13,6 +13,8 @@ export function shareMixin({ slug, groups, defaultRole, expiry, linksEnabled }) 
     shareTarget: { id: null, name: '', isFolder: false },
     grants: [],
     links: [],
+    // The server returns a link's token only when it creates the link.
+    linkTokens: {},
     shareLoadID: 0,
     userSearchID: 0,
 
@@ -74,7 +76,7 @@ export function shareMixin({ slug, groups, defaultRole, expiry, linksEnabled }) 
 
     linkURL(link) {
       const baseURL = String(config.baseURL || window.location.origin).replace(/\/+$/, '');
-      return `${baseURL}/s/${link.token}`;
+      return `${baseURL}/s/${this.linkTokens[link.id]}`;
     },
 
     linkSummary(link) {
@@ -94,6 +96,7 @@ export function shareMixin({ slug, groups, defaultRole, expiry, linksEnabled }) 
       this.shareTarget = { id, name, isFolder };
       this.grants = [];
       this.links = [];
+      this.linkTokens = {};
       this.grantForm = { subject: '', roleValue: defaultRole };
       this.userQuery = '';
       this.userSearchID += 1;
@@ -170,7 +173,7 @@ export function shareMixin({ slug, groups, defaultRole, expiry, linksEnabled }) 
         expiresAt = d.toISOString();
       }
 
-      await api('links', `/projects/${slug}/share-links`, 'POST', {
+      const link = await api('links', `/projects/${slug}/share-links`, 'POST', {
         resource_type: target.isFolder ? 'folder' : 'file',
         resource_id: target.id,
         password: this.linkForm.password || undefined,
@@ -183,6 +186,7 @@ export function shareMixin({ slug, groups, defaultRole, expiry, linksEnabled }) 
         return;
       }
 
+      this.linkTokens[link.id] = link.token;
       this.linkForm.password = '';
       this.linkForm.maxDownloads = '';
       this.linkForm.allowUpload = false;
@@ -196,7 +200,7 @@ export function shareMixin({ slug, groups, defaultRole, expiry, linksEnabled }) 
       }
 
       const targetID = this.shareTarget.id;
-      await api('links', `/projects/${slug}/share-links/${link.token}`, 'DELETE');
+      await api('links', `/projects/${slug}/share-links/${link.id}`, 'DELETE');
       if (this.shareTarget.id !== targetID) {
         return;
       }

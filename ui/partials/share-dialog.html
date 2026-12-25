@@ -130,11 +130,16 @@
 						<li>
 							<span class="entry-icon">{{ Icon "link-2" }}</span>
 							<div>
-								<fieldset class="group copy-field">
-									<input type="text" class="mono" :value="linkURL(l)" readonly @focus="$event.target.select()" aria-label="Share link" data-cy="share-url" />
-									<button type="button" class="outline small" @click="copyToClipboard(linkURL(l))"
-										aria-label="Copy link">{{ Icon "copy" }}</button>
-								</fieldset>
+								<template x-if="linkTokens[l.id]">
+									<div>
+										<fieldset class="group copy-field">
+											<input type="text" class="mono" :value="linkURL(l)" readonly @focus="$event.target.select()" aria-label="Share link" data-cy="share-url" />
+											<button type="button" class="outline small" @click="copyToClipboard(linkURL(l))"
+												aria-label="Copy link">{{ Icon "copy" }}</button>
+										</fieldset>
+										<small data-hint>Copy it now. You cannot see this address again after you close this.</small>
+									</div>
+								</template>
 								<div class="entry-meta" x-text="linkSummary(l)"></div>
 							</div>
 							<button type="button" class="ghost small" data-variant="danger"

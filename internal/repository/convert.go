@@ -133,7 +133,6 @@ func shareLinkToModel(s sqlc.ShareLink) *model.ShareLink {
 	return &model.ShareLink{
 		ID:            s.ID,
 		ProjectID:     s.ProjectID,
-		Token:         s.Token,
 		ResourceType:  model.ResourceType(s.ResourceType),
 		ResourceID:    s.ResourceID,
 		PasswordHash:  s.PasswordHash,

@@ -116,9 +116,17 @@ func TestShareLinkCanBeRevokedWhileFolderIsTrashed(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	otherPath := "/api/v1/projects/" + otherProject.Slug + "/share-links/" + link
+	res := env.Request(http.MethodGet, path, nil, token)
+	env.AssertStatus(res, http.StatusOK)
+	listed := env.ParseResponse(res)["data"].([]any)[0].(map[string]any)
+	if _, ok := listed["token"]; ok || strings.Contains(res.Body.String(), link) {
+		t.Errorf("listing returned the link token: %s", res.Body.String())
+	}
+	id := listed["id"].(string)
+
+	otherPath := "/api/v1/projects/" + otherProject.Slug + "/share-links/" + id
 	env.AssertStatus(env.Request(http.MethodDelete, otherPath, nil, token), http.StatusNotFound)
-	res := env.Request(http.MethodDelete, path+"/"+link, nil, token)
+	res = env.Request(http.MethodDelete, path+"/"+id, nil, token)
 	if res.Code != http.StatusNoContent {
 		t.Errorf("revoking trashed folder link returned %d, want 204", res.Code)
 	}

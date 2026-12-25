@@ -80,7 +80,7 @@ func (h *ShareHandler) linksEnabled() bool {
 func (h *ShareHandler) RegisterProjectRoutes(r chi.Router) {
 	r.Post("/", h.Create)
 	r.Get("/", h.List)
-	r.Delete("/{token}", h.Revoke)
+	r.Delete("/{id}", h.Revoke)
 }
 
 func (h *ShareHandler) RegisterPublicRoutes(r, uploads chi.Router, renderZIPError ZIPErrorRenderer) {
@@ -262,14 +262,18 @@ func (h *ShareHandler) Revoke(w http.ResponseWriter, r *http.Request) {
 	project := middleware.Project(r.Context())
 
 	user := middleware.User(r.Context())
-	token := chi.URLParam(r, "token")
+	id, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		BadRequest(w, "invalid share link id")
+		return
+	}
 
-	share, err := h.shareRepo.GetByToken(r.Context(), token)
+	share, err := h.shareRepo.GetInProject(r.Context(), id, project.ID)
 	if err != nil {
 		InternalError(w, "failed to get share link")
 		return
 	}
-	if share == nil || share.ProjectID != project.ID {
+	if share == nil {
 		NotFound(w, "share link not found")
 		return
 	}
@@ -280,7 +284,7 @@ func (h *ShareHandler) Revoke(w http.ResponseWriter, r *http.Request) {
 		slog.WarnContext(r.Context(), "failed to get revoked link resource", "error", err)
 	}
 	maps.Copy(metadata, resource)
-	if err := h.shareRepo.Revoke(r.Context(), token); err != nil {
+	if err := h.shareRepo.Revoke(r.Context(), share.ID); err != nil {
 		InternalError(w, "failed to revoke share link")
 		return
 	}

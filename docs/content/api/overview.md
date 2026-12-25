@@ -456,7 +456,7 @@ revision listing, historical downloads, restore, and the mechanics of a
 | Method | Path | Role | Notes |
 |---|---|---|---|
 | GET/POST | `/projects/{slug}/shares` · DELETE `/{id}` | `editor`+ | Direct grants to users/teams for a file or folder |
-| GET/POST | `/projects/{slug}/share-links` · DELETE `/{token}` | `editor`+ | Public `/s/{token}` URLs, with password, expiry, download cap, file-drop mode |
+| GET/POST | `/projects/{slug}/share-links` · DELETE `/{id}` | `editor`+ | Public `/s/{token}` URLs, with password, expiry, download cap, file-drop mode. Only the `POST` response has the `token` |
 | GET | `/shared` | Any user | Everything shared with me, across projects (paginated) |
 | GET | `/shared/files/{id}` · `/{id}/download` · `/shared/folders/{id}` | Grantee | Metadata, bytes, folder contents. Refused reads return `404` |
 | GET | `/shared/download-zip` | Grantee | Takes 1 to 200 `item=file:<uuid>` or `item=folder:<uuid>` values to stream a ZIP archive |

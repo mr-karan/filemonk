@@ -317,9 +317,11 @@ func (s ShareSubjectType) IsValid() bool {
 
 // ShareLink is a public, token-gated URL for a file or folder.
 type ShareLink struct {
-	ID            uuid.UUID    `json:"id"`
-	ProjectID     uuid.UUID    `json:"-"`
-	Token         string       `json:"token"`
+	ID        uuid.UUID `json:"id"`
+	ProjectID uuid.UUID `json:"-"`
+	// Token is known only on a new link and on a link found by its token.
+	// The database holds a hash of it.
+	Token         string       `json:"token,omitempty"`
 	ResourceType  ResourceType `json:"resource_type"`
 	ResourceID    uuid.UUID    `json:"resource_id"`
 	PasswordHash  *string      `json:"-"`

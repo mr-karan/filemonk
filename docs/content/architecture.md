@@ -140,7 +140,8 @@ Share grants and share links use similar names but mean different things:
   all matching role permissions, including inherited folder grants.
 - A share link (`share_links`) is a public, token-gated URL, optionally
   password-protected, expiring, download-capped, or (for folders) an
-  anonymous file drop.
+  anonymous file drop. The table holds a SHA-256 hash of the token, so a copy
+  of the database does not open any link.
 
 ### One operations layer and one listing reader
 

@@ -14,7 +14,7 @@ import (
 
 const createShareLink = `-- name: CreateShareLink :one
 INSERT INTO share_links (
-    id, token, resource_type, resource_id, password_hash, expires_at,
+    id, token_hash, resource_type, resource_id, password_hash, expires_at,
     max_downloads, created_by, allow_upload, project_id
 )
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, (
@@ -29,12 +29,12 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, (
       AND f.deleted_at IS NULL AND fo.deleted_at IS NULL
     LIMIT 1
 ))
-RETURNING id, token, resource_type, resource_id, password_hash, expires_at, max_downloads, download_count, created_by, created_at, is_active, allow_upload, project_id
+RETURNING id, token_hash, resource_type, resource_id, password_hash, expires_at, max_downloads, download_count, created_by, created_at, is_active, allow_upload, project_id
 `
 
 type CreateShareLinkParams struct {
 	ID           uuid.UUID          `db:"id" json:"id"`
-	Token        string             `db:"token" json:"token"`
+	TokenHash    string             `db:"token_hash" json:"token_hash"`
 	ResourceType ResourceType       `db:"resource_type" json:"resource_type"`
 	ResourceID   uuid.UUID          `db:"resource_id" json:"resource_id"`
 	PasswordHash *string            `db:"password_hash" json:"password_hash"`
@@ -47,7 +47,7 @@ type CreateShareLinkParams struct {
 func (q *Queries) CreateShareLink(ctx context.Context, arg CreateShareLinkParams) (ShareLink, error) {
 	row := q.db.QueryRow(ctx, createShareLink,
 		arg.ID,
-		arg.Token,
+		arg.TokenHash,
 		arg.ResourceType,
 		arg.ResourceID,
 		arg.PasswordHash,
@@ -59,7 +59,7 @@ func (q *Queries) CreateShareLink(ctx context.Context, arg CreateShareLinkParams
 	var i ShareLink
 	err := row.Scan(
 		&i.ID,
-		&i.Token,
+		&i.TokenHash,
 		&i.ResourceType,
 		&i.ResourceID,
 		&i.PasswordHash,
@@ -76,16 +76,46 @@ func (q *Queries) CreateShareLink(ctx context.Context, arg CreateShareLinkParams
 }
 
 const getShareLinkByToken = `-- name: GetShareLinkByToken :one
-SELECT sl.id, sl.token, sl.resource_type, sl.resource_id, sl.password_hash, sl.expires_at, sl.max_downloads, sl.download_count, sl.created_by, sl.created_at, sl.is_active, sl.allow_upload, sl.project_id FROM share_links sl WHERE token = $1
+SELECT sl.id, sl.token_hash, sl.resource_type, sl.resource_id, sl.password_hash, sl.expires_at, sl.max_downloads, sl.download_count, sl.created_by, sl.created_at, sl.is_active, sl.allow_upload, sl.project_id FROM share_links sl WHERE token_hash = $1
   AND NOT EXISTS (SELECT 1 FROM personal_workspace_status s WHERE s.project_id = sl.project_id AND NOT s.available)
 `
 
-func (q *Queries) GetShareLinkByToken(ctx context.Context, token string) (ShareLink, error) {
-	row := q.db.QueryRow(ctx, getShareLinkByToken, token)
+func (q *Queries) GetShareLinkByToken(ctx context.Context, tokenHash string) (ShareLink, error) {
+	row := q.db.QueryRow(ctx, getShareLinkByToken, tokenHash)
 	var i ShareLink
 	err := row.Scan(
 		&i.ID,
-		&i.Token,
+		&i.TokenHash,
+		&i.ResourceType,
+		&i.ResourceID,
+		&i.PasswordHash,
+		&i.ExpiresAt,
+		&i.MaxDownloads,
+		&i.DownloadCount,
+		&i.CreatedBy,
+		&i.CreatedAt,
+		&i.IsActive,
+		&i.AllowUpload,
+		&i.ProjectID,
+	)
+	return i, err
+}
+
+const getShareLinkInProject = `-- name: GetShareLinkInProject :one
+SELECT id, token_hash, resource_type, resource_id, password_hash, expires_at, max_downloads, download_count, created_by, created_at, is_active, allow_upload, project_id FROM share_links WHERE id = $1 AND project_id = $2
+`
+
+type GetShareLinkInProjectParams struct {
+	ID        uuid.UUID `db:"id" json:"id"`
+	ProjectID uuid.UUID `db:"project_id" json:"project_id"`
+}
+
+func (q *Queries) GetShareLinkInProject(ctx context.Context, arg GetShareLinkInProjectParams) (ShareLink, error) {
+	row := q.db.QueryRow(ctx, getShareLinkInProject, arg.ID, arg.ProjectID)
+	var i ShareLink
+	err := row.Scan(
+		&i.ID,
+		&i.TokenHash,
 		&i.ResourceType,
 		&i.ResourceID,
 		&i.PasswordHash,
@@ -102,7 +132,7 @@ func (q *Queries) GetShareLinkByToken(ctx context.Context, token string) (ShareL
 }
 
 const listActiveShareLinksByProject = `-- name: ListActiveShareLinksByProject :many
-SELECT id, token, resource_type, resource_id, password_hash, expires_at, max_downloads, download_count, created_by, created_at, is_active, allow_upload, project_id FROM share_links
+SELECT id, token_hash, resource_type, resource_id, password_hash, expires_at, max_downloads, download_count, created_by, created_at, is_active, allow_upload, project_id FROM share_links
 WHERE is_active = TRUE AND project_id = $1
   AND ($2::resource_type IS NULL OR resource_type = $2)
   AND ($3::uuid IS NULL OR resource_id = $3)
@@ -126,7 +156,7 @@ func (q *Queries) ListActiveShareLinksByProject(ctx context.Context, arg ListAct
 		var i ShareLink
 		if err := rows.Scan(
 			&i.ID,
-			&i.Token,
+			&i.TokenHash,
 			&i.ResourceType,
 			&i.ResourceID,
 			&i.PasswordHash,
@@ -150,14 +180,14 @@ func (q *Queries) ListActiveShareLinksByProject(ctx context.Context, arg ListAct
 }
 
 const revokeShareLink = `-- name: RevokeShareLink :one
-UPDATE share_links SET is_active = FALSE WHERE token = $1 RETURNING id
+UPDATE share_links SET is_active = FALSE WHERE id = $1 RETURNING id
 `
 
-func (q *Queries) RevokeShareLink(ctx context.Context, token string) (uuid.UUID, error) {
-	row := q.db.QueryRow(ctx, revokeShareLink, token)
-	var id uuid.UUID
-	err := row.Scan(&id)
-	return id, err
+func (q *Queries) RevokeShareLink(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, revokeShareLink, id)
+	var id_2 uuid.UUID
+	err := row.Scan(&id_2)
+	return id_2, err
 }
 
 const tryIncrementShareLinkDownloadCount = `-- name: TryIncrementShareLinkDownloadCount :one

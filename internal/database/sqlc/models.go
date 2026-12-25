@@ -650,7 +650,7 @@ type ShareGrant struct {
 
 type ShareLink struct {
 	ID            uuid.UUID          `db:"id" json:"id"`
-	Token         string             `db:"token" json:"token"`
+	TokenHash     string             `db:"token_hash" json:"token_hash"`
 	ResourceType  ResourceType       `db:"resource_type" json:"resource_type"`
 	ResourceID    uuid.UUID          `db:"resource_id" json:"resource_id"`
 	PasswordHash  *string            `db:"password_hash" json:"password_hash"`

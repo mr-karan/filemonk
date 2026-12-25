@@ -1188,12 +1188,12 @@ paths:
       responses:
         '201': { $ref: '#/components/responses/Created' }
         'default': { $ref: '#/components/responses/Error' }
-  /api/v1/projects/{slug}/share-links/{token}:
+  /api/v1/projects/{slug}/share-links/{id}:
     parameters:
       - { name: slug, in: path, required: true, schema: { type: string } }
-      - { name: token, in: path, required: true, schema: { type: string } }
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
     delete:
-      operationId: deleteProjectsBySlugShareLinksByToken
+      operationId: deleteProjectsBySlugShareLinksById
       summary: Revoke a public share link
       responses:
         '204': { description: Request succeeded }
