@@ -55,6 +55,32 @@ func TestBrowserSessionCanRefreshBeforeRetryingWrite(t *testing.T) {
 	env.AssertStatus(out, http.StatusCreated)
 }
 
+func TestDatabaseErrorDuringRefreshKeepsTheToken(t *testing.T) {
+	env := testutil.NewTestEnv(t)
+	user := env.CreateUser("refresh-database-error@test.com", "Refresh tester", false)
+	raw, expiresAt, err := env.JWTManager.GenerateRefreshToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.TokenRepo.Create(t.Context(), user.ID, raw, expiresAt, nil); err != nil {
+		t.Fatal(err)
+	}
+	refresh := func() *httptest.ResponseRecorder {
+		return env.Request(http.MethodPost, "/api/v1/auth/refresh", map[string]any{"refresh_token": raw}, "")
+	}
+
+	// Only the account lookup reads this column, so token rotation still works.
+	if _, err := env.DB.Pool.Exec(t.Context(), "ALTER TABLE users RENAME COLUMN avatar_url TO unavailable"); err != nil {
+		t.Fatal(err)
+	}
+	env.AssertStatus(refresh(), http.StatusInternalServerError)
+
+	if _, err := env.DB.Pool.Exec(t.Context(), "ALTER TABLE users RENAME COLUMN unavailable TO avatar_url"); err != nil {
+		t.Fatal(err)
+	}
+	env.AssertStatus(refresh(), http.StatusOK)
+}
+
 func TestNativeBrowserNavigationRenewsSession(t *testing.T) {
 	env := testutil.NewTestEnv(t)
 	user := env.CreateUser("refresh-navigation@test.com", "Navigation tester", false)
