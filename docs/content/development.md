@@ -97,7 +97,7 @@ the database with `just db-up` first.
 | `just test-frontend-unit` | JavaScript unit tests | Nothing |
 | `just test-backend` | All Go tests | The database |
 | `just test-e2e-backend` | The Go end-to-end tests only | The database |
-| `just test-e2e-frontend` | The Playwright browser tests | A running server |
+| `just test-e2e-frontend` | The Playwright browser tests, on servers it starts itself | The database |
 
 The Go tests use the PostgreSQL server on `localhost:5432`. They create and keep
 the databases `filemonk_test_1`, `filemonk_test_2` and so on, one for each test

@@ -42,19 +42,19 @@ If you touch the frontend, run `just build-frontend`. The production binary
 embeds `ui/dist` under the `embed` build tag, so an unbuilt template or
 stylesheet change does not appear in a `just build-prod` binary.
 
-Browser tests run against a server you start with `just dev`.
-`just test-e2e-frontend` seeds the two accounts they sign in as
-(`alex@example.com` and `sam@example.com`, password `devpass123`) and runs the
-suite:
+`just test-e2e-frontend` runs the browser tests. It builds the server and starts
+copies of it with their own databases, so it only needs `just db-up`, and several
+checkouts can run it at once. It takes Playwright arguments:
 
 ```sh
-just dev                 # in one terminal
-just test-e2e-frontend   # in another
+just test-e2e-frontend
+just test-e2e-frontend e2e/files.spec.ts -g "expiry"
 ```
 
-Set `FILEMONK_URL` if the server is not on `http://localhost:8080`. A few specs
-write fixture rows straight to the database; they default to the Compose
-database, so set `FILEMONK_TEST_DATABASE_URL` when your server uses another one.
+To test a server that is already running, use `cd ui && bun run test:e2e` with
+`FILEMONK_URL`. A few specs write fixture rows straight to the database; they
+default to the Compose database, so set `FILEMONK_TEST_DATABASE_URL` when your
+server uses another one.
 
 For a change to the documentation, run `just docs-check`. It builds the site and
 checks its links, titles, and descriptions, and CI runs the same thing.

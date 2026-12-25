@@ -156,6 +156,7 @@ test('a name that is a folder or repeats in the batch gets a number', async ({ p
     await page.locator('[data-cy="folder-name"]').fill('Docs')
     await page.locator('[data-cy="btn-create-folder"]').click()
     await expect(page.locator('tr[data-name="Docs"]')).toBeVisible()
+    await page.waitForLoadState()
     await page.locator('[data-cy="upload-input"]').setInputFiles(['Docs', 'same.txt', 'same.txt']
       .map(name => ({ name, mimeType: 'text/plain', buffer: Buffer.from(name) })))
     const statuses = page.locator('[data-cy="upload-item"]').getByRole('status')
