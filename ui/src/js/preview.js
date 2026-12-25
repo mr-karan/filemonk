@@ -334,7 +334,7 @@ export function previewMixin() {
     },
 
     get previewCountLabel() {
-      return this.previewFiles.length > 1 ? `${this.previewIndex + 1} of ${this.previewFiles.length}` : '';
+      return this.previewFiles.length > 1 ? `${this.previewIndex + 1} of ${this.previewFiles.length}${document.querySelector('.pagination') ? ' on this page' : ''}` : '';
     },
 
     prevPreview() {

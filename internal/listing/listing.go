@@ -1,6 +1,7 @@
 package listing
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"fmt"
@@ -9,6 +10,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"golang.org/x/text/collate"
+	"golang.org/x/text/language"
 
 	"github.com/mr-karan/filemonk/internal/authorization"
 	"github.com/mr-karan/filemonk/internal/model"
@@ -148,6 +151,75 @@ func (c Contents) Entries(v Viewer, alphabetical bool) []Entry {
 		slices.SortStableFunc(entries, Compare)
 	}
 	return entries
+}
+
+// Sort orders a folder the way ui/src/js/table.js does, for a folder too large
+// to sort in the browser: folders first in both directions, names without
+// regard to case or accents and with numbers by value, ties left as they were.
+func Sort(entries []Entry, key string, desc bool) {
+	var names [][]byte
+	if key == "name" {
+		collator := collate.New(language.Und, collate.Loose)
+		names = make([][]byte, len(entries))
+		for i := range entries {
+			names[i] = nameKey(collator, entries[i].Name)
+		}
+	}
+	order := make([]int, len(entries))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortFunc(order, func(i, j int) int {
+		a, b := &entries[i], &entries[j]
+		if a.IsFolder != b.IsFolder {
+			if a.IsFolder {
+				return -1
+			}
+			return 1
+		}
+		var c int
+		switch key {
+		case "name":
+			c = bytes.Compare(names[i], names[j])
+		case "size":
+			c = cmp.Compare(a.Size, b.Size)
+		case "modified":
+			c = cmp.Compare(a.Modified.Unix(), b.Modified.Unix())
+		}
+		if desc {
+			c = -c
+		}
+		return cmp.Or(c, cmp.Compare(i, j))
+	})
+	sorted := make([]Entry, len(entries))
+	for i, from := range order {
+		sorted[i] = entries[from]
+	}
+	copy(entries, sorted)
+}
+
+// nameKey writes each number as a digit's weight, its length and its digits.
+// collate.Numeric would do that, but it puts "file0" after "file9".
+func nameKey(collator *collate.Collator, name string) []byte {
+	const digits = "0123456789"
+	var buf collate.Buffer
+	var key []byte
+	for name != "" {
+		text := strings.IndexAny(name, digits)
+		if text < 0 {
+			text = len(name)
+		}
+		key = append(key, collator.KeyFromString(&buf, name[:text])...)
+		rest := strings.TrimLeft(name[text:], digits)
+		if number := name[text : len(name)-len(rest)]; number != "" {
+			number = strings.TrimLeft(number, "0")
+			key = append(key, collator.KeyFromString(&buf, "0")...)
+			key = append(key, byte(len(number)))
+			key = append(key, number...)
+		}
+		name = rest
+	}
+	return key
 }
 
 func Compare(a, b Entry) int {

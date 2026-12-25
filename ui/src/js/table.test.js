@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { compareValues, directionalCompare, rowMatches } from './table.js';
+import nameOrder from './testdata/name-order.json';
 
 // A row is only ever read through `dataset` and `textContent`, so a plain
 // object stands in for one without needing a DOM.
@@ -51,6 +52,11 @@ describe('compareValues', () => {
       'file10.txt',
     ]);
   });
+});
+
+// listing.Sort on the server is held to the same list.
+test('orders names like the server', () => {
+  expect(sorted(nameOrder.toReversed())).toEqual(nameOrder);
 });
 
 describe('directionalCompare', () => {

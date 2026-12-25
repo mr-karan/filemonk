@@ -1,6 +1,6 @@
 {{ define "entry-selection" }}
 <div class="toolbar" x-cloak x-show="numSelected > 0" data-cy="selection-toolbar">
-	<strong x-text="`${numSelected} selected`"></strong>
+	<strong x-text="`${numSelected} selected{{ if .Paged }} on this page{{ end }}`"></strong>
 	<button type="button" class="ghost small" @click="clear()">Clear</button>
 	<div class="toolbar-end">
 		{{ if .CanZip }}

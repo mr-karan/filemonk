@@ -103,6 +103,59 @@ test.describe('Table sorting', () => {
   })
 })
 
+test('pages a large folder in the project and behind a public link', async ({ page }) => {
+  await login(page)
+  const slug = await createProject(page, 'E2E Large Folder')
+  const api = `/api/v1/projects/${slug}`
+  const createFolder = async (name: string, parent_id?: string) => {
+    const created = await page.request.post(`${api}/folders`, { data: { name, parent_id } })
+    expect(created.ok(), await created.text()).toBeTruthy()
+    return (await created.json()).data.id
+  }
+
+  try {
+    const shared = await createFolder('Shared')
+    const large = await createFolder('Large', shared)
+    for (let i = 1; i <= 201; i++) await createFolder(`item-${i}`, large)
+    const rows = page.locator('[data-cy="entry-row"]')
+
+    await page.goto(`/p/${slug}/folders/${large}`)
+    await expect(rows).toHaveCount(200)
+    await page.getByRole('checkbox', { name: 'Select all on this page' }).check()
+    await expect(page.locator('[data-cy="selection-toolbar"]')).toContainText('200 selected on this page')
+
+    await page.locator('[data-cy="next"]').click()
+    await expect(rows).toHaveCount(1)
+    await page.locator('tr[data-name="item-201"] .row-actions > ot-dropdown > button').click()
+    await page.getByRole('menuitem', { name: 'Rename' }).click()
+    await page.locator('[data-cy="rename-name"]').fill('item-202')
+    await page.getByRole('button', { name: 'Rename', exact: true }).click()
+    await expect(page.locator('tr[data-name="item-202"]')).toBeVisible()
+    await expect(page).toHaveURL(/page=2/)
+
+    await page.getByRole('link', { name: 'Name', exact: true }).click()
+    await expect(page.getByRole('columnheader', { name: 'Name' })).toHaveAttribute('aria-sort', 'descending')
+    await expect(rows.first()).toHaveAttribute('data-name', 'item-202')
+
+    const link = await page.request.post(`${api}/share-links`, { data: { resource_type: 'folder', resource_id: shared } })
+    expect(link.ok(), await link.text()).toBeTruthy()
+    await page.goto(`/s/${(await link.json()).data.token}`)
+    await page.locator('[data-cy="folder-link"]').click()
+    await expect(rows).toHaveCount(200)
+
+    await page.route('**/contents?*page=2*', route => route.abort(), { times: 1 })
+    await page.locator('[data-cy="next"]').click()
+    await expect(page.locator('.toast-container output')).toBeVisible()
+    await expect(rows).toHaveCount(200)
+    await page.locator('[data-cy="next"]').click()
+    await expect(rows).toHaveCount(1)
+    await page.locator('[data-cy="previous"]').click()
+    await expect(rows).toHaveCount(200)
+  } finally {
+    await deleteProject(page, slug)
+  }
+})
+
 test.describe('Table filtering', () => {
   test('filters the user list as you type and reports no matches', async ({ page }) => {
     await login(page)

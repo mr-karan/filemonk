@@ -136,7 +136,9 @@ type folderView struct {
 	SearchActive   bool
 	SearchValues   url.Values
 	SearchTotal    int
-	SearchPage     pageNav
+	Page           pageNav
+	Sort           string
+	Desc           bool
 	SearchFilters  []searchFilterLink
 	SearchUploader string
 	// ShareGroups populates the share dialog's group picker. Groups are
@@ -166,6 +168,48 @@ func (v folderView) CurrentURL() string {
 		return "/p/" + v.Project.Slug
 	}
 	return v.Viewer.FolderURL(v.Folder.ID)
+}
+
+// folderPageSize also decides when a folder is paged at all. A smaller folder
+// is sent whole and sorted in the browser. It equals the ZIP selection limit,
+// so a full page can be selected and downloaded.
+const folderPageSize = 200
+
+// folderPage picks the requested page. A page past the end, as after deleting
+// everything on the last one, shows the last page.
+func folderPage(r *http.Request, entries []listing.Entry) ([]listing.Entry, pageNav) {
+	total := len(entries)
+	page := min(pageNumber(r), max(1, (total+folderPageSize-1)/folderPageSize))
+	start := (page - 1) * folderPageSize
+	return entries[start:min(start+folderPageSize, total)], makePageNav(r, page, total, folderPageSize)
+}
+
+func folderSort(r *http.Request) (key string, desc bool) {
+	key = r.URL.Query().Get("sort")
+	if key != "size" && key != "modified" {
+		key = "name"
+	}
+	return key, r.URL.Query().Get("dir") == "desc"
+}
+
+// SortURL starts again at the first page. The active column flips direction.
+func (v folderView) SortURL(key string) string {
+	query := url.Values{"sort": {key}}
+	if key == v.Sort && !v.Desc {
+		query.Set("dir", "desc")
+	}
+	return v.CurrentURL() + "?" + query.Encode()
+}
+
+func (v folderView) AriaSort(key string) string {
+	switch {
+	case key != v.Sort:
+		return "none"
+	case v.Desc:
+		return "descending"
+	default:
+		return "ascending"
+	}
 }
 
 func (s *Server) BrowserPage(w http.ResponseWriter, r *http.Request) {
@@ -247,15 +291,22 @@ func (s *Server) BrowserPage(w http.ResponseWriter, r *http.Request) {
 		SearchTotal:  total,
 	}
 	if filters.Active {
-		data.SearchPage = searchPageNav(r, filters.Offset, filters.PageSize, total)
+		data.Page = searchPageNav(r, filters.Offset, filters.PageSize, total)
 		data.SearchUploader, err = s.searchUploaderName(r.Context(), project.ID, filters.Uploader)
 		if err != nil {
 			s.handleError(w, r, err)
 			return
 		}
 		data.SearchFilters = searchFilterLinks(r.URL.Path, r.URL.Query(), data.SearchUploader)
-	} else if capabilities.CanUpload {
-		data.DefaultTTLDays = s.deps.Limits.InheritedTTLDays(r.Context(), project, folder.ID)
+	} else {
+		data.Sort, data.Desc = folderSort(r)
+		if len(data.Entries) > folderPageSize {
+			listing.Sort(data.Entries, data.Sort, data.Desc)
+		}
+		data.Entries, data.Page = folderPage(r, data.Entries)
+		if capabilities.CanUpload {
+			data.DefaultTTLDays = s.deps.Limits.InheritedTTLDays(r.Context(), project, folder.ID)
+		}
 	}
 
 	if data.Perms.CanCreateShares {

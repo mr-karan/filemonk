@@ -628,11 +628,11 @@ a:hover,
      The control is a real <button> inside the <th> so it is reachable by
      keyboard and announced as a control, but it has to look like the header
      text it replaces, hence the inherited type and the stripped chrome. */
-  table th:has(button[data-sort]) {
+  table th:has(button[data-sort], .sort-link) {
     padding: 0;
   }
 
-  table th button[data-sort] {
+  table th :is(button[data-sort], .sort-link) {
     all: unset;
     display: flex;
     align-items: center;
@@ -646,18 +646,18 @@ a:hover,
     cursor: pointer;
   }
 
-  table th button[data-sort]:hover {
+  table th :is(button[data-sort], .sort-link):hover {
     color: var(--foreground);
     background: var(--faint);
   }
 
-  table th button[data-sort]:focus-visible {
+  table th :is(button[data-sort], .sort-link):focus-visible {
     outline: 2px solid var(--ring);
     outline-offset: -2px;
   }
 
   /* The arrow goes on the left so that the label lines up with the numbers. */
-  table th.align-right button[data-sort] {
+  table th.align-right :is(button[data-sort], .sort-link) {
     flex-direction: row-reverse;
   }
 
@@ -667,7 +667,7 @@ a:hover,
 
   /* The arrow tracks aria-sort, which the component sets on the cell, so the
      indicator needs no per-header binding in the template. */
-  table th button[data-sort]::after {
+  table th :is(button[data-sort], .sort-link)::after {
     content: "";
     width: 0;
     height: 0;
@@ -676,23 +676,23 @@ a:hover,
     transition: opacity 0.12s;
   }
 
-  table th button[data-sort]:hover::after {
+  table th :is(button[data-sort], .sort-link):hover::after {
     opacity: 0.4;
     border-block-end: 0.3em solid currentcolor;
   }
 
-  table th[aria-sort="ascending"] button[data-sort]::after {
+  table th[aria-sort="ascending"] :is(button[data-sort], .sort-link)::after {
     opacity: 1;
     border-block-end: 0.3em solid currentcolor;
   }
 
-  table th[aria-sort="descending"] button[data-sort]::after {
+  table th[aria-sort="descending"] :is(button[data-sort], .sort-link)::after {
     opacity: 1;
     border-block-start: 0.3em solid currentcolor;
   }
 
-  table th[aria-sort="ascending"] button[data-sort],
-  table th[aria-sort="descending"] button[data-sort] {
+  table th[aria-sort="ascending"] :is(button[data-sort], .sort-link),
+  table th[aria-sort="descending"] :is(button[data-sort], .sort-link) {
     color: var(--foreground);
   }
 

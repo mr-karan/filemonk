@@ -14,7 +14,8 @@
 			canUpload: {{ .Public.AllowUpload }},
 			locked: {{ .Public.NeedsPassword }},
 			isFolder: {{ .Public.IsFolder }},
-			name: {{ ToJSON .Public.Name }}
+			name: {{ ToJSON .Public.Name }},
+			page: {{ .Page.Page }}
 		})">
 		<h1 class="sr-only">Shared link</h1>
 
@@ -109,7 +110,7 @@
 						<div role="alert" data-variant="error" x-text="listingError"></div>
 					</template>
 				{{ end }}
-				<div x-ref="contents" x-show="!listingError" :aria-busy="listingLoading || null">
+				<div x-ref="contents" tabindex="-1" x-show="!listingError" :aria-busy="listingLoading || null">
 					{{ if not .Public.NeedsPassword }}{{ template "public-contents" . }}{{ end }}
 				</div>
 				{{ if .Public.IsFolder }}{{ template "share-footer" .Public }}{{ end }}
@@ -133,6 +134,7 @@
 				</div>
 			{{ end }}
 		</div>
+		{{ template "pager" .Page }}
 	{{ else }}
 		<article class="card">
 			<div class="empty" data-compact>

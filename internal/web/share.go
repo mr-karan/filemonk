@@ -16,6 +16,7 @@ type publicShareView struct {
 	View
 	Viewer  listing.Viewer
 	Entries []listing.Entry
+	Page    pageNav
 	Public  shareDetailsView
 }
 
@@ -79,7 +80,7 @@ func (s *Server) SharePage(w http.ResponseWriter, r *http.Request) {
 					s.handleError(w, r, err)
 					return
 				}
-				data.Entries = contents.Entries(data.Viewer, true)
+				data.Entries, data.Page = folderPage(r, contents.Entries(data.Viewer, true))
 			}
 		} else {
 			result, err := s.deps.Tree.GetFileWithProject(r.Context(), share.ResourceID)
@@ -107,14 +108,15 @@ func (s *Server) SharePage(w http.ResponseWriter, r *http.Request) {
 
 // RenderPublicContents renders the same markup for the initial page and for
 // client-side navigation after the contents endpoint authorizes the request.
-func (s *Server) RenderPublicContents(w http.ResponseWriter, share *model.ShareLink, name string, contents listing.Contents, file *model.File) error {
+func (s *Server) RenderPublicContents(w http.ResponseWriter, r *http.Request, share *model.ShareLink, name string, contents listing.Contents, file *model.File) error {
 	public := shareDetails(share)
 	public.Name, public.File = name, file
 	view := publicShareView{
 		Viewer: listing.Viewer{Surface: listing.Public, Token: share.Token},
 		Public: public,
 	}
-	view.Entries = contents.Entries(view.Viewer, true)
+	view.Entries, view.Page = folderPage(r, contents.Entries(view.Viewer, true))
+	view.Page.InPlace = true
 	return s.renderer.HTML(w, http.StatusOK, "public-contents", view)
 }
 
