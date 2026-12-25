@@ -1,0 +1,47 @@
+name: Set up Go
+description: Installs Go and restores the module and build caches of one job.
+
+# setup-go's own cache has one key per go.sum, shared by every job. The first
+# job to finish writes it and it never changes after that, so it holds what
+# that job happened to compile, and the other jobs start cold. Here each job
+# keeps its own cache, and every commit on main refreshes it.
+
+inputs:
+  go-version:
+    required: true
+  cache-name:
+    description: Jobs that compile different things need different names.
+    required: true
+  read-only:
+    description: Set to "true" in a job that uses a cache another job writes.
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version: ${{ inputs.go-version }}
+        cache: false
+    # Pull requests only read. Their caches would be invisible to other
+    # branches and would push main's out of the repository's 10 GB.
+    - if: github.ref == 'refs/heads/main' && inputs.read-only != 'true'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/.cache/go-build
+          ~/go/pkg/mod
+        key: go-${{ inputs.cache-name }}-${{ runner.os }}-${{ inputs.go-version }}-${{ hashFiles('go.sum', 'tools/go.sum') }}-${{ github.sha }}
+        restore-keys: |
+          go-${{ inputs.cache-name }}-${{ runner.os }}-${{ inputs.go-version }}-${{ hashFiles('go.sum', 'tools/go.sum') }}-
+          go-${{ inputs.cache-name }}-${{ runner.os }}-${{ inputs.go-version }}-
+    - if: github.ref != 'refs/heads/main' || inputs.read-only == 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/.cache/go-build
+          ~/go/pkg/mod
+        key: go-${{ inputs.cache-name }}-${{ runner.os }}-${{ inputs.go-version }}-${{ hashFiles('go.sum', 'tools/go.sum') }}-${{ github.sha }}
+        restore-keys: |
+          go-${{ inputs.cache-name }}-${{ runner.os }}-${{ inputs.go-version }}-${{ hashFiles('go.sum', 'tools/go.sum') }}-
+          go-${{ inputs.cache-name }}-${{ runner.os }}-${{ inputs.go-version }}-

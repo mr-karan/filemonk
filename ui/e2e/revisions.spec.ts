@@ -41,6 +41,8 @@ test('upload, download and restore versions retain the logical file', async ({ p
     await page.getByRole('link', { name: 'Back to files' }).click()
     const report = row.getByRole('link', { name: 'report.txt' })
     await expect(report).toHaveAttribute('href', href)
+    // A file chosen before the page's script runs is ignored.
+    await page.waitForLoadState()
     await page.locator('[data-cy="upload-input"]').setInputFiles({ name: 'report.txt', mimeType: 'text/plain', buffer: Buffer.from('batch replacement') })
     await answerConflict(page, 'replace')
     await expect(page.getByText('Uploaded 1 file', { exact: true })).toBeVisible()
