@@ -30,8 +30,8 @@ const (
 // after the configured one with a number appended and are kept between runs, so
 // only the first run pays for the migrations.
 //
-// A session advisory lock on the configured database claims each number for
-// this process. Other packages' test binaries, and other checkouts testing
+// A session advisory lock on the server's postgres database claims each number
+// for this process. Other packages' test binaries, and other checkouts testing
 // against the same server, get different numbers. PostgreSQL releases the
 // locks when the process ends, however it ends.
 var databases struct {
