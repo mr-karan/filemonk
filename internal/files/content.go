@@ -119,6 +119,9 @@ func (o *Operations) Upload(ctx context.Context, actor Actor, project *model.Pro
 	if err := o.validateSize(ctx, actor, project.ID, input.Size); err != nil {
 		return nil, err
 	}
+	if input.MimeType == "" {
+		input.MimeType = "application/octet-stream"
+	}
 	file := &model.File{
 		ID: repository.NewUUID(), FolderID: input.FolderID, Name: input.Name, SizeBytes: input.Size,
 		MimeType: input.MimeType, StorageKey: storage.NewObjectKey(project.ID), Metadata: metadata, UploadedBy: uploader,

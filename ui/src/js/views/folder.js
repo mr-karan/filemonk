@@ -63,7 +63,12 @@ function projectFolderView({
   // A folder upload creates its folders after the answer, so Cancel leaves
   // nothing behind.
   async function resolveConflicts(entries, createFolders) {
+    const unfinished = () => this.uploads.filter(up => ['queued', 'uploading'].includes(up.state))
+      .map(up => `${up.folderID || folderID}/${up.fileName}`);
     try {
+      // An upload can finish after the server read the listing and before the
+      // listing arrives, so the names are taken on both sides of the request.
+      const queued = new Set(unfinished());
       const listings = new Map();
       for (const destination of new Set(entries.map(entry => entry.folderID || (entry.newFolder ? null : folderID)))) {
         if (!destination) continue;
@@ -73,8 +78,7 @@ function projectFolderView({
           folders: new Set((listing.folders || []).map(folder => folder.name)),
         });
       }
-      const queued = new Set(this.uploads.filter(up => ['queued', 'uploading'].includes(up.state))
-        .map(up => `${up.folderID || folderID}/${up.fileName}`));
+      for (const key of unfinished()) queued.add(key);
       let checked = entries.map(entry => {
         const { name } = entry.file;
         const destination = entry.folderID || folderID;
@@ -329,13 +333,16 @@ function projectFolderView({
           return;
         }
 
-        const results = await Promise.allSettled(ids.map(id => api(
-          'delete',
-          `${basePath}/${folderSet.has(id) ? 'folders' : 'files'}/${id}`,
-          'DELETE',
-        )));
-
-        const failed = results.filter((res) => res.status === 'rejected').length;
+        // Every delete waits for the same project lock on the server, so
+        // sending them together would only hold a connection for each.
+        let failed = 0;
+        for (const id of ids) {
+          try {
+            await api('delete', `${basePath}/${folderSet.has(id) ? 'folders' : 'files'}/${id}`, 'DELETE');
+          } catch {
+            failed += 1;
+          }
+        }
         if (failed === 0) {
           u.reload(`Deleted ${label}`);
         } else {

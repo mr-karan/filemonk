@@ -113,7 +113,7 @@ function sendChunk(url, offset, blob, onProgress, signal, onName) {
 
     xhr.addEventListener('load', () => {
       if (xhr.status < 200 || xhr.status >= 300) {
-        const error = uploadError(xhr.responseText, xhr.status, 'Upload failed', xhr.getResponseHeader('Content-Type'));
+        const error = uploadError(xhr.responseText, xhr.status, 'Upload failed', xhr.getResponseHeader('Content-Type') || '');
         error.terminal = xhr.getResponseHeader('Upload-Failed') === 'true';
         error.sessionExpired = xhr.status === 401 && xhr.getResponseHeader('X-FileMonk-Session') === 'expired';
         reject(error);
