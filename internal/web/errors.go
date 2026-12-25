@@ -36,7 +36,7 @@ func (s *Server) ZIPErrorPage(w http.ResponseWriter, r *http.Request, message, b
 }
 
 func (s *Server) renderErrorPage(w http.ResponseWriter, r *http.Request, data errorView) {
-	data.View = s.page(r, data.Heading, "")
+	data.View = View{Title: data.Heading}
 	if err := s.renderer.HTML(w, data.Status, "page-error", data); err != nil {
 		s.deps.Logger.Error("failed to render error page", "error", err)
 		http.Error(w, data.Heading, data.Status)
