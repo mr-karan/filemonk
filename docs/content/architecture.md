@@ -297,7 +297,7 @@ Administration → Jobs.
 | `upload_cleanup` | `0 */5 * * * *` (every 5 min) | Removes expired TUS upload sessions and expired completion receipts. |
 | `ttl_reaper` | `0 */15 * * * *` (every 15 min) | Moves files past their TTL **to the trash**, then empties trash entries past `trash_retention_days`, queueing their objects for deletion. Batches of 100 within a one-minute pass budget, draining past failing entries. |
 | `object_reaper` | `0 */5 * * * *` (every 5 min) | Deletes queued objects whose 2-hour grace (`object_deletion_grace()`) has passed, in batches of 500 within a one-minute pass budget. **The only code in the system that removes bytes from storage.** A failure retries after 15 minutes and keeps the queue row, while the pass continues draining later entries. |
-| `token_cleanup` | `0 0 * * * *` (hourly) | Deletes expired refresh tokens. |
+| `token_cleanup` | `0 0 * * * *` (hourly) | Deletes refresh tokens in batches of 1,000: every token of a sign-in that has fully expired, and any token more than 7 days past its expiry. |
 | `job_run_cleanup` | `0 0 3 * * *` (daily 03:00) | Prunes job-run history older than 30 days. |
 | `storage_reconciler` | `0 */30 * * * *` (every 30 min) | Compares database and object store, see below. |
 

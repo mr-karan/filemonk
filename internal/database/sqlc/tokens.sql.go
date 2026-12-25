@@ -12,23 +12,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const cleanupExpiredRefreshTokens = `-- name: CleanupExpiredRefreshTokens :exec
-DELETE FROM refresh_tokens rt
-WHERE (rt.revoked_at IS NOT NULL AND rt.replaced_by IS NULL)
-   OR (
-     rt.expires_at < NOW()
-     AND NOT EXISTS (
-       SELECT 1 FROM refresh_tokens live
-       WHERE live.family_id = rt.family_id AND live.expires_at > NOW()
-     )
-   )
-`
-
-func (q *Queries) CleanupExpiredRefreshTokens(ctx context.Context) error {
-	_, err := q.db.Exec(ctx, cleanupExpiredRefreshTokens)
-	return err
-}
-
 const countPATsByUser = `-- name: CountPATsByUser :one
 SELECT COUNT(*) FROM personal_access_tokens WHERE user_id = $1
 `
@@ -120,6 +103,49 @@ func (q *Queries) CreateRefreshToken(ctx context.Context, arg CreateRefreshToken
 		&i.ReplacedBy,
 	)
 	return i, err
+}
+
+const deleteExpiredRefreshTokens = `-- name: DeleteExpiredRefreshTokens :execrows
+DELETE FROM refresh_tokens
+WHERE id IN (
+  SELECT rt.id FROM refresh_tokens rt
+  WHERE rt.expires_at < NOW()
+    AND (
+      NOT EXISTS (
+        SELECT 1 FROM refresh_tokens live
+        WHERE live.family_id = rt.family_id AND live.expires_at > NOW()
+      )
+      OR (
+        rt.expires_at < NOW() - INTERVAL '7 days'
+        AND NOT EXISTS (
+          SELECT 1 FROM refresh_tokens parent
+          WHERE parent.replaced_by = rt.id AND parent.expires_at >= NOW() - INTERVAL '7 days'
+        )
+      )
+    )
+  LIMIT $1
+)
+`
+
+// Replaying a spent token revokes its family, so tokens in a live family stay
+// for 7 days after they expire. A token's successor stays as long as the token
+// does: deleting it would clear replaced_by, which is how a replay is noticed.
+func (q *Queries) DeleteExpiredRefreshTokens(ctx context.Context, batchSize int32) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteExpiredRefreshTokens, batchSize)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteRevokedRefreshTokens = `-- name: DeleteRevokedRefreshTokens :exec
+DELETE FROM refresh_tokens
+WHERE revoked_at IS NOT NULL AND replaced_by IS NULL
+`
+
+func (q *Queries) DeleteRevokedRefreshTokens(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, deleteRevokedRefreshTokens)
+	return err
 }
 
 const getPATByHash = `-- name: GetPATByHash :one

@@ -5,8 +5,8 @@ FileMonk uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
-This release changes the database (migration 8). Take a backup before you
-upgrade. Rolling the migration back revokes every public share link.
+This release changes the database (migrations 8 and 9). Take a backup before
+you upgrade. Rolling migration 8 back revokes every public share link.
 
 ### Changed
 
@@ -15,6 +15,9 @@ upgrade. Rolling the migration back revokes every public share link.
 - `GET /api/v1/projects/{slug}/share-links` no longer returns `token`, and
   `DELETE /api/v1/projects/{slug}/share-links/{id}` takes the link's `id`
   instead of its token.
+- The hourly token cleanup deletes refresh tokens more than 7 days past their
+  expiry even while the sign-in is still in use, so the table stops growing.
+  Reusing such an old token is still refused, but no longer ends the sign-in.
 
 ### Security
 
