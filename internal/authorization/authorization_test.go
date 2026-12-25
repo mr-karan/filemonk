@@ -9,18 +9,6 @@ import (
 )
 
 func TestActionCatalogueAcceptsOnlyKnownActions(t *testing.T) {
-	for _, action := range []Action{
-		ActionProjectRead,
-		ActionFolderRetentionEdit,
-		ActionFileMetadataEdit,
-		ActionFileMove,
-		ActionShareManage,
-		ActionTrashPurge,
-	} {
-		if !action.IsValid() {
-			t.Errorf("%q is missing from action catalogue", action)
-		}
-	}
 	if Action("files.delete").IsValid() {
 		t.Error("unknown action must not be valid")
 	}

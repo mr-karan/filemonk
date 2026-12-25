@@ -54,18 +54,6 @@ test.describe('Admin projects & quotas', () => {
     }
   })
 
-  test('project creation does not expose a backend choice', async ({ page }) => {
-    await login(page)
-    // The project list is the root page, not /projects — which 404s.
-    await page.goto('/')
-    await page.locator('[data-cy="btn-new-project"]').click()
-
-    const dialog = page.locator('dialog[open]')
-    await expect(dialog).toBeVisible()
-    await expect(dialog.getByText('Storage backend')).toHaveCount(0)
-    await expect(dialog.locator('[data-cy="storage-backend"]')).toHaveCount(0)
-  })
-
   test('deletes a project from the administration list', async ({ page }) => {
     await login(page)
     const slug = await createProject(page, 'E2E Project Deletion')

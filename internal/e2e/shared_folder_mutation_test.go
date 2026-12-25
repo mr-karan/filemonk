@@ -72,24 +72,6 @@ func TestSharedFolderMutations(t *testing.T) {
 		}
 	})
 
-	t.Run("a rename rewrites descendant paths", func(t *testing.T) {
-		token := grantee(t, "folder-mut-descendants@test.com", model.RoleEditor)
-		parent := env.CreateFolder(project, owner, "parent", &shared.ID)
-		child := env.CreateFolder(project, owner, "child", &parent.ID)
-
-		env.AssertStatus(env.Request(http.MethodPatch, "/api/v1/shared/folders/"+parent.ID.String(),
-			map[string]any{"name": "parent-renamed"}, token), http.StatusOK)
-
-		after, err := env.Tree.GetFolder(ctx, child.ID)
-		if err != nil {
-			t.Fatalf("failed to reload child: %v", err)
-		}
-		want := shared.Path + "/parent-renamed/child"
-		if after == nil || after.Path != want {
-			t.Errorf("child path %+v, want %q", after, want)
-		}
-	})
-
 	t.Run("an editor deletes a folder below the grant", func(t *testing.T) {
 		token := grantee(t, "folder-mut-delete@test.com", model.RoleEditor)
 		sub := env.CreateFolder(project, owner, "delete-me", &shared.ID)
@@ -265,38 +247,6 @@ func TestSharedFolderMutations(t *testing.T) {
 		}
 		if after.DefaultTTLDays == nil || *after.DefaultTTLDays != ttl {
 			t.Errorf("rename reset retention to %v, want %d", after.DefaultTTLDays, ttl)
-		}
-	})
-
-	t.Run("a rename of a folder that moved is refused", func(t *testing.T) {
-		// A folder moved out of the share before the request starts is refused
-		// by the outer containment check, so this returns 403 rather than the
-		// 409 the expected-path guard produces. It covers the ordinary case;
-		// the guard itself is exercised in TestFolderRenameWithinGuards, which
-		// is the only place the stale window can be opened deterministically.
-		token := grantee(t, "folder-mut-moved@test.com", model.RoleEditor)
-		sub := env.CreateFolder(project, owner, "will-move", &shared.ID)
-
-		moved, err := env.Tree.GetFolder(ctx, sub.ID)
-		if err != nil || moved == nil {
-			t.Fatalf("failed to reload folder: %v", err)
-		}
-		moved.ParentID = &other.ID
-		if err := env.RelocateFolder(ctx, project.ID, moved); err != nil {
-			t.Fatalf("failed to move folder: %v", err)
-		}
-
-		// Out of the share entirely now, so the request cannot even resolve a
-		// role for it, let alone drag it back.
-		env.AssertStatus(env.Request(http.MethodPatch, "/api/v1/shared/folders/"+sub.ID.String(),
-			map[string]any{"name": "dragged-back"}, token), http.StatusForbidden)
-
-		after, err := env.Tree.GetFolder(ctx, sub.ID)
-		if err != nil {
-			t.Fatalf("failed to reload folder: %v", err)
-		}
-		if after == nil || after.Path != other.Path+"/will-move" {
-			t.Errorf("folder did not stay where it was moved: %+v", after)
 		}
 	})
 

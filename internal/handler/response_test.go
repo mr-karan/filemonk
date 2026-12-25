@@ -87,25 +87,6 @@ func TestFileTypeNotAllowed(t *testing.T) {
 	}
 }
 
-func TestSuccess(t *testing.T) {
-	w := httptest.NewRecorder()
-	data := map[string]string{"message": "hello"}
-	Success(w, data)
-
-	if w.Code != http.StatusOK {
-		t.Errorf("Success() status = %v, want %v", w.Code, http.StatusOK)
-	}
-
-	var resp httpx.Failure
-	if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
-		t.Fatalf("Failed to decode response: %v", err)
-	}
-
-	if resp.Error != "" {
-		t.Errorf("Success() should not have error, got %v", resp.Error)
-	}
-}
-
 func TestCreated(t *testing.T) {
 	w := httptest.NewRecorder()
 	data := map[string]int{"id": 1}

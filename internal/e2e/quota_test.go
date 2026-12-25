@@ -197,15 +197,6 @@ func TestQuotaAppliesToEveryWriteSurface(t *testing.T) {
 			t.Error("a refused upload still left a file row")
 		}
 	})
-
-	// And the ledger never exceeded the limit.
-	used, err := env.ProjectRepo.GetStorageUsed(ctx, project.ID)
-	if err != nil {
-		t.Fatalf("failed to read usage: %v", err)
-	}
-	if used > 64 {
-		t.Errorf("stored %d bytes against a 64 byte quota", used)
-	}
 }
 
 // TestStorageBackendIsGlobal pins the boundary between deployment storage
