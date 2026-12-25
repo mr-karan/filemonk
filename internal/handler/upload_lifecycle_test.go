@@ -20,6 +20,7 @@ import (
 	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/repository"
 	"github.com/mr-karan/filemonk/internal/service"
+	"github.com/mr-karan/filemonk/internal/testutil"
 )
 
 type unavailableUploadAuthorization struct{ authorization.AccessStore }
