@@ -8,6 +8,8 @@ import (
 	"path"
 	"strconv"
 	"strings"
+
+	"github.com/mr-karan/filemonk/internal/middleware"
 )
 
 var (
@@ -54,7 +56,7 @@ func (s *Server) handleError(w http.ResponseWriter, r *http.Request, err error) 
 		s.errorPage(w, r, http.StatusForbidden, "Not allowed",
 			"You do not have permission to view this.")
 	default:
-		s.deps.Logger.Error("page failed", "path", r.URL.Path, "error", err)
+		s.deps.Logger.Error("page failed", "path", middleware.RedactPath(r.URL.Path), "error", err)
 		s.errorPage(w, r, http.StatusInternalServerError, "Something went wrong",
 			"The page could not be loaded. Try again in a moment.")
 	}
