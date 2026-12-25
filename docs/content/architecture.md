@@ -242,7 +242,8 @@ implement it.
 
 `RangeReader` is optional. `RangeSeeker` reads objects in 8 MiB windows so
 `http.ServeContent` can serve range requests without reading the rest of the
-object. WebDAV uses this when a client seeks within a file.
+object. WebDAV uses this when a client seeks within a file. Other full
+downloads that FileMonk serves from S3 use one request for the whole object.
 
 `Backend.PresignedURLsExpire` reports whether a presigned URL genuinely
 expires. S3 signs its expiry with SigV4 (two minutes for downloads, set in
