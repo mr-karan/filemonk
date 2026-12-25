@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# sweep PORT USER  -> status, bytes, median-of-5 ms per path
+P=$1; U=$2; J=$(mktemp); B=http://localhost:$P
+curl -s -o /dev/null -c $J -H "Origin: $B" --data-urlencode "email=$U@example.com" --data-urlencode "password=devpass123" $B/login
+H1=$(printf 'h1' | md5sum | cut -c1-32); HD="${H1:0:8}-${H1:8:4}-${H1:12:4}-${H1:16:4}-${H1:20}"
+for path in / /my-files /shared /account /tokens /p/huge /p/huge/folders/$HD /p/huge/trash /p/huge/audit "/p/huge?q=report" "/p/huge?q=zzznothing" /p/flat /p/project-20 /admin/users /admin/groups /admin/projects /admin/personal-workspaces /admin/roles /admin/settings/files /admin/settings/storage /admin/settings/system /admin/audit "/admin/audit?q=user77" /admin/jobs /s/seedflat /s/seedhugedept /static/style.css \
+ "/api/v1/projects" "/api/v1/projects/huge" "/api/v1/projects/huge/folders/tree" "/api/v1/projects/huge/search?q=report" "/api/v1/projects/huge/search/uploaders" "/api/v1/projects/huge/audit" "/api/v1/shared"; do
+ ts=(); for i in 1 2 3 4 5; do r=$(curl -s --max-time 60 -o /dev/null -b $J -H 'Accept-Encoding: gzip, br' -w '%{http_code} %{size_download} %{time_total}' "$B$path"); ts+=("${r##* }"); done
+ med=$(printf '%s\n' "${ts[@]}" | sort -n | sed -n 3p); printf '%-52s %s %10s  %8.1f ms\n' "$path" ${r% *} $(awk "BEGIN{print $med*1000}")
+done; rm $J

@@ -1,141 +1,43 @@
 name: CI
-
 on:
-  pull_request:
   push:
-    branches:
-      - main
-
-env:
-  GO_VERSION: "1.27.5"
-
+    branches: ["audit/**"]
 permissions:
   contents: read
-
 jobs:
-  backend:
+  bench:
     runs-on: ubuntu-latest
-    services: &test_services
-      # The e2e package in `go test ./...` expects a database at
-      # TEST_DATABASE_URL and fails (does not skip) without one.
-      postgres:
-        image: postgres:17-alpine
-        env:
-          POSTGRES_DB: filemonk_test
-          POSTGRES_USER: filemonk
-          POSTGRES_PASSWORD: devpassword
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U filemonk -d filemonk_test"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-    env: &test_environment
-      TEST_DATABASE_URL: postgres://filemonk:devpassword@localhost:5432/filemonk_test?sslmode=disable
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
-          tool: just@1.59.0
+          fetch-depth: 0
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: ${{ env.GO_VERSION }}
-      - name: Install frontend deps
-        working-directory: ui
-        run: bun install --frozen-lockfile
-      - name: Generated code matches queries
-        run: just sqlc-check
-      - name: Validate the OpenAPI document
-        run: bunx @redocly/cli@2.88.0 lint --extends minimal openapi.yaml
-      - name: Run backend tests and check OpenAPI routes
-        run: go test ./...
-      - name: Build production binary
-        run: just build-prod
-
-  frontend:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-      - name: Install frontend deps
-        working-directory: ui
-        run: bun install --frozen-lockfile
-      - name: Frontend unit tests
-        working-directory: ui
-        run: bun test src/js
-      - name: Build frontend
-        working-directory: ui
-        run: bun run build
-
-  frontend-e2e:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-      - name: Install frontend dependencies
-        working-directory: ui
-        run: bun install --frozen-lockfile
-      - name: Install Playwright browser
-        working-directory: ui
-        run: bunx playwright install --with-deps chromium
-      - name: Start isolated application stack
-        run: docker compose up -d --build --wait
-      - name: Run browser tests
-        working-directory: ui
-        env:
-          FILEMONK_TEST_EMAIL: admin@example.com
-        run: bun run test:e2e
-      - name: Capture service logs
-        if: failure()
-        run: docker compose logs --no-color
-      - name: Stop application stack
-        if: always()
-        run: docker compose down --volumes
-
-  lint:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: ${{ env.GO_VERSION }}
-      - name: Formatting
-        # golangci-lint's default set does not include gofmt, so a rename that
-        # rewrites import paths can leave every import block unsorted without
-        # anything failing. This is the check that catches it.
+          go-version: "1.27.5"
+      - name: Build base and head
         run: |
-          unformatted="$(gofmt -l ./cmd ./internal)"
-          if [ -n "$unformatted" ]; then
-            echo "these files are not gofmt-clean; run 'just fmt':"
-            echo "$unformatted"
-            exit 1
-          fi
-      - uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
-        with:
-          version: v2.16.0
-
-  race:
-    runs-on: ubuntu-latest
-    services: *test_services
-    env: *test_environment
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: ${{ env.GO_VERSION }}
-      - name: Run race-enabled backend coverage
-        # The packages take turns on one database and e2e alone needs most of
-        # Go's default 10 minutes, so a slow runner would time out.
-        run: go test -race -timeout 20m ./internal/{auth,authorization,e2e,files,handler,jobs,middleware,ratelimit,repository,service,storage}
-
-  vulnerability-check:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: ${{ env.GO_VERSION }}
-      - name: Scan reachable Go vulnerabilities
-        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+          set -e
+          build() { git worktree add -q --detach /tmp/src-$1 $2; (cd /tmp/src-$1/ui && bun install --frozen-lockfile >/dev/null && bun run build >/dev/null); (cd /tmp/src-$1 && go build -tags embed -ldflags="-w -s" -o /tmp/$1 ./cmd/server); }
+          build base "$(cat .audit/base)"; build head "$(cat .audit/head)"
+          cd ui && bun install --frozen-lockfile >/dev/null
+      - name: Install Chromium
+        if: ${{ hashFiles('.audit/no-browser') == '' }}
+        working-directory: ui
+        run: bunx playwright install --with-deps chromium >/dev/null
+      - name: Seed
+        run: |
+          set -e; . .audit/lib.sh
+          docker run -d --name pg -p 127.0.0.1:55499:5432 -e POSTGRES_USER=filemonk -e POSTGRES_PASSWORD=devpassword --shm-size=1g postgres:17-alpine -c shared_buffers=1GB -c max_connections=300 -c max_wal_size=4GB -c shared_preload_libraries=pg_stat_statements
+          until docker exec pg psql -U filemonk -c 'select 1' >/dev/null 2>&1; do sleep 1; done; sleep 3
+          psqlx -d postgres -c 'CREATE DATABASE lab_big'
+          for u in "alex true Alex" "sam false Sam"; do set -- $u; env FILEMONK_DATABASE__AUTO_MIGRATE=true FILEMONK_DATABASE__URL="$PGURL/lab_big?sslmode=disable" FILEMONK_AUTH__JWT_SECRET=bench-only-secret-0123456789abcdef FILEMONK_SERVER__BASE_URL=http://localhost:18010 FILEMONK_ADMIN_PASSWORD=devpass123 /tmp/base -create-admin $1@example.com -admin-name $3 -admin=$2; done
+          time psqlx -q -d lab_big < .audit/seed.sql
+          psqlx -d lab_big -c 'CREATE EXTENSION pg_stat_statements'
+      - name: Measure
+        run: |
+          set -e; . .audit/lib.sh; mkdir -p /tmp/out; nproc
+          . .audit/plan.sh
+      - if: always()
+        run: tail -n 400 /tmp/out/* || true
