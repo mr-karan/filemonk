@@ -169,7 +169,7 @@ func (s *Server) requireAdmin(next http.Handler) http.Handler {
 
 func (s *Server) render(w http.ResponseWriter, r *http.Request, name string, data any) {
 	if err := s.renderer.HTML(w, http.StatusOK, name, data); err != nil {
-		s.deps.Logger.Error("failed to render page", "template", name, "path", r.URL.Path, "error", err)
+		s.deps.Logger.Error("failed to render page", "template", name, "path", middleware.RedactPath(r.URL.Path), "error", err)
 		http.Error(w, "internal server error", http.StatusInternalServerError)
 	}
 }
