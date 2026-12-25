@@ -155,7 +155,7 @@ and a finding stays until a full pass finds nothing.
 |---|---|---|
 | `filemonk_http_requests_total` | `method`, `path`, `status` | `status` is a bucket: `2xx`, `4xx`, and so on |
 | `filemonk_http_request_duration_seconds` | `method`, `path` | Histogram |
-| `filemonk_http_response_size_bytes` | `method`, `path` | Histogram, spans an API reply to a streamed download |
+| `filemonk_http_response_size_bytes` | `method`, `path` | Histogram of bytes sent, after compression. Spans an API reply to a streamed download |
 
 In `path`, an ID becomes `:id`.
 
