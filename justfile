@@ -53,7 +53,6 @@ test-backend:
 
 # Run backend E2E tests (requires test database)
 test-e2e-backend:
-    @docker compose exec -T db psql -U filemonk -d filemonk -c "CREATE DATABASE filemonk_test;" 2>/dev/null || true
     go test -v ./internal/e2e/... -count=1
 
 # The suite signs in as fixed accounts that are absent from a fresh stack.

@@ -280,6 +280,7 @@ func TestAdminTeamPageListsGrantedProjects(t *testing.T) {
 }
 
 func TestLastInstanceAdminCannotBeRemoved(t *testing.T) {
+	t.Parallel()
 	t.Run("demotion", func(t *testing.T) {
 		env := testutil.NewTestEnv(t)
 		admin := env.CreateUser("last-admin@example.com", "Admin", true)

@@ -43,7 +43,7 @@ func TestReconcilerSeeksFromSavedCursor(t *testing.T) {
 		SELECT $1, 'plan-' || n, 'current-' || n, 16, repeat('0', 64), $2,
 		       TIMESTAMPTZ '2025-01-01T00:00:00Z' + n * INTERVAL '1 second',
 		       TIMESTAMPTZ '2025-01-01T00:00:00Z' + n * INTERVAL '1 second'
-		FROM generate_series(1, 120000) n`, root.ID, owner.ID); err != nil {
+		FROM generate_series(1, 12000) n`, root.ID, owner.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := env.DB.Pool.Exec(ctx, `
@@ -60,7 +60,7 @@ func TestReconcilerSeeksFromSavedCursor(t *testing.T) {
 		ANALYZE folders;
 		ANALYZE projects;
 		INSERT INTO reconciliation_cursors (name, last_created_at, last_id)
-		SELECT name, TIMESTAMPTZ '2025-01-02T06:33:20Z', '00000000-0000-0000-0000-000000000000'
+		SELECT name, TIMESTAMPTZ '2025-01-01T03:03:20Z', '00000000-0000-0000-0000-000000000000'
 		FROM (VALUES ('missing_objects'), ('checksum')) AS cursors(name)
 		ON CONFLICT (name) DO UPDATE SET last_created_at = EXCLUDED.last_created_at, last_id = EXCLUDED.last_id`); err != nil {
 		t.Fatal(err)

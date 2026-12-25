@@ -8,7 +8,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -66,10 +65,7 @@ func TestReplicasRefreshRuntimeConfiguration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.Database.URL = os.Getenv("TEST_DATABASE_URL")
-	if cfg.Database.URL == "" {
-		cfg.Database.URL = "postgres://filemonk:devpassword@localhost:5432/filemonk_test?sslmode=disable"
-	}
+	cfg.Database.URL = env.DatabaseURL
 	cfg.Database.MaxConns = 5
 	cfg.Server.BaseURL = "http://localhost:8080"
 	cfg.Auth.JWTSecret = "test-secret-key-for-testing-only"

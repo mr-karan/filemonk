@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -120,6 +122,7 @@ func TestRefreshTokenRotationAllowsConcurrentRetry(t *testing.T) {
 		rotation, err := env.TokenRepo.RotateOrJoin(context.Background(), first, env.JWTManager.GenerateRefreshToken)
 		results <- result{rotation: rotation, err: err}
 	}()
+	waitForGoroutine(t, "TestRefreshTokenRotationAllowsConcurrentRetry.func", "singleflight.(*Group).Do", "sync.(*WaitGroup).Wait")
 	close(release)
 
 	one, two := <-results, <-results
@@ -139,6 +142,20 @@ func TestRefreshTokenRotationAllowsConcurrentRetry(t *testing.T) {
 	if rotation != nil || !errors.Is(err, repository.ErrRefreshTokenRotating) {
 		t.Fatalf("recent duplicate = (%v, %v), want no token and retryable conflict", rotation, err)
 	}
+}
+
+// waitForGoroutine returns once some goroutine's stack contains every frame.
+func waitForGoroutine(t *testing.T, frames ...string) {
+	t.Helper()
+	buf := make([]byte, 16<<20)
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		for stack := range strings.SplitSeq(string(buf[:runtime.Stack(buf, true)]), "\n\n") {
+			if !slices.ContainsFunc(frames, func(frame string) bool { return !strings.Contains(stack, frame) }) {
+				return
+			}
+		}
+	}
+	t.Fatalf("no goroutine reached %s", strings.Join(frames, ", "))
 }
 
 func TestRefreshRotationSurvivesInitiatingRequestCancellation(t *testing.T) {

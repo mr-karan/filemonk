@@ -844,6 +844,7 @@ func TestLoginPageShowsSSOError(t *testing.T) {
 }
 
 func TestLoginPageOffersConfiguredProviders(t *testing.T) {
+	t.Parallel()
 	t.Run("configured provider renders button and display_name", func(t *testing.T) {
 		fake := oidcfake.New(t)
 		env := newOIDCEnv(t, fake)

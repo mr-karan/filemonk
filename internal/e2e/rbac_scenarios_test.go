@@ -303,6 +303,7 @@ func TestRBACMatrix(t *testing.T) {
 // TestRBACDeleteOperations tests destructive operations separately
 // Each test creates fresh resources to avoid interference
 func TestRBACDeleteOperations(t *testing.T) {
+	t.Parallel()
 	t.Run("FileDelete", func(t *testing.T) {
 		roles := []struct {
 			role       string

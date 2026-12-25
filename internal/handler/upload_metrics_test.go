@@ -33,6 +33,7 @@ func tusRequests(env *testutil.TestEnv, projectSlug, token string) func(method, 
 }
 
 func TestUploadMetricsRecordTerminalRequestsOnce(t *testing.T) {
+	testutil.Serial(t) // reads process-wide metrics
 	env := handlerTestEnv(t)
 	owner := env.CreateUser("upload-owner@example.com", "Owner", false)
 	project := env.CreateProject(owner, "Uploads", "upload-test")

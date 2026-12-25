@@ -69,6 +69,7 @@ func TestReconcilerGivesReplacedContentAGracePeriod(t *testing.T) {
 }
 
 func TestReconcilerMetricsSurviveCleanBatches(t *testing.T) {
+	testutil.Serial(t) // reads process-wide metrics
 	env := testutil.NewTestEnv(t)
 	defer env.Close()
 	ctx := context.Background()

@@ -134,6 +134,7 @@ func (b slowObjectDelete) Delete(ctx context.Context, key string) error {
 }
 
 func TestObjectReaperFinishesCurrentDeletionAtRunBudget(t *testing.T) {
+	testutil.Serial(t) // reads process-wide metrics
 	env := testutil.NewTestEnv(t)
 	defer env.Close()
 

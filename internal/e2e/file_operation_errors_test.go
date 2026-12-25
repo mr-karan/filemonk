@@ -78,6 +78,7 @@ func TestWebDAVCopyKeepsDestinationFolderWhenPublishFails(t *testing.T) {
 }
 
 func TestWebDAVRecordsActualStatusAndUnifiedAudit(t *testing.T) {
+	testutil.Serial(t) // reads process-wide metrics
 	env := testutil.NewTestEnv(t)
 	defer env.Close()
 

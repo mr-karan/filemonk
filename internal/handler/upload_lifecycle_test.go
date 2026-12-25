@@ -104,6 +104,7 @@ func TestUploadCleanupRunsWithoutNewUploads(t *testing.T) {
 }
 
 func TestUploadCancellationCountsOnlyDeletedSessions(t *testing.T) {
+	testutil.Serial(t) // reads process-wide metrics
 	env := handlerTestEnv(t)
 	owner := env.CreateUser("discard-owner@example.com", "Owner", false)
 	project := env.CreateProject(owner, "Discard", "discard-test")

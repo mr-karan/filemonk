@@ -56,7 +56,7 @@ func TestBearerPATLookupFailureReturnsServerError(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	db := closedPlatformDB(t)
+	db := closedPlatformDB(t, env)
 	a := middleware.NewAuthenticator(env.JWTManager, env.UserRepo, repository.NewPersonalAccessTokenRepository(db), env.TokenRepo, "http://localhost")
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/projects", nil)
 	req.Header.Set("Authorization", "Bearer "+raw)
@@ -83,7 +83,7 @@ func TestSessionLookupFailureLeavesRefreshTokenUsable(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	req.AddCookie(&http.Cookie{Name: middleware.RefreshCookie, Value: raw})
-	a := middleware.NewAuthenticator(env.JWTManager, repository.NewUserRepository(closedPlatformDB(t), nil), nil, env.TokenRepo, "http://localhost")
+	a := middleware.NewAuthenticator(env.JWTManager, repository.NewUserRepository(closedPlatformDB(t, env), nil), nil, env.TokenRepo, "http://localhost")
 	res := httptest.NewRecorder()
 	a.SessionAuth(false)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		t.Error("request authenticated when account storage was unavailable")
@@ -104,9 +104,9 @@ func TestSessionLookupFailureLeavesRefreshTokenUsable(t *testing.T) {
 	}
 }
 
-func closedPlatformDB(t *testing.T) *repository.DB {
+func closedPlatformDB(t *testing.T, env *testutil.TestEnv) *repository.DB {
 	t.Helper()
-	db, err := repository.NewDB(t.Context(), os.Getenv("TEST_DATABASE_URL"), 1)
+	db, err := repository.NewDB(t.Context(), env.DatabaseURL, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,21 +119,25 @@ func TestLocalStorageSeedPersistsAbsoluteRoot(t *testing.T) {
 	if _, err := env.DB.Pool.Exec(t.Context(), "DELETE FROM storage_locations"); err != nil {
 		t.Fatal(err)
 	}
-	t.Chdir(t.TempDir())
+	want := filepath.Join(t.TempDir(), "objects")
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	relative, err := filepath.Rel(cwd, want)
+	if err != nil {
+		t.Fatal(err)
+	}
 	cfg, err := config.Defaults()
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.Storage.Local.RootDir = "objects"
+	cfg.Storage.Local.RootDir = relative
 	repo := repository.NewStorageLocationRepository(env.DB)
 	if _, err := service.NewStorageConfigService(t.Context(), repo, nil, cfg.Storage, service.OpenLiveStorageBackend, slog.New(slog.DiscardHandler)); err != nil {
 		t.Fatal(err)
 	}
 	location, err := repo.GetActiveByType(t.Context(), model.StorageBackendLocal)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want, err := filepath.Abs("objects")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,7 +153,7 @@ func TestSMTPPasswordSurvivesRemovingPreviousKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.Database.URL = os.Getenv("TEST_DATABASE_URL")
+	cfg.Database.URL = env.DatabaseURL
 	cfg.Storage.Local.RootDir = env.StoragePath
 	cfg.Settings.EncryptionKey = base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{2}, 32))
 	cfg.Settings.PreviousEncryptionKey = base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{1}, 32))
