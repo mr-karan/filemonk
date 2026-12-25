@@ -39,6 +39,7 @@ function settingsFilesForm(options) {
     ...options,
     toForm(settings) {
       const maxBytes = Number(settings.max_file_size_bytes || 0);
+      const maxFileSize = u.storageQuotaInput(maxBytes, 'GiB');
       const extensions = settings.allowed_file_extensions ?? [];
       return {
         ...settings,
@@ -46,16 +47,17 @@ function settingsFilesForm(options) {
           const { value, unit } = u.storageQuotaInput(settings[key] ?? 0);
           return [[`${key}_value`, value], [`${key}_unit`, unit]];
         })),
-        maxFileSizeGiB: Math.round((maxBytes / u.BYTE_UNITS.GiB) * 100) / 100,
+        maxFileSize: maxFileSize.value,
+        maxFileSizeUnit: maxFileSize.unit,
         maxFileSizeUnlimited: maxBytes === 0,
-        chunkSizeMiB: Math.round(Number(settings.chunk_size_bytes || 0) / u.BYTE_UNITS.MiB),
+        chunkSizeMiB: Number(settings.chunk_size_bytes || 0) / u.BYTE_UNITS.MiB,
         restrictFileTypes: extensions.length > 0,
         allowedFileExtensionsText: extensions.join(', '),
       };
     },
     toPayload(form, fields) {
-      const maxFileSize = Number(form.maxFileSizeGiB);
-      if (!form.maxFileSizeUnlimited && (!Number.isFinite(maxFileSize) || maxFileSize <= 0)) {
+      const maxFileSize = u.bytesFromUnit(form.maxFileSize, form.maxFileSizeUnit);
+      if (!form.maxFileSizeUnlimited && maxFileSize === null) {
         u.toast('Enter a maximum file size, or select "No maximum".', 'danger');
         return null;
       }
@@ -72,7 +74,7 @@ function settingsFilesForm(options) {
       return {
         ...fields,
         ...quotas,
-        max_file_size_bytes: form.maxFileSizeUnlimited ? 0 : Math.round(maxFileSize * u.BYTE_UNITS.GiB),
+        max_file_size_bytes: form.maxFileSizeUnlimited ? 0 : maxFileSize,
         chunk_size_bytes: Math.round(form.chunkSizeMiB * u.BYTE_UNITS.MiB),
         allowed_file_extensions: form.restrictFileTypes ? extensions : [],
       };

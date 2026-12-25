@@ -173,6 +173,11 @@ func (h *ShareHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if req.MaxDownloads != nil && *req.MaxDownloads <= 0 {
+		BadRequest(w, "max_downloads must be greater than zero; omit it for no limit")
+		return
+	}
+
 	metadata, err := h.tree.ResourceAuditMetadata(r.Context(), project.ID, req.ResourceType, req.ResourceID)
 	if err != nil {
 		InternalError(w, "failed to get resource")
@@ -333,7 +338,11 @@ func (h *ShareHandler) accessLink(w http.ResponseWriter, r *http.Request, share 
 		response.MimeType = file.MimeType
 	case model.ResourceTypeFolder:
 		folder, err := h.tree.GetProjectFolder(r.Context(), share.ResourceID, share.ProjectID)
-		if err != nil || folder == nil {
+		if err != nil {
+			InternalError(w, "failed to get folder")
+			return
+		}
+		if folder == nil {
 			NotFound(w, "folder not found")
 			return
 		}
@@ -465,7 +474,11 @@ func (h *ShareHandler) downloadFile(w http.ResponseWriter, r *http.Request, shar
 	}
 
 	result, err := h.tree.GetFileWithProject(r.Context(), fileID)
-	if err != nil || result == nil {
+	if err != nil {
+		InternalError(w, "failed to get file")
+		return
+	}
+	if result == nil {
 		NotFound(w, "file not found")
 		return
 	}
@@ -474,7 +487,11 @@ func (h *ShareHandler) downloadFile(w http.ResponseWriter, r *http.Request, shar
 
 func (h *ShareHandler) readLinkedFile(w http.ResponseWriter, r *http.Request, share *model.ShareLink) (*model.File, bool) {
 	result, err := h.tree.GetFileWithProject(r.Context(), share.ResourceID)
-	if err != nil || result == nil {
+	if err != nil {
+		InternalError(w, "failed to get file")
+		return nil, false
+	}
+	if result == nil {
 		NotFound(w, "file not found")
 		return nil, false
 	}
@@ -537,7 +554,11 @@ func (h *ShareHandler) resolveSharedFolder(w http.ResponseWriter, r *http.Reques
 	}
 
 	folder, err := h.tree.GetFolder(r.Context(), folderID)
-	if err != nil || folder == nil {
+	if err != nil {
+		InternalError(w, "failed to get folder")
+		return nil, false
+	}
+	if folder == nil {
 		NotFound(w, "folder not found")
 		return nil, false
 	}

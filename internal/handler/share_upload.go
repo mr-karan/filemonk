@@ -23,7 +23,11 @@ func (h *ShareHandler) uploadToLink(w http.ResponseWriter, r *http.Request, shar
 	}
 
 	folder, err := h.tree.GetProjectFolder(r.Context(), share.ResourceID, share.ProjectID)
-	if err != nil || folder == nil {
+	if err != nil {
+		InternalError(w, "failed to get folder")
+		return
+	}
+	if folder == nil {
 		NotFound(w, "share link not found")
 		return
 	}

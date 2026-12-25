@@ -105,7 +105,10 @@ func (h *JobHandler) Update(w http.ResponseWriter, r *http.Request) {
 func (h *JobHandler) ListRuns(w http.ResponseWriter, r *http.Request) {
 	jobID := chi.URLParam(r, "id")
 
-	limit, offset := pageParams(r, 20, 100)
+	limit, offset, ok := pageParams(w, r, 20, 100)
+	if !ok {
+		return
+	}
 
 	runs, total, err := h.repo.GetJobRuns(r.Context(), jobID, limit, offset)
 	if err != nil {

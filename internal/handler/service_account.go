@@ -41,7 +41,10 @@ func (h *ServiceAccountHandler) RegisterRoutes(r chi.Router) {
 }
 
 func (h *ServiceAccountHandler) List(w http.ResponseWriter, r *http.Request) {
-	limit, offset := pageParams(r, 50, 100)
+	limit, offset, ok := pageParams(w, r, 50, 100)
+	if !ok {
+		return
+	}
 
 	accounts, total, err := h.userRepo.ListServiceAccounts(r.Context(), limit, offset)
 	if err != nil {
@@ -90,8 +93,7 @@ func (h *ServiceAccountHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if req.Name == "" {
-		BadRequest(w, "name is required")
+	if !requireName(w, &req.Name) {
 		return
 	}
 
@@ -128,7 +130,10 @@ func (h *ServiceAccountHandler) update(w http.ResponseWriter, r *http.Request, u
 	}
 
 	oldName := user.Name
-	if req.Name != nil {
+	if req.Name != nil && *req.Name != user.Name {
+		if !requireName(w, req.Name) {
+			return
+		}
 		user.Name = *req.Name
 	}
 	if err := h.userRepo.Update(r.Context(), user, repository.UserQuotaChanges{}); err != nil {

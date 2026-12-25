@@ -44,7 +44,10 @@ func NewGroupHandler(
 }
 
 func (h *GroupHandler) List(w http.ResponseWriter, r *http.Request) {
-	limit, offset := pageParams(r, 50, 100)
+	limit, offset, ok := pageParams(w, r, 50, 100)
+	if !ok {
+		return
+	}
 	search := r.URL.Query().Get("query")
 
 	groups, total, err := h.groupRepo.List(r.Context(), search, limit, offset)
@@ -91,8 +94,7 @@ func (h *GroupHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if req.Name == "" {
-		BadRequest(w, "name is required")
+	if !requireName(w, &req.Name) {
 		return
 	}
 
@@ -148,7 +150,10 @@ func (h *GroupHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if req.Name != nil {
+	if req.Name != nil && *req.Name != group.Name {
+		if !requireName(w, req.Name) {
+			return
+		}
 		group.Name = *req.Name
 	}
 	if req.Description != nil {

@@ -61,7 +61,10 @@ func (h *AuditHandler) List(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	limit, offset := pageParams(r, 50, 200)
+	limit, offset, ok := pageParams(w, r, 50, 200)
+	if !ok {
+		return
+	}
 
 	filter.Limit = limit
 	filter.Offset = offset

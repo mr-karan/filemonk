@@ -365,6 +365,30 @@ test.describe('Admin pages render', () => {
     ])
   }
 
+  test('files settings save when the maximum file size is not a round number of GiB', async ({ page }) => {
+    await login(page)
+    const settings = '/api/v1/admin/settings'
+    const original = (await (await page.request.get(settings)).json()).data
+    const maxFileSize = 100 * 1024 ** 2
+    const stored = await page.request.put(settings, { data: { max_file_size_bytes: maxFileSize } })
+    expect(stored.ok(), await stored.text()).toBeTruthy()
+
+    try {
+      await page.goto('/admin/settings/files')
+      await expect(page.locator('[data-cy="max-file-size"]')).toHaveValue('100')
+      await expect(page.locator('[data-cy="max-file-size-unit"]')).toHaveValue('MiB')
+
+      await page.locator('[data-cy="trash-retention"]').fill(String(original.trash_retention_days + 1))
+      await saveSettings(page)
+      const saved = (await (await page.request.get(settings)).json()).data
+      expect(saved.max_file_size_bytes).toBe(maxFileSize)
+    } finally {
+      await page.request.put(settings, {
+        data: { max_file_size_bytes: original.max_file_size_bytes, trash_retention_days: original.trash_retention_days },
+      })
+    }
+  })
+
   test('the email domain allowlist can be edited', async ({ page }) => {
     await login(page)
 

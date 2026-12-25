@@ -124,6 +124,7 @@ func DescribeSystem(c *config.Config) SystemInfo {
 				{Key: "features.enable_oidc", Label: "OIDC sign-in", Value: yesNo(c.Features.EnableOIDC)},
 				{Key: "features.enable_metrics", Label: "Prometheus metrics", Value: yesNo(c.Features.EnableMetrics)},
 				{Key: "features.metrics_path", Label: "Metrics path", Value: c.Features.MetricsPath},
+				{Key: "features.metrics_addr", Label: "Metrics listener", Value: orNone(c.Features.MetricsAddr, "the public server")},
 			},
 		},
 	}}

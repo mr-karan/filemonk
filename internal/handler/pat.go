@@ -128,7 +128,10 @@ func (h *PersonalAccessTokenHandler) List(w http.ResponseWriter, r *http.Request
 }
 
 func (h *PersonalAccessTokenHandler) list(w http.ResponseWriter, r *http.Request, user *model.User) {
-	limit, offset := pageParams(r, 50, 100)
+	limit, offset, ok := pageParams(w, r, 50, 100)
+	if !ok {
+		return
+	}
 
 	tokens, total, err := h.patRepo.ListByUser(r.Context(), user.ID, limit, offset)
 	if err != nil {

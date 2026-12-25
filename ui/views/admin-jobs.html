@@ -70,7 +70,7 @@
 								{{ if .NextRunAt }}{{ TimeUntil .NextRunAt }}{{ else }}—{{ end }}
 							</td>
 							<td class="hide-sm align-right num">
-								{{ .RunCount }}{{ if gt .FailCount 0 }} <span class="text-danger">({{ .FailCount }} failed)</span>{{ end }}
+								{{ .RunCount }}{{ if gt .FailCount 0 }} <span class="badge" data-variant="danger">{{ .FailCount }} failed</span>{{ end }}
 							</td>
 							<td class="actions">
 								{{ if eq .ID $.FileTTLBackfillJobID }}
