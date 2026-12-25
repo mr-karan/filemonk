@@ -297,7 +297,11 @@ async function transferFile({ endpoint, file, metadata = {}, onProgress = () => 
   const size = chunkSize();
 
   try {
-    let { offset, published } = await getOffset(location, file.size, signal, setName);
+    // A new session starts at 0. An empty one has no bytes to send, so only
+    // HEAD can tell whether the server has already published it.
+    let { offset, published } = resume || !file.size
+      ? await getOffset(location, file.size, signal, setName)
+      : { offset: 0, published: false };
     onProgress(file.size ? Math.floor(offset / file.size * 100) : 100);
     let recoveries = 0;
     while (offset < file.size) {
