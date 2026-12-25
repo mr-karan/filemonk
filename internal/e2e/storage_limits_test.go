@@ -161,6 +161,41 @@ func TestProjectQuotaDefaultsAndPersonalOverrides(t *testing.T) {
 	assertStorageLimitError(t, put(personal.Slug, "personal-inherits.txt", 1), http.StatusInsufficientStorage, repository.ErrQuotaExceeded.Error())
 }
 
+func TestAdminProjectSearchShowsUsageForMatches(t *testing.T) {
+	env := testutil.NewTestEnv(t)
+	admin := env.CreateUser("admin@example.test", "Admin", true)
+	owner := env.CreateUser("ada@example.test", "Grace", false)
+	token := env.GetToken(admin)
+	team := env.CreateGroup(admin, "Platform")
+	env.CreateProject(admin, "Other", "other")
+	project := env.CreateProject(owner, "Reports", "quarterly")
+	if _, err := env.DB.Pool.Exec(t.Context(), "UPDATE groups SET storage_quota_bytes = 8 WHERE id = $1", team.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.DB.Pool.Exec(t.Context(), "UPDATE projects SET owner_group_id = $2 WHERE id = $1", project.ID, team.ID); err != nil {
+		t.Fatal(err)
+	}
+	env.CreateFile(env.GetRootFolder(project), owner, "data.txt", []byte("1234"))
+
+	for field, query := range map[string]string{
+		"name": "report", "slug": "quarter", "owner name": "grace", "owner email": "ada@", "team": "platform",
+	} {
+		t.Run(field, func(t *testing.T) {
+			res := workspaceSession(env, "/admin/projects?q="+query, token)
+			env.AssertStatus(res, http.StatusOK)
+			body := res.Body.String()
+			for _, want := range []string{"<span>(2)</span>", `data-slug="quarterly"`, `data-files="1"`, "4 B of 8 B", "From the team"} {
+				if !strings.Contains(body, want) {
+					t.Errorf("search %q is missing %q", query, want)
+				}
+			}
+			if strings.Contains(body, `data-slug="other"`) {
+				t.Errorf("search %q listed a project that does not match", query)
+			}
+		})
+	}
+}
+
 func TestPersonalLifetimeCapAcrossUploadSurfaces(t *testing.T) {
 	env := testutil.NewTestEnv(t, func(cfg *config.Config) { cfg.RateLimit.AnonymousUploads = 100 })
 	admin := env.CreateUser("admin@example.test", "Admin", true)
