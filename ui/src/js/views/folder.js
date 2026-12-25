@@ -6,7 +6,7 @@ import { membersMixin } from '../members.js';
 import { previewMixin } from '../preview.js';
 import { mixin } from '../lib.js';
 import { shareMixin } from '../share.js';
-import { preflightUpload, terminateUpload, uploadFile, uploadStatusText } from '../upload.js';
+import { chunkSize, preflightUpload, terminateUpload, uploadFile, uploadStatusText } from '../upload.js';
 import { forgetUpload, savedUploads, uploadEndpoint } from '../upload-recovery.js';
 import { multipartUpload, uploadQueue } from '../upload-queue.js';
 import * as u from '../utils.js';
@@ -100,6 +100,16 @@ function projectFolderView({
     }
   }
 
+  // One file must finish before the next starts where they could compete for a
+  // name: the same name twice, or a numbered copy beside a file that must keep
+  // its own name. A file of several chunks uploads alone.
+  function canOverlap(up, other) {
+    if (Math.max(up.file.size, other.file.size) > chunkSize()) return false;
+    if ((up.folderID || folderID) !== (other.folderID || folderID)) return true;
+    const keepsBoth = ({ record, conflictPolicy }) => (record?.conflictPolicy || conflictPolicy) === 'keep_both';
+    return up.fileName !== other.fileName && keepsBoth(up) === keepsBoth(other);
+  }
+
   return mixin(
     folderActions({
       basePath,
@@ -111,7 +121,7 @@ function projectFolderView({
     moveEntries(basePath, folderSet, rootID),
     shareMixin({ slug, groups, defaultRole: grantRole, expiry: shareExpiry, linksEnabled }),
     membersMixin({ slug, ownerID, defaultRole: memberRole }),
-    uploadQueue({ canUpload, working: 'Checking file…', prepare: resolveConflicts, onBatchSettled: refreshAfterUpload }),
+    uploadQueue({ canUpload, working: 'Checking file…', prepare: resolveConflicts, canOverlap, onBatchSettled: refreshAfterUpload }),
     folderUpload({ basePath, folderID, canCreateFolders, enabled: canUpload }),
     {
       uploadScope: { slug, folderID, userID },
