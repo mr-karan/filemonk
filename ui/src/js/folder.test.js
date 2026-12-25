@@ -24,7 +24,7 @@ beforeAll(async () => {
   }
   // The view registers itself when it is first imported, and test files can
   // share modules. The query gives this file its own copy.
-  await import('./folder.js?folder-test');
+  await import('./views/folder.js?folder-test');
 });
 
 beforeEach(() => {

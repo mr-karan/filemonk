@@ -82,7 +82,7 @@ func respondUploadPublicationError(w http.ResponseWriter, r *http.Request, err e
 		return
 	}
 	slog.ErrorContext(r.Context(), "failed to publish staged upload", "error", err)
-	recordUploadFailure("tus", http.StatusServiceUnavailable)
+	recordUploadFailure(r, "tus", http.StatusServiceUnavailable)
 	http.Error(w, "upload could not be published; resume to retry", http.StatusServiceUnavailable)
 }
 
@@ -153,9 +153,10 @@ func parseUploadMetadata(header string) (map[string]string, error) {
 // Only 5xx. A 4xx is the client being told something true — a duplicate name, a
 // bad offset, a file over the limit — and counting those as failures would make
 // the rate track how often people make mistakes rather than whether this
-// instance is working, which is the opposite of an alert.
-func recordUploadFailure(protocol string, status int) {
-	if status < 500 {
+// instance is working, which is the opposite of an alert. A client that leaves
+// cancels the request, and the error that follows says nothing about either.
+func recordUploadFailure(r *http.Request, protocol string, status int) {
+	if status < 500 || r.Context().Err() != nil {
 		return
 	}
 	metrics.UploadOperations.WithLabelValues(protocol, "failure").Inc()
