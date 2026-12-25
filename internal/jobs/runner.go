@@ -92,7 +92,7 @@ func (r *Runner) Register(job Job) error {
 
 	registered := registeredJob{Job: job, schedule: schedule}
 	r.jobs[job.ID] = registered
-	r.cron.Schedule(schedule, cron.FuncJob(func() { r.runJob(registered) }))
+	r.cron.Schedule(schedule, cron.FuncJob(func() { r.runJob(context.WithValue(r.ctx, scheduledRun{}, true), registered) }))
 	r.logger.Info("registered job", "job", job.ID, "schedule", job.Schedule)
 	return nil
 }
@@ -132,17 +132,21 @@ func (r *Runner) RunNow(ctx context.Context, jobID string) error {
 	r.manualRuns.Add(1)
 	go func() {
 		defer r.manualRuns.Done()
-		r.runJob(job)
+		r.runJob(r.ctx, job)
 	}()
 	return nil
 }
 
-func (r *Runner) runJob(job registeredJob) {
+// scheduledRun marks the context of a run the schedule started, so a job can
+// tell it from one that a person asked for.
+type scheduledRun struct{}
+
+func (r *Runner) runJob(ctx context.Context, job registeredJob) {
 	// The job's own context, so losing the lease can stop the work rather than
 	// merely being logged about. Two instances running the same job is the
 	// state the lease exists to prevent; noticing it and carrying on regardless
 	// prevents nothing.
-	ctx, cancel := context.WithCancel(r.ctx)
+	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
 	logger := r.logger.With("job", job.ID)

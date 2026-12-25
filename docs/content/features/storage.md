@@ -152,12 +152,15 @@ next time:
 
 - For up to 500 files and versions, it checks that the contents exist.
 - For up to 10 files and versions of 64 MiB or less, it reads the contents again
-  and compares the checksum. It does not verify larger files.
+  and compares the checksum. It does not verify larger files. After it has read
+  every file, it waits 7 days before it starts again. If it could not read a file,
+  it does not wait.
 - It reports uploads that have made no progress for 24 hours.
 
 The job reports problems and never changes a file, because it cannot know which
 copy is right. A file with missing or changed contents still looks normal in every
 listing, so load the [alert rules](../operations/monitoring.md#alerts). To repair
-one, restore it from a backup.
+one, restore it from a backup, then run `storage_reconciler` under
+**Administration > Jobs**. A run that you start yourself does not wait 7 days.
 
 On S3, reading files for this check counts as data transfer from the bucket.
