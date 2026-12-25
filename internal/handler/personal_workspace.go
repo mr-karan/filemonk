@@ -35,7 +35,10 @@ func (h *PersonalWorkspaceHandler) Open(w http.ResponseWriter, r *http.Request) 
 }
 
 func (h *PersonalWorkspaceHandler) List(w http.ResponseWriter, r *http.Request) {
-	limit, offset := pageParams(r, 50, 100)
+	limit, offset, ok := pageParams(w, r, 50, 100)
+	if !ok {
+		return
+	}
 	rows, total, err := h.projects.ListPersonalWorkspaces(r.Context(), limit, offset)
 	if err != nil {
 		InternalError(w, "failed to list personal workspaces")

@@ -62,7 +62,10 @@ func (h *UserHandler) List(w http.ResponseWriter, r *http.Request) {
 		BadRequest(w, "type must be admin, member or service")
 		return
 	}
-	limit, offset := pageParams(r, 50, 100)
+	limit, offset, ok := pageParams(w, r, 50, 100)
+	if !ok {
+		return
+	}
 
 	users, total, err := h.userRepo.ListUsers(r.Context(), filter, limit, offset)
 	if err != nil {
@@ -93,7 +96,10 @@ func (h *UserHandler) Search(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	limit, offset := pageParams(r, 50, 100)
+	limit, offset, ok := pageParams(w, r, 50, 100)
+	if !ok {
+		return
+	}
 
 	// Any account can search, and somebody waiting for approval is not a
 	// colleague to share with yet.
@@ -416,7 +422,10 @@ func (h *UserHandler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 
 	oldName := user.Name
-	if req.Name != nil {
+	if req.Name != nil && *req.Name != user.Name {
+		if !requireName(w, req.Name) {
+			return
+		}
 		user.Name = *req.Name
 	}
 	if req.IsAdmin != nil {

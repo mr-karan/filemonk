@@ -109,6 +109,16 @@ func TestNamesCannotBeBlank(t *testing.T) {
 	if name := env.ParseResponse(res)["data"].(map[string]any)["name"]; name != "Renamed" {
 		t.Errorf("renamed user is called %q, want %q", name, "Renamed")
 	}
+
+	// Older versions stored blank names, so sending one back is not a rename.
+	if _, err := env.DB.Pool.Exec(t.Context(), `UPDATE groups SET name = ' ' WHERE id = $1`, team.ID); err != nil {
+		t.Fatal(err)
+	}
+	res = env.Request(http.MethodPatch, "/api/v1/groups/"+team.ID.String(), map[string]string{"name": " ", "description": "New"}, token)
+	env.AssertStatus(res, http.StatusOK)
+	if saved := env.ParseResponse(res)["data"].(map[string]any); saved["name"] != " " || saved["description"] != "New" {
+		t.Errorf("saved team = %q, %q, want the stored name and the new description", saved["name"], saved["description"])
+	}
 }
 
 type failedRow struct{}

@@ -43,6 +43,16 @@ afterAll(() => {
 
 beforeEach(() => { sent = undefined; });
 
+test('a stored size converts back to the same bytes', async () => {
+  const { bytesFromUnit, storageQuotaInput } = await import('./utils.js');
+  for (const bytes of [1, 1023, 1500 * MiB, 0.5 * GiB, 10 * GiB + 1, 5 * MiB + 1]) {
+    for (const preferred of [undefined, 'MiB', 'GiB', 'TiB']) {
+      const { value, unit } = storageQuotaInput(bytes, preferred);
+      expect(bytesFromUnit(value, unit)).toBe(bytes);
+    }
+  }
+});
+
 describe('team limits', () => {
   const dialog = (group) => {
     const view = open(views.adminGroupView({ group: { id: 'team', ...group }, members: [], projects: [] }));
@@ -100,7 +110,7 @@ describe('files settings', () => {
   test('saves sizes nobody edited as they were stored', async () => {
     const sizes = {
       max_file_size_bytes: 100 * MiB,
-      chunk_size_bytes: 5.5 * MiB,
+      chunk_size_bytes: 5 * MiB + 1,
       default_project_quota_bytes: 1500 * MiB,
       user_quota_bytes: 0,
       personal_quota_bytes: 20,

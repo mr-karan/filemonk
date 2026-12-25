@@ -169,8 +169,10 @@
 				<label data-field>
 					Storage quota
 					<div class="input-unit">
-						<input type="number" x-model="limits.quotaGiB" min="0" step="any" placeholder="None" data-cy="limit-quota" />
-						<span class="text-light">GiB</span>
+						<input type="number" x-model="limits.quota.value" min="0" step="any" placeholder="None" data-cy="limit-quota" />
+						<select x-model="limits.quota.unit" aria-label="Storage quota unit" data-cy="limit-quota-unit">
+							{{ template "quota-units" "GiB" }}
+						</select>
 					</div>
 					<small data-hint>
 						Per project.
@@ -180,8 +182,10 @@
 				<label data-field>
 					Maximum file size
 					<div class="input-unit">
-						<input type="number" x-model="limits.maxFileGiB" min="0" step="any" placeholder="None" data-cy="limit-max-file" />
-						<span class="text-light">GiB</span>
+						<input type="number" x-model="limits.maxFile.value" min="0" step="any" placeholder="None" data-cy="limit-max-file" />
+						<select x-model="limits.maxFile.unit" aria-label="Maximum file size unit" data-cy="limit-max-file-unit">
+							{{ template "quota-units" "GiB" }}
+						</select>
 					</div>
 				</label>
 

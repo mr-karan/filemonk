@@ -244,26 +244,15 @@ export function niceDate(iso) {
 // user typed, so they must not lose precision to a friendly rendering.
 export const BYTE_UNITS = { B: 1, KiB: 1024, MiB: 1024 ** 2, GiB: 1024 ** 3, TiB: 1024 ** 4 };
 
-// bytesToUnit renders a byte count in a fixed unit, for a form whose unit is
-// part of the label. An unset value gives an empty field, which is not the same
-// as zero: empty means "says nothing", zero would mean "no storage at all".
-export function bytesToUnit(bytes, unit = 'GiB') {
-  if (bytes === null || bytes === undefined) {
-    return '';
+// storageQuotaInput splits a stored size into the value and unit of a form
+// field. The pair always converts back to the same bytes, so saving a form does
+// not change a size nobody edited. It uses the preferred unit when two decimals
+// show the size exactly, and otherwise the largest unit that gives a whole number.
+export function storageQuotaInput(bytes, preferred) {
+  if (bytes && preferred) {
+    const value = Math.round((bytes / BYTE_UNITS[preferred]) * 100) / 100;
+    if (bytesFromUnit(value, preferred) === bytes) return { value, unit: preferred };
   }
-  return String(Math.round((bytes / BYTE_UNITS[unit]) * 100) / 100);
-}
-
-export function bytesToBestUnit(bytes) {
-  for (const unit of ['TiB', 'GiB', 'MiB']) {
-    if (bytes >= BYTE_UNITS[unit]) {
-      return { value: Math.round((bytes / BYTE_UNITS[unit]) * 100) / 100, unit };
-    }
-  }
-  return { value: Math.round((bytes / BYTE_UNITS.MiB) * 100) / 100, unit: 'MiB' };
-}
-
-export function storageQuotaInput(bytes) {
   for (const unit of ['TiB', 'GiB', 'MiB', 'KiB']) {
     const scale = BYTE_UNITS[unit];
     if (bytes >= scale && bytes % scale === 0) return { value: bytes / scale, unit };
@@ -276,9 +265,9 @@ export function storageQuotaInput(bytes) {
 // zero or a non-number is treated the same way rather than as a real limit,
 // because a zero limit is an outage, not a stricter rule.
 export function bytesFromUnit(value, unit = 'GiB') {
-  const n = Number(value);
-  if (value === '' || !Number.isFinite(n) || n <= 0) {
+  const bytes = Math.round(Number(value) * BYTE_UNITS[unit]);
+  if (value === '' || !Number.isFinite(bytes) || bytes <= 0) {
     return null;
   }
-  return Math.round(n * BYTE_UNITS[unit]);
+  return bytes;
 }

@@ -60,7 +60,7 @@ paths:
       summary: List runs of a background job
       parameters:
         - { name: limit, in: query, schema: { type: integer } }
-        - { name: offset, in: query, schema: { type: integer } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0 } }
       responses:
         '200': { $ref: '#/components/responses/Paginated' }
         'default': { $ref: '#/components/responses/Error' }
@@ -505,7 +505,7 @@ paths:
       summary: List groups
       parameters:
         - { name: limit, in: query, schema: { type: integer } }
-        - { name: offset, in: query, schema: { type: integer } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0 } }
       responses:
         '200': { $ref: '#/components/responses/Paginated' }
         'default': { $ref: '#/components/responses/Error' }
@@ -520,7 +520,7 @@ paths:
               type: object
               required: [name]
               properties:
-                name: { type: string }
+                name: { type: string, minLength: 1 }
                 description: { type: string }
       responses:
         '201': { $ref: '#/components/responses/Created' }
@@ -550,7 +550,7 @@ paths:
             schema:
               type: object
               properties:
-                name: { type: string }
+                name: { type: string, minLength: 1 }
                 description: { type: string }
       responses:
         '200': { $ref: '#/components/responses/JSON' }
@@ -661,7 +661,7 @@ paths:
       description: Personal workspaces appear only in the owner's project list.
       parameters:
         - { name: limit, in: query, schema: { type: integer } }
-        - { name: offset, in: query, schema: { type: integer } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0 } }
       responses:
         '200': { $ref: '#/components/responses/Paginated' }
         'default': { $ref: '#/components/responses/Error' }
@@ -676,7 +676,7 @@ paths:
               type: object
               required: [name]
               properties:
-                name: { type: string }
+                name: { type: string, minLength: 1 }
                 slug: { type: string }
                 description: { type: string }
                 storage_backend: { type: string }
@@ -719,7 +719,7 @@ paths:
             schema:
               type: object
               properties:
-                name: { type: string }
+                name: { type: string, minLength: 1 }
                 description: { type: string }
                 storage_backend: { type: string }
                 storage_quota_bytes: { type: integer, format: int64, minimum: 1, description: Instance administrator only }
@@ -741,7 +741,7 @@ paths:
         - { name: from, in: query, required: false, schema: { type: string, format: date-time } }
         - { name: to, in: query, required: false, schema: { type: string, format: date-time } }
         - { name: limit, in: query, required: false, schema: { type: integer } }
-        - { name: offset, in: query, required: false, schema: { type: integer } }
+        - { name: offset, in: query, required: false, schema: { type: integer, minimum: 0 } }
       responses:
         '200':
           description: A page of project audit events
@@ -823,7 +823,7 @@ paths:
       summary: List audit events for a file
       parameters:
         - { name: limit, in: query, schema: { type: integer } }
-        - { name: offset, in: query, schema: { type: integer } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0 } }
       responses:
         '200': { $ref: '#/components/responses/Paginated' }
         'default': { $ref: '#/components/responses/Error' }
@@ -1142,7 +1142,7 @@ paths:
         - { name: folder_id, in: query, required: false, schema: { type: string, format: uuid } }
         - { name: search, in: query, required: false, schema: { type: integer } }
         - { name: limit, in: query, required: false, schema: { type: integer } }
-        - { name: offset, in: query, required: false, schema: { type: integer } }
+        - { name: offset, in: query, required: false, schema: { type: integer, minimum: 0 } }
       responses:
         '200': { $ref: '#/components/responses/JSON' }
         'default': { $ref: '#/components/responses/Error' }
@@ -1179,7 +1179,7 @@ paths:
                 resource_id: { type: string, format: uuid }
                 password: { type: string, format: password }
                 expires_at: { type: string, format: date-time }
-                max_downloads: { type: integer }
+                max_downloads: { type: integer, minimum: 1 }
                 allow_upload: { type: boolean }
       responses:
         '201': { $ref: '#/components/responses/Created' }
@@ -1598,7 +1598,7 @@ paths:
       summary: List resources shared with the current user
       parameters:
         - { name: limit, in: query, schema: { type: integer } }
-        - { name: offset, in: query, schema: { type: integer } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0 } }
       responses:
         '200': { $ref: '#/components/responses/JSON' }
         'default': { $ref: '#/components/responses/Error' }
@@ -1723,7 +1723,7 @@ paths:
       summary: List the current user's personal access tokens
       parameters:
         - { name: limit, in: query, schema: { type: integer } }
-        - { name: offset, in: query, schema: { type: integer } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0 } }
       responses:
         '200':
           description: A page of token metadata
@@ -1756,7 +1756,7 @@ paths:
         - { name: status, in: query, schema: { type: string, enum: [pending, active, invited, deactivated] } }
         - { name: type, in: query, schema: { type: string, enum: [admin, member, service] } }
         - { name: limit, in: query, schema: { type: integer } }
-        - { name: offset, in: query, schema: { type: integer } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0 } }
       responses:
         '200':
           description: A page of users and their storage totals
@@ -1785,7 +1785,7 @@ paths:
               required: [email, name]
               properties:
                 email: { type: string, format: email }
-                name: { type: string }
+                name: { type: string, minLength: 1 }
                 is_admin: { type: boolean }
       responses:
         '201': { $ref: '#/components/responses/Created' }
@@ -1860,7 +1860,7 @@ paths:
       summary: Find users by name or email
       parameters:
         - { name: limit, in: query, schema: { type: integer } }
-        - { name: offset, in: query, schema: { type: integer } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0 } }
         - { name: q, in: query, required: true, schema: { type: string } }
       responses:
         '200': { $ref: '#/components/responses/Paginated' }
@@ -1891,7 +1891,7 @@ paths:
             schema:
               type: object
               properties:
-                name: { type: string }
+                name: { type: string, minLength: 1 }
                 is_admin: { type: boolean }
                 storage_quota_bytes: { type: [integer, "null"], format: int64, minimum: 1, description: Override the user quota. Null inherits the instance default. }
                 personal_quota_bytes: { type: [integer, "null"], format: int64, minimum: 1, description: Override the personal workspace quota. Null inherits the instance default. }

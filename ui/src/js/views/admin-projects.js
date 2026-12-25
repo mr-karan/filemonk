@@ -20,14 +20,10 @@ function component({ teams }) {
       this.team = project.team || '';
       this.lifetime = project.lifetime == null ? '' : String(project.lifetime);
 
-      if (project.quota !== null) {
-        const { value, unit } = u.bytesToBestUnit(project.quota);
-        this.quotaValue = String(value);
-        this.quotaUnit = unit;
-      } else {
-        this.quotaValue = '';
-        this.quotaUnit = 'GiB';
-      }
+      const largest = ['TiB', 'GiB', 'MiB'].find(unit => project.quota >= u.BYTE_UNITS[unit]);
+      const { value, unit } = u.storageQuotaInput(project.quota, largest);
+      this.quotaValue = value;
+      this.quotaUnit = unit;
 
       this.$refs.dialog.showModal();
     },
