@@ -23,7 +23,9 @@ SELECT sl.* FROM share_links sl WHERE token = $1
 
 -- name: ListActiveShareLinksByProject :many
 SELECT * FROM share_links
-WHERE is_active = TRUE AND project_id = $1
+WHERE is_active = TRUE AND project_id = sqlc.arg('project_id')
+  AND (sqlc.narg('resource_type')::resource_type IS NULL OR resource_type = sqlc.narg('resource_type'))
+  AND (sqlc.narg('resource_id')::uuid IS NULL OR resource_id = sqlc.narg('resource_id'))
 ORDER BY created_at DESC;
 
 -- name: RevokeShareLink :one

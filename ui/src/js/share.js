@@ -126,11 +126,7 @@ export function shareMixin({ slug, groups, defaultRole, expiry, linksEnabled }) 
       }
 
       this.grants = grants.status === 'fulfilled' ? (grants.value || []) : [];
-
-      // The links endpoint returns every link in the project; narrow to this
-      // resource, since the API has no per-resource filter.
-      const all = links.status === 'fulfilled' ? (links.value || []) : [];
-      this.links = all.filter((l) => l.resource_id === resourceID);
+      this.links = links.status === 'fulfilled' ? (links.value || []) : [];
     },
 
     async addGrant() {
