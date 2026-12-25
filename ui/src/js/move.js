@@ -1,7 +1,7 @@
 import { api } from './main.js';
 import * as u from './utils.js';
 
-export function moveEntries(basePath, folderSet) {
+export function moveEntries(basePath, folderSet, rootID) {
   return {
     moving: false,
     moveIDs: [],
@@ -13,12 +13,8 @@ export function moveEntries(basePath, folderSet) {
       this.moveTrail = [];
       this.moveFolders = [];
       this.$refs.moveDialog.showModal();
-      try {
-        const root = await api('moveFolders', `${basePath}/folders`);
-        await this.browseMove([{ id: root.id, name: 'Project root' }]);
-      } catch {
-        this.$refs.moveDialog.close();
-      }
+      await this.browseMove([{ id: rootID, name: 'Project root' }]);
+      if (!this.moveTrail.length) this.$refs.moveDialog.close();
     },
 
     async browseMove(trail) {

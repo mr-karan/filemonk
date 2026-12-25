@@ -127,6 +127,7 @@ type folderView struct {
 	ProjectName    string
 	Folder         *model.Folder
 	Crumbs         []crumb
+	RootID         uuid.UUID
 	Entries        []listing.Entry
 	NumFiles       int
 	NumDirs        int
@@ -224,7 +225,7 @@ func (s *Server) BrowserPage(w http.ResponseWriter, r *http.Request) {
 
 	viewer := listing.Viewer{Surface: listing.Project, Slug: project.Slug, Capabilities: capabilities}
 
-	crumbs, err := s.breadcrumbs(r, viewer, project, folder)
+	crumbs, rootID, err := s.breadcrumbs(r, viewer, project, folder)
 	if err != nil {
 		s.handleError(w, r, err)
 		return
@@ -236,6 +237,7 @@ func (s *Server) BrowserPage(w http.ResponseWriter, r *http.Request) {
 		ProjectView:  s.projectPage(r, project.Name, "project."+project.Slug, project, capabilities),
 		Folder:       folder,
 		Crumbs:       crumbs,
+		RootID:       rootID,
 		Entries:      contents.Entries(viewer, !filters.Active),
 		NumFiles:     len(contents.Files),
 		NumDirs:      len(contents.Folders),
@@ -298,24 +300,28 @@ func (s *Server) resolveFolder(r *http.Request, projectID, userID uuid.UUID) (*m
 	return folder, nil
 }
 
-func (s *Server) breadcrumbs(r *http.Request, viewer listing.Viewer, project *model.Project, folder *model.Folder) ([]crumb, error) {
+func (s *Server) breadcrumbs(r *http.Request, viewer listing.Viewer, project *model.Project, folder *model.Folder) ([]crumb, uuid.UUID, error) {
 	base := "/p/" + project.Slug
 	crumbs := []crumb{{Name: project.Name, URL: base}}
 
 	if folder.ParentID == nil {
 		crumbs[0].Last = true
-		return crumbs, nil
+		return crumbs, folder.ID, nil
 	}
 
 	// GetAncestorDetails returns strict ancestors with their names in one
 	// query. The current folder is not included, so it is appended below.
 	ancestors, err := s.deps.Tree.GetAncestorDetails(r.Context(), project.ID, folder.Path)
 	if err != nil {
-		return nil, err
+		return nil, uuid.Nil, err
 	}
 
+	var rootID uuid.UUID
 	for _, f := range ancestors {
 		// Skip the root folder; the project name already stands for it.
+		if f != nil && f.ParentID == nil {
+			rootID = f.ID
+		}
 		if f == nil || f.ParentID == nil {
 			continue
 		}
@@ -329,7 +335,7 @@ func (s *Server) breadcrumbs(r *http.Request, viewer listing.Viewer, project *mo
 
 	crumbs[len(crumbs)-1].Last = true
 
-	return crumbs, nil
+	return crumbs, rootID, nil
 }
 
 type trashEntry struct {

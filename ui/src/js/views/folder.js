@@ -53,7 +53,7 @@ function folderActions({ basePath, createFolder, rename, recovery, removed }) {
 }
 
 function projectFolderView({
-  basePath, folderIDs, slug, folderID, userID, canUpload, canCreateFolders, canDelete,
+  basePath, folderIDs, rootID, slug, folderID, userID, canUpload, canCreateFolders, canDelete,
   groups, memberRole, grantRole, shareExpiry, linksEnabled, ownerID, maxTTLDays = 0,
 }) {
   const folderSet = new Set(folderIDs);
@@ -108,7 +108,7 @@ function projectFolderView({
       recovery: 'You can restore it from the trash.',
       removed: 'moved to trash',
     }),
-    moveEntries(basePath, folderSet),
+    moveEntries(basePath, folderSet, rootID),
     shareMixin({ slug, groups, defaultRole: grantRole, expiry: shareExpiry, linksEnabled }),
     membersMixin({ slug, ownerID, defaultRole: memberRole }),
     uploadQueue({ canUpload, working: 'Checking file…', prepare: resolveConflicts, onBatchSettled: refreshAfterUpload }),
