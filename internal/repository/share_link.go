@@ -26,9 +26,10 @@ func (r *ShareRepository) Create(ctx context.Context, share *model.ShareLink) er
 	if share.ExpiresAt != nil {
 		expiresAt = pgtype.Timestamptz{Time: *share.ExpiresAt, Valid: true}
 	}
+	token := share.Token
 	row, err := r.db.Queries.CreateShareLink(ctx, sqlc.CreateShareLinkParams{
 		ID:           share.ID,
-		Token:        share.Token,
+		TokenHash:    HashToken(token),
 		ResourceType: sqlc.ResourceType(share.ResourceType),
 		ResourceID:   share.ResourceID,
 		PasswordHash: share.PasswordHash,
@@ -41,6 +42,7 @@ func (r *ShareRepository) Create(ctx context.Context, share *model.ShareLink) er
 		return fmt.Errorf("failed to create share link: %w", err)
 	}
 	*share = *shareLinkToModel(row)
+	share.Token = token
 	return nil
 }
 
@@ -50,7 +52,7 @@ func (r *ShareRepository) GetByToken(ctx context.Context, token string) (*model.
 }
 
 func shareLinkByToken(ctx context.Context, queries *sqlc.Queries, token string) (*model.ShareLink, error) {
-	row, err := queries.GetShareLinkByToken(ctx, token)
+	row, err := queries.GetShareLinkByToken(ctx, HashToken(token))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -58,7 +60,20 @@ func shareLinkByToken(ctx context.Context, queries *sqlc.Queries, token string) 
 		return nil, fmt.Errorf("failed to get share link: %w", err)
 	}
 	link := shareLinkToModel(row)
+	link.Token = token
 	return link, nil
+}
+
+// GetInProject retrieves a share link by its ID. Returns (nil, nil) if the project has no such link.
+func (r *ShareRepository) GetInProject(ctx context.Context, id, projectID uuid.UUID) (*model.ShareLink, error) {
+	row, err := r.db.Queries.GetShareLinkInProject(ctx, sqlc.GetShareLinkInProjectParams{ID: id, ProjectID: projectID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to get share link: %w", err)
+	}
+	return shareLinkToModel(row), nil
 }
 
 func (r *ShareRepository) ListByProject(ctx context.Context, projectID uuid.UUID) ([]*model.ShareLink, error) {
@@ -74,8 +89,8 @@ func (r *ShareRepository) ListByProject(ctx context.Context, projectID uuid.UUID
 	return links, nil
 }
 
-func (r *ShareRepository) Revoke(ctx context.Context, token string) error {
-	if _, err := r.db.Queries.RevokeShareLink(ctx, token); errors.Is(err, pgx.ErrNoRows) {
+func (r *ShareRepository) Revoke(ctx context.Context, id uuid.UUID) error {
+	if _, err := r.db.Queries.RevokeShareLink(ctx, id); errors.Is(err, pgx.ErrNoRows) {
 		return ErrShareLinkNotFound
 	} else if err != nil {
 		return fmt.Errorf("failed to revoke share link: %w", err)
