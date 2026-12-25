@@ -138,7 +138,9 @@ database stops accepting them, the buffer fills and entries are lost. The
 
 The first three should be zero. The last one should be small and steady. The checks
 cover [part of the storage on each run](../features/storage.md#integrity-checks),
-and a finding stays until a full pass finds nothing.
+and a finding stays until a full pass finds nothing. The next checksum pass can be
+7 days away. To start it now, run `storage_reconciler` under
+**Administration > Jobs**.
 
 | Metric | Labels |
 |---|---|

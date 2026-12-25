@@ -324,7 +324,9 @@ metrics until a clean full pass completes. It reports rather than repairs:
 - **Checksum verification**: 10 entries per pass (skipping anything over
   64 MiB) re-read and hashed against the SHA-256 recorded at upload. Walking
   in small batches bounds S3 egress per pass while covering every eligible file
-  across passes. A mismatch is reported and never repaired. The correct bytes
+  across passes. After a full pass that read every object, scheduled runs skip
+  this scan for 7 days and report the saved findings. A manual run always
+  scans. A mismatch is reported and never repaired. The correct bytes
   are not available to the job, and overwriting either side would destroy what
   a restore needs.
 
