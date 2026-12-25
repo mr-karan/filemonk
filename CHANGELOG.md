@@ -3,21 +3,61 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 FileMonk uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## v0.4.0 - 2026-12-25
 
 This release changes the database (migrations 8 and 9). Take a backup before
-you upgrade. Rolling migration 8 back revokes every public share link.
+you upgrade: it is the only way back to v0.3.0. An older server cannot open
+public links after migration 8, and rolling that migration back revokes every
+link.
+
+Check these before you upgrade:
+
+- Scripts that revoke a public link must send its `id`, not its token. The list
+  of links no longer contains tokens.
+- The share dialog shows a link's address only when you create it. Links that
+  exist keep working.
+- Migration 9 blocks sign-ins for a moment while it builds an index.
+- A damaged file can now go unnoticed for about 7 days, because FileMonk no
+  longer checks every file several times a day. **Run now** on the storage
+  check still checks everything.
 
 ### Changed
 
-- A public link's address is shown only when you create the link. Links that
-  exist keep working, but the share dialog no longer shows their address.
+- A public link's address is shown only when you create the link. The share
+  dialog lists older links without it, and you can still revoke them.
 - `GET /api/v1/projects/{slug}/share-links` no longer returns `token`, and
   `DELETE /api/v1/projects/{slug}/share-links/{id}` takes the link's `id`
   instead of its token.
-- The hourly token cleanup deletes refresh tokens more than 7 days past their
-  expiry even while the sign-in is still in use, so the table stops growing.
-  Reusing such an old token is still refused, but no longer ends the sign-in.
+- The same list accepts `resource_type` and `resource_id` to return the links
+  for one file or folder. A request with only one of them, or with an invalid
+  value, gets a 400. Both were ignored before.
+- The API answers 400 to some requests that scripts may send:
+    - a `max_downloads` below 1 for a new public link;
+    - an empty name, or one made only of spaces, for a project, team, service
+      account or person. A stored name sent back unchanged is still accepted;
+    - an `offset` below 0 or above 2147483647. These failed with a 500 before.
+- Scheduled checksum passes wait 7 days after a complete one, so a small
+  instance no longer reads every file about 8 times a day. A pass that could not
+  read a file does not wait.
+- A project folder uploads up to three small files at a time.
+- A ZIP download reads small S3 files up to four at a time. Each download can
+  use up to 32 MiB more memory.
+- Pages and API responses are compressed. `filemonk_http_response_size_bytes`
+  and the sizes in the request log now count the compressed bytes, so expect
+  both to drop.
+- Downloads that FileMonk streams from S3 use one request for the whole file.
+  A 100 MiB file took 14 requests and read 200 MiB from the bucket.
+- The teams page shows five members for each team and the number of others. A
+  team's own page still lists everyone.
+- The hourly cleanup deletes sign-in tokens 7 days after they expire. It kept
+  them for as long as the person stayed signed in, and one cleanup could take
+  many seconds. Reusing a token that old no longer signs the person out
+  everywhere.
+- Repeat page views no longer download scripts and icons again. Searches on
+  **Administration > Projects**, the Move dialog, uploads, and share pages send
+  fewer requests or queries.
+- For contributors: `just test-e2e-frontend` builds the server, starts it on its
+  own database, and runs the browser tests.
 
 ### Security
 
@@ -25,6 +65,41 @@ you upgrade. Rolling migration 8 back revokes every public share link.
   token, so a leaked database or backup does not open the links. Backups made
   before the upgrade still contain the tokens. Revoke and replace the links if
   one of those may have leaked.
+- Error logs hide the token in a public link's path, as the request log already
+  did.
+
+### Fixed
+
+- A server error or a lost connection while the browser renewed its session was
+  shown as "Signed out" and stopped uploads. The page now says to try again.
+- `POST /api/v1/auth/refresh` used up the refresh token when the database failed.
+  It now answers 500, and the same token works on the next try.
+- Replicas whose clocks differ by up to 30 seconds accept each other's new
+  sign-ins.
+- With an uppercase scheme in `server.base_url`, such as `HTTPS://`, the cookie
+  that unlocks a password-protected link was sent without its `Secure` flag.
+- An upload stayed at "Uploading" when the server's error had no content type.
+- Failed uploads through public links, and resumable uploads that could not be
+  stored, were missing from the upload failure metric. Its alert may fire more
+  often.
+- Adding a file just as another with the same name finished uploading could fail
+  with "already exists". It now keeps both.
+- Files uploaded to a shared folder or a public link without a content type are
+  stored as `application/octet-stream`.
+- Deleting a large selection sent every request at once. It now deletes one item
+  at a time.
+- Restoring or deleting several items in the trash now says how many failed and
+  why.
+- Restoring a folder together with items deleted earlier from inside it puts
+  those items back in the folder.
+- **Empty trash** empties a trash of more than 500 items. It deleted only the 500
+  on the page.
+- Saving a team's limits, a project's storage, or the file settings no longer
+  changes a size that nobody edited. Sizes were rounded to two decimals, and a
+  team's maximum file size of 5 MiB or less was removed. The forms now have a
+  unit menu.
+- A database error on a public link or a share list was reported as "not found".
+- The System page shows `features.metrics_addr`.
 
 ## v0.3.0 - 2026-12-24
 
