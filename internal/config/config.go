@@ -502,6 +502,8 @@ func validate(cfg *Config) error {
 	if err != nil || base.Scheme == "" || base.Host == "" {
 		return fmt.Errorf("server.base_url must be an absolute URL such as https://files.example.com, got %q", cfg.Server.BaseURL)
 	}
+	// url.Parse lowercases the scheme. Other code compares the text itself.
+	cfg.Server.BaseURL = base.Scheme + cfg.Server.BaseURL[len(base.Scheme):]
 	seen := map[string]bool{strings.ToLower(base.Scheme + "://" + withoutDefaultPort(base)): true}
 	for _, raw := range cfg.Server.AdditionalBaseURLs {
 		origin := strings.TrimSuffix(raw, "/")
