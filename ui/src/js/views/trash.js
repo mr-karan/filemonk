@@ -1,9 +1,46 @@
 import { api } from '../main.js';
 import * as u from '../utils.js';
 
-function component({ slug }) {
+const depth = path => path.split('/').length;
+
+// One request at a time: each takes the project's lock, and a restore checks
+// the quota and may rename on a collision.
+async function inTurn(ids, send) {
+  let done = 0;
+  let error;
+  for (const id of ids) {
+    try {
+      // eslint-disable-next-line no-await-in-loop
+      await send(id);
+      done += 1;
+    } catch (err) {
+      error ||= err;
+    }
+  }
+  return { done, error };
+}
+
+// The reload drops the error toasts api() showed, so the notice repeats the
+// first one. With nothing done there is no reload and they stay.
+function report(verb, done, total, error) {
+  if (done === 0 && error) {
+    return;
+  }
+  const count = done < total ? `${done} of ${total}` : done;
+  const notice = `${count} ${total === 1 ? 'item' : 'items'} ${verb}`;
+  if (!error) {
+    u.reload(notice);
+    return;
+  }
+  const { title, message } = u.describeError(error);
+  u.reload(`${notice}. ${title}: ${message}`, 'warning');
+}
+
+// `paths` maps the id of each listed entry to where it was.
+function component({ slug, paths }) {
   return {
     slug,
+    paths,
     rowBusy: {},
     bulkBusy: false,
 
@@ -47,21 +84,12 @@ function component({ slug }) {
       }
 
       this.bulkBusy = true;
-      let restored = 0;
-      for (const id of ids) {
-        try {
-          // Restore serially because each request checks quota and may rename on collision.
-          // eslint-disable-next-line no-await-in-loop
-          await api('trash', `/projects/${this.slug}/trash/${id}/restore`, 'POST');
-          restored += 1;
-        } catch {
-        }
-      }
+      // An item goes to the top of the project while its folder is in the
+      // trash, so the folder goes back first.
+      const order = [...ids].sort((a, b) => depth(this.paths[a]) - depth(this.paths[b]));
+      const { done, error } = await inTurn(order, id => api('trash', `/projects/${this.slug}/trash/${id}/restore`, 'POST'));
       this.bulkBusy = false;
-
-      if (restored > 0) {
-        u.reload(`${restored} ${restored === 1 ? 'item' : 'items'} restored`);
-      }
+      report('restored', done, ids.length, error);
     },
 
     async purgeSelected(ids = []) {
@@ -78,20 +106,58 @@ function component({ slug }) {
       }
 
       this.bulkBusy = true;
+      const { done, error } = await this.purgeAll(ids, this.paths);
+      this.bulkBusy = false;
+      report('deleted for good', done, ids.length, error);
+    },
+
+    // For a trash with more entries than the page lists. `newest` is when the
+    // first listed entry was deleted: nobody confirmed what came after it.
+    async emptyTrash(newest) {
+      if (this.bulkBusy) {
+        return;
+      }
+
+      if (!(await u.confirm({
+        title: 'Delete everything in the trash for good?',
+        detail: 'This includes older items that are not listed here. It cannot be undone.',
+        action: 'Empty trash',
+      }))) {
+        return;
+      }
+
+      this.bulkBusy = true;
+      const tried = new Set();
       let purged = 0;
-      for (const id of ids) {
-        try {
+      let failure;
+      try {
+        for (;;) {
           // eslint-disable-next-line no-await-in-loop
-          await api('trash', `/projects/${this.slug}/trash/${id}`, 'DELETE');
-          purged += 1;
-        } catch {
+          const entries = await api('trash', `/projects/${this.slug}/trash`) || [];
+          // Skipping what was tried ends the loop when an entry cannot be deleted.
+          const batch = entries.filter(({ id, deleted_at }) => !tried.has(id) && Date.parse(deleted_at) <= Date.parse(newest));
+          if (batch.length === 0) {
+            break;
+          }
+          const paths = Object.fromEntries(batch.map(entry => [entry.id, entry.original_path]));
+          // eslint-disable-next-line no-await-in-loop
+          const { done, error } = await this.purgeAll(Object.keys(paths), paths);
+          Object.keys(paths).forEach(id => tried.add(id));
+          purged += done;
+          failure ||= error;
         }
+      } catch (error) {
+        failure ||= error;
       }
       this.bulkBusy = false;
+      report('deleted for good', purged, tried.size, failure);
+    },
 
-      if (purged > 0) {
-        u.reload(`${purged} ${purged === 1 ? 'item' : 'items'} deleted for good`);
-      }
+    // Purging a folder removes everything beneath it, so what is inside goes
+    // first. The other way round its own request would be a 404.
+    purgeAll(ids, paths) {
+      const order = [...ids].sort((a, b) => depth(paths[b]) - depth(paths[a]));
+      return inTurn(order, id => api('trash', `/projects/${this.slug}/trash/${id}`, 'DELETE'));
     },
   };
 }

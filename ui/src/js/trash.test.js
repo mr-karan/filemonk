@@ -126,3 +126,35 @@ test('restores a folder before the items trashed earlier from inside it', async 
   await view(entries).restoreSelected(['nested', 'folder']);
   expect(requests).toEqual(['restore folder', 'restore nested']);
 });
+
+const second = n => new Date(Date.UTC(2026, 0, 1, 0, 0, n)).toISOString();
+const loose = (n, from = 0) => Array.from({ length: n }, (_, i) => ({
+  id: `file-${from + i}`, original_path: `/file-${from + i}.txt`, deleted_at: second(from + i),
+}));
+
+test('emptying the trash goes past the listed entries but not past the newest confirmed one', async () => {
+  const left = trash(loose(1203));
+  await view([]).emptyTrash(second(1200));
+  expect([...left.keys()]).toEqual(['file-1201', 'file-1202']);
+  expect(notice()).toEqual({ message: '1201 items deleted for good', variant: 'success' });
+});
+
+test('emptying the trash tries an entry that cannot be deleted once', async () => {
+  const left = trash(loose(501), { 'file-500': { status: 403, error: 'access denied' } });
+  await view([]).emptyTrash(second(500));
+  expect([...left.keys()]).toEqual(['file-500']);
+  expect(requests.filter(request => request === 'DELETE file-500')).toHaveLength(1);
+  expect(notice()).toEqual({ message: '500 of 501 items deleted for good. Not allowed: access denied', variant: 'warning' });
+});
+
+test('declining to empty the trash deletes nothing', async () => {
+  const left = trash(loose(3));
+  browser.window.confirm = () => false;
+  try {
+    await view([]).emptyTrash(second(2));
+  } finally {
+    browser.window.confirm = () => true;
+  }
+  expect(left.size).toBe(3);
+  expect(requests).toEqual([]);
+});

@@ -238,8 +238,10 @@ test.describe('File operations', () => {
 
     await page.goto(`/p/${slug}/trash`)
     await expect(page.locator('tr[data-cy="trash-row"]')).toHaveCount(500)
+    await expect(page.getByText('Newest 500 items')).toBeVisible()
     await page.getByRole('checkbox', { name: 'Select all trash items' }).check()
     await page.click('[data-cy="btn-empty-trash"]')
+    await expect(page.locator('dialog[open]')).toContainText('older items that are not listed here')
     await page.locator('dialog[open] [data-confirm-ok]').click()
     await expect(page.getByText(/items? deleted for good/)).toBeVisible({ timeout: 60_000 })
     await expect(page.getByRole('heading', { name: 'The trash is empty' })).toBeVisible()
