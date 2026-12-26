@@ -263,3 +263,29 @@ func TestExpiredReservationReclaimsProjectQuota(t *testing.T) {
 	env.AssertStatus(env.Request(http.MethodDelete, base+"/files/"+file.ID.String(), nil, token), http.StatusNoContent)
 	env.AssertStatus(sendStorageRequest(env, limitTUSPatch(location, token, 0, "content")), http.StatusNoContent)
 }
+
+func TestReplacementReservesOnlyWhatTheProjectGrows(t *testing.T) {
+	env := testutil.NewTestEnv(t)
+	owner := env.CreateUser("owner@example.test", "Owner", true)
+	editor := env.CreateUser("editor@example.test", "Editor", false)
+	token, editorToken := env.GetToken(owner), env.GetToken(editor)
+	project := env.CreateProject(owner, "Project", "project")
+	env.AddMember(project.ID, editor.ID, model.RoleEditor)
+	base := "/api/v1/projects/" + project.Slug
+	saveWorkspaceSettings(t, env, token, map[string]any{"file_version_limit": 1})
+	env.AssertStatus(env.Request(http.MethodPatch, base, map[string]int{"storage_quota_bytes": 14}, token), http.StatusOK)
+	file := env.CreateFile(env.GetRootFolder(project), owner, "replaced.txt", []byte("content"))
+
+	start := sendStorageRequest(env, limitTUSStart(base, editorToken, map[string]string{
+		"filename": file.Name, "conflict_policy": "replace",
+		"replace_file_id": file.ID.String(), "expected_revision_id": file.RevisionID.String(),
+	}))
+	env.AssertStatus(start, http.StatusCreated)
+	env.AssertStatus(sendStorageRequest(env, fileTTLMultipart(t, base+"/files", token, "fits.txt", "", nil)), http.StatusCreated)
+
+	location := start.Header().Get("Location")
+	if _, err := env.DB.Pool.Exec(t.Context(), "UPDATE incomplete_uploads SET updated_at = now() - interval '61 minutes' WHERE id = $1", uuid.MustParse(path.Base(location))); err != nil {
+		t.Fatal(err)
+	}
+	env.AssertStatus(sendStorageRequest(env, limitTUSPatch(location, editorToken, 0, "content")), http.StatusNoContent)
+}

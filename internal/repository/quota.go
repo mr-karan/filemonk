@@ -50,11 +50,13 @@ func (m *projectMutation) userQuotaRemaining(ctx context.Context, userID uuid.UU
 	return quota - used, true, nil
 }
 
-func (m *projectMutation) projectQuotaRemaining(ctx context.Context) (int64, bool, error) {
+func (m *projectMutation) projectQuotaRemaining(ctx context.Context, reservation uploadReservation) (int64, bool, error) {
 	if m.quota == 0 {
 		return 0, false, nil
 	}
-	used, err := m.q.StorageUsedForProject(ctx, m.projectID)
+	used, err := m.q.ProjectStorageCommittedAndReserved(ctx, sqlc.ProjectStorageCommittedAndReservedParams{
+		ProjectID: m.projectID, ObjectKey: reservation.objectKey, VersionLimit: int32(m.versionLimit), UploadID: UUIDToNullable(reservation.uploadID),
+	})
 	if err != nil {
 		return 0, false, fmt.Errorf("reading project storage usage: %w", err)
 	}
@@ -82,7 +84,7 @@ func (m *projectMutation) checkStorageQuotas(ctx context.Context, charges []quot
 		userShortfall = max(userShortfall, quotaShortfall(charge.bytes, left, limited))
 	}
 	if projectBytes > 0 {
-		left, limited, err := m.projectQuotaRemaining(ctx)
+		left, limited, err := m.projectQuotaRemaining(ctx, reservation)
 		if err != nil {
 			return err
 		}

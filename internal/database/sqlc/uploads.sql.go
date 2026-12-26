@@ -365,7 +365,8 @@ func (q *Queries) ListEntryNamesLike(ctx context.Context, arg ListEntryNamesLike
 }
 
 const lockUploadQuotaReservation = `-- name: LockUploadQuotaReservation :one
-SELECT uploaded_by, quota_reserved_bytes FROM incomplete_uploads
+SELECT uploaded_by, size_bytes, replace_file_id, expected_revision_id, quota_reserved_bytes
+FROM incomplete_uploads
 WHERE id = $1 AND lease_token = $2 AND lease_expires_at > NOW()
 FOR UPDATE
 `
@@ -376,14 +377,23 @@ type LockUploadQuotaReservationParams struct {
 }
 
 type LockUploadQuotaReservationRow struct {
-	UploadedBy         uuid.UUID `db:"uploaded_by" json:"uploaded_by"`
-	QuotaReservedBytes int64     `db:"quota_reserved_bytes" json:"quota_reserved_bytes"`
+	UploadedBy         uuid.UUID   `db:"uploaded_by" json:"uploaded_by"`
+	SizeBytes          int64       `db:"size_bytes" json:"size_bytes"`
+	ReplaceFileID      pgtype.UUID `db:"replace_file_id" json:"replace_file_id"`
+	ExpectedRevisionID pgtype.UUID `db:"expected_revision_id" json:"expected_revision_id"`
+	QuotaReservedBytes int64       `db:"quota_reserved_bytes" json:"quota_reserved_bytes"`
 }
 
 func (q *Queries) LockUploadQuotaReservation(ctx context.Context, arg LockUploadQuotaReservationParams) (LockUploadQuotaReservationRow, error) {
 	row := q.db.QueryRow(ctx, lockUploadQuotaReservation, arg.ID, arg.LeaseToken)
 	var i LockUploadQuotaReservationRow
-	err := row.Scan(&i.UploadedBy, &i.QuotaReservedBytes)
+	err := row.Scan(
+		&i.UploadedBy,
+		&i.SizeBytes,
+		&i.ReplaceFileID,
+		&i.ExpectedRevisionID,
+		&i.QuotaReservedBytes,
+	)
 	return i, err
 }
 

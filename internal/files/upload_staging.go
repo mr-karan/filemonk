@@ -77,7 +77,7 @@ func (u *UploadSession) Stage(ctx context.Context, body io.Reader, length int64)
 				return &UploadSessionError{Issue: UploadFailed, Message: "failed to save upload checksum", Cause: err}
 			}
 			if err := s.repo.CommitBlock(ctx, upload.ID, lease, upload.OffsetBytes, block, state); err != nil {
-				if errors.Is(err, repository.ErrUserQuotaExceeded) {
+				if TerminalUploadError(err) {
 					return err
 				}
 				return &UploadSessionError{Issue: UploadConflict, Message: "upload offset changed", Cause: err}
