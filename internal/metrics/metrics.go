@@ -54,6 +54,8 @@ var (
 
 	ReconcilerChecksumMismatches = newGauge("filemonk_reconciler_checksum_mismatches", nil)
 
+	ReconcilerUnknownObjects = newGauge("filemonk_reconciler_unknown_objects", nil)
+
 	// PendingObjectDeletions is the queue of unreferenced objects waiting out
 	// their grace period. A steady small number is normal — that is the queue
 	// working. A number that only grows means the object reaper cannot reach

@@ -40,25 +40,29 @@ func (h *AuditHandler) List(w http.ResponseWriter, r *http.Request) {
 		filter.Action = action
 	}
 
-	if userIDStr := r.URL.Query().Get("user_id"); userIDStr != "" {
-		userID, err := uuid.Parse(userIDStr)
-		if err == nil {
-			filter.UserID = &userID
+	if value := r.URL.Query().Get("user_id"); value != "" {
+		userID, err := uuid.Parse(value)
+		if err != nil {
+			BadRequest(w, "user_id must be a UUID")
+			return
 		}
+		filter.UserID = &userID
 	}
 
-	if fromStr := r.URL.Query().Get("from"); fromStr != "" {
-		from, err := time.Parse(time.RFC3339, fromStr)
-		if err == nil {
-			filter.From = &from
+	for _, bound := range []struct {
+		name   string
+		target **time.Time
+	}{{"from", &filter.From}, {"to", &filter.To}} {
+		value := r.URL.Query().Get(bound.name)
+		if value == "" {
+			continue
 		}
-	}
-
-	if toStr := r.URL.Query().Get("to"); toStr != "" {
-		to, err := time.Parse(time.RFC3339, toStr)
-		if err == nil {
-			filter.To = &to
+		at, err := time.Parse(time.RFC3339, value)
+		if err != nil {
+			BadRequest(w, bound.name+" must be a time such as 2026-01-31T00:00:00Z")
+			return
 		}
+		*bound.target = &at
 	}
 
 	limit, offset, ok := pageParams(w, r, 50, 200)

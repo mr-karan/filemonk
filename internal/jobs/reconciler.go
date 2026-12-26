@@ -4,8 +4,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"io"
 	"log/slog"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/mr-karan/filemonk/internal/metrics"
@@ -22,9 +25,10 @@ const (
 	// their hashes can incur S3 egress charges.
 	ReconcilerVerifyBatch = 10
 
-	// reconcilerVerifyInterval is how long scheduled runs wait after reading
-	// every object before they start again, for the same reason.
-	reconcilerVerifyInterval = 7 * 24 * time.Hour
+	// reconcilerFullPassInterval is how long scheduled runs wait after reading
+	// or listing every object before they start again, because a store charges
+	// for both.
+	reconcilerFullPassInterval = 7 * 24 * time.Hour
 
 	// reconcilerVerifyMaxBytes skips objects too large to be worth streaming
 	// for a sample. A corrupt 4 GiB video is no less corrupt, but reading it
@@ -97,23 +101,32 @@ func (j *reconciler) run(ctx context.Context) (int, error) {
 		)
 	}
 
-	return missing + stalled + mismatched, nil
+	// Last, so that a store that refuses to list does not stop the other checks.
+	unknown, err := j.findUnknownObjects(ctx)
+	return missing + stalled + mismatched + unknown, err
+}
+
+// skipFullPass reports whether a scheduled run comes too soon after the last
+// full pass. A run that someone starts by hand never does.
+func (j *reconciler) skipFullPass(ctx context.Context, name string, report func(float64)) (bool, error) {
+	if ctx.Value(scheduledRun{}) == nil {
+		return false, nil
+	}
+	findings, recent, err := j.store.RecentReconciliationFindings(ctx, name, time.Now().Add(-reconcilerFullPassInterval))
+	if err != nil || !recent {
+		return false, err
+	}
+	// The gauge starts at zero in a new process.
+	report(float64(findings))
+	return true, nil
 }
 
 // verifyChecksums reports mismatches. Overwriting either side would destroy
 // evidence needed for recovery from a backup.
 func (j *reconciler) verifyChecksums(ctx context.Context) (int, error) {
 	const name = "checksum"
-	if ctx.Value(scheduledRun{}) != nil {
-		findings, recent, err := j.store.RecentReconciliationFindings(ctx, name, time.Now().Add(-reconcilerVerifyInterval))
-		if err != nil {
-			return 0, err
-		}
-		if recent {
-			// The gauge starts at zero in a new process.
-			metrics.ReconcilerChecksumMismatches.Set(float64(findings))
-			return 0, nil
-		}
+	if skip, err := j.skipFullPass(ctx, name, metrics.ReconcilerChecksumMismatches.Set); skip || err != nil {
+		return 0, err
 	}
 	return j.scan(ctx, name, ReconcilerVerifyBatch,
 		func(ctx context.Context, after repository.ReconciliationCursor, before time.Time, limit int) ([]repository.ReconciliationCandidate, error) {
@@ -273,4 +286,76 @@ func (j *reconciler) findStalledUploads(ctx context.Context) (int, error) {
 	}
 
 	return int(stalled), nil
+}
+
+// findUnknownObjects reports stored objects that the database does not know,
+// for example after someone restored an older database. One pass lists
+// everything, and a pass that fails starts from the beginning on the next run.
+func (j *reconciler) findUnknownObjects(ctx context.Context) (int, error) {
+	const name = "unknown_objects"
+	if skip, err := j.skipFullPass(ctx, name, metrics.ReconcilerUnknownObjects.Set); skip || err != nil {
+		return 0, err
+	}
+
+	before := time.Now().Add(-reconcilerGracePeriod)
+	findings := 0
+	for _, configured := range j.storageManager.Configured() {
+		kind := model.StorageBackend(configured)
+		backend := j.storageManager.GetBackend(kind)
+		if backend == nil {
+			continue
+		}
+		err := backend.List(ctx, func(objects []storage.Object) error {
+			found, err := j.reportUnknown(ctx, kind, backend, objects, before)
+			findings += found
+			return err
+		})
+		if err != nil {
+			return findings, fmt.Errorf("looking for unknown objects in %s storage: %w", kind, err)
+		}
+	}
+
+	total, err := j.store.SaveReconciliationCursor(ctx, name, repository.ReconciliationCursor{}, findings, false)
+	if err != nil {
+		return findings, err
+	}
+	metrics.ReconcilerUnknownObjects.Set(float64(total))
+	return findings, nil
+}
+
+func (j *reconciler) reportUnknown(ctx context.Context, kind model.StorageBackend, backend storage.Backend, objects []storage.Object, before time.Time) (int, error) {
+	settled := make(map[string]storage.Object, len(objects))
+	for _, object := range objects {
+		if object.ModifiedAt.Before(before) {
+			settled[object.Key] = object
+		}
+	}
+	if len(settled) == 0 {
+		return 0, nil
+	}
+	unknown, err := j.store.UnknownObjectKeys(ctx, kind, slices.Collect(maps.Keys(settled)))
+	if err != nil {
+		return 0, err
+	}
+
+	findings := 0
+	for _, key := range unknown {
+		// The object reaper may have removed the object and its row since the
+		// store listed it.
+		exists, err := backend.Exists(ctx, key)
+		if err != nil {
+			return findings, err
+		}
+		if !exists {
+			continue
+		}
+		findings++
+		j.logger.Warn("stored object is not in the database",
+			"backend", kind,
+			"storage_key", key,
+			"size_bytes", settled[key].SizeBytes,
+			"modified_at", settled[key].ModifiedAt,
+		)
+	}
+	return findings, nil
 }

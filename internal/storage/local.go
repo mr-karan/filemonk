@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -93,8 +94,17 @@ func (b *LocalBackend) Put(_ context.Context, key string, reader io.Reader, size
 		_ = root.Remove(dest)
 		return fmt.Errorf("size mismatch writing %q: declared %d, wrote %d", key, size, written)
 	}
-	// Persist directory entries as well as file contents before acknowledging
-	// an upload offset. New ancestor directories must survive a reboot too.
+	if err := syncParents(root, dest); err != nil {
+		return err
+	}
+
+	b.uploadedBytes.AddInt64(written)
+	return nil
+}
+
+// syncParents persists directory entries as well as file contents before a
+// write is acknowledged. New ancestor directories must survive a reboot too.
+func syncParents(root *os.Root, dest string) error {
 	for dir := filepath.Dir(dest); ; dir = filepath.Dir(dir) {
 		directory, err := root.Open(dir)
 		if err != nil {
@@ -106,12 +116,9 @@ func (b *LocalBackend) Put(_ context.Context, key string, reader io.Reader, size
 			return fmt.Errorf("syncing storage directory: %w", err)
 		}
 		if dir == "." {
-			break
+			return nil
 		}
 	}
-
-	b.uploadedBytes.AddInt64(written)
-	return nil
 }
 
 func (b *LocalBackend) Get(_ context.Context, key string) (_ io.ReadCloser, err error) {
@@ -291,6 +298,9 @@ func (b *LocalBackend) Copy(_ context.Context, srcKey, dstKey string) (err error
 	}
 
 	_, copyErr := io.Copy(dst, src)
+	if copyErr == nil {
+		copyErr = dst.Sync()
+	}
 	closeErr := dst.Close()
 	if copyErr != nil {
 		_ = root.Remove(dest)
@@ -300,7 +310,64 @@ func (b *LocalBackend) Copy(_ context.Context, srcKey, dstKey string) (err error
 		_ = root.Remove(dest)
 		return fmt.Errorf("failed to close destination file %q: %w", dstKey, closeErr)
 	}
-	return nil
+	return syncParents(root, dest)
+}
+
+func (b *LocalBackend) List(ctx context.Context, fn func([]Object) error) error {
+	root, err := os.OpenRoot(b.rootDir)
+	if err != nil {
+		return fmt.Errorf("failed to open local storage root: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+
+	batch := make([]Object, 0, listBatchSize)
+	started := time.Now()
+	flush := func() error {
+		observeOperation(localBackendLabel, "list", started, nil)
+		err := fn(batch)
+		batch, started = batch[:0], time.Now()
+		return err
+	}
+	err = fs.WalkDir(root.FS(), ".", func(path string, entry fs.DirEntry, err error) error {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
+		// Uploads and deletions go on during the walk.
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			observeOperation(localBackendLabel, "list", started, err)
+			return fmt.Errorf("failed to list local storage: %w", err)
+		}
+		if entry.IsDir() {
+			// The root can be a mount point with directories the server may not read.
+			if path != "." && !strings.Contains(path, "/") && path != "uploads" && !isUUID(path) {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if !isObjectKey(path) {
+			return nil
+		}
+		info, err := entry.Info()
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			observeOperation(localBackendLabel, "list", started, err)
+			return fmt.Errorf("failed to list local storage: %w", err)
+		}
+		batch = append(batch, Object{Key: path, SizeBytes: info.Size(), ModifiedAt: info.ModTime()})
+		if len(batch) == listBatchSize {
+			return flush()
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	return flush()
 }
 
 func (b *LocalBackend) createUnderDir(root *os.Root, dest string) (*os.File, error) {

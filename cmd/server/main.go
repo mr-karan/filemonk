@@ -123,6 +123,10 @@ func run() error {
 	slog.SetDefault(logger)
 
 	logger.Info("starting FileMonk server", "version", version)
+	for _, unknown := range cfg.UnknownKeys() {
+		logger.Warn("ignoring an unknown key in the config file",
+			"key", unknown.Path, "known_keys", strings.Join(unknown.Known, ", "))
+	}
 
 	ctx := context.Background()
 	db, err := app.OpenDatabase(ctx, cfg.Database, logger)
