@@ -103,6 +103,14 @@ The Go tests use the PostgreSQL server on `localhost:5432`. They create and keep
 the databases `filemonk_test_1`, `filemonk_test_2` and so on, one for each test
 that runs at the same time. Set `TEST_DATABASE_URL` to use another server or name.
 
+The tests of the S3 backend skip unless `TEST_S3_ENDPOINT` is set. CI always runs
+them. To run them against the SeaweedFS from `docker-compose.yml`:
+
+```bash
+docker compose run --rm s3-init
+TEST_S3_ENDPOINT=http://127.0.0.1:9000 go test ./internal/storage
+```
+
 ## Build a release binary
 
 `just build-prod` builds `bin/filemonk-server` with the templates and assets

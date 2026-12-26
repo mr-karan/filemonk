@@ -47,8 +47,13 @@ jobs:
           --health-retries 10
     env:
       TEST_DATABASE_URL: postgres://filemonk:devpassword@localhost:5432/filemonk_test?sslmode=disable
+      # The S3 tests fail (do not skip) in CI without it.
+      TEST_S3_ENDPOINT: http://127.0.0.1:9000
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Also starts SeaweedFS, and returns when the bucket exists.
+      - name: Start the S3 server
+        run: docker compose run --rm -T --quiet-pull s3-init
       - uses: ./.github/actions/setup-go
         with:
           go-version: ${{ env.GO_VERSION }}
