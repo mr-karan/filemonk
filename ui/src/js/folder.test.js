@@ -77,6 +77,27 @@ for (const [name, files, prompts] of [
   });
 }
 
+test('a name on a later page of the folder is still taken', async () => {
+  const names = Array.from({ length: 2500 }, (_, i) => `scan-${i}.pdf`);
+  server = async url => {
+    const query = new URL(url, 'http://localhost').searchParams;
+    const limit = Number(query.get('limit'));
+    const offset = Number(query.get('offset'));
+    if (!limit) return Response.json({ error: 'read it in pages' }, { status: 400 });
+    const files = names.slice(offset, offset + limit).map(name => ({ id: name, name }));
+    return Response.json({ data: { files, folders: [], total: names.length } });
+  };
+  const view = views.projectFolderView({ basePath: '/projects/p', folderIDs: [], folderID: 'root', canUpload: true });
+  let asked;
+  view.askConflict = async taken => {
+    asked = taken;
+    return '';
+  };
+  await view.enqueue(['scan-0.pdf', 'scan-2499.pdf', 'new.pdf'].map(name => new File(['x'], name)));
+
+  expect(asked).toEqual(['scan-0.pdf', 'scan-2499.pdf']);
+});
+
 test('deleting a selection sends one request at a time', async () => {
   const requests = [];
   let active = 0;
