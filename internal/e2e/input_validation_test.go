@@ -135,7 +135,7 @@ func TestDatabaseFailureIsNotReportedAsMissing(t *testing.T) {
 	file := env.CreateFile(root, owner, "notes.txt", []byte("notes"))
 	settings := env.Settings.Get()
 	settings.ShareAllowUploadLinks = true
-	if err := env.Settings.Save(t.Context(), settings, owner.ID); err != nil {
+	if err := env.Settings.Save(t.Context(), settings, owner.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 

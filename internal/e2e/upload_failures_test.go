@@ -23,7 +23,7 @@ func uploadLinkPath(t *testing.T, env *testutil.TestEnv, owner *model.User, proj
 	t.Helper()
 	settings := env.Settings.Get()
 	settings.ShareAllowUploadLinks = true
-	if err := env.Settings.Save(t.Context(), settings, owner.ID); err != nil {
+	if err := env.Settings.Save(t.Context(), settings, owner.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 	rr := env.Request(http.MethodPost, "/api/v1/projects/"+project.Slug+"/share-links", map[string]any{

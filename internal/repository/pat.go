@@ -23,27 +23,32 @@ func NewPersonalAccessTokenRepository(db *DB) *PersonalAccessTokenRepository {
 	return &PersonalAccessTokenRepository{db: db}
 }
 
-func (r *PersonalAccessTokenRepository) Create(ctx context.Context, userID uuid.UUID, name string, expiresAt *time.Time, scope model.PATScope) (*model.PersonalAccessToken, string, error) {
+func (r *PersonalAccessTokenRepository) Create(ctx context.Context, userID uuid.UUID, name string, expiresAt *time.Time, scope model.PATScope, audit AuditEvent[*model.PersonalAccessToken]) (*model.PersonalAccessToken, string, error) {
 	raw, hash, err := generateToken(PersonalAccessTokenPrefix)
 	if err != nil {
 		return nil, "", err
 	}
 
-	result, err := r.db.Queries.CreatePAT(ctx, sqlc.CreatePATParams{
-		ID:        NewUUID(),
-		UserID:    userID,
-		Name:      name,
-		TokenHash: hash,
-		ExpiresAt: TimePtrToTimestamptz(expiresAt),
-		ProjectID: UUIDToNullable(scope.ProjectID),
-		ReadOnly:  scope.ReadOnly,
-		Admin:     scope.Admin,
+	pat, err := changeWithEvent(ctx, r.db, audit, func(queries *sqlc.Queries) (*model.PersonalAccessToken, error) {
+		result, err := queries.CreatePAT(ctx, sqlc.CreatePATParams{
+			ID:        NewUUID(),
+			UserID:    userID,
+			Name:      name,
+			TokenHash: hash,
+			ExpiresAt: TimePtrToTimestamptz(expiresAt),
+			ProjectID: UUIDToNullable(scope.ProjectID),
+			ReadOnly:  scope.ReadOnly,
+			Admin:     scope.Admin,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("failed to create personal access token: %w", err)
+		}
+		return patToModel(result), nil
 	})
 	if err != nil {
-		return nil, "", fmt.Errorf("failed to create personal access token: %w", err)
+		return nil, "", err
 	}
-
-	return patToModel(result), raw, nil
+	return pat, raw, nil
 }
 
 func (r *PersonalAccessTokenRepository) GetByToken(ctx context.Context, token string) (*model.PersonalAccessToken, error) {
@@ -84,15 +89,18 @@ func (r *PersonalAccessTokenRepository) ListByUser(ctx context.Context, userID u
 	return tokens, int(total), nil
 }
 
-func (r *PersonalAccessTokenRepository) Revoke(ctx context.Context, id, userID uuid.UUID) (*model.PersonalAccessToken, error) {
-	pat, err := r.db.Queries.RevokePAT(ctx, sqlc.RevokePATParams{ID: id, UserID: userID})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, ErrPersonalAccessTokenNotFound
-	}
-	if err != nil {
-		return nil, fmt.Errorf("failed to revoke personal access token: %w", err)
-	}
-	return patToModel(pat), nil
+func (r *PersonalAccessTokenRepository) Revoke(ctx context.Context, id, userID uuid.UUID, audit AuditEvent[*model.PersonalAccessToken]) error {
+	_, err := changeWithEvent(ctx, r.db, audit, func(queries *sqlc.Queries) (*model.PersonalAccessToken, error) {
+		pat, err := queries.RevokePAT(ctx, sqlc.RevokePATParams{ID: id, UserID: userID})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrPersonalAccessTokenNotFound
+		}
+		if err != nil {
+			return nil, fmt.Errorf("failed to revoke personal access token: %w", err)
+		}
+		return patToModel(pat), nil
+	})
+	return err
 }
 
 func (r *PersonalAccessTokenRepository) TouchLastUsed(ctx context.Context, id uuid.UUID) error {

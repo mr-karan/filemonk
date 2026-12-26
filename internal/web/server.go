@@ -48,6 +48,7 @@ type Deps struct {
 	Authorizer          *authorization.Evaluator
 	Authenticator       *middleware.Authenticator
 	AuditRepo           *repository.AuditRepository
+	Audit               *service.AuditService
 	JobRunner           *jobs.Runner
 	Settings            *service.SettingsService
 	PersonalWorkspace   *service.PersonalWorkspaceService

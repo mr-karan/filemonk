@@ -347,14 +347,18 @@ and every entry left in the queue is storage being paid for.
 
 ## The audit pipeline
 
-Every change to a file, folder, upload, or trash entry, and to a project, member,
-team, role, share link, or grant, writes its event in the same transaction as the
-change (`AuditEvent` in `internal/repository/audit.go`). If the change rolls
-back, there is no event. If the event cannot be written, the change fails and
-nothing has changed.
+An audited change writes its event in the same transaction (`AuditEvent` in
+`internal/repository/audit.go`). This covers files, folders, uploads, and the trash;
+projects, members, teams, roles, share links, and grants; and users, passwords,
+tokens, service accounts, SSO identities, and settings. If the change rolls back,
+there is no event. If the event cannot be written, the change fails and nothing has
+changed, with one exception: a failed user deletion may already have removed that
+person's name from entries in the trash.
 
-Most other events, such as downloads, sign-ins, and changes to passwords, tokens,
-and settings, go through a queue. Handlers pass `model.RequestFacts` and the audit
+Events that record no change go through a queue: downloads, use of share links,
+sign-ins, refused sign-ins, sign-outs, password reset requests, and test emails.
+Signing out, and signing in without a change to the account, must work even if the
+audit log cannot be written. Handlers pass `model.RequestFacts` and the audit
 entry to `AuditService.Log` in `internal/service/audit.go`. The request facts carry
 the client IP and user agent. A single writer drains the buffered channel of
 10,000 entries to PostgreSQL. A crash loses the entries that are still queued.
@@ -369,9 +373,8 @@ service drains the buffer before exiting.
 
 !!! note
     Dropping is acceptable for a download event under extreme load and is
-    not acceptable for a credential change. That is why credential writes
-    also have their audit record in the same transaction as the secret
-    (`StorageConfigService`).
+    not acceptable for a credential change. That is why a change never uses
+    the queue.
 
 Audit rows are built to outlive what they name: `actor_label` and
 `project_label` are captured at write time, so the record stays readable

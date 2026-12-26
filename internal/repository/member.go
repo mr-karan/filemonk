@@ -54,7 +54,32 @@ func (r *MemberRepository) Get(ctx context.Context, projectID, userID uuid.UUID)
 		}
 		return nil, fmt.Errorf("failed to get project member: %w", err)
 	}
-	return &model.ProjectMember{ProjectID: row.ProjectID, UserID: row.UserID, RoleID: row.RoleID, Role: model.Role(row.RoleSlug), RoleName: row.RoleName, CreatedAt: row.CreatedAt.Time}, nil
+	return memberToModel(row), nil
+}
+
+func memberToModel(row sqlc.GetProjectMemberRow) *model.ProjectMember {
+	return &model.ProjectMember{ProjectID: row.ProjectID, UserID: row.UserID, RoleID: row.RoleID, Role: model.Role(row.RoleSlug), RoleName: row.RoleName, CreatedAt: row.CreatedAt.Time}
+}
+
+// PreviousMember is a member as they were before a change.
+type PreviousMember struct {
+	*model.ProjectMember
+	Name, Email string
+}
+
+// lockMember keeps the member's role as it is until the transaction ends.
+func lockMember(ctx context.Context, queries *sqlc.Queries, projectID, userID uuid.UUID) (PreviousMember, error) {
+	if _, err := queries.LockProjectMember(ctx, sqlc.LockProjectMemberParams{ProjectID: projectID, UserID: userID}); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return PreviousMember{}, ErrMemberNotFound
+		}
+		return PreviousMember{}, fmt.Errorf("failed to lock project member: %w", err)
+	}
+	row, err := queries.GetProjectMember(ctx, sqlc.GetProjectMemberParams{ProjectID: projectID, UserID: userID})
+	if err != nil {
+		return PreviousMember{}, fmt.Errorf("failed to read the locked project member: %w", err)
+	}
+	return PreviousMember{ProjectMember: memberToModel(row), Name: row.UserName, Email: row.Email}, nil
 }
 
 func (r *MemberRepository) AddWithRoleID(ctx context.Context, member *model.ProjectMember, roleID uuid.UUID, audit AuditEvent[*model.ProjectMember]) error {
@@ -74,30 +99,36 @@ func (r *MemberRepository) AddWithRoleID(ctx context.Context, member *model.Proj
 	return err
 }
 
-func (r *MemberRepository) UpdateRoleID(ctx context.Context, projectID, userID, roleID uuid.UUID, audit AuditEvent[uuid.UUID]) error {
-	_, err := changeWithEvent(ctx, r.db, audit, func(queries *sqlc.Queries) (uuid.UUID, error) {
-		_, err := queries.UpdateProjectMemberRoleID(ctx, sqlc.UpdateProjectMemberRoleIDParams{
+// UpdateRoleID returns ErrMemberNotFound if the user is not a member.
+func (r *MemberRepository) UpdateRoleID(ctx context.Context, projectID, userID, roleID uuid.UUID, audit AuditEvent[PreviousMember]) error {
+	_, err := changeWithEvent(ctx, r.db, audit, func(queries *sqlc.Queries) (PreviousMember, error) {
+		previous, err := lockMember(ctx, queries, projectID, userID)
+		if err != nil {
+			return PreviousMember{}, err
+		}
+		if _, err := queries.UpdateProjectMemberRoleID(ctx, sqlc.UpdateProjectMemberRoleIDParams{
 			ProjectID: projectID,
 			UserID:    userID,
 			RoleID:    roleID,
-		})
-		if errors.Is(err, pgx.ErrNoRows) {
-			return uuid.Nil, ErrRoleNotFound
+		}); err != nil {
+			return PreviousMember{}, fmt.Errorf("failed to update project member role: %w", err)
 		}
-		if err != nil {
-			return uuid.Nil, fmt.Errorf("failed to update project member role: %w", err)
-		}
-		return userID, nil
+		return previous, nil
 	})
 	return err
 }
 
-func (r *MemberRepository) Remove(ctx context.Context, projectID, userID uuid.UUID, audit AuditEvent[uuid.UUID]) error {
-	_, err := changeWithEvent(ctx, r.db, audit, func(queries *sqlc.Queries) (uuid.UUID, error) {
-		if err := queries.RemoveProjectMember(ctx, sqlc.RemoveProjectMemberParams{ProjectID: projectID, UserID: userID}); err != nil {
-			return uuid.Nil, fmt.Errorf("failed to remove project member: %w", err)
+// Remove returns ErrMemberNotFound if the user is not a member.
+func (r *MemberRepository) Remove(ctx context.Context, projectID, userID uuid.UUID, audit AuditEvent[PreviousMember]) error {
+	_, err := changeWithEvent(ctx, r.db, audit, func(queries *sqlc.Queries) (PreviousMember, error) {
+		previous, err := lockMember(ctx, queries, projectID, userID)
+		if err != nil {
+			return PreviousMember{}, err
 		}
-		return userID, nil
+		if err := queries.RemoveProjectMember(ctx, sqlc.RemoveProjectMemberParams{ProjectID: projectID, UserID: userID}); err != nil {
+			return PreviousMember{}, fmt.Errorf("failed to remove project member: %w", err)
+		}
+		return previous, nil
 	})
 	return err
 }

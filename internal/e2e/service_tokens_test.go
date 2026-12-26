@@ -184,7 +184,7 @@ func TestExpiredTokenPages(t *testing.T) {
 	bot := createAutomationAccount(t, env, jwt, "Build")
 	past := time.Now().Add(-time.Hour)
 	for path, user := range map[string]model.User{"/tokens": *admin, "/admin/service-accounts/" + bot.ID.String() + "/tokens": bot} {
-		if _, _, err := env.PATRepo.Create(t.Context(), user.ID, "old", &past, model.PATScope{}); err != nil {
+		if _, _, err := env.PATRepo.Create(t.Context(), user.ID, "old", &past, model.PATScope{}, nil); err != nil {
 			t.Fatal(err)
 		}
 		res := workspaceSession(env, path, jwt)

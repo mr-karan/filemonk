@@ -119,7 +119,7 @@ func setAllowedDomains(t *testing.T, env *testutil.TestEnv, admin *model.User, d
 	t.Helper()
 	s := env.Settings.Get()
 	s.AllowedEmailDomains = domains
-	if err := env.Settings.Save(t.Context(), s, admin.ID); err != nil {
+	if err := env.Settings.Save(t.Context(), s, admin.ID, nil); err != nil {
 		t.Fatalf("save allowed domains: %v", err)
 	}
 }
@@ -218,7 +218,7 @@ func TestOIDCSignInBySubjectSurvivesEmailChange(t *testing.T) {
 	defer env.Close()
 
 	user := env.CreateUser("original@example.com", "Sam Carter", false)
-	if err := env.UserRepo.LinkOIDC(t.Context(), user.ID, "sso", fake.Issuer, "sub-sam"); err != nil {
+	if err := env.UserRepo.LinkOIDC(t.Context(), user.ID, "sso", fake.Issuer, "sub-sam", nil); err != nil {
 		t.Fatalf("LinkOIDC: %v", err)
 	}
 
@@ -537,7 +537,7 @@ func TestOIDCDeniesDomainOutsideAllowlist(t *testing.T) {
 
 		admin := env.CreateUser("admin@example.com", "Admin", true)
 		linked := env.CreateUser("contractor@other.example", "Contractor", false)
-		if err := env.UserRepo.LinkOIDC(t.Context(), linked.ID, "sso", fake.Issuer, "sub-linked"); err != nil {
+		if err := env.UserRepo.LinkOIDC(t.Context(), linked.ID, "sso", fake.Issuer, "sub-linked", nil); err != nil {
 			t.Fatalf("LinkOIDC: %v", err)
 		}
 		setAllowedDomains(t, env, admin, []string{"example.com"})
@@ -585,7 +585,7 @@ func TestOIDCDeniesEmailOwnedByAnotherIdentity(t *testing.T) {
 	defer env.Close()
 
 	existing := env.CreateUser("sam@example.com", "Sam", false)
-	if err := env.UserRepo.LinkOIDC(t.Context(), existing.ID, "sso", fake.Issuer, "sub-original"); err != nil {
+	if err := env.UserRepo.LinkOIDC(t.Context(), existing.ID, "sso", fake.Issuer, "sub-original", nil); err != nil {
 		t.Fatalf("LinkOIDC: %v", err)
 	}
 
@@ -614,7 +614,7 @@ func TestOIDCDoesNotLinkServiceAccount(t *testing.T) {
 	env := newOIDCEnv(t, fake)
 	defer env.Close()
 
-	svc, err := env.UserRepo.CreateServiceAccount(t.Context(), "CI Bot", "bot@"+repository.ServiceAccountDomain)
+	svc, err := env.UserRepo.CreateServiceAccount(t.Context(), "CI Bot", "bot@"+repository.ServiceAccountDomain, nil)
 	if err != nil {
 		t.Fatalf("CreateServiceAccount: %v", err)
 	}
@@ -898,7 +898,7 @@ func TestAdminUnlinksIdentity(t *testing.T) {
 
 	admin := env.CreateUser("admin@example.com", "Admin", true)
 	user := env.CreateUser("sam@example.com", "Sam Carter", false)
-	if err := env.UserRepo.LinkOIDC(t.Context(), user.ID, "sso", fake.Issuer, "sub-old"); err != nil {
+	if err := env.UserRepo.LinkOIDC(t.Context(), user.ID, "sso", fake.Issuer, "sub-old", nil); err != nil {
 		t.Fatalf("LinkOIDC: %v", err)
 	}
 
@@ -957,7 +957,7 @@ func TestUnlinkRequiresAdministrator(t *testing.T) {
 
 	member := env.CreateUser("member@example.com", "Member", false)
 	target := env.CreateUser("target@example.com", "Target", false)
-	if err := env.UserRepo.LinkOIDC(t.Context(), target.ID, "sso", fake.Issuer, "sub-target"); err != nil {
+	if err := env.UserRepo.LinkOIDC(t.Context(), target.ID, "sso", fake.Issuer, "sub-target", nil); err != nil {
 		t.Fatalf("LinkOIDC: %v", err)
 	}
 
@@ -1007,11 +1007,11 @@ func TestDisabledPasswordLoginRefusesPasswordPaths(t *testing.T) {
 	defer env.Close()
 
 	admin := env.CreateUser("admin@example.com", "Admin", true)
-	if err := env.UserRepo.LinkOIDC(t.Context(), admin.ID, "sso", fake.Issuer, "sub-admin"); err != nil {
+	if err := env.UserRepo.LinkOIDC(t.Context(), admin.ID, "sso", fake.Issuer, "sub-admin", nil); err != nil {
 		t.Fatalf("LinkOIDC: %v", err)
 	}
 	invited := env.CreateUser("sam@example.com", "Sam", false)
-	_, inviteToken, err := env.UserRepo.CreateInvite(t.Context(), invited.ID, &admin.ID, 24*60*60*1e9, repository.PurposeInvite)
+	_, inviteToken, err := env.UserRepo.CreateInvite(t.Context(), invited.ID, &admin.ID, 24*60*60*1e9, repository.PurposeInvite, nil)
 	if err != nil {
 		t.Fatalf("CreateInvite: %v", err)
 	}
@@ -1138,7 +1138,7 @@ func TestUnlinkedAdminCanReenablePasswordLogin(t *testing.T) {
 	defer env.Close()
 
 	linked := env.CreateUser("linked@example.com", "Linked", true)
-	if err := env.UserRepo.LinkOIDC(t.Context(), linked.ID, "sso", fake.Issuer, "sub-linked"); err != nil {
+	if err := env.UserRepo.LinkOIDC(t.Context(), linked.ID, "sso", fake.Issuer, "sub-linked", nil); err != nil {
 		t.Fatalf("LinkOIDC: %v", err)
 	}
 	env.AssertStatus(env.Request(http.MethodPut, "/api/v1/admin/settings", map[string]any{
@@ -1162,7 +1162,7 @@ func TestPasswordLoginGuardIgnoresLinksToUnconfiguredIssuers(t *testing.T) {
 	defer env.Close()
 
 	admin := env.CreateUser("admin@example.com", "Admin", true)
-	if err := env.UserRepo.LinkOIDC(t.Context(), admin.ID, "github", "https://github.com", "4242"); err != nil {
+	if err := env.UserRepo.LinkOIDC(t.Context(), admin.ID, "github", "https://github.com", "4242", nil); err != nil {
 		t.Fatalf("LinkOIDC: %v", err)
 	}
 	env.AssertStatus(env.Request(http.MethodPut, "/api/v1/admin/settings", map[string]any{
@@ -1181,7 +1181,7 @@ func TestAllowlistCannotExcludeAdminWhilePasswordsOff(t *testing.T) {
 	defer env.Close()
 
 	admin := env.CreateUser("admin@example.com", "Admin", true)
-	if err := env.UserRepo.LinkOIDC(t.Context(), admin.ID, "sso", fake.Issuer, "sub-admin"); err != nil {
+	if err := env.UserRepo.LinkOIDC(t.Context(), admin.ID, "sso", fake.Issuer, "sub-admin", nil); err != nil {
 		t.Fatalf("LinkOIDC: %v", err)
 	}
 	token := env.GetToken(admin)
@@ -1215,7 +1215,7 @@ func TestPasswordLoginSettingIgnoredWhenOIDCOff(t *testing.T) {
 	admin := env.CreateUser("admin@example.com", "Admin", true)
 	settings := env.Settings.Get()
 	settings.PasswordLoginEnabled = false
-	if err := env.Settings.Save(t.Context(), settings, admin.ID); err != nil {
+	if err := env.Settings.Save(t.Context(), settings, admin.ID, nil); err != nil {
 		t.Fatalf("save settings: %v", err)
 	}
 
@@ -1249,7 +1249,7 @@ func TestOIDCRenamingProviderKeyKeepsLinks(t *testing.T) {
 	defer env.Close()
 
 	user := env.CreateUser("sam@example.com", "Sam Carter", false)
-	if err := env.UserRepo.LinkOIDC(t.Context(), user.ID, "sso", fake.Issuer, "sub-sam"); err != nil {
+	if err := env.UserRepo.LinkOIDC(t.Context(), user.ID, "sso", fake.Issuer, "sub-sam", nil); err != nil {
 		t.Fatalf("LinkOIDC: %v", err)
 	}
 

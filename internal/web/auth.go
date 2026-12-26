@@ -131,7 +131,7 @@ func (s *Server) LoginSubmit(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) Logout(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie(middleware.RefreshCookie); err == nil && c.Value != "" {
-		if err := s.deps.TokenRepo.Revoke(r.Context(), c.Value); err != nil {
+		if err := service.SignOut(r.Context(), s.deps.TokenRepo, s.deps.Audit, middleware.RequestFacts(r.Context()), c.Value); err != nil {
 			// A token that can't be revoked is still cleared client-side;
 			// log it and carry on so sign-out never appears to fail.
 			s.deps.Logger.Warn("failed to revoke refresh token on logout", "error", err)

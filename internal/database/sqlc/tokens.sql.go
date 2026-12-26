@@ -359,13 +359,25 @@ func (q *Queries) RevokePAT(ctx context.Context, arg RevokePATParams) (PersonalA
 	return i, err
 }
 
-const revokeRefreshToken = `-- name: RevokeRefreshToken :exec
-UPDATE refresh_tokens SET revoked_at = NOW() WHERE token_hash = $1
+const revokeRefreshToken = `-- name: RevokeRefreshToken :one
+UPDATE refresh_tokens t SET revoked_at = NOW()
+FROM users u
+WHERE t.token_hash = $1 AND t.revoked_at IS NULL AND u.id = t.user_id
+RETURNING u.id, u.email, u.name
 `
 
-func (q *Queries) RevokeRefreshToken(ctx context.Context, tokenHash string) error {
-	_, err := q.db.Exec(ctx, revokeRefreshToken, tokenHash)
-	return err
+type RevokeRefreshTokenRow struct {
+	ID    uuid.UUID `db:"id" json:"id"`
+	Email string    `db:"email" json:"email"`
+	Name  string    `db:"name" json:"name"`
+}
+
+// Returns the account whose session ended, or no row if it had already ended.
+func (q *Queries) RevokeRefreshToken(ctx context.Context, tokenHash string) (RevokeRefreshTokenRow, error) {
+	row := q.db.QueryRow(ctx, revokeRefreshToken, tokenHash)
+	var i RevokeRefreshTokenRow
+	err := row.Scan(&i.ID, &i.Email, &i.Name)
+	return i, err
 }
 
 const revokeRefreshTokenFamily = `-- name: RevokeRefreshTokenFamily :exec

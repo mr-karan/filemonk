@@ -385,7 +385,7 @@ func TestFailedScheduledPurgeWorksOnTheNextRun(t *testing.T) {
 	root := env.GetRootFolder(project)
 	settings := env.Settings.Get()
 	settings.TrashRetentionDays = 30
-	if err := env.Settings.Save(t.Context(), settings, owner.ID); err != nil {
+	if err := env.Settings.Save(t.Context(), settings, owner.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 	folder := env.CreateFolder(project, owner, "folder", &root.ID)

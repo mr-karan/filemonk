@@ -134,7 +134,7 @@ func TestArchiveAuthorization(t *testing.T) {
 		env.AssertStatus(env.Request(http.MethodGet, locked+"/download?archive=list", nil, ""), http.StatusUnauthorized)
 		settings := env.Settings.Get()
 		settings.ShareAllowUploadLinks = true
-		if err := env.Settings.Save(t.Context(), settings, owner.ID); err != nil {
+		if err := env.Settings.Save(t.Context(), settings, owner.ID, nil); err != nil {
 			t.Fatal(err)
 		}
 		drop := createLink(t, linkRequest{ResourceType: "folder", ResourceID: sharedFolder.ID, AllowUpload: true})

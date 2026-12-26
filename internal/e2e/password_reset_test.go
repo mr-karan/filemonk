@@ -105,7 +105,7 @@ func TestPasswordResetAuditsRequestFacts(t *testing.T) {
 	}
 	if err := repository.NewSMTPRepository(env.DB).Save(t.Context(), &repository.SMTPConfig{
 		Host: host, Port: port, FromAddress: "filemonk@example.test", TLSMode: repository.TLSNone,
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -150,7 +150,7 @@ func configuredResetMail(t *testing.T, env *testutil.TestEnv) *service.MailServi
 	t.Cleanup(mail.Close)
 	if err := mail.SaveRelay(t.Context(), &repository.SMTPConfig{
 		Host: "relay.example.test", Port: 25, FromAddress: "filemonk@example.test", TLSMode: repository.TLSNone,
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := mail.Relay(t.Context()); err != nil {
@@ -223,7 +223,7 @@ func TestPasswordResetSkipsDeactivatedAccountsBeforeCooldown(t *testing.T) {
 	}
 	if err := repository.NewSMTPRepository(env.DB).Save(t.Context(), &repository.SMTPConfig{
 		Host: host, Port: port, FromAddress: "filemonk@example.test", TLSMode: repository.TLSNone,
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatal(err)
 	}
 

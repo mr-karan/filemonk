@@ -141,6 +141,10 @@ func writeJSONString(b *bytes.Buffer, s string) {
 // OpenStorageBackend builds the client used by both startup and settings edits.
 type OpenStorageBackend func(context.Context, repository.StorageLocation, StorageCredentials) (storage.Backend, error)
 
+// ErrStorageNotSaved means that a configuration works, but the database did not
+// store it.
+var ErrStorageNotSaved = errors.New("the storage configuration was not saved")
+
 const storageProbeTimeout = 30 * time.Second
 
 func OpenLiveStorageBackend(ctx context.Context, loc repository.StorageLocation, creds StorageCredentials) (storage.Backend, error) {
@@ -378,7 +382,10 @@ func (s *StorageConfigService) apply(ctx context.Context, previous model.Storage
 		return nil, fmt.Errorf("this storage configuration was not saved because it does not work: %w", err)
 	}
 	if err := save(); err != nil {
-		return nil, err
+		if repository.IsUniqueViolation(err) || errors.Is(err, repository.ErrStorageLocationNotFound) || errors.Is(err, repository.ErrStorageCredentialNotFound) {
+			return nil, err
+		}
+		return nil, fmt.Errorf("%w: %w", ErrStorageNotSaved, err)
 	}
 	if loc.State == repository.StorageStateActive {
 		s.backends.ReplaceActiveBackend(previous, loc.Type, backend)
@@ -461,16 +468,17 @@ func (s *StorageConfigService) Create(ctx context.Context, in StorageLocationInp
 
 	return s.apply(ctx, loc.Type, &loc, creds, func() error {
 		if envelope == nil {
-			return s.repo.Create(ctx, &loc)
+			return s.repo.Create(ctx, &loc, locationEvent(facts, model.AuditStorageLocationCreate))
 		}
-		return s.repo.CreateWithCredential(ctx, &loc, envelope, s.auditFor(facts, model.AuditStorageCredentialCreate, loc))
+		return s.repo.CreateWithCredential(ctx, &loc, envelope,
+			s.auditFor(facts, model.AuditStorageCredentialCreate, loc), locationEvent(facts, model.AuditStorageLocationCreate))
 	})
 }
 
 // Update freezes storage identity once it holds data. In-flight multipart
 // uploads and issued presigned URLs still point at the old bucket, and
 // changing the configuration does not move objects.
-func (s *StorageConfigService) Update(ctx context.Context, id uuid.UUID, in StorageLocationInput) (*StorageLocationView, error) {
+func (s *StorageConfigService) Update(ctx context.Context, id uuid.UUID, in StorageLocationInput, facts model.RequestFacts) (*StorageLocationView, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -529,7 +537,7 @@ func (s *StorageConfigService) Update(ctx context.Context, id uuid.UUID, in Stor
 		return nil, err
 	}
 	return s.apply(ctx, existing.Type, &updated, creds, func() error {
-		return s.repo.Update(ctx, &updated)
+		return s.repo.Update(ctx, &updated, locationEvent(facts, model.AuditStorageLocationUpdate))
 	})
 }
 
@@ -613,6 +621,17 @@ func (s *StorageConfigService) auditFor(facts model.RequestFacts, action model.A
 	}
 }
 
+func locationEvent(facts model.RequestFacts, action model.AuditAction) repository.AuditEvent[*repository.StorageLocation] {
+	return func(loc *repository.StorageLocation) *model.AuditLog {
+		return NewAuditLog(facts, AuditEntry{
+			Action:       action,
+			ResourceType: "storage_location",
+			ResourceID:   loc.ID,
+			Metadata:     model.JSONB{"name": loc.Name, "type": loc.Type},
+		})
+	}
+}
+
 // Credentials returns the credential a location resolves to right now.
 //
 // Credentials never sends the secret to a client or writes the credential row.
@@ -691,7 +710,7 @@ func (s *StorageConfigService) seedFromConfig(ctx context.Context, cfg config.St
 		CredentialMode: repository.CredentialModeExternal,
 		State:          repository.StorageStateActive,
 	}
-	if err := s.repo.Create(ctx, &local); err != nil {
+	if err := s.repo.Create(ctx, &local, nil); err != nil {
 		return fmt.Errorf("failed to seed the local storage location: %w", err)
 	}
 
@@ -714,7 +733,7 @@ func (s *StorageConfigService) seedFromConfig(ctx context.Context, cfg config.St
 		CredentialMode: repository.CredentialModeExternal,
 		State:          repository.StorageStateActive,
 	}
-	if err := s.repo.Create(ctx, &s3); err != nil {
+	if err := s.repo.Create(ctx, &s3, nil); err != nil {
 		return fmt.Errorf("failed to seed the S3 storage location: %w", err)
 	}
 

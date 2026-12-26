@@ -9,6 +9,7 @@ import (
 var (
 	ErrGroupNotFound               = errors.New("group not found")
 	ErrIdentityLinked              = errors.New("account already has a linked identity")
+	ErrMemberNotFound              = errors.New("project member not found")
 	ErrNotGroupMember              = errors.New("user is not in the group")
 	ErrPersonalAccessTokenNotFound = errors.New("personal access token not found")
 	ErrShareGrantNotFound          = errors.New("share grant not found")
