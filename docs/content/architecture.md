@@ -353,8 +353,8 @@ change (`AuditEvent` in `internal/repository/audit.go`). If the change rolls
 back, there is no event. If the event cannot be written, the change fails and
 nothing has changed.
 
-Most other events, such as downloads, sign-ins, and changes to users and
-settings, go through a queue. Handlers pass `model.RequestFacts` and the audit
+Most other events, such as downloads, sign-ins, and changes to passwords, tokens,
+and settings, go through a queue. Handlers pass `model.RequestFacts` and the audit
 entry to `AuditService.Log` in `internal/service/audit.go`. The request facts carry
 the client IP and user agent. A single writer drains the buffered channel of
 10,000 entries to PostgreSQL. A crash loses the entries that are still queued.
