@@ -82,16 +82,23 @@ func (m *projectMutation) lockFile(ctx context.Context, id uuid.UUID, notFound e
 	return row, nil
 }
 
-func (m *projectMutation) lockFileInProject(ctx context.Context, id uuid.UUID, check authorization.FileMutationCheck, notFound error) error {
+func (m *projectMutation) lockFileInProject(ctx context.Context, id uuid.UUID, check authorization.FileMutationCheck, notFound error) (*FileWithPath, error) {
 	row, err := m.lockFile(ctx, id, notFound)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	parent, err := m.lockFolder(ctx, row.FolderID, notFound)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return m.checkFile(ctx, row, parent.Path, check)
+	if err := m.checkFile(ctx, row, parent.Path, check); err != nil {
+		return nil, err
+	}
+	file, err := fileToModel(row)
+	if err != nil {
+		return nil, err
+	}
+	return &FileWithPath{File: file, FolderPath: parent.Path}, nil
 }
 
 func (m *projectMutation) checkFile(ctx context.Context, row sqlc.File, folderPath string, check authorization.FileMutationCheck) error {

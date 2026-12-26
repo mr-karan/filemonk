@@ -86,7 +86,17 @@ func folderCheck(actor Actor, action authorization.Action, additional ...authori
 	}
 }
 
+// record queues an event for an action that changed nothing. A change passes
+// auditLog to the repository, which writes it in the change's transaction.
 func (o *Operations) record(actor Actor, project *model.Project, role string, action model.AuditAction, resource authorization.Resource, metadata model.JSONB) {
+	o.deps.Audit.Log(actor.auditFacts(), auditEntry(actor, project, role, action, resource, metadata))
+}
+
+func auditLog(actor Actor, project *model.Project, role string, action model.AuditAction, resource authorization.Resource, metadata model.JSONB) *model.AuditLog {
+	return service.NewAuditLog(actor.auditFacts(), auditEntry(actor, project, role, action, resource, metadata))
+}
+
+func auditEntry(actor Actor, project *model.Project, role string, action model.AuditAction, resource authorization.Resource, metadata model.JSONB) service.AuditEntry {
 	if actor.Access == SharedAccess {
 		metadata["shared"] = true
 		metadata["role"] = role
@@ -106,7 +116,7 @@ func (o *Operations) record(actor Actor, project *model.Project, role string, ac
 		entry.UserID = nil
 		entry.ActorLabel = "anonymous via share link"
 	}
-	o.deps.Audit.Log(actor.auditFacts(), entry)
+	return entry
 }
 
 func (actor Actor) auditFacts() model.RequestFacts {

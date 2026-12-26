@@ -94,15 +94,15 @@ type FileChangeResult struct {
 	DestinationFolderPath string
 }
 
-func (r *TreeStore) UpdateFile(ctx context.Context, projectID, fileID uuid.UUID, changes FileChanges, check authorization.FileMutationCheck) (*FileChangeResult, error) {
-	return r.updateFile(ctx, projectID, fileID, changes, check, nil)
+func (r *TreeStore) UpdateFile(ctx context.Context, projectID, fileID uuid.UUID, changes FileChanges, check authorization.FileMutationCheck, audit AuditEvent[*FileChangeResult]) (*FileChangeResult, error) {
+	return r.updateFile(ctx, projectID, fileID, changes, check, nil, audit)
 }
 
-func (r *TreeStore) MoveFile(ctx context.Context, projectID, fileID uuid.UUID, move EntryMove, nameAllowed func(string) bool, check authorization.FileMutationCheck) (*FileChangeResult, error) {
-	return r.updateFile(ctx, projectID, fileID, FileChanges{Name: &move.Name, FolderID: &move.ParentID, NameAllowed: nameAllowed}, check, &move)
+func (r *TreeStore) MoveFile(ctx context.Context, projectID, fileID uuid.UUID, move EntryMove, nameAllowed func(string) bool, check authorization.FileMutationCheck, audit AuditEvent[*FileChangeResult]) (*FileChangeResult, error) {
+	return r.updateFile(ctx, projectID, fileID, FileChanges{Name: &move.Name, FolderID: &move.ParentID, NameAllowed: nameAllowed}, check, &move, audit)
 }
 
-func (r *TreeStore) updateFile(ctx context.Context, projectID, fileID uuid.UUID, changes FileChanges, check authorization.FileMutationCheck, move *EntryMove) (*FileChangeResult, error) {
+func (r *TreeStore) updateFile(ctx context.Context, projectID, fileID uuid.UUID, changes FileChanges, check authorization.FileMutationCheck, move *EntryMove, audit AuditEvent[*FileChangeResult]) (*FileChangeResult, error) {
 	return mutateProject(ctx, r.db, projectID, false, func(m *projectMutation) (*FileChangeResult, error) {
 		q := m.q
 		current, err := m.lockFile(ctx, fileID, ErrEntryNotFound)
@@ -159,10 +159,11 @@ func (r *TreeStore) updateFile(ctx context.Context, projectID, fileID uuid.UUID,
 		if err != nil {
 			return nil, err
 		}
-		return &FileChangeResult{
+		change := &FileChangeResult{
 			File: file, SourceName: current.Name,
 			SourcePath: entryPath(sourceParent.Path, current.Name), DestinationFolderPath: destinationPath,
-		}, nil
+		}
+		return change, audit.record(ctx, m, change)
 	})
 }
 
@@ -185,15 +186,15 @@ type FolderChangeResult struct {
 	SourcePath string
 }
 
-func (r *TreeStore) UpdateFolder(ctx context.Context, projectID, folderID uuid.UUID, changes FolderChanges, check authorization.FolderMutationCheck) (*FolderChangeResult, error) {
-	return r.updateFolder(ctx, projectID, folderID, changes, check, nil)
+func (r *TreeStore) UpdateFolder(ctx context.Context, projectID, folderID uuid.UUID, changes FolderChanges, check authorization.FolderMutationCheck, audit AuditEvent[*FolderChangeResult]) (*FolderChangeResult, error) {
+	return r.updateFolder(ctx, projectID, folderID, changes, check, nil, audit)
 }
 
-func (r *TreeStore) MoveFolder(ctx context.Context, projectID, folderID uuid.UUID, move EntryMove, check authorization.FolderMutationCheck) (*FolderChangeResult, error) {
-	return r.updateFolder(ctx, projectID, folderID, FolderChanges{Name: &move.Name, ParentID: &move.ParentID}, check, &move)
+func (r *TreeStore) MoveFolder(ctx context.Context, projectID, folderID uuid.UUID, move EntryMove, check authorization.FolderMutationCheck, audit AuditEvent[*FolderChangeResult]) (*FolderChangeResult, error) {
+	return r.updateFolder(ctx, projectID, folderID, FolderChanges{Name: &move.Name, ParentID: &move.ParentID}, check, &move, audit)
 }
 
-func (r *TreeStore) updateFolder(ctx context.Context, projectID, folderID uuid.UUID, changes FolderChanges, check authorization.FolderMutationCheck, move *EntryMove) (*FolderChangeResult, error) {
+func (r *TreeStore) updateFolder(ctx context.Context, projectID, folderID uuid.UUID, changes FolderChanges, check authorization.FolderMutationCheck, move *EntryMove, audit AuditEvent[*FolderChangeResult]) (*FolderChangeResult, error) {
 	return mutateProject(ctx, r.db, projectID, false, func(m *projectMutation) (*FolderChangeResult, error) {
 		q := m.q
 		row, err := m.lockMutableFolder(ctx, folderID, ErrEntryNotFound)
@@ -247,7 +248,8 @@ func (r *TreeStore) updateFolder(ctx context.Context, projectID, folderID uuid.U
 			}
 		}
 
-		return &FolderChangeResult{Folder: folderToModel(result), SourcePath: row.Path}, nil
+		change := &FolderChangeResult{Folder: folderToModel(result), SourcePath: row.Path}
+		return change, audit.record(ctx, m, change)
 	})
 }
 

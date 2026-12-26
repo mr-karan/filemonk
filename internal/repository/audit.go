@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/mr-karan/filemonk/internal/database/sqlc"
+	"github.com/mr-karan/filemonk/internal/metrics"
 	"github.com/mr-karan/filemonk/internal/model"
 )
 
@@ -37,6 +38,25 @@ func (r *AuditRepository) CreateBatch(ctx context.Context, entries []*model.Audi
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("failed to commit audit batch: %w", err)
 	}
+	return nil
+}
+
+// AuditEvent describes a change to the audit log. It runs inside the change's
+// transaction, so it must not query the database: a second connection could
+// wait for one held by a change that waits for this change's lock.
+type AuditEvent[T any] func(change T) *model.AuditLog
+
+// record writes the event with the change, so neither exists without the other.
+// A nil event records nothing.
+func (event AuditEvent[T]) record(ctx context.Context, m *projectMutation, change T) error {
+	if event == nil {
+		return nil
+	}
+	if err := createAuditBatch(ctx, m.q, []*model.AuditLog{event(change)}); err != nil {
+		metrics.AuditLogWriteErrors.Inc()
+		return err
+	}
+	metrics.AuditLogsTotal.Inc()
 	return nil
 }
 

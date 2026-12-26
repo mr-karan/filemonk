@@ -180,11 +180,14 @@ func (o *Operations) Copy(ctx context.Context, actor Actor, project *model.Proje
 		MimeType: source.MimeType, StorageKey: storage.NewObjectKey(project.ID), ChecksumSHA256: source.ChecksumSHA256,
 		Metadata: model.JSONB{}, UploadedBy: actor.Principal.ID,
 	}
-	if err := o.writeNew(ctx, project, file, atFolder(dst.Parent.Path, folderCheck(actor, authorization.ActionFileUpload)), nil, source.StorageKey, replacement, model.UploadConflictError, ttl); err != nil {
+	audit := func(file *repository.FileWithPath) *model.AuditLog {
+		metadata := file.AuditMetadata(file.FolderPath)
+		metadata["from"], metadata["to"] = sourcePath, metadata["path"]
+		return auditLog(actor, project, role, model.AuditFileCopy, authorization.FileResource(project.ID, file.ID), metadata)
+	}
+	if err := o.writeNew(ctx, project, file, atFolder(dst.Parent.Path, folderCheck(actor, authorization.ActionFileUpload)), nil, source.StorageKey, replacement, model.UploadConflictError, ttl, audit); err != nil {
 		return TransferResult{}, err
 	}
-	o.record(actor, project, role, model.AuditFileCopy, authorization.FileResource(project.ID, file.ID),
-		model.JSONB{"from": sourcePath, "to": path.Join(dst.Parent.Path, dst.Name), "path": path.Join(dst.Parent.Path, dst.Name), "name": dst.Name, "size_bytes": file.SizeBytes})
 	return TransferResult{Created: created}, nil
 }
 

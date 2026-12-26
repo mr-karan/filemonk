@@ -713,7 +713,7 @@ func TestEveryDeleteSurfaceUsesTheTrash(t *testing.T) {
 
 		// Put one of them in the trash first — this is the file whose object
 		// used to be left behind with nothing referencing it.
-		if err := env.Tree.TrashFile(ctx, project.ID, trashed.ID, owner.ID, testutil.AllowFileMutation); err != nil {
+		if err := env.Tree.TrashFile(ctx, project.ID, trashed.ID, owner.ID, testutil.AllowFileMutation, nil); err != nil {
 			t.Fatalf("failed to trash: %v", err)
 		}
 

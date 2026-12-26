@@ -56,7 +56,7 @@ func TestTrashedGrantConfersNothing(t *testing.T) {
 		t.Fatalf("failed to move target out: %v", err)
 	}
 
-	if err := env.Tree.TrashFolder(ctx, project.ID, shared.ID, owner.ID, testutil.AllowFolderMutation); err != nil {
+	if err := env.Tree.TrashFolder(ctx, project.ID, shared.ID, owner.ID, testutil.AllowFolderMutation, nil); err != nil {
 		t.Fatalf("failed to trash the granted folder: %v", err)
 	}
 

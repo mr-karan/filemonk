@@ -23,12 +23,12 @@ func AllowFileMutation(context.Context, authorization.FileSnapshot, authorizatio
 }
 
 func (e *TestEnv) RenameFile(ctx context.Context, projectID, fileID uuid.UUID, name string, check authorization.FileMutationCheck) error {
-	_, err := e.Tree.UpdateFile(ctx, projectID, fileID, repository.FileChanges{Name: &name}, check)
+	_, err := e.Tree.UpdateFile(ctx, projectID, fileID, repository.FileChanges{Name: &name}, check, nil)
 	return err
 }
 
 func (e *TestEnv) RenameFolder(ctx context.Context, projectID, folderID uuid.UUID, name string, check authorization.FolderMutationCheck) (string, error) {
-	folder, err := e.Tree.UpdateFolder(ctx, projectID, folderID, repository.FolderChanges{Name: &name}, check)
+	folder, err := e.Tree.UpdateFolder(ctx, projectID, folderID, repository.FolderChanges{Name: &name}, check, nil)
 	if err != nil {
 		return "", err
 	}
@@ -39,7 +39,7 @@ func (e *TestEnv) RelocateFolder(ctx context.Context, projectID uuid.UUID, folde
 	current, err := e.Tree.UpdateFolder(ctx, projectID, folder.ID, repository.FolderChanges{
 		Name: &folder.Name, ParentID: folder.ParentID,
 		DefaultTTLDays: folder.DefaultTTLDays, ClearTTL: folder.DefaultTTLDays == nil,
-	}, AllowFolderMutation)
+	}, AllowFolderMutation, nil)
 	if err != nil {
 		return err
 	}

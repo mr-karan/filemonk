@@ -175,10 +175,9 @@ func (s *AuditService) writeBatch(ctx context.Context, entries []*model.AuditLog
 	}
 }
 
-// Log queues an entry for asynchronous persistence. It returns nothing:
-// failures to persist are already logged, counted in metrics.AuditLogsDropped
-// and dropped visibly, so a caller had nothing useful to do with an error.
-func (s *AuditService) Log(facts model.RequestFacts, entry AuditEntry) {
+// NewAuditLog combines an entry with the request it came from. Queued events
+// and events written with their change are both built here.
+func NewAuditLog(facts model.RequestFacts, entry AuditEntry) *model.AuditLog {
 	entry.fillFromRequest(facts)
 	if facts.TokenID != uuid.Nil || facts.Via != "" || (facts.ActorName != "" && entry.UserID != nil) {
 		if entry.Metadata == nil {
@@ -194,7 +193,14 @@ func (s *AuditService) Log(facts model.RequestFacts, entry AuditEntry) {
 			entry.Metadata["actor_name"] = facts.ActorName
 		}
 	}
-	log := entry.toLog(facts.IPAddress, facts.UserAgent)
+	return entry.toLog(facts.IPAddress, facts.UserAgent)
+}
+
+// Log queues an entry for asynchronous persistence. It returns nothing:
+// failures to persist are already logged, counted in metrics.AuditLogsDropped
+// and dropped visibly, so a caller had nothing useful to do with an error.
+func (s *AuditService) Log(facts model.RequestFacts, entry AuditEntry) {
+	log := NewAuditLog(facts, entry)
 
 	select {
 	case s.buffer <- &auditLog{log: log}:
