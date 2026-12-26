@@ -63,7 +63,8 @@ func refuse(t *testing.T, env *testutil.TestEnv, trigger string) (allow func()) 
 }
 
 // raise makes the database raise a message on a change until the returned
-// function runs.
+// function runs. It also removes the trigger in a cleanup, so a test that passes
+// its own t must leave closing env to NewTestEnv.
 func raise(t *testing.T, env *testutil.TestEnv, message, trigger string) (remove func()) {
 	t.Helper()
 	if _, err := env.DB.Pool.Exec(t.Context(), `
@@ -378,7 +379,6 @@ func TestFailedPurgeKeepsRowsAndObjectsInStep(t *testing.T) {
 
 func TestFailedScheduledPurgeWorksOnTheNextRun(t *testing.T) {
 	env := testutil.NewTestEnv(t)
-	defer env.Close()
 
 	owner := env.CreateUser("scheduled-purge@test.com", "Owner", true)
 	project := env.CreateProject(owner, "Scheduled purge", "scheduled-purge")
@@ -420,7 +420,6 @@ func TestFailedScheduledPurgeWorksOnTheNextRun(t *testing.T) {
 
 func TestReaperClearsTheEntryOfAnObjectItAlreadyDeleted(t *testing.T) {
 	env := testutil.NewTestEnv(t)
-	defer env.Close()
 
 	const key = "deleted-but-queued"
 	backend := env.StorageManager.GetDefaultBackend()
