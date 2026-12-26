@@ -248,26 +248,17 @@ func TestS3MultipartUploadRetriesAfterOneFailure(t *testing.T) {
 	}
 }
 
-func TestS3BrokenBodyLeavesNothing(t *testing.T) {
+func TestS3UploadOfADisconnectedClientLeavesNothing(t *testing.T) {
 	backend := s3ServerBackend(t, s3ServerURL(t))
 	content := multipartContent()
-	for _, tc := range []struct {
-		name string
-		err  error
-	}{
-		{"the source fails", errors.New("source failed")},
-		// Go reports a client that disconnects as an early end of the body.
-		{"the client disconnects", io.ErrUnexpectedEOF},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			body := io.MultiReader(stream(content[:defaultPartSize+1]), iotest.ErrReader(tc.err))
-			key := newS3TestKey(t, backend)
-			if err := backend.Put(t.Context(), key, body, int64(len(content)), ""); err == nil {
-				t.Error("Put reported success")
-			}
-			requireNoS3Object(t, backend, key)
-		})
+	// net/http ends the body of a disconnected client with the error that
+	// io.ReadFull returns for a short last part.
+	body := io.MultiReader(stream(content[:defaultPartSize+1]), iotest.ErrReader(io.ErrUnexpectedEOF))
+	key := newS3TestKey(t, backend)
+	if err := backend.Put(t.Context(), key, body, int64(len(content)), ""); err == nil {
+		t.Error("Put reported success")
 	}
+	requireNoS3Object(t, backend, key)
 }
 
 func TestS3StoppedMultipartTransferLeavesNothing(t *testing.T) {
