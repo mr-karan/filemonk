@@ -273,14 +273,14 @@ func (q *Queries) PublishFileRevision(ctx context.Context, arg PublishFileRevisi
 }
 
 const recordFileRevisionCreation = `-- name: RecordFileRevisionCreation :exec
-INSERT INTO audit_logs (id, project_id, project_label, user_id, actor_label, action, resource_type, resource_id, ip_address, user_agent, metadata)
+INSERT INTO audit_logs (id, project_id, project_label, user_id, actor_label, action, resource_type, resource_id, ip_address, user_agent, metadata, created_at)
 SELECT $1, p.id, p.name, u.id, u.email, $2, 'file', f.id,
        $3, $4,
        jsonb_strip_nulls(jsonb_build_object(
            'actor_name', u.name, 'name', f.name, 'path', rtrim(fo.path, '/') || '/' || f.name, 'size_bytes', f.size_bytes,
            'revision_id', f.revision_id, 'revision_number', f.revision_number, 'replaced', true,
            'previous_revision_id', $5::uuid, 'via', $6::text
-       ))
+       )), clock_timestamp()
 FROM files f JOIN folders fo ON fo.id = f.folder_id JOIN projects p ON p.id = fo.project_id JOIN users u ON u.id = f.uploaded_by
 WHERE f.id = $7
 `

@@ -19,22 +19,22 @@ var ErrRevisionConflict = errors.New("file version changed; reload the file befo
 
 // CreateFileWithinQuota expects the object to be registered in the deletion queue.
 func (r *TreeStore) CreateFileWithinQuota(ctx context.Context, projectID uuid.UUID, file *model.File, destination authorization.FolderMutationCheck) error {
-	return r.CreateFileWithConflictPolicy(ctx, projectID, file, destination, model.UploadConflictError)
+	return r.CreateFileWithConflictPolicy(ctx, projectID, file, destination, model.UploadConflictError, nil)
 }
 
-func (r *TreeStore) CreateFileWithConflictPolicy(ctx context.Context, projectID uuid.UUID, file *model.File, destination authorization.FolderMutationCheck, policy model.UploadConflictPolicy) error {
-	return r.createFileWithinQuota(ctx, projectID, file, nil, destination, nil, policy)
+func (r *TreeStore) CreateFileWithConflictPolicy(ctx context.Context, projectID uuid.UUID, file *model.File, destination authorization.FolderMutationCheck, policy model.UploadConflictPolicy, audit AuditEvent[*FileWithPath]) error {
+	return r.createFileWithinQuota(ctx, projectID, file, nil, destination, nil, policy, audit)
 }
 
 // CreateFileReplacing publishes a copy and trashes its pinned destination in
 // the same transaction, so any publication failure leaves the target live.
-func (r *TreeStore) CreateFileReplacing(ctx context.Context, projectID uuid.UUID, file *model.File, destination authorization.FolderMutationCheck, replacement EntryMove) error {
-	return r.createFileWithinQuota(ctx, projectID, file, nil, destination, &replacement, model.UploadConflictError)
+func (r *TreeStore) CreateFileReplacing(ctx context.Context, projectID uuid.UUID, file *model.File, destination authorization.FolderMutationCheck, replacement EntryMove, audit AuditEvent[*FileWithPath]) error {
+	return r.createFileWithinQuota(ctx, projectID, file, nil, destination, &replacement, model.UploadConflictError, audit)
 }
 
 // PublishUpload applies versionLimit only when replacing an existing file.
-func (r *TreeStore) PublishUpload(ctx context.Context, projectID, uploadID, lease uuid.UUID, file *model.File, versionLimit int, target authorization.FileMutationCheck, destination authorization.FolderMutationCheck, facts model.RequestFacts) error {
-	return r.createFileWithinQuota(ctx, projectID, file, &uploadPublication{id: uploadID, lease: lease, versionLimit: versionLimit, target: target, facts: facts}, destination, nil, model.UploadConflictError)
+func (r *TreeStore) PublishUpload(ctx context.Context, projectID, uploadID, lease uuid.UUID, file *model.File, versionLimit int, target authorization.FileMutationCheck, destination authorization.FolderMutationCheck, facts model.RequestFacts, audit AuditEvent[*FileWithPath]) error {
+	return r.createFileWithinQuota(ctx, projectID, file, &uploadPublication{id: uploadID, lease: lease, versionLimit: versionLimit, target: target, facts: facts}, destination, nil, model.UploadConflictError, audit)
 }
 
 type uploadPublication struct {
@@ -45,7 +45,7 @@ type uploadPublication struct {
 	facts        model.RequestFacts
 }
 
-func (r *TreeStore) createFileWithinQuota(ctx context.Context, projectID uuid.UUID, file *model.File, upload *uploadPublication, destination authorization.FolderMutationCheck, replacement *EntryMove, policy model.UploadConflictPolicy) error {
+func (r *TreeStore) createFileWithinQuota(ctx context.Context, projectID uuid.UUID, file *model.File, upload *uploadPublication, destination authorization.FolderMutationCheck, replacement *EntryMove, policy model.UploadConflictPolicy, audit AuditEvent[*FileWithPath]) error {
 	return r.db.mutateProject(ctx, projectID, true, func(m *projectMutation) error {
 		queries := m.q
 		var replaceID, expected *uuid.UUID
@@ -63,8 +63,10 @@ func (r *TreeStore) createFileWithinQuota(ctx context.Context, projectID uuid.UU
 			policy = model.UploadConflictPolicy(staged.ConflictPolicy)
 			replaceID, expected = NullableToUUIDPtr(staged.ReplaceFileID), NullableToUUIDPtr(staged.ExpectedRevisionID)
 		}
+		var folderPath string
 		if replaceID != nil {
-			if err := m.replaceContent(ctx, *replaceID, *expected, file, upload.versionLimit, nil, upload.target, upload.facts, reservation); err != nil {
+			var err error
+			if folderPath, err = m.replaceContent(ctx, *replaceID, *expected, file, upload.versionLimit, nil, upload.target, upload.facts, reservation); err != nil {
 				return err
 			}
 		} else {
@@ -100,6 +102,7 @@ func (r *TreeStore) createFileWithinQuota(ctx context.Context, projectID uuid.UU
 			if err := r.createFile(ctx, queries, file); err != nil {
 				return err
 			}
+			folderPath = locked.Path
 		}
 		if upload == nil {
 			if err := claimObjectForPublication(ctx, queries, projectID, file.StorageKey); err != nil {
@@ -113,40 +116,41 @@ func (r *TreeStore) createFileWithinQuota(ctx context.Context, projectID uuid.UU
 				return fmt.Errorf("removing completed upload: %w", err)
 			}
 		}
-		return nil
+		return audit.record(ctx, m, &FileWithPath{File: file, FolderPath: folderPath})
 	})
 }
 
 // ReplaceFileContentWithinQuota publishes next as the file's current version
 // and retains the previous one, keeping at most versionLimit versions. A supplied
 // folder and name must still match. On success next holds the published row.
-func (r *TreeStore) ReplaceFileContentWithinQuota(ctx context.Context, projectID, fileID uuid.UUID, next *model.File, expected uuid.UUID, versionLimit int, target authorization.FileMutationCheck, facts model.RequestFacts) error {
-	return r.replaceFileContentWithinQuota(ctx, projectID, fileID, next, expected, versionLimit, nil, target, nil, facts)
+func (r *TreeStore) ReplaceFileContentWithinQuota(ctx context.Context, projectID, fileID uuid.UUID, next *model.File, expected uuid.UUID, versionLimit int, target authorization.FileMutationCheck, facts model.RequestFacts, audit AuditEvent[*FileWithPath]) error {
+	return r.replaceFileContentWithinQuota(ctx, projectID, fileID, next, expected, versionLimit, nil, target, nil, facts, audit)
 }
 
 // ReplaceFileByMove re-checks the caller's authority over the
 // destination file inside the transaction that replaces it.
-func (r *TreeStore) ReplaceFileByMove(ctx context.Context, projectID uuid.UUID, destination, source, next *model.File, versionLimit int, target, sourceCheck authorization.FileMutationCheck, facts model.RequestFacts) error {
+func (r *TreeStore) ReplaceFileByMove(ctx context.Context, projectID uuid.UUID, destination, source, next *model.File, versionLimit int, target, sourceCheck authorization.FileMutationCheck, facts model.RequestFacts, audit AuditEvent[*FileWithPath]) error {
 	if next.FolderID != destination.FolderID || next.Name != destination.Name {
 		return ErrRevisionConflict
 	}
-	return r.replaceFileContentWithinQuota(ctx, projectID, destination.ID, next, destination.RevisionID, versionLimit, source, target, sourceCheck, facts)
+	return r.replaceFileContentWithinQuota(ctx, projectID, destination.ID, next, destination.RevisionID, versionLimit, source, target, sourceCheck, facts, audit)
 }
 
-func (r *TreeStore) replaceFileContentWithinQuota(ctx context.Context, projectID, fileID uuid.UUID, next *model.File, expected uuid.UUID, versionLimit int, source *model.File, target, sourceCheck authorization.FileMutationCheck, facts model.RequestFacts) error {
+func (r *TreeStore) replaceFileContentWithinQuota(ctx context.Context, projectID, fileID uuid.UUID, next *model.File, expected uuid.UUID, versionLimit int, source *model.File, target, sourceCheck authorization.FileMutationCheck, facts model.RequestFacts, audit AuditEvent[*FileWithPath]) error {
 	return r.db.mutateProject(ctx, projectID, true, func(m *projectMutation) error {
 		queries := m.q
 		var removeEntry *uuid.UUID
 		if source != nil {
 			// A MOVE deletes the source. Its original folder can also move out of the
 			// caller's reach while the bytes are being copied.
-			if err := m.lockFileInProject(ctx, source.ID, sourceCheck, ErrRevisionConflict); err != nil {
+			if _, err := m.lockFileInProject(ctx, source.ID, sourceCheck, ErrRevisionConflict); err != nil {
 				return err
 			}
 
 			removeEntry = &source.ID
 		}
-		if err := m.replaceContent(ctx, fileID, expected, next, versionLimit, removeEntry, target, facts, uploadReservation{objectKey: &next.StorageKey}); err != nil {
+		folderPath, err := m.replaceContent(ctx, fileID, expected, next, versionLimit, removeEntry, target, facts, uploadReservation{objectKey: &next.StorageKey})
+		if err != nil {
 			return err
 		}
 		if source != nil {
@@ -161,51 +165,52 @@ func (r *TreeStore) replaceFileContentWithinQuota(ctx context.Context, projectID
 		if err := claimObjectForPublication(ctx, queries, projectID, next.StorageKey); err != nil {
 			return err
 		}
-		return nil
+		return audit.record(ctx, m, &FileWithPath{File: next, FolderPath: folderPath})
 	})
 }
 
-func (m *projectMutation) replaceContent(ctx context.Context, fileID, expected uuid.UUID, next *model.File, versionLimit int, removeEntry *uuid.UUID, target authorization.FileMutationCheck, facts model.RequestFacts, reservation uploadReservation) error {
+// replaceContent returns the path of the file's folder.
+func (m *projectMutation) replaceContent(ctx context.Context, fileID, expected uuid.UUID, next *model.File, versionLimit int, removeEntry *uuid.UUID, target authorization.FileMutationCheck, facts model.RequestFacts, reservation uploadReservation) (string, error) {
 	queries := m.q
 	locked, err := queries.LockCurrentFileRevision(ctx, sqlc.LockCurrentFileRevisionParams{ID: fileID, ProjectID: m.projectID})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return ErrRevisionConflict
+		return "", ErrRevisionConflict
 	}
 	if err != nil {
-		return fmt.Errorf("locking current version: %w", err)
+		return "", fmt.Errorf("locking current version: %w", err)
 	}
 	// Overwrite requires delete authority on the destination. Check authority
 	// before reporting a version conflict so a caller cannot learn that a file
 	// outside their reach changed.
 	current := locked.File
 	if err := m.checkFile(ctx, current, locked.FolderPath, target); err != nil {
-		return err
+		return "", err
 	}
 
 	if current.RevisionID != expected {
-		return ErrRevisionConflict
+		return "", ErrRevisionConflict
 	}
 	if next.FolderID != uuid.Nil && (next.FolderID != current.FolderID || next.Name != current.Name) {
-		return ErrRevisionConflict
+		return "", ErrRevisionConflict
 	}
 	write := WriteQuotaReservation{
 		Revision:    &RevisionReservation{FileID: fileID, ExpectedRevisionID: expected, VersionLimit: versionLimit},
 		RemoveEntry: removeEntry,
 	}
 	if _, err := m.checkWriteQuota(ctx, next.UploadedBy, next.SizeBytes, write, reservation); err != nil {
-		return err
+		return "", err
 	}
 	if err := queries.RetainCurrentFileRevision(ctx, fileID); err != nil {
-		return fmt.Errorf("retaining previous version: %w", err)
+		return "", fmt.Errorf("retaining previous version: %w", err)
 	}
 	next.ID, next.Name, next.FolderID, next.RevisionID = fileID, current.Name, current.FolderID, NewUUID()
 	published, err := queries.PublishFileRevision(ctx, sqlc.PublishFileRevisionParams{ID: fileID, StorageKey: next.StorageKey, SizeBytes: next.SizeBytes, MimeType: next.MimeType, ChecksumSha256: next.ChecksumSHA256, UploadedBy: next.UploadedBy, RevisionID: next.RevisionID, ExpiryLimit: TimePtrToTimestamptz(next.ExpiresAt)})
 	if err != nil {
-		return fmt.Errorf("publishing new version: %w", err)
+		return "", fmt.Errorf("publishing new version: %w", err)
 	}
 	result, err := fileToModel(published)
 	if err != nil {
-		return err
+		return "", err
 	}
 	*next = *result
 	if err := queries.RecordFileRevisionCreation(ctx, sqlc.RecordFileRevisionCreationParams{
@@ -213,12 +218,12 @@ func (m *projectMutation) replaceContent(ctx context.Context, fileID, expected u
 		IpAddress: nullableString(facts.IPAddress), UserAgent: nullableString(facts.UserAgent),
 		Via: nullableString(facts.Via), PreviousRevisionID: expected,
 	}); err != nil {
-		return fmt.Errorf("recording version creation: %w", err)
+		return "", fmt.Errorf("recording version creation: %w", err)
 	}
 	if err := queries.PruneFileRevisions(ctx, sqlc.PruneFileRevisionsParams{FileID: fileID, Retained: int64(max(0, versionLimit-1))}); err != nil {
-		return fmt.Errorf("pruning old versions: %w", err)
+		return "", fmt.Errorf("pruning old versions: %w", err)
 	}
-	return nil
+	return locked.FolderPath, nil
 }
 
 func (r *TreeStore) createFile(ctx context.Context, q *sqlc.Queries, file *model.File) error {
@@ -257,7 +262,7 @@ func (r *TreeStore) createFile(ctx context.Context, q *sqlc.Queries, file *model
 // Create takes the same project lock as Relocate. Shares use path prefixes
 // for containment, so using a stale parent path would expose the new folder
 // through a share it no longer belongs to.
-func (r *TreeStore) CreateFolder(ctx context.Context, folder *model.Folder, check authorization.FolderMutationCheck) error {
+func (r *TreeStore) CreateFolder(ctx context.Context, folder *model.Folder, check authorization.FolderMutationCheck, audit AuditEvent[*model.Folder]) error {
 	result, err := mutateProject(ctx, r.db, folder.ProjectID, false, func(m *projectMutation) (sqlc.Folder, error) {
 		if folder.ParentID == nil {
 			return sqlc.Folder{}, ErrInvalidEntryParent
@@ -288,7 +293,7 @@ func (r *TreeStore) CreateFolder(ctx context.Context, folder *model.Folder, chec
 			return sqlc.Folder{}, fmt.Errorf("failed to create folder: %w", err)
 		}
 
-		return result, nil
+		return result, audit.record(ctx, m, folder)
 	})
 	if err != nil {
 		return err

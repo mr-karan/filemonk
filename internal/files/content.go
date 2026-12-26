@@ -138,19 +138,21 @@ func (o *Operations) Upload(ctx context.Context, actor Actor, project *model.Pro
 			})
 		}
 	}
-	if err := o.writeNew(ctx, project, file, check, input.Body, "", nil, input.ConflictPolicy, input.TTLDays); err != nil {
+	audit := func(file *repository.FileWithPath) *model.AuditLog {
+		return auditLog(actor, project, role, action, authorization.FileResource(project.ID, file.ID),
+			uploadAuditMetadata(file, input.Name, input.ConflictPolicy, nil))
+	}
+	if err := o.writeNew(ctx, project, file, check, input.Body, "", nil, input.ConflictPolicy, input.TTLDays, audit); err != nil {
 		if actor.Access == LinkAccess && errors.Is(err, repository.ErrUploadFolderGone) {
 			return nil, ErrShareLinkNoLongerUsable
 		}
 		return nil, err
 	}
-	o.record(actor, project, role, action, authorization.FileResource(project.ID, file.ID),
-		o.uploadAuditMetadata(ctx, file, input.Name, input.ConflictPolicy, nil))
 	return file, nil
 }
 
-func (o *Operations) uploadAuditMetadata(ctx context.Context, file *model.File, requested string, policy model.UploadConflictPolicy, previous *uuid.UUID) model.JSONB {
-	metadata := o.deps.Tree.FileAuditMetadata(ctx, file)
+func uploadAuditMetadata(file *repository.FileWithPath, requested string, policy model.UploadConflictPolicy, previous *uuid.UUID) model.JSONB {
+	metadata := file.AuditMetadata(file.FolderPath)
 	if policy == "" {
 		policy = model.UploadConflictError
 	}
@@ -187,7 +189,7 @@ func (o *Operations) validateSize(ctx context.Context, actor Actor, projectID uu
 	return nil
 }
 
-func (o *Operations) writeNew(ctx context.Context, project *model.Project, file *model.File, check authorization.FolderMutationCheck, body io.Reader, sourceKey string, replacement *repository.EntryMove, policy model.UploadConflictPolicy, ttl *int) error {
+func (o *Operations) writeNew(ctx context.Context, project *model.Project, file *model.File, check authorization.FolderMutationCheck, body io.Reader, sourceKey string, replacement *repository.EntryMove, policy model.UploadConflictPolicy, ttl *int, audit repository.AuditEvent[*repository.FileWithPath]) error {
 	publish := func(ctx context.Context) error {
 		expiresAt, err := o.deps.Limits.ExpiresAt(ctx, project, file.FolderID, ttl)
 		if err != nil {
@@ -195,9 +197,9 @@ func (o *Operations) writeNew(ctx context.Context, project *model.Project, file 
 		}
 		file.ExpiresAt = expiresAt
 		if replacement != nil {
-			return o.deps.Tree.CreateFileReplacing(ctx, project.ID, file, check, *replacement)
+			return o.deps.Tree.CreateFileReplacing(ctx, project.ID, file, check, *replacement, audit)
 		}
-		return o.deps.Tree.CreateFileWithConflictPolicy(ctx, project.ID, file, check, policy)
+		return o.deps.Tree.CreateFileWithConflictPolicy(ctx, project.ID, file, check, policy, audit)
 	}
 	reservation := repository.WriteQuotaReservation{}
 	if replacement != nil {
@@ -291,6 +293,23 @@ func (o *Operations) replace(ctx context.Context, actor Actor, project *model.Pr
 			return nil, err
 		}
 	}
+	audit := func(current *repository.FileWithPath) *model.AuditLog {
+		var metadata model.JSONB
+		if request.upload != nil {
+			metadata = uploadAuditMetadata(current, request.upload.Name, request.upload.ConflictPolicy, &request.expected)
+		} else {
+			metadata = current.AuditMetadata(current.FolderPath)
+		}
+		metadata["revision_id"] = current.RevisionID
+		metadata["revision_number"] = current.RevisionNumber
+		metadata["previous_revision_id"] = request.expected
+		metadata["replaced"] = true
+		maps.Copy(metadata, request.metadata)
+		if request.action == model.AuditFileMove || request.action == model.AuditFileCopy {
+			metadata["to"] = metadata["path"]
+		}
+		return auditLog(actor, project, role, request.action, resource, metadata)
+	}
 	publish := func(ctx context.Context) error {
 		expiresAt, err := o.deps.Limits.RevisionExpiresAt(project, request.ttl)
 		if err != nil {
@@ -300,9 +319,9 @@ func (o *Operations) replace(ctx context.Context, actor Actor, project *model.Pr
 		versionLimit := o.deps.Settings.Get().FileVersionLimit
 		if move := request.move; move != nil {
 			return o.deps.Tree.ReplaceFileByMove(ctx, project.ID, move.destination, move.source, request.next, versionLimit, target,
-				authorization.AllFileMutationChecks(fileCheck(actor, authorization.ActionFileDelete, move.sourceActions...), atFile(move.source, move.parentPath)), actor.auditFacts())
+				authorization.AllFileMutationChecks(fileCheck(actor, authorization.ActionFileDelete, move.sourceActions...), atFile(move.source, move.parentPath)), actor.auditFacts(), audit)
 		}
-		return o.deps.Tree.ReplaceFileContentWithinQuota(ctx, project.ID, request.fileID, request.next, request.expected, versionLimit, target, actor.auditFacts())
+		return o.deps.Tree.ReplaceFileContentWithinQuota(ctx, project.ID, request.fileID, request.next, request.expected, versionLimit, target, actor.auditFacts(), audit)
 	}
 	revision := &repository.RevisionReservation{
 		FileID: request.fileID, ExpectedRevisionID: request.expected, VersionLimit: o.deps.Settings.Get().FileVersionLimit,
@@ -315,22 +334,5 @@ func (o *Operations) replace(ctx context.Context, actor Actor, project *model.Pr
 	if err != nil {
 		return nil, err
 	}
-	// A second writer may already have committed by the time we respond.
-	current := request.next
-	var metadata model.JSONB
-	if request.upload != nil {
-		metadata = o.uploadAuditMetadata(ctx, current, request.upload.Name, request.upload.ConflictPolicy, &request.expected)
-	} else {
-		metadata = o.deps.Tree.FileAuditMetadata(ctx, current)
-	}
-	metadata["revision_id"] = current.RevisionID
-	metadata["revision_number"] = current.RevisionNumber
-	metadata["previous_revision_id"] = request.expected
-	metadata["replaced"] = true
-	maps.Copy(metadata, request.metadata)
-	if request.action == model.AuditFileMove || request.action == model.AuditFileCopy {
-		metadata["to"] = metadata["path"]
-	}
-	o.record(actor, project, role, request.action, resource, metadata)
-	return current, nil
+	return request.next, nil
 }

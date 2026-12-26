@@ -177,9 +177,9 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 				var trashErr error
 				if kind == "folder" {
 					id = folder.ID
-					trashErr = env.Tree.TrashFolder(ctx, project.ID, id, owner.ID, testutil.AllowFolderMutation)
+					trashErr = env.Tree.TrashFolder(ctx, project.ID, id, owner.ID, testutil.AllowFolderMutation, nil)
 				} else {
-					trashErr = env.Tree.TrashFile(ctx, project.ID, id, owner.ID, testutil.AllowFileMutation)
+					trashErr = env.Tree.TrashFile(ctx, project.ID, id, owner.ID, testutil.AllowFileMutation, nil)
 				}
 				if trashErr != nil {
 					t.Fatal(trashErr)
@@ -189,7 +189,7 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 				defer func() { _ = tx.Rollback(ctx) }()
 				done := make(chan error, 1)
 				go func() {
-					_, err := env.Tree.RestoreTrashEntry(ctx, project.ID, id, model.ResourceType(kind), nil, testutil.AllowProjectMutation)
+					_, err := env.Tree.RestoreTrashEntry(ctx, project.ID, id, model.ResourceType(kind), nil, testutil.AllowProjectMutation, nil)
 					done <- err
 				}()
 				assertBlocked(t, done, blockerPID)
@@ -317,7 +317,7 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 		check := env.Authorizer.FileMutationCheck(authorization.PrincipalFromUser(user), authorization.ActionFileDelete)
 		done := make(chan error, 1)
 		go func() {
-			done <- env.Tree.TrashFile(ctx, project.ID, file.ID, user.ID, check)
+			done <- env.Tree.TrashFile(ctx, project.ID, file.ID, user.ID, check, nil)
 		}()
 
 		assertBlocked(t, done, blockerPID)
@@ -401,7 +401,7 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 		check := env.Authorizer.FolderMutationCheck(authorization.PrincipalFromUser(user), authorization.ActionFolderCreate)
 		done := make(chan error, 1)
 		go func() {
-			done <- env.Tree.CreateFolder(ctx, child, check)
+			done <- env.Tree.CreateFolder(ctx, child, check, nil)
 		}()
 
 		assertBlocked(t, done, blockerPID)
@@ -448,7 +448,7 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 		check := overwriteCheck(env, user)
 		done := make(chan error, 1)
 		go func() {
-			done <- env.Tree.ReplaceFileContentWithinQuota(ctx, project.ID, file.ID, next, current.RevisionID, 3, check, model.RequestFacts{})
+			done <- env.Tree.ReplaceFileContentWithinQuota(ctx, project.ID, file.ID, next, current.RevisionID, 3, check, model.RequestFacts{}, nil)
 		}()
 
 		assertBlocked(t, done, blockerPID)
@@ -500,7 +500,7 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 		check := env.Authorizer.FileMutationCheck(authorization.PrincipalFromUser(user), authorization.ActionFileDelete)
 		done := make(chan error, 1)
 		go func() {
-			done <- env.Tree.TrashFile(ctx, project.ID, file.ID, user.ID, check)
+			done <- env.Tree.TrashFile(ctx, project.ID, file.ID, user.ID, check, nil)
 		}()
 
 		assertBlocked(t, done, blockerPID)
@@ -624,7 +624,7 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 				StorageKey: replacementKey(t, env, project), UploadedBy: user.ID,
 				SizeBytes: src.SizeBytes, MimeType: src.MimeType, ChecksumSHA256: src.ChecksumSHA256,
 			}
-			done <- env.Tree.ReplaceFileByMove(ctx, project.ID, dst, src, next, 3, target, sourceCheck, model.RequestFacts{})
+			done <- env.Tree.ReplaceFileByMove(ctx, project.ID, dst, src, next, 3, target, sourceCheck, model.RequestFacts{}, nil)
 		}()
 
 		assertBlocked(t, done, blockerPID)
@@ -670,7 +670,7 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 		next := &model.File{StorageKey: replacementKey(t, env, project), SizeBytes: 3, MimeType: "text/plain", UploadedBy: user.ID}
 		done := make(chan error, 1)
 		go func() {
-			done <- env.Tree.ReplaceFileContentWithinQuota(ctx, project.ID, file.ID, next, current.RevisionID, 3, overwriteCheck(env, user), model.RequestFacts{})
+			done <- env.Tree.ReplaceFileContentWithinQuota(ctx, project.ID, file.ID, next, current.RevisionID, 3, overwriteCheck(env, user), model.RequestFacts{}, nil)
 		}()
 
 		assertBlocked(t, done, blockerPID)
@@ -811,7 +811,7 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 		done := make(chan error, 1)
 		go func() {
 			done <- env.Tree.TrashFolder(ctx, project.ID, container.ID, user.ID,
-				env.Authorizer.FolderDeleteCheck(authorization.PrincipalFromUser(user), false))
+				env.Authorizer.FolderDeleteCheck(authorization.PrincipalFromUser(user), false), nil)
 		}()
 
 		assertBlocked(t, done, blockerPID)

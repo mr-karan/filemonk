@@ -227,7 +227,7 @@ func (e *TestEnv) CreateFolder(project *model.Project, createdBy *model.User, na
 		CreatedBy: createdBy.ID,
 	}
 
-	err := e.Tree.CreateFolder(ctx, folder, AllowFolderMutation)
+	err := e.Tree.CreateFolder(ctx, folder, AllowFolderMutation, nil)
 	if err != nil {
 		e.T.Fatalf("Failed to create folder: %v", err)
 	}

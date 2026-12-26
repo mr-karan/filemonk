@@ -112,7 +112,7 @@ func TestShareLinkCanBeRevokedWhileFolderIsTrashed(t *testing.T) {
 	path := "/api/v1/projects/" + project.Slug + "/share-links"
 	link := createFolderLink(t, env, path, token, folder.ID, false)
 
-	if err := env.Tree.TrashFolder(ctx, project.ID, folder.ID, owner.ID, testutil.AllowFolderMutation); err != nil {
+	if err := env.Tree.TrashFolder(ctx, project.ID, folder.ID, owner.ID, testutil.AllowFolderMutation, nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -131,7 +131,7 @@ func TestShareLinkCanBeRevokedWhileFolderIsTrashed(t *testing.T) {
 		t.Errorf("revoking trashed folder link returned %d, want 204", res.Code)
 	}
 
-	if _, err := env.Tree.RestoreTrashEntry(ctx, project.ID, folder.ID, model.ResourceTypeFolder, nil, testutil.AllowProjectMutation); err != nil {
+	if _, err := env.Tree.RestoreTrashEntry(ctx, project.ID, folder.ID, model.ResourceTypeFolder, nil, testutil.AllowProjectMutation, nil); err != nil {
 		t.Fatal(err)
 	}
 	res = env.Request(http.MethodGet, "/api/v1/s/"+link, nil, "")

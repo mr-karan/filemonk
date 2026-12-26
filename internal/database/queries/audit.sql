@@ -1,7 +1,8 @@
 -- name: CreateAuditLog :batchone
+-- NOW() is when the transaction began, before it waited for a project's lock.
 INSERT INTO audit_logs (
     id, project_id, project_label, user_id, actor_label,
-    action, resource_type, resource_id, ip_address, user_agent, metadata
+    action, resource_type, resource_id, ip_address, user_agent, metadata, created_at
 )
 VALUES (
     sqlc.arg('id'), sqlc.narg('project_id'),
@@ -9,7 +10,7 @@ VALUES (
     sqlc.narg('user_id'),
     COALESCE(sqlc.narg('actor_label')::text, (SELECT u.email FROM users u WHERE u.id = sqlc.narg('user_id'))),
     sqlc.arg('action'), sqlc.narg('resource_type'), sqlc.narg('resource_id'),
-    sqlc.narg('ip_address'), sqlc.narg('user_agent'), sqlc.arg('metadata')
+    sqlc.narg('ip_address'), sqlc.narg('user_agent'), sqlc.arg('metadata'), clock_timestamp()
 )
 RETURNING *;
 

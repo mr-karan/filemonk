@@ -47,14 +47,16 @@ func (o *Operations) CreateFolderAt(ctx context.Context, actor Actor, project *m
 		return nil, err
 	}
 	folder := &model.Folder{ProjectID: project.ID, ParentID: parentID, Name: name, DefaultTTLDays: ttl, CreatedBy: actor.Principal.ID}
-	if err := o.deps.Tree.CreateFolder(ctx, folder, atFolder(parentPath, folderCheck(actor, permission))); err != nil {
+	audit := func(folder *model.Folder) *model.AuditLog {
+		metadata := folder.AuditMetadata()
+		if ttl != nil {
+			metadata["default_ttl_days"] = *ttl
+		}
+		return auditLog(actor, project, role, model.AuditFolderCreate, authorization.FolderResource(project.ID, folder.ID), metadata)
+	}
+	if err := o.deps.Tree.CreateFolder(ctx, folder, atFolder(parentPath, folderCheck(actor, permission)), audit); err != nil {
 		return nil, err
 	}
-	metadata := folder.AuditMetadata()
-	if ttl != nil {
-		metadata["default_ttl_days"] = *ttl
-	}
-	o.record(actor, project, role, model.AuditFolderCreate, authorization.FolderResource(project.ID, folder.ID), metadata)
 	return folder, nil
 }
 
@@ -105,14 +107,35 @@ func (o *Operations) applyFileChanges(ctx context.Context, actor Actor, project 
 	}
 	policy := o.UploadPolicy()
 	check := fileCheck(actor, actions[0], actions[1:]...)
+	audit := func(file *repository.FileChangeResult) *model.AuditLog {
+		action := model.AuditFileMetadata
+		metadata := file.AuditMetadata(file.DestinationFolderPath)
+		metadata["old_name"], metadata["new_name"] = file.SourceName, file.Name
+		if changes.Metadata != nil {
+			metadata["metadata_changed"] = true
+		}
+		if changes.ExpiresAt != nil || changes.ClearTTL {
+			metadata["expires_at"] = file.ExpiresAt
+		}
+		switch {
+		case changes.FolderID != nil || move != nil:
+			action = model.AuditFileMove
+		case changes.Name != nil:
+			action = model.AuditFileRename
+		}
+		if action != model.AuditFileMetadata {
+			metadata["from"], metadata["to"] = file.SourcePath, metadata["path"]
+		}
+		return auditLog(actor, project, role, action, authorization.FileResource(project.ID, file.ID), metadata)
+	}
 	var file *repository.FileChangeResult
 	var err error
 	if move != nil {
 		check = authorization.AllFileMutationChecks(check, atFile(previous, path.Dir(move.SourcePath)))
-		file, err = o.deps.Tree.MoveFile(ctx, project.ID, previous.ID, *move, policy.Allows, check)
+		file, err = o.deps.Tree.MoveFile(ctx, project.ID, previous.ID, *move, policy.Allows, check, audit)
 	} else {
 		changes.NameAllowed = policy.Allows
-		file, err = o.deps.Tree.UpdateFile(ctx, project.ID, previous.ID, changes, check)
+		file, err = o.deps.Tree.UpdateFile(ctx, project.ID, previous.ID, changes, check, audit)
 	}
 	if errors.Is(err, repository.ErrFileNameNotAllowed) {
 		name := changes.Name
@@ -124,26 +147,6 @@ func (o *Operations) applyFileChanges(ctx context.Context, actor Actor, project 
 	if err != nil {
 		return nil, err
 	}
-
-	action := model.AuditFileMetadata
-	metadata := file.AuditMetadata(file.DestinationFolderPath)
-	metadata["old_name"], metadata["new_name"] = file.SourceName, file.Name
-	if changes.Metadata != nil {
-		metadata["metadata_changed"] = true
-	}
-	if changes.ExpiresAt != nil || changes.ClearTTL {
-		metadata["expires_at"] = file.ExpiresAt
-	}
-	switch {
-	case changes.FolderID != nil || move != nil:
-		action = model.AuditFileMove
-	case changes.Name != nil:
-		action = model.AuditFileRename
-	}
-	if action != model.AuditFileMetadata {
-		metadata["from"], metadata["to"] = file.SourcePath, metadata["path"]
-	}
-	o.record(actor, project, role, action, authorization.FileResource(project.ID, file.ID), metadata)
 	return file.File, nil
 }
 
@@ -175,7 +178,6 @@ func (o *Operations) ChangeFolder(ctx context.Context, actor Actor, project *mod
 }
 
 func (o *Operations) applyFolderChanges(ctx context.Context, actor Actor, project *model.Project, previous *model.Folder, changes repository.FolderChanges, move *repository.EntryMove, role string, actions []authorization.Action) (*model.Folder, error) {
-	resource := authorization.FolderResource(project.ID, previous.ID)
 	if changes.Name != nil && !ValidName(*changes.Name) {
 		return nil, ErrInvalidName
 	}
@@ -186,32 +188,33 @@ func (o *Operations) applyFolderChanges(ctx context.Context, actor Actor, projec
 		return nil, ErrInvalidTTL
 	}
 	check := folderCheck(actor, actions[0], actions[1:]...)
+	audit := func(folder *repository.FolderChangeResult) *model.AuditLog {
+		action := model.AuditFolderMetadata
+		if changes.Name != nil {
+			action = model.AuditFolderRename
+		}
+		if changes.ParentID != nil || move != nil {
+			action = model.AuditFolderMove
+		}
+		metadata := folder.AuditMetadata()
+		if action != model.AuditFolderMetadata {
+			metadata["from"], metadata["to"] = folder.SourcePath, folder.Path
+		}
+		if changes.DefaultTTLDays != nil || changes.ClearTTL {
+			metadata["default_ttl_days"] = folder.DefaultTTLDays
+		}
+		return auditLog(actor, project, role, action, authorization.FolderResource(project.ID, folder.ID), metadata)
+	}
 	var folder *repository.FolderChangeResult
 	var err error
 	if move != nil {
-		folder, err = o.deps.Tree.MoveFolder(ctx, project.ID, previous.ID, *move, check)
+		folder, err = o.deps.Tree.MoveFolder(ctx, project.ID, previous.ID, *move, check, audit)
 	} else {
-		folder, err = o.deps.Tree.UpdateFolder(ctx, project.ID, previous.ID, changes, check)
+		folder, err = o.deps.Tree.UpdateFolder(ctx, project.ID, previous.ID, changes, check, audit)
 	}
 	if err != nil {
 		return nil, err
 	}
-
-	action := model.AuditFolderMetadata
-	if changes.Name != nil {
-		action = model.AuditFolderRename
-	}
-	if changes.ParentID != nil || move != nil {
-		action = model.AuditFolderMove
-	}
-	metadata := folder.AuditMetadata()
-	if action != model.AuditFolderMetadata {
-		metadata["from"], metadata["to"] = folder.SourcePath, folder.Path
-	}
-	if changes.DefaultTTLDays != nil || changes.ClearTTL {
-		metadata["default_ttl_days"] = folder.DefaultTTLDays
-	}
-	o.record(actor, project, role, action, resource, metadata)
 	return folder.Folder, nil
 }
 
@@ -226,16 +229,13 @@ func (o *Operations) TrashFileAt(ctx context.Context, actor Actor, project *mode
 	if err != nil {
 		return err
 	}
-	metadata := o.deps.Tree.FileAuditMetadata(ctx, file)
 	check := fileCheck(actor, permission)
 	if parentPath != "" {
 		check = authorization.AllFileMutationChecks(check, atFile(file, parentPath))
 	}
-	if err := o.deps.Tree.TrashFile(ctx, project.ID, file.ID, actor.Principal.ID, check); err != nil {
-		return err
-	}
-	o.record(actor, project, role, model.AuditFileDelete, resource, metadata)
-	return nil
+	return o.deps.Tree.TrashFile(ctx, project.ID, file.ID, actor.Principal.ID, check, func(file *repository.FileWithPath) *model.AuditLog {
+		return auditLog(actor, project, role, model.AuditFileDelete, resource, file.AuditMetadata(file.FolderPath))
+	})
 }
 
 func (o *Operations) deleteFolderCheck(actor Actor) authorization.FolderMutationCheck {
@@ -251,11 +251,9 @@ func (o *Operations) TrashFolder(ctx context.Context, actor Actor, project *mode
 	if err != nil {
 		return err
 	}
-	if err := o.deps.Tree.TrashFolder(ctx, project.ID, folder.ID, actor.Principal.ID, atFolder(folder.Path, o.deleteFolderCheck(actor))); err != nil {
-		return err
-	}
-	o.record(actor, project, role, model.AuditFolderDelete, resource, folder.AuditMetadata())
-	return nil
+	return o.deps.Tree.TrashFolder(ctx, project.ID, folder.ID, actor.Principal.ID, atFolder(folder.Path, o.deleteFolderCheck(actor)), func(folder *model.Folder) *model.AuditLog {
+		return auditLog(actor, project, role, model.AuditFolderDelete, resource, folder.AuditMetadata())
+	})
 }
 
 func (o *Operations) Restore(ctx context.Context, actor Actor, project *model.Project, entry *repository.TrashEntry) (string, error) {
@@ -264,17 +262,18 @@ func (o *Operations) Restore(ctx context.Context, actor Actor, project *model.Pr
 	if _, err := o.require(ctx, actor, resource, permission); err != nil {
 		return "", err
 	}
-	restored, err := o.deps.Tree.RestoreTrashEntry(ctx, project.ID, entry.ID, entry.Kind, o.deps.Limits.FileExpiryLimit(project), func(ctx context.Context, access authorization.TxAccess) error {
-		return mutationCheck(ctx, actor, authorization.ProjectResource(project.ID), access, permission)
-	})
-	if err != nil {
-		return "", err
-	}
 	action := model.AuditFileRestore
 	if entry.Kind == model.ResourceTypeFolder {
 		action = model.AuditFolderRestore
 	}
-	o.record(actor, project, "", action, resource, model.JSONB{"name": restored.Name, "path": restored.Path, "from": entry.OriginalPath, "to": restored.Path})
+	restored, err := o.deps.Tree.RestoreTrashEntry(ctx, project.ID, entry.ID, entry.Kind, o.deps.Limits.FileExpiryLimit(project), func(ctx context.Context, access authorization.TxAccess) error {
+		return mutationCheck(ctx, actor, authorization.ProjectResource(project.ID), access, permission)
+	}, func(restored repository.RestoredEntry) *model.AuditLog {
+		return auditLog(actor, project, "", action, resource, model.JSONB{"name": restored.Name, "path": restored.Path, "from": entry.OriginalPath, "to": restored.Path})
+	})
+	if err != nil {
+		return "", err
+	}
 	return restored.Name, nil
 }
 
@@ -287,17 +286,14 @@ func (o *Operations) Purge(ctx context.Context, actor Actor, project *model.Proj
 	if err != nil {
 		return err
 	}
-	keys, err := o.deps.Tree.Purge(ctx, project.ID, id, entry.Kind, func(ctx context.Context, access authorization.TxAccess) error {
-		return mutationCheck(ctx, actor, authorization.ProjectResource(project.ID), access, permission)
-	})
-	if err != nil {
-		return err
-	}
 	action := model.AuditFilePurge
 	if entry.Kind == model.ResourceTypeFolder {
 		action = model.AuditFolderPurge
 	}
 	resource := authorization.Resource{Kind: authorization.ResourceKind(entry.Kind), ProjectID: project.ID, ID: id}
-	o.record(actor, project, "", action, resource, model.JSONB{"name": entry.Name, "path": entry.OriginalPath, "objects": len(keys)})
-	return nil
+	return o.deps.Tree.Purge(ctx, project.ID, id, entry.Kind, func(ctx context.Context, access authorization.TxAccess) error {
+		return mutationCheck(ctx, actor, authorization.ProjectResource(project.ID), access, permission)
+	}, func(keys []string) *model.AuditLog {
+		return auditLog(actor, project, "", action, resource, model.JSONB{"name": entry.Name, "path": entry.OriginalPath, "objects": len(keys)})
+	})
 }
