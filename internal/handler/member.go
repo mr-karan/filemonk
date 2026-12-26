@@ -16,29 +16,26 @@ import (
 )
 
 type MemberHandler struct {
-	mail         *service.MailService
-	memberRepo   *repository.MemberRepository
-	userRepo     *repository.UserRepository
-	auditService *service.AuditService
-	roles        *repository.AuthorizationRepository
-	authorizer   *authorization.Evaluator
+	mail       *service.MailService
+	memberRepo *repository.MemberRepository
+	userRepo   *repository.UserRepository
+	roles      *repository.AuthorizationRepository
+	authorizer *authorization.Evaluator
 }
 
 func NewMemberHandler(
 	memberRepo *repository.MemberRepository,
 	userRepo *repository.UserRepository,
-	auditService *service.AuditService,
 	roles *repository.AuthorizationRepository,
 	authorizer *authorization.Evaluator,
 	mail *service.MailService,
 ) *MemberHandler {
 	return &MemberHandler{
-		mail:         mail,
-		memberRepo:   memberRepo,
-		userRepo:     userRepo,
-		auditService: auditService,
-		roles:        roles,
-		authorizer:   authorizer,
+		mail:       mail,
+		memberRepo: memberRepo,
+		userRepo:   userRepo,
+		roles:      roles,
+		authorizer: authorizer,
 	}
 }
 
@@ -132,19 +129,20 @@ func (h *MemberHandler) Add(w http.ResponseWriter, r *http.Request) {
 		RoleName:  role.DisplayName,
 	}
 
-	if err := h.memberRepo.AddWithRoleID(r.Context(), member, role.ID); err != nil {
+	facts := middleware.RequestFacts(r.Context())
+	if err := h.memberRepo.AddWithRoleID(r.Context(), member, role.ID, func(member *model.ProjectMember) *model.AuditLog {
+		return service.NewAuditLog(facts, service.AuditEntry{
+			UserID:       &currentUser.ID,
+			Action:       model.AuditMemberAdd,
+			ResourceType: "member",
+			ResourceID:   member.UserID,
+			ProjectID:    project.ID,
+			Metadata:     model.JSONB{"name": user.Name, "email": user.Email, "new_role": role.Slug, "new_role_id": role.ID},
+		})
+	}); err != nil {
 		InternalError(w, "failed to add member")
 		return
 	}
-
-	h.auditService.Log(middleware.RequestFacts(r.Context()), service.AuditEntry{
-		UserID:       &currentUser.ID,
-		Action:       model.AuditMemberAdd,
-		ResourceType: "member",
-		ResourceID:   user.ID,
-		ProjectID:    project.ID,
-		Metadata:     model.JSONB{"name": user.Name, "email": user.Email, "new_role": role.Slug, "new_role_id": role.ID},
-	})
 
 	memberWithUser := &model.ProjectMemberWithUser{
 		ProjectMember: *member,
@@ -219,22 +217,23 @@ func (h *MemberHandler) UpdateRole(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.memberRepo.UpdateRoleID(r.Context(), project.ID, userID, role.ID); err != nil {
-		InternalError(w, "failed to update role")
-		return
-	}
-
 	metadata := h.memberAuditMetadata(r, userID)
 	metadata["old_role"], metadata["old_role_id"] = member.Role, member.RoleID
 	metadata["new_role"], metadata["new_role_id"] = role.Slug, role.ID
-	h.auditService.Log(middleware.RequestFacts(r.Context()), service.AuditEntry{
-		UserID:       &currentUser.ID,
-		Action:       model.AuditMemberUpdate,
-		ResourceType: "member",
-		ResourceID:   userID,
-		ProjectID:    project.ID,
-		Metadata:     metadata,
-	})
+	facts := middleware.RequestFacts(r.Context())
+	if err := h.memberRepo.UpdateRoleID(r.Context(), project.ID, userID, role.ID, func(id uuid.UUID) *model.AuditLog {
+		return service.NewAuditLog(facts, service.AuditEntry{
+			UserID:       &currentUser.ID,
+			Action:       model.AuditMemberUpdate,
+			ResourceType: "member",
+			ResourceID:   id,
+			ProjectID:    project.ID,
+			Metadata:     metadata,
+		})
+	}); err != nil {
+		InternalError(w, "failed to update role")
+		return
+	}
 
 	member.RoleID = role.ID
 	member.Role = model.Role(role.Slug)
@@ -279,19 +278,20 @@ func (h *MemberHandler) Remove(w http.ResponseWriter, r *http.Request) {
 	}
 	metadata := h.memberAuditMetadata(r, userID)
 	metadata["old_role"], metadata["old_role_id"] = member.Role, member.RoleID
-	if err := h.memberRepo.Remove(r.Context(), project.ID, userID); err != nil {
+	facts := middleware.RequestFacts(r.Context())
+	if err := h.memberRepo.Remove(r.Context(), project.ID, userID, func(id uuid.UUID) *model.AuditLog {
+		return service.NewAuditLog(facts, service.AuditEntry{
+			UserID:       &currentUser.ID,
+			Action:       model.AuditMemberRemove,
+			ResourceType: "member",
+			ResourceID:   id,
+			ProjectID:    project.ID,
+			Metadata:     metadata,
+		})
+	}); err != nil {
 		InternalError(w, "failed to remove member")
 		return
 	}
-
-	h.auditService.Log(middleware.RequestFacts(r.Context()), service.AuditEntry{
-		UserID:       &currentUser.ID,
-		Action:       model.AuditMemberRemove,
-		ResourceType: "member",
-		ResourceID:   userID,
-		ProjectID:    project.ID,
-		Metadata:     metadata,
-	})
 
 	NoContent(w)
 }

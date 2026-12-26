@@ -19,7 +19,7 @@ import (
 	"github.com/mr-karan/filemonk/internal/testutil"
 )
 
-// auditedChange is one way to change files, folders, uploads or the trash.
+// auditedChange is one request that changes something and must leave its events.
 type auditedChange struct {
 	name   string
 	events []model.AuditAction
@@ -69,21 +69,11 @@ func auditedChanges(t *testing.T, env *testutil.TestEnv) []auditedChange {
 		env.CreateFile(folder, owner, "inside.txt", []byte("inside"))
 		return folder
 	}
-	call := func(token, method, path string, body any) *http.Request {
-		encoded, err := json.Marshal(body)
-		if err != nil {
-			t.Fatal(err)
-		}
-		req := httptest.NewRequest(method, path, strings.NewReader(string(encoded)))
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Authorization", "Bearer "+token)
-		return req
-	}
 	api := func(method, path string, body any) *http.Request {
-		return call(ownerToken, method, base+path, body)
+		return auditedRequest(t, ownerToken, method, base+path, body)
 	}
 	sharedAPI := func(method, path string, body any) *http.Request {
-		return call(editorToken, method, "/api/v1/shared"+path, body)
+		return auditedRequest(t, editorToken, method, "/api/v1/shared"+path, body)
 	}
 	dav := func(method, path, destination string) *http.Request {
 		req := httptest.NewRequest(method, "/dav/"+project.Slug+path, nil)
@@ -253,6 +243,18 @@ func auditedChanges(t *testing.T, env *testutil.TestEnv) []auditedChange {
 	}
 }
 
+func auditedRequest(t *testing.T, token, method, path string, body any) *http.Request {
+	t.Helper()
+	encoded, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(method, path, strings.NewReader(string(encoded)))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+token)
+	return req
+}
+
 func replaceFields(file *model.File) map[string]string {
 	return map[string]string{
 		"filename": file.Name, "conflict_policy": "replace",
@@ -296,15 +298,24 @@ func auditActionsSince(t *testing.T, env *testutil.TestEnv, known []uuid.UUID) [
 	return actions
 }
 
+func TestFileChangesCommitTheirEvent(t *testing.T) {
+	testChangesCommitTheirEvent(t, auditedChanges)
+}
+
+func TestFileChangesFailWithoutTheirEvent(t *testing.T) {
+	testChangesFailWithoutTheirEvent(t, auditedChanges)
+}
+
 // The audit queue is stopped, so only an event written with the change exists.
 // The pool has one connection, so a change that reads through the pool while
 // it holds a transaction waits for itself.
-func TestFileChangesCommitTheirEvent(t *testing.T) {
+func testChangesCommitTheirEvent(t *testing.T, changes func(*testing.T, *testutil.TestEnv) []auditedChange) {
+	t.Helper()
 	env := testutil.NewTestEnv(t, func(cfg *config.Config) { cfg.Database.MaxConns = 1 })
 	defer env.Close()
 	env.AuditService.Stop()
 
-	for _, change := range auditedChanges(t, env) {
+	for _, change := range changes(t, env) {
 		t.Run(change.name, func(t *testing.T) {
 			req := change.prepare(t)
 			known := auditIDs(t, env)
@@ -318,23 +329,27 @@ func TestFileChangesCommitTheirEvent(t *testing.T) {
 	}
 }
 
-// treeRows lists every column of every file, version and folder.
-func treeRows(t *testing.T, env *testutil.TestEnv) []string {
+// changeableRows lists every column of every row that an audited change can touch.
+func changeableRows(t *testing.T, env *testutil.TestEnv) []string {
 	t.Helper()
 	rows, err := env.DB.Pool.Query(t.Context(), `
 		SELECT f::text FROM files f UNION ALL SELECT v::text FROM file_revisions v UNION ALL SELECT fo::text FROM folders fo
+		UNION ALL SELECT p::text FROM projects p UNION ALL SELECT pm::text FROM project_members pm
+		UNION ALL SELECT rr::text FROM rbac_roles rr UNION ALL SELECT rp::text FROM rbac_role_permissions rp
+		UNION ALL SELECT sl::text FROM share_links sl UNION ALL SELECT sg::text FROM share_grants sg
 		ORDER BY 1`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tree, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	found, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
 		t.Fatal(err)
 	}
-	return tree
+	return found
 }
 
-func TestFileChangesFailWithoutTheirEvent(t *testing.T) {
+func testChangesFailWithoutTheirEvent(t *testing.T, changes func(*testing.T, *testutil.TestEnv) []auditedChange) {
+	t.Helper()
 	env := testutil.NewTestEnv(t)
 	defer env.Close()
 	env.AuditService.Stop()
@@ -352,15 +367,15 @@ func TestFileChangesFailWithoutTheirEvent(t *testing.T) {
 		}
 	}()
 
-	changes := auditedChanges(t, env)
+	prepared := changes(t, env)
 	for _, fault := range []struct{ name, trigger string }{
 		{"the event cannot be written", `CREATE TRIGGER test_refuse_event BEFORE INSERT ON audit_logs`},
 		{"the commit fails after the event", `CREATE CONSTRAINT TRIGGER test_refuse_event AFTER INSERT ON audit_logs DEFERRABLE INITIALLY DEFERRED`},
 	} {
-		for _, change := range changes {
+		for _, change := range prepared {
 			t.Run(fault.name+"/"+change.name, func(t *testing.T) {
 				req := change.prepare(t)
-				tree, known := treeRows(t, env), auditIDs(t, env)
+				before, known := changeableRows(t, env), auditIDs(t, env)
 				// A new version already wrote its own event with the change.
 				if _, err := env.DB.Pool.Exec(t.Context(), fault.trigger+`
 					FOR EACH ROW WHEN (NEW.action <> 'file.revision.create') EXECUTE FUNCTION test_refuse_event()`); err != nil {
@@ -373,8 +388,8 @@ func TestFileChangesFailWithoutTheirEvent(t *testing.T) {
 				if res.Code < 500 {
 					t.Errorf("status = %d, want a server error: %s", res.Code, res.Body)
 				}
-				if got := treeRows(t, env); !slices.Equal(got, tree) {
-					t.Errorf("the failed change left\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(tree, "\n"))
+				if got := changeableRows(t, env); !slices.Equal(got, before) {
+					t.Errorf("the failed change left\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(before, "\n"))
 				}
 				if got := auditActionsSince(t, env, known); len(got) != 0 {
 					t.Errorf("the failed change left the events %v", got)

@@ -158,7 +158,7 @@ func (r *AuthorizationRepository) GetRoleByScopeAndSlug(ctx context.Context, sco
 	return &role, nil
 }
 
-func (r *AuthorizationRepository) CreateRole(ctx context.Context, role RoleDefinition) (*RoleDefinition, error) {
+func (r *AuthorizationRepository) CreateRole(ctx context.Context, role RoleDefinition, audit AuditEvent[*RoleDefinition]) (*RoleDefinition, error) {
 	tx, queries, err := r.db.BeginTx(ctx)
 	if err != nil {
 		return nil, err
@@ -182,13 +182,20 @@ func (r *AuthorizationRepository) CreateRole(ctx context.Context, role RoleDefin
 	if err := replaceRolePermissions(ctx, queries, row.ID, role.Permissions); err != nil {
 		return nil, err
 	}
+	created, err := r.roleFromRow(ctx, queries, row)
+	if err != nil {
+		return nil, err
+	}
+	if err := audit.record(ctx, queries, &created); err != nil {
+		return nil, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("failed to commit role creation: %w", err)
 	}
-	return r.GetRole(ctx, row.ID)
+	return &created, nil
 }
 
-func (r *AuthorizationRepository) UpdateRole(ctx context.Context, role RoleDefinition) (*RoleDefinition, error) {
+func (r *AuthorizationRepository) UpdateRole(ctx context.Context, role RoleDefinition, audit AuditEvent[*RoleDefinition]) (*RoleDefinition, error) {
 	existing, err := r.GetRole(ctx, role.ID)
 	if err != nil {
 		return nil, err
@@ -221,13 +228,20 @@ func (r *AuthorizationRepository) UpdateRole(ctx context.Context, role RoleDefin
 	if err := replaceRolePermissions(ctx, queries, row.ID, role.Permissions); err != nil {
 		return nil, err
 	}
+	updated, err := r.roleFromRow(ctx, queries, row)
+	if err != nil {
+		return nil, err
+	}
+	if err := audit.record(ctx, queries, &updated); err != nil {
+		return nil, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("failed to commit role update: %w", err)
 	}
-	return r.GetRole(ctx, row.ID)
+	return &updated, nil
 }
 
-func (r *AuthorizationRepository) DeleteRole(ctx context.Context, id uuid.UUID) error {
+func (r *AuthorizationRepository) DeleteRole(ctx context.Context, id uuid.UUID, audit AuditEvent[*RoleDefinition]) error {
 	role, err := r.GetRole(ctx, id)
 	if err != nil {
 		return err
@@ -262,6 +276,9 @@ func (r *AuthorizationRepository) DeleteRole(ctx context.Context, id uuid.UUID) 
 	}
 	if deleted == 0 {
 		return ErrRoleNotFound
+	}
+	if err := audit.record(ctx, queries, role); err != nil {
+		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("failed to commit role deletion: %w", err)

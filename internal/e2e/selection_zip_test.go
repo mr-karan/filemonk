@@ -211,7 +211,7 @@ func TestSharedSelectionZIPHonorsNestedAndDirectGrants(t *testing.T) {
 	readOnly, err := env.AuthorizationRepo.CreateRole(t.Context(), repository.RoleDefinition{
 		Scope: "share", DisplayName: "Read without download", Slug: "read-without-download",
 		Permissions: []string{string(authorization.ActionFolderRead), string(authorization.ActionFileRead)},
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -308,7 +308,7 @@ func TestPersonalWorkspaceContentRequiresOwnershipOrExplicitShare(t *testing.T) 
 	env.AssertStatus(env.Request(http.MethodDelete, "/api/v1/projects/"+adminWorkspace.Slug, nil, adminToken), http.StatusForbidden)
 	env.AssertStatus(env.Request(http.MethodDelete, adminPersonalWorkspaceAPI+"/"+adminWorkspace.ID.String(), nil, adminToken), http.StatusForbidden)
 
-	if err := env.ProjectRepo.DeleteWithCleanup(t.Context(), project.ID); !errors.Is(err, repository.ErrProjectNotFound) {
+	if err := env.ProjectRepo.DeleteWithCleanup(t.Context(), project.ID, nil); !errors.Is(err, repository.ErrProjectNotFound) {
 		t.Fatalf("regular project deletion returned %v, want ErrProjectNotFound", err)
 	}
 	env.DrainObjectDeletions(t)

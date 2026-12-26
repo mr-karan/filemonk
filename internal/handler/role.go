@@ -24,11 +24,10 @@ var roleSlugPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{1,99}$`)
 // listed but immutable, so upgrades can safely evolve their permission sets.
 type RoleHandler struct {
 	roles *repository.AuthorizationRepository
-	audit *service.AuditService
 }
 
-func NewRoleHandler(roles *repository.AuthorizationRepository, audit *service.AuditService) *RoleHandler {
-	return &RoleHandler{roles: roles, audit: audit}
+func NewRoleHandler(roles *repository.AuthorizationRepository) *RoleHandler {
+	return &RoleHandler{roles: roles}
 }
 
 func (h *RoleHandler) RegisterRoutes(r chi.Router) {
@@ -83,7 +82,7 @@ func (h *RoleHandler) Create(w http.ResponseWriter, r *http.Request) {
 		BadRequest(w, err.Error())
 		return
 	}
-	created, err := h.roles.CreateRole(r.Context(), role)
+	created, err := h.roles.CreateRole(r.Context(), role, roleEvent(r, model.AuditRoleCreate, nil))
 	if err != nil {
 		if isDuplicateError(err) {
 			Conflict(w, "a role with this slug already exists in that scope")
@@ -92,7 +91,6 @@ func (h *RoleHandler) Create(w http.ResponseWriter, r *http.Request) {
 		InternalError(w, "failed to create role")
 		return
 	}
-	h.log(r, model.AuditRoleCreate, created, nil)
 	Created(w, created)
 }
 
@@ -131,7 +129,7 @@ func (h *RoleHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	role.ID = id
-	updated, err := h.roles.UpdateRole(r.Context(), role)
+	updated, err := h.roles.UpdateRole(r.Context(), role, roleEvent(r, model.AuditRoleUpdate, existing))
 	if err != nil {
 		switch {
 		case errors.Is(err, repository.ErrRoleNotFound):
@@ -145,7 +143,6 @@ func (h *RoleHandler) Update(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	h.log(r, model.AuditRoleUpdate, updated, existing)
 	Success(w, updated)
 }
 
@@ -164,7 +161,7 @@ func (h *RoleHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		NotFound(w, "role not found")
 		return
 	}
-	if err := h.roles.DeleteRole(r.Context(), id); err != nil {
+	if err := h.roles.DeleteRole(r.Context(), id, roleEvent(r, model.AuditRoleDelete, nil)); err != nil {
 		switch {
 		case errors.Is(err, repository.ErrRoleNotFound):
 			NotFound(w, "role not found")
@@ -177,7 +174,6 @@ func (h *RoleHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	h.log(r, model.AuditRoleDelete, role, nil)
 	NoContent(w)
 }
 
@@ -236,31 +232,27 @@ func roleScope(value string, allowEmpty bool) (authorization.Scope, bool) {
 	return scope, scope == authorization.ScopeProject || scope == authorization.ScopeShare
 }
 
-func (h *RoleHandler) log(r *http.Request, action model.AuditAction, role, previous *repository.RoleDefinition) {
-	if h.audit == nil || role == nil {
-		return
+func roleEvent(r *http.Request, action model.AuditAction, previous *repository.RoleDefinition) repository.AuditEvent[*repository.RoleDefinition] {
+	user, facts := middleware.User(r.Context()), middleware.RequestFacts(r.Context())
+	return func(role *repository.RoleDefinition) *model.AuditLog {
+		metadata := model.JSONB{"name": role.DisplayName, "slug": role.Slug, "scope": role.Scope}
+		if action != model.AuditRoleDelete {
+			metadata["permissions"] = role.Permissions
+		}
+		if previous != nil {
+			metadata["old_name"] = previous.DisplayName
+			metadata["old_permissions"] = previous.Permissions
+		} else if action == model.AuditRoleDelete {
+			metadata["old_permissions"] = role.Permissions
+		}
+		return service.NewAuditLog(facts, service.AuditEntry{
+			UserID:       &user.ID,
+			Action:       action,
+			ResourceType: "role",
+			ResourceID:   role.ID,
+			Metadata:     metadata,
+		})
 	}
-	user := middleware.GetUserFromContext(r.Context())
-	if user == nil {
-		return
-	}
-	metadata := model.JSONB{"name": role.DisplayName, "slug": role.Slug, "scope": role.Scope}
-	if action != model.AuditRoleDelete {
-		metadata["permissions"] = role.Permissions
-	}
-	if previous != nil {
-		metadata["old_name"] = previous.DisplayName
-		metadata["old_permissions"] = previous.Permissions
-	} else if action == model.AuditRoleDelete {
-		metadata["old_permissions"] = role.Permissions
-	}
-	h.audit.Log(middleware.RequestFacts(r.Context()), service.AuditEntry{
-		UserID:       &user.ID,
-		Action:       action,
-		ResourceType: "role",
-		ResourceID:   role.ID,
-		Metadata:     metadata,
-	})
 }
 
 func resolveRoleSelection(

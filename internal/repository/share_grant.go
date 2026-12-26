@@ -33,24 +33,19 @@ type ShareGrantRepository struct{ db *DB }
 
 func NewShareGrantRepository(db *DB) *ShareGrantRepository { return &ShareGrantRepository{db: db} }
 
-func (r *ShareGrantRepository) CreateBatch(ctx context.Context, grants []*model.ShareGrant) error {
+func (r *ShareGrantRepository) CreateBatch(ctx context.Context, grants []*model.ShareGrant, audit AuditEvent[[]*model.ShareGrant]) error {
 	if len(grants) == 0 {
 		return nil
 	}
-	tx, queries, err := r.db.BeginTx(ctx)
-	if err != nil {
-		return fmt.Errorf("failed to begin transaction: %w", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	for _, grant := range grants {
-		if err := createShareGrant(ctx, queries, grant); err != nil {
-			return err
+	_, err := changeWithEvent(ctx, r.db, audit, func(queries *sqlc.Queries) ([]*model.ShareGrant, error) {
+		for _, grant := range grants {
+			if err := createShareGrant(ctx, queries, grant); err != nil {
+				return nil, err
+			}
 		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("failed to commit transaction: %w", err)
-	}
-	return nil
+		return grants, nil
+	})
+	return err
 }
 
 func createShareGrant(ctx context.Context, queries *sqlc.Queries, grant *model.ShareGrant) error {
@@ -90,13 +85,16 @@ func (r *ShareGrantRepository) ListByResource(ctx context.Context, resourceType 
 	return grants, nil
 }
 
-func (r *ShareGrantRepository) Delete(ctx context.Context, id uuid.UUID) error {
-	if _, err := r.db.Queries.DeleteShareGrant(ctx, id); errors.Is(err, pgx.ErrNoRows) {
-		return ErrShareGrantNotFound
-	} else if err != nil {
-		return fmt.Errorf("failed to delete share grant: %w", err)
-	}
-	return nil
+func (r *ShareGrantRepository) Delete(ctx context.Context, id uuid.UUID, audit AuditEvent[uuid.UUID]) error {
+	_, err := changeWithEvent(ctx, r.db, audit, func(queries *sqlc.Queries) (uuid.UUID, error) {
+		if _, err := queries.DeleteShareGrant(ctx, id); errors.Is(err, pgx.ErrNoRows) {
+			return uuid.Nil, ErrShareGrantNotFound
+		} else if err != nil {
+			return uuid.Nil, fmt.Errorf("failed to delete share grant: %w", err)
+		}
+		return id, nil
+	})
+	return err
 }
 
 func (r *ShareGrantRepository) ListSharedFiles(ctx context.Context, userID uuid.UUID, limit, offset int) ([]*SharedFile, int, error) {

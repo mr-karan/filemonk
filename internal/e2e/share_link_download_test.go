@@ -124,7 +124,7 @@ func TestShareDownloadRechecksLinkAtReservation(t *testing.T) {
 		{
 			name: "revoked limited link", limit: &limit,
 			end: func(ctx context.Context, link *model.ShareLink) error {
-				return env.ShareLinkRepo.Revoke(ctx, link.ID)
+				return env.ShareLinkRepo.Revoke(ctx, link.ID, nil)
 			},
 		},
 		{
@@ -140,7 +140,7 @@ func TestShareDownloadRechecksLinkAtReservation(t *testing.T) {
 				Token: tc.name, ResourceType: model.ResourceTypeFile, ResourceID: file.ID,
 				CreatedBy: owner.ID, MaxDownloads: tc.limit,
 			}
-			if err := env.ShareLinkRepo.Create(ctx, link); err != nil {
+			if err := env.ShareLinkRepo.Create(ctx, link, nil); err != nil {
 				t.Fatal(err)
 			}
 			env.StorageManager.RegisterBackend(model.StorageBackendLocal, beforeReadBackend{

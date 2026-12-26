@@ -163,7 +163,7 @@ func (r *TreeStore) updateFile(ctx context.Context, projectID, fileID uuid.UUID,
 			File: file, SourceName: current.Name,
 			SourcePath: entryPath(sourceParent.Path, current.Name), DestinationFolderPath: destinationPath,
 		}
-		return change, audit.record(ctx, m, change)
+		return change, audit.record(ctx, m.q, change)
 	})
 }
 
@@ -249,7 +249,7 @@ func (r *TreeStore) updateFolder(ctx context.Context, projectID, folderID uuid.U
 		}
 
 		change := &FolderChangeResult{Folder: folderToModel(result), SourcePath: row.Path}
-		return change, audit.record(ctx, m, change)
+		return change, audit.record(ctx, m.q, change)
 	})
 }
 

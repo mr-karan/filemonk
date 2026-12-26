@@ -181,7 +181,7 @@ func TestProjectAuditBreadcrumbLinksOnlyWhenTheProjectIsReadable(t *testing.T) {
 	role, err := env.AuthorizationRepo.CreateRole(t.Context(), repository.RoleDefinition{
 		Scope: "project", DisplayName: "Auditor", Slug: "auditor",
 		Permissions: []string{string(authorization.ActionProjectRead), string(authorization.ActionAuditRead)},
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -227,7 +227,7 @@ func TestAuditOnlyMemberIsSentToTheAuditLog(t *testing.T) {
 	role, err := env.AuthorizationRepo.CreateRole(t.Context(), repository.RoleDefinition{
 		Scope: "project", DisplayName: "Auditor", Slug: "auditor",
 		Permissions: []string{string(authorization.ActionProjectRead), string(authorization.ActionAuditRead)},
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

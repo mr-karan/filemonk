@@ -115,9 +115,13 @@ downloads, renames, deletions, restores, shares, membership, and settings.
   permission, which project administrators have.
 - `GET /api/v1/projects/{slug}/audit` returns the same entries as JSON.
 
-FileMonk writes entries in the background through a buffer of 10,000. If the
-database stops accepting them, the buffer fills and entries are lost. The
-`FilemonkAuditDropping` alert reports this.
+A change to files, folders, the trash, projects, members, roles, share links, or
+grants is saved together with its entry. If the entry cannot be written, the change
+fails and nothing has changed. This includes removing a member and revoking a link.
+
+FileMonk writes the other entries, such as downloads and sign-ins, in the
+background through a buffer of 10,000. If the database stops accepting them, the
+buffer fills and entries are lost. The `FilemonkAuditDropping` alert reports this.
 
 !!! note "A download entry means that access was given"
     For files on S3, FileMonk redirects the browser to the store and does not see

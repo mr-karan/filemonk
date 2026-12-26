@@ -205,10 +205,10 @@ func TestMailChecksAccessAtDelivery(t *testing.T) {
 		case "self":
 			actor = user
 		case "removed":
-			if err := env.ShareGrantRepo.Delete(t.Context(), grant.ID); err != nil {
+			if err := env.ShareGrantRepo.Delete(t.Context(), grant.ID, nil); err != nil {
 				t.Fatal(err)
 			}
-			if err := env.MemberRepo.Remove(t.Context(), p.ID, user.ID); err != nil {
+			if err := env.MemberRepo.Remove(t.Context(), p.ID, user.ID, nil); err != nil {
 				t.Fatal(err)
 			}
 		case "service":
@@ -287,7 +287,7 @@ func TestFileDropMail(t *testing.T) {
 	upload(42, 1)
 	mailSQL(t, env, age)
 	mailSQL(t, env, cooldown)
-	if err := env.MemberRepo.Remove(t.Context(), p.ID, creator.ID); err != nil {
+	if err := env.MemberRepo.Remove(t.Context(), p.ID, creator.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 	runTwice(t, job)
@@ -397,7 +397,7 @@ func TestScheduledMailRequiresRelayAndCurrentAccess(t *testing.T) {
 	if err != nil || len(tokens) != 1 || tokens[0] != token.ID {
 		t.Fatalf("token claims after configuring mail: %v %v", tokens, err)
 	}
-	if err := env.MemberRepo.Remove(t.Context(), project.ID, member.ID); err != nil {
+	if err := env.MemberRepo.Remove(t.Context(), project.ID, member.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := sender.DeliverStorageWarning(t.Context(), project.ID, member.ID); err != nil {

@@ -158,7 +158,7 @@ func (e *TestEnv) CreateProject(owner *model.User, name, slug string) *model.Pro
 		StorageBackend: model.StorageBackendLocal,
 	}
 
-	if err := e.ProjectRepo.CreateWithOwnerSetup(ctx, project); err != nil {
+	if err := e.ProjectRepo.CreateWithOwnerSetup(ctx, project, nil); err != nil {
 		e.T.Fatalf("Failed to create project: %v", err)
 	}
 
@@ -174,7 +174,7 @@ func (e *TestEnv) CreateShareGrant(ctx context.Context, grant *model.ShareGrant)
 		return repository.ErrRoleNotFound
 	}
 	grant.RoleID, grant.Role, grant.RoleName = role.ID, model.Role(role.Slug), role.DisplayName
-	return e.ShareGrantRepo.CreateBatch(ctx, []*model.ShareGrant{grant})
+	return e.ShareGrantRepo.CreateBatch(ctx, []*model.ShareGrant{grant}, nil)
 }
 
 func (e *TestEnv) AddMember(projectID, userID uuid.UUID, role model.Role) {
@@ -185,7 +185,7 @@ func (e *TestEnv) AddMember(projectID, userID uuid.UUID, role model.Role) {
 	if err := e.MemberRepo.AddWithRoleID(ctx, &model.ProjectMember{
 		ProjectID: projectID,
 		UserID:    userID,
-	}, roleID); err != nil {
+	}, roleID, nil); err != nil {
 		e.T.Fatalf("Failed to add member: %v", err)
 	}
 }

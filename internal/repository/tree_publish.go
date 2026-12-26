@@ -116,7 +116,7 @@ func (r *TreeStore) createFileWithinQuota(ctx context.Context, projectID uuid.UU
 				return fmt.Errorf("removing completed upload: %w", err)
 			}
 		}
-		return audit.record(ctx, m, &FileWithPath{File: file, FolderPath: folderPath})
+		return audit.record(ctx, m.q, &FileWithPath{File: file, FolderPath: folderPath})
 	})
 }
 
@@ -165,7 +165,7 @@ func (r *TreeStore) replaceFileContentWithinQuota(ctx context.Context, projectID
 		if err := claimObjectForPublication(ctx, queries, projectID, next.StorageKey); err != nil {
 			return err
 		}
-		return audit.record(ctx, m, &FileWithPath{File: next, FolderPath: folderPath})
+		return audit.record(ctx, m.q, &FileWithPath{File: next, FolderPath: folderPath})
 	})
 }
 
@@ -293,7 +293,7 @@ func (r *TreeStore) CreateFolder(ctx context.Context, folder *model.Folder, chec
 			return sqlc.Folder{}, fmt.Errorf("failed to create folder: %w", err)
 		}
 
-		return result, audit.record(ctx, m, folder)
+		return result, audit.record(ctx, m.q, folder)
 	})
 	if err != nil {
 		return err

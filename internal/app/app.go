@@ -222,8 +222,8 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 		return nil, fmt.Errorf("rotate smtp password: %w", err)
 	}
 
-	projectHandler := handler.NewProjectHandler(projectRepo, userRepo, groupRepo, auditService, storageMgr, limitsService)
-	memberHandler := handler.NewMemberHandler(memberRepo, userRepo, auditService, authorizationRepo, authorizer, mailService)
+	projectHandler := handler.NewProjectHandler(projectRepo, userRepo, groupRepo, storageMgr, limitsService)
+	memberHandler := handler.NewMemberHandler(memberRepo, userRepo, authorizationRepo, authorizer, mailService)
 	folderHandler := handler.NewFolderHandler(operations, tree)
 	fileHandler := handler.NewFileHandler(operations, tree, auditRepo)
 	trashHandler := handler.NewTrashHandler(operations, tree)
@@ -255,7 +255,7 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 		}
 	}
 
-	shareGrantHandler := handler.NewShareGrantHandler(shareGrantRepo, tree, userRepo, groupRepo, auditService, authorizationRepo, authorizer, mailService)
+	shareGrantHandler := handler.NewShareGrantHandler(shareGrantRepo, tree, userRepo, groupRepo, authorizationRepo, authorizer, mailService)
 	sharedHandler := handler.NewSharedHandler(operations, shareGrantRepo, tree, projectRepo)
 	passwordLogin := service.PasswordLogin{
 		Users:    userRepo,
@@ -276,7 +276,7 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 	cleanup.auth = authHandler
 	userHandler := handler.NewUserHandler(userRepo, mailService, auditService)
 	groupHandler := handler.NewGroupHandler(groupRepo, userRepo, teamRepo, projectRepo, authorizationRepo, limitsService)
-	roleHandler := handler.NewRoleHandler(authorizationRepo, auditService)
+	roleHandler := handler.NewRoleHandler(authorizationRepo)
 	patHandler := handler.NewPersonalAccessTokenHandler(patRepo, projectRepo, authorizer, auditService)
 	serviceAccountHandler := handler.NewServiceAccountHandler(userRepo, patHandler, auditService)
 	auditHandler := handler.NewAuditHandler(auditRepo)
@@ -342,7 +342,7 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 	if err != nil {
 		return nil, fmt.Errorf("failed to initialise frontend: %w", err)
 	}
-	shareHandler := handler.NewShareHandler(operations, shareLinkRepo, tree, projectRepo, auditService, settingsService, dropLimiter, sharePasswordLimiter, webServer.RenderPublicContents, handler.ShareUnlock{Key: cfg.Auth.JWTSecret, Secure: strings.HasPrefix(cfg.Server.BaseURL, "https://")}, logger, mailService)
+	shareHandler := handler.NewShareHandler(operations, shareLinkRepo, tree, projectRepo, settingsService, dropLimiter, sharePasswordLimiter, webServer.RenderPublicContents, handler.ShareUnlock{Key: cfg.Auth.JWTSecret, Secure: strings.HasPrefix(cfg.Server.BaseURL, "https://")}, logger, mailService)
 
 	r := chi.NewRouter()
 	// Deliberately not chi's RealIP: that one rewrites RemoteAddr from

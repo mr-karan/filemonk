@@ -182,7 +182,7 @@ func TestPurgedItemsDoNotKeepARoleInUse(t *testing.T) {
 				}
 				if err := env.ShareLinkRepo.Create(t.Context(), &model.ShareLink{
 					Token: id.String(), ResourceType: kind, ResourceID: id, CreatedBy: owner.ID,
-				}); err != nil {
+				}, nil); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -257,7 +257,7 @@ func TestSharesSurviveTheTrash(t *testing.T) {
 		}
 		if err := env.ShareLinkRepo.Create(t.Context(), &model.ShareLink{
 			Token: shared.id.String(), ResourceType: shared.kind, ResourceID: shared.id, CreatedBy: owner.ID,
-		}); err != nil {
+		}, nil); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -19,29 +19,26 @@ import (
 )
 
 type ProjectHandler struct {
-	projectRepo  *repository.ProjectRepository
-	userRepo     *repository.UserRepository
-	groupRepo    *repository.GroupRepository
-	auditService *service.AuditService
-	limits       *service.LimitsService
-	storage      *storage.Manager
+	projectRepo *repository.ProjectRepository
+	userRepo    *repository.UserRepository
+	groupRepo   *repository.GroupRepository
+	limits      *service.LimitsService
+	storage     *storage.Manager
 }
 
 func NewProjectHandler(
 	projectRepo *repository.ProjectRepository,
 	userRepo *repository.UserRepository,
 	groupRepo *repository.GroupRepository,
-	auditService *service.AuditService,
 	storageManager *storage.Manager,
 	limits *service.LimitsService,
 ) *ProjectHandler {
 	return &ProjectHandler{
-		projectRepo:  projectRepo,
-		userRepo:     userRepo,
-		groupRepo:    groupRepo,
-		auditService: auditService,
-		storage:      storageManager,
-		limits:       limits,
+		projectRepo: projectRepo,
+		userRepo:    userRepo,
+		groupRepo:   groupRepo,
+		storage:     storageManager,
+		limits:      limits,
 	}
 }
 
@@ -211,7 +208,18 @@ func (h *ProjectHandler) Create(w http.ResponseWriter, r *http.Request) {
 		CreatedByUserID: &user.ID,
 	}
 
-	if err := h.projectRepo.CreateWithOwnerSetup(r.Context(), project); err != nil {
+	facts := middleware.RequestFacts(r.Context())
+	if err := h.projectRepo.CreateWithOwnerSetup(r.Context(), project, func(project *model.Project) *model.AuditLog {
+		return service.NewAuditLog(facts, service.AuditEntry{
+			UserID:       &user.ID,
+			Action:       model.AuditProjectCreate,
+			ResourceType: "project",
+			ResourceID:   project.ID,
+			ProjectID:    project.ID,
+			ProjectLabel: project.Name,
+			Metadata:     model.JSONB{"name": project.Name, "slug": project.Slug},
+		})
+	}); err != nil {
 		if errors.Is(err, repository.ErrProjectSlugExists) {
 			Conflict(w, "project with this slug already exists")
 			return
@@ -219,16 +227,6 @@ func (h *ProjectHandler) Create(w http.ResponseWriter, r *http.Request) {
 		InternalError(w, "failed to create project")
 		return
 	}
-
-	h.auditService.Log(middleware.RequestFacts(r.Context()), service.AuditEntry{
-		UserID:       &user.ID,
-		Action:       model.AuditProjectCreate,
-		ResourceType: "project",
-		ResourceID:   project.ID,
-		ProjectID:    project.ID,
-		ProjectLabel: project.Name,
-		Metadata:     model.JSONB{"name": project.Name, "slug": project.Slug},
-	})
 
 	Created(w, project)
 }
@@ -344,20 +342,21 @@ func (h *ProjectHandler) Update(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if err := h.projectRepo.UpdateSettings(r.Context(), project, req.DefaultTTLDays.provided); err != nil {
+	facts := middleware.RequestFacts(r.Context())
+	if err := h.projectRepo.UpdateSettings(r.Context(), project, req.DefaultTTLDays.provided, func(project *model.Project) *model.AuditLog {
+		return service.NewAuditLog(facts, service.AuditEntry{
+			UserID:       &user.ID,
+			Action:       model.AuditProjectUpdate,
+			ResourceType: "project",
+			ResourceID:   project.ID,
+			ProjectID:    project.ID,
+			ProjectLabel: project.Name,
+			Metadata:     model.JSONB{"name": project.Name, "slug": project.Slug},
+		})
+	}); err != nil {
 		InternalError(w, "failed to update project")
 		return
 	}
-
-	h.auditService.Log(middleware.RequestFacts(r.Context()), service.AuditEntry{
-		UserID:       &user.ID,
-		Action:       model.AuditProjectUpdate,
-		ResourceType: "project",
-		ResourceID:   project.ID,
-		ProjectID:    project.ID,
-		ProjectLabel: project.Name,
-		Metadata:     model.JSONB{"name": project.Name, "slug": project.Slug},
-	})
 
 	Success(w, project)
 }
@@ -371,7 +370,19 @@ func (h *ProjectHandler) Delete(w http.ResponseWriter, r *http.Request) {
 
 	user := middleware.GetUserFromContext(r.Context())
 
-	if err := h.projectRepo.DeleteWithCleanup(r.Context(), project.ID); err != nil {
+	facts := middleware.RequestFacts(r.Context())
+	if err := h.projectRepo.DeleteWithCleanup(r.Context(), project.ID, func(id uuid.UUID) *model.AuditLog {
+		return service.NewAuditLog(facts, service.AuditEntry{
+			UserID:       &user.ID,
+			ActorLabel:   user.Email,
+			Action:       model.AuditProjectDelete,
+			ResourceType: "project",
+			ResourceID:   id,
+			ProjectID:    id,
+			ProjectLabel: project.Name,
+			Metadata:     model.JSONB{"name": project.Name, "slug": project.Slug},
+		})
+	}); err != nil {
 		if errors.Is(err, repository.ErrProjectNotFound) {
 			NotFound(w, "project not found")
 			return
@@ -379,17 +390,6 @@ func (h *ProjectHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		InternalError(w, "failed to delete project")
 		return
 	}
-
-	h.auditService.Log(middleware.RequestFacts(r.Context()), service.AuditEntry{
-		UserID:       &user.ID,
-		ActorLabel:   user.Email,
-		Action:       model.AuditProjectDelete,
-		ResourceType: "project",
-		ResourceID:   project.ID,
-		ProjectID:    project.ID,
-		ProjectLabel: project.Name,
-		Metadata:     model.JSONB{"name": project.Name, "slug": project.Slug},
-	})
 
 	NoContent(w)
 }
