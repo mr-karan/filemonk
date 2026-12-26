@@ -2,10 +2,14 @@ package e2e
 
 import (
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
+	"github.com/mr-karan/filemonk/internal/jobs"
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
 	"github.com/mr-karan/filemonk/internal/testutil"
@@ -121,6 +125,101 @@ func TestCustomRolePermissionsAndAssignment(t *testing.T) {
 		"slug": "viewer", "scope": "project", "display_name": "Changed", "permissions": []string{"project.read"},
 	}, adminToken)
 	env.AssertStatus(rr, http.StatusBadRequest)
+}
+
+func TestPurgedItemsDoNotKeepARoleInUse(t *testing.T) {
+	env := testutil.NewTestEnv(t)
+	owner := env.CreateUser("purged-owner@test.com", "Owner", true)
+	reader := env.CreateUser("purged-reader@test.com", "Reader", false)
+	token := env.GetToken(owner)
+	project := env.CreateProject(owner, "Purged shares", "purged-shares")
+	root := env.GetRootFolder(project)
+	base := "/api/v1/projects/" + project.Slug
+
+	purge := func(t *testing.T, id uuid.UUID) {
+		env.AssertStatus(env.Request(http.MethodDelete, base+"/trash/"+id.String(), nil, token), http.StatusNoContent)
+	}
+	expire := func(t *testing.T, _ uuid.UUID) {
+		deletedAt := time.Now().AddDate(0, 0, -60)
+		for _, table := range []string{"files", "folders"} {
+			if _, err := env.DB.Pool.Exec(t.Context(), `UPDATE `+table+` SET deleted_at = $1 WHERE deleted_at IS NOT NULL`, deletedAt); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := jobs.NewTTLReaperJob(env.Tree, env.Settings.TrashRetentionDays, slog.New(slog.DiscardHandler)).Run(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name, slug string
+		kind       model.ResourceType
+		purge      func(*testing.T, uuid.UUID)
+	}{
+		{"file purged from the trash", "file_purge", model.ResourceTypeFile, purge},
+		{"folder purged from the trash", "folder_purge", model.ResourceTypeFolder, purge},
+		{"file past its retention", "file_expiry", model.ResourceTypeFile, expire},
+		{"folder past its retention", "folder_expiry", model.ResourceTypeFolder, expire},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			folder := env.CreateFolder(project, owner, tc.slug, &root.ID)
+			child := env.CreateFolder(project, owner, "child", &folder.ID)
+			file := env.CreateFile(child, owner, "shared.txt", []byte("shared"))
+			shared := map[uuid.UUID]model.ResourceType{file.ID: model.ResourceTypeFile}
+			entry, path := file.ID, "/files/"
+			if tc.kind == model.ResourceTypeFolder {
+				entry, path = folder.ID, "/folders/"
+				shared[folder.ID], shared[child.ID] = model.ResourceTypeFolder, model.ResourceTypeFolder
+			}
+			role := createRole(t, env, token, map[string]any{
+				"slug": tc.slug, "scope": "share", "display_name": tc.name, "permissions": []string{"folder.read", "file.read"},
+			})
+			for id, kind := range shared {
+				if err := env.CreateShareGrant(t.Context(), &model.ShareGrant{
+					ProjectID: project.ID, ResourceType: kind, ResourceID: id,
+					SubjectType: model.ShareSubjectUser, SubjectID: reader.ID, Role: model.Role(role.Slug), CreatedBy: owner.ID,
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if err := env.ShareLinkRepo.Create(t.Context(), &model.ShareLink{
+					Token: id.String(), ResourceType: kind, ResourceID: id, CreatedBy: owner.ID,
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			deleteRole := func(want int) {
+				t.Helper()
+				env.AssertStatus(env.Request(http.MethodDelete, "/api/v1/admin/roles/"+role.ID.String(), nil, token), want)
+			}
+
+			env.AssertStatus(env.Request(http.MethodDelete, base+path+entry.String(), nil, token), http.StatusNoContent)
+			deleteRole(http.StatusConflict) // Restoring the item brings its shares back.
+			tc.purge(t, entry)
+
+			for _, table := range []string{"share_grants", "share_links"} {
+				var left int
+				if err := env.DB.Pool.QueryRow(t.Context(), `SELECT COUNT(*) FROM `+table+` WHERE project_id = $1`, project.ID).Scan(&left); err != nil {
+					t.Fatal(err)
+				}
+				if left != 0 {
+					t.Errorf("%s keeps %d rows of purged items", table, left)
+				}
+			}
+			deleteRole(http.StatusNoContent)
+		})
+	}
+
+	t.Run("grant left behind by an earlier release", func(t *testing.T) {
+		role := createRole(t, env, token, map[string]any{
+			"slug": "leftover", "scope": "share", "display_name": "Leftover", "permissions": []string{"file.read"},
+		})
+		if err := env.CreateShareGrant(t.Context(), &model.ShareGrant{
+			ProjectID: project.ID, ResourceType: model.ResourceTypeFile, ResourceID: uuid.New(),
+			SubjectType: model.ShareSubjectUser, SubjectID: reader.ID, Role: model.Role(role.Slug), CreatedBy: owner.ID,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		env.AssertStatus(env.Request(http.MethodDelete, "/api/v1/admin/roles/"+role.ID.String(), nil, token), http.StatusNoContent)
+	})
 }
 
 func createRole(t *testing.T, env *testutil.TestEnv, token string, body map[string]any) repository.RoleDefinition {
