@@ -93,6 +93,20 @@ func (q *Queries) CreateRBACRole(ctx context.Context, arg CreateRBACRoleParams) 
 	return i, err
 }
 
+const deleteLeftoverShareGrantsForRole = `-- name: DeleteLeftoverShareGrantsForRole :exec
+DELETE FROM share_grants sg
+WHERE sg.role_id = $1
+  AND NOT EXISTS (SELECT 1 FROM files f WHERE sg.resource_type = 'file' AND f.id = sg.resource_id)
+  AND NOT EXISTS (SELECT 1 FROM folders fo WHERE sg.resource_type = 'folder' AND fo.id = sg.resource_id)
+`
+
+// trash-exempt: A grant on an item in the trash still counts, because a restore brings it back.
+// Releases up to v0.4.0 kept the grants of purged items.
+func (q *Queries) DeleteLeftoverShareGrantsForRole(ctx context.Context, roleID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, deleteLeftoverShareGrantsForRole, roleID)
+	return err
+}
+
 const deleteRBACRole = `-- name: DeleteRBACRole :execrows
 DELETE FROM rbac_roles
 WHERE id = $1 AND is_builtin = FALSE

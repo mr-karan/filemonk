@@ -119,9 +119,13 @@ file drop counts for the person who made the link.
 People see their own usage on the **Account** page. Administrators see it under
 **Administration > Users**, and can set limits for one person there.
 
-A resumable upload reserves space from the person's limit when it starts. The
-reservation ends after an hour without progress. Someone who is over a limit can
-still delete files, or replace a file with a smaller one.
+An upload reserves its space from both limits before the server stores any of it, so
+another upload cannot take that space. The reservation of a resumable upload ends
+after an hour without progress. A person's usage includes reserved space. A project's
+usage does not, so a project can refuse an upload before its usage reaches the limit.
+
+Someone who is over a limit can still delete files, or replace a file with a smaller
+one.
 
 ## Deletion
 

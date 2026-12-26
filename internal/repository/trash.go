@@ -70,9 +70,10 @@ func trashEntryToModel(row sqlc.GetTrashEntryRow) *TrashEntry {
 
 // TrashFile stamps one file. The object it points at is left alone: that is
 // the whole point, and purge is the only thing that touches storage.
-func (r *TreeStore) TrashFile(ctx context.Context, projectID, fileID, userID uuid.UUID, check authorization.FileMutationCheck) error {
+func (r *TreeStore) TrashFile(ctx context.Context, projectID, fileID, userID uuid.UUID, check authorization.FileMutationCheck, audit AuditEvent[*FileWithPath]) error {
 	return r.db.mutateProject(ctx, projectID, false, func(m *projectMutation) error {
-		if err := m.lockFileInProject(ctx, fileID, check, ErrTrashEntryNotFound); err != nil {
+		file, err := m.lockFileInProject(ctx, fileID, check, ErrTrashEntryNotFound)
+		if err != nil {
 			return err
 		}
 		tag, err := m.q.TrashFile(ctx, sqlc.TrashFileParams{ID: fileID, ProjectID: projectID, DeletedBy: UUIDToNullable(&userID)})
@@ -82,7 +83,7 @@ func (r *TreeStore) TrashFile(ctx context.Context, projectID, fileID, userID uui
 		if tag == 0 {
 			return ErrTrashEntryNotFound
 		}
-		return nil
+		return audit.record(ctx, m, file)
 	})
 }
 
@@ -136,7 +137,7 @@ func (r *TreeStore) trashExpiredForProject(ctx context.Context, projectID uuid.U
 }
 
 // TrashFolder checks and stamps the subtree in one transaction.
-func (r *TreeStore) TrashFolder(ctx context.Context, projectID, folderID, userID uuid.UUID, check authorization.FolderMutationCheck) error {
+func (r *TreeStore) TrashFolder(ctx context.Context, projectID, folderID, userID uuid.UUID, check authorization.FolderMutationCheck, audit AuditEvent[*model.Folder]) error {
 	return r.db.mutateProject(ctx, projectID, false, func(m *projectMutation) error {
 		row, err := m.lockMutableFolder(ctx, folderID, ErrTrashEntryNotFound)
 		if err != nil {
@@ -145,7 +146,10 @@ func (r *TreeStore) TrashFolder(ctx context.Context, projectID, folderID, userID
 		if err := m.checkFolder(ctx, row, check); err != nil {
 			return err
 		}
-		return trashFolderSubtreeTx(ctx, m.q, folderID, userID)
+		if err := trashFolderSubtreeTx(ctx, m.q, folderID, userID); err != nil {
+			return err
+		}
+		return audit.record(ctx, m, folderToModel(row))
 	})
 }
 
@@ -180,15 +184,20 @@ type RestoredEntry struct {
 }
 
 // RestoreTrashEntry puts an entry back and reports its destination.
-func (r *TreeStore) RestoreTrashEntry(ctx context.Context, projectID, id uuid.UUID, kind model.ResourceType, expiryLimit *time.Time, check func(context.Context, authorization.TxAccess) error) (RestoredEntry, error) {
+func (r *TreeStore) RestoreTrashEntry(ctx context.Context, projectID, id uuid.UUID, kind model.ResourceType, expiryLimit *time.Time, check func(context.Context, authorization.TxAccess) error, audit AuditEvent[RestoredEntry]) (RestoredEntry, error) {
 	restored, err := mutateProject(ctx, r.db, projectID, true, func(m *projectMutation) (RestoredEntry, error) {
 		if err := check(ctx, &txAccess{queries: m.q}); err != nil {
 			return RestoredEntry{}, err
 		}
+		restore := m.restoreFile
 		if kind == model.ResourceTypeFolder {
-			return m.restoreFolder(ctx, id, expiryLimit)
+			restore = m.restoreFolder
 		}
-		return m.restoreFile(ctx, id, expiryLimit)
+		restored, err := restore(ctx, id, expiryLimit)
+		if err != nil {
+			return RestoredEntry{}, err
+		}
+		return restored, audit.record(ctx, m, restored)
 	})
 	if errors.Is(err, ErrProjectNotFound) {
 		return RestoredEntry{}, ErrTrashEntryNotFound
@@ -321,12 +330,17 @@ func (m *projectMutation) restoreFolder(ctx context.Context, folderID uuid.UUID,
 
 // Purge removes a trash entry and queues unreferenced objects in the same
 // transaction. After commit no other pass knows which keys the entry held.
-func (r *TreeStore) Purge(ctx context.Context, projectID, id uuid.UUID, kind model.ResourceType, check func(context.Context, authorization.TxAccess) error) ([]string, error) {
-	return mutateProject(ctx, r.db, projectID, false, func(m *projectMutation) ([]string, error) {
+// The audit event gets those keys.
+func (r *TreeStore) Purge(ctx context.Context, projectID, id uuid.UUID, kind model.ResourceType, check func(context.Context, authorization.TxAccess) error, audit AuditEvent[[]string]) error {
+	return r.db.mutateProject(ctx, projectID, false, func(m *projectMutation) error {
 		if err := check(ctx, &txAccess{queries: m.q}); err != nil {
-			return nil, err
+			return err
 		}
-		return m.purgeAndQueueObjects(ctx, id, kind)
+		keys, err := m.purgeAndQueueObjects(ctx, id, kind)
+		if err != nil {
+			return err
+		}
+		return audit.record(ctx, m, keys)
 	})
 }
 
@@ -398,6 +412,10 @@ func purgeFolderTx(ctx context.Context, q *sqlc.Queries, projectID, folderID uui
 }
 
 func purgeTx(ctx context.Context, q *sqlc.Queries, projectID, id uuid.UUID, kind model.ResourceType) ([]string, error) {
+	// Shares name their item without a foreign key, so nothing else removes them.
+	if err := q.DeletePurgedEntryShares(ctx, id); err != nil {
+		return nil, fmt.Errorf("failed to remove shares of purged entry: %w", err)
+	}
 	if kind == model.ResourceTypeFolder {
 		return purgeFolderTx(ctx, q, projectID, id)
 	}

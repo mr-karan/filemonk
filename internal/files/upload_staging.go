@@ -80,7 +80,7 @@ func (u *UploadSession) Stage(ctx context.Context, body io.Reader, length int64)
 				return &UploadSessionError{Issue: UploadFailed, Message: "failed to save upload checksum", Cause: err}
 			}
 			if err := s.repo.CommitBlock(ctx, upload.ID, lease, upload.OffsetBytes, block, state); err != nil {
-				if errors.Is(err, repository.ErrUserQuotaExceeded) {
+				if TerminalUploadError(err) {
 					return err
 				}
 				if errors.Is(err, repository.ErrOffsetConflict) {
@@ -279,15 +279,17 @@ func (s *UploadSessions) publishStaged(ctx context.Context, actor Actor, project
 	target := fileCheck(actor, authorization.ActionFileUpload, authorization.ActionFileDelete)
 	destination := folderCheck(actor, authorization.ActionFileUpload)
 	actor.Via = "tus"
-	err = o.deps.Tree.PublishUpload(ctx, project.ID, upload.ID, lease, file, o.deps.Settings.Get().FileVersionLimit, target, destination, actor.auditFacts())
+	audit := func(file *repository.FileWithPath) *model.AuditLog {
+		return auditLog(actor, project, "", model.AuditFileUpload, authorization.FileResource(project.ID, file.ID),
+			uploadAuditMetadata(file, upload.Filename, upload.ConflictPolicy, upload.ExpectedRevisionID))
+	}
+	err = o.deps.Tree.PublishUpload(ctx, project.ID, upload.ID, lease, file, o.deps.Settings.Get().FileVersionLimit, target, destination, actor.auditFacts(), audit)
 	if upload.ReplaceFileID != nil && authorization.IsDenied(err) {
 		return nil, ErrReplacementForbidden
 	}
 	if err != nil {
 		return nil, err
 	}
-	o.record(actor, project, "", model.AuditFileUpload, authorization.FileResource(project.ID, file.ID),
-		o.uploadAuditMetadata(ctx, file, upload.Filename, upload.ConflictPolicy, upload.ExpectedRevisionID))
 	s.finish(upload.ID, "completed")
 	metrics.UploadBytesTotal.AddInt64(upload.SizeBytes)
 	return file, nil

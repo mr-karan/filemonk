@@ -21,7 +21,7 @@ var (
 const createAuditLog = `-- name: CreateAuditLog :batchone
 INSERT INTO audit_logs (
     id, project_id, project_label, user_id, actor_label,
-    action, resource_type, resource_id, ip_address, user_agent, metadata
+    action, resource_type, resource_id, ip_address, user_agent, metadata, created_at
 )
 VALUES (
     $1, $2,
@@ -29,7 +29,7 @@ VALUES (
     $4,
     COALESCE($5::text, (SELECT u.email FROM users u WHERE u.id = $4)),
     $6, $7, $8,
-    $9, $10, $11
+    $9, $10, $11, clock_timestamp()
 )
 RETURNING id, project_id, user_id, action, resource_type, resource_id, ip_address, user_agent, metadata, created_at, project_label, actor_label
 `
@@ -54,6 +54,7 @@ type CreateAuditLogParams struct {
 	Metadata     []byte      `db:"metadata" json:"metadata"`
 }
 
+// NOW() is when the transaction began, before it waited for a project's lock.
 func (q *Queries) CreateAuditLog(ctx context.Context, arg []CreateAuditLogParams) *CreateAuditLogBatchResults {
 	batch := &pgx.Batch{}
 	for _, a := range arg {

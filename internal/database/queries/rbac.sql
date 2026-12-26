@@ -49,6 +49,14 @@ SELECT (
     (SELECT COUNT(*) FROM share_grants sg WHERE sg.role_id = sqlc.arg('target_role_id'))
 )::bigint AS count;
 
+-- name: DeleteLeftoverShareGrantsForRole :exec
+-- trash-exempt: A grant on an item in the trash still counts, because a restore brings it back.
+-- Releases up to v0.4.0 kept the grants of purged items.
+DELETE FROM share_grants sg
+WHERE sg.role_id = $1
+  AND NOT EXISTS (SELECT 1 FROM files f WHERE sg.resource_type = 'file' AND f.id = sg.resource_id)
+  AND NOT EXISTS (SELECT 1 FROM folders fo WHERE sg.resource_type = 'folder' AND fo.id = sg.resource_id);
+
 -- name: ClearRBACRolePermissions :exec
 DELETE FROM rbac_role_permissions WHERE role_id = $1;
 

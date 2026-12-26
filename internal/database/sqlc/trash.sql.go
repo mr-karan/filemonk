@@ -13,6 +13,32 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const deletePurgedEntryShares = `-- name: DeletePurgedEntryShares :exec
+WITH RECURSIVE subtree AS (
+    SELECT folders.id FROM folders WHERE folders.id = $1
+    UNION ALL
+    SELECT f.id FROM folders f JOIN subtree s ON f.parent_id = s.id
+), purged AS (
+    SELECT 'folder'::resource_type AS kind, subtree.id FROM subtree
+    UNION ALL
+    SELECT 'file'::resource_type, files.id FROM files WHERE files.folder_id IN (SELECT id FROM subtree)
+    UNION ALL
+    SELECT 'file'::resource_type, $1::uuid
+), purged_grants AS (
+    DELETE FROM share_grants sg USING purged
+    WHERE sg.resource_type = purged.kind AND sg.resource_id = purged.id
+    RETURNING 1
+)
+DELETE FROM share_links sl USING purged
+WHERE sl.resource_type = purged.kind AND sl.resource_id = purged.id
+`
+
+// trash-exempt: The caller purges this entry and everything below it.
+func (q *Queries) DeletePurgedEntryShares(ctx context.Context, entryID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, deletePurgedEntryShares, entryID)
+	return err
+}
+
 const getTrashEntry = `-- name: GetTrashEntry :one
 SELECT 'folder' AS kind, fo.id, fo.name, fo.path AS original_path,
        0::bigint AS size_bytes, u.name AS deleted_by_name, fo.deleted_at

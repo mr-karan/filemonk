@@ -109,9 +109,7 @@ func TestPublicationOutlivesTheRequest(t *testing.T) {
 	if puts := slow.Calls("Put"); puts != 2 {
 		t.Fatalf("expected one staged block and one assembly, got %d Puts", puts)
 	}
-	// Let publication enqueue the event, then drain the audit queue to disk.
 	env.UploadSessions.Wait()
-	env.AuditService.Stop()
 	logs, _, err := env.AuditRepo.List(t.Context(), repository.AuditQuery{
 		ProjectID: &project.ID,
 		Action:    "file.upload", ResourceID: &files[0].ID, Limit: 10,
