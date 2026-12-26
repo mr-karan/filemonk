@@ -50,6 +50,16 @@ type Config struct {
 	// section can say "environment" or "config file" about a secret whose
 	// value it must never show. Populated by Load; see Origin.
 	origins map[string]string
+
+	// unknownKeys are the keys in the config file that set nothing.
+	unknownKeys []UnknownKey
+}
+
+// UnknownKey is a config file key that no setting has. Known lists the names
+// that are valid where it stands.
+type UnknownKey struct {
+	Path  string
+	Known []string
 }
 
 // SettingsConfig holds what the settings service needs before it can read the
@@ -290,6 +300,7 @@ func load(configPath string) (*Config, error) {
 		return nil, fmt.Errorf("failed to load defaults: %w", err)
 	}
 
+	configType := reflect.TypeFor[Config]()
 	loadedFile := ""
 	if configPath != "" {
 		if err := k.Load(file.Provider(configPath), huml.Parser()); err == nil {
@@ -307,11 +318,11 @@ func load(configPath string) (*Config, error) {
 	for _, key := range trackedKeys {
 		fromFile[key] = k.Exists(key)
 	}
+	unknownFileKeys := findUnknownKeys(configType, "", k.Raw())
 
 	// A double underscore marks each level of nesting: FILEMONK_SERVER__PORT
 	// sets server.port.
 	var unknown, listErrs []string
-	configType := reflect.TypeFor[Config]()
 	if err := k.Load(env.Provider(".", env.Opt{
 		Prefix: "FILEMONK_",
 		TransformFunc: func(key, value string) (string, any) {
@@ -350,6 +361,7 @@ func load(configPath string) (*Config, error) {
 		return nil, err
 	}
 
+	cfg.unknownKeys = unknownFileKeys
 	cfg.origins = make(map[string]string, len(trackedKeys))
 	for _, key := range trackedKeys {
 		switch {
@@ -384,6 +396,48 @@ func configLeaf(typ reflect.Type, path []string) (reflect.Type, bool) {
 		return configLeaf(typ.Elem(), path[1:])
 	}
 	return nil, false
+}
+
+// findUnknownKeys lists the keys in values that decode ignores for typ.
+func findUnknownKeys(typ reflect.Type, prefix string, values map[string]any) []UnknownKey {
+	fields := make(map[string]reflect.Type)
+	switch typ.Kind() {
+	case reflect.Struct:
+		for field := range typ.Fields() {
+			if name := field.Tag.Get("koanf"); name != "" {
+				fields[name] = field.Type
+			}
+		}
+	case reflect.Map:
+		// OIDC provider names come from the operator. Check their fields.
+		for name := range values {
+			fields[name] = typ.Elem()
+		}
+	default:
+		return nil
+	}
+	known := slices.Sorted(stdmaps.Keys(fields))
+
+	var unknown []UnknownKey
+	for _, key := range slices.Sorted(stdmaps.Keys(values)) {
+		field, ok := fields[key]
+		if !ok {
+			// The decoder also accepts a name in another case, unless the
+			// exact name is there too.
+			if i := slices.IndexFunc(known, func(name string) bool { return strings.EqualFold(name, key) }); i >= 0 {
+				_, exact := values[known[i]]
+				field, ok = fields[known[i]], !exact
+			}
+		}
+		if !ok {
+			unknown = append(unknown, UnknownKey{Path: prefix + key, Known: known})
+			continue
+		}
+		if section, isSection := values[key].(map[string]any); isSection {
+			unknown = append(unknown, findUnknownKeys(field, prefix+key+".", section)...)
+		}
+	}
+	return unknown
 }
 
 // parseEnvList reads a list from one environment variable, either as a JSON
@@ -453,6 +507,9 @@ func envNameFor(key string) string {
 
 // Origin says where a tracked key's value came from, or "" when nothing set it.
 func (c *Config) Origin(key string) string { return c.origins[key] }
+
+// UnknownKeys lists the config file keys that were ignored.
+func (c *Config) UnknownKeys() []UnknownKey { return c.unknownKeys }
 
 // sampleJWTSecret is the value config.sample.huml ships with. It is refused
 // rather than warned about: a warning scrolls past, and this one string is

@@ -321,8 +321,9 @@ func quotesError(expr ast.Expr) bool {
 }
 
 // API responses marshal these structs directly, so a credential digest that
-// gains a JSON name is handed to every client that can read the row.
-func TestCredentialHashesStayOutOfJSON(t *testing.T) {
+// gains a JSON name is handed to every client that can read the row. A storage
+// key names an object inside the store, which no client needs to know.
+func TestPrivateFieldsStayOutOfJSON(t *testing.T) {
 	fset := token.NewFileSet()
 	for _, dir := range []string{"internal/model", "internal/repository"} {
 		for _, file := range parseDir(t, fset, dir) {
@@ -336,8 +337,10 @@ func TestCredentialHashesStayOutOfJSON(t *testing.T) {
 					if field.Tag != nil {
 						tag, _ = strconv.Unquote(field.Tag.Value)
 					}
+					jsonName, named := reflect.StructTag(tag).Lookup("json")
 					for _, name := range field.Names {
-						if strings.HasSuffix(name.Name, "Hash") && reflect.StructTag(tag).Get("json") != "-" {
+						private := strings.HasSuffix(name.Name, "Hash") || (name.Name == "StorageKey" && named)
+						if private && jsonName != "-" {
 							t.Errorf("%s: %s must be tagged `json:\"-\"`", fset.Position(name.Pos()), name.Name)
 						}
 					}

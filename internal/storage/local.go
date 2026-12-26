@@ -93,8 +93,17 @@ func (b *LocalBackend) Put(_ context.Context, key string, reader io.Reader, size
 		_ = root.Remove(dest)
 		return fmt.Errorf("size mismatch writing %q: declared %d, wrote %d", key, size, written)
 	}
-	// Persist directory entries as well as file contents before acknowledging
-	// an upload offset. New ancestor directories must survive a reboot too.
+	if err := syncParents(root, dest); err != nil {
+		return err
+	}
+
+	b.uploadedBytes.AddInt64(written)
+	return nil
+}
+
+// syncParents persists directory entries as well as file contents before a
+// write is acknowledged. New ancestor directories must survive a reboot too.
+func syncParents(root *os.Root, dest string) error {
 	for dir := filepath.Dir(dest); ; dir = filepath.Dir(dir) {
 		directory, err := root.Open(dir)
 		if err != nil {
@@ -106,12 +115,9 @@ func (b *LocalBackend) Put(_ context.Context, key string, reader io.Reader, size
 			return fmt.Errorf("syncing storage directory: %w", err)
 		}
 		if dir == "." {
-			break
+			return nil
 		}
 	}
-
-	b.uploadedBytes.AddInt64(written)
-	return nil
 }
 
 func (b *LocalBackend) Get(_ context.Context, key string) (_ io.ReadCloser, err error) {
@@ -291,6 +297,9 @@ func (b *LocalBackend) Copy(_ context.Context, srcKey, dstKey string) (err error
 	}
 
 	_, copyErr := io.Copy(dst, src)
+	if copyErr == nil {
+		copyErr = dst.Sync()
+	}
 	closeErr := dst.Close()
 	if copyErr != nil {
 		_ = root.Remove(dest)
@@ -300,7 +309,7 @@ func (b *LocalBackend) Copy(_ context.Context, srcKey, dstKey string) (err error
 		_ = root.Remove(dest)
 		return fmt.Errorf("failed to close destination file %q: %w", dstKey, closeErr)
 	}
-	return nil
+	return syncParents(root, dest)
 }
 
 func (b *LocalBackend) createUnderDir(root *os.Root, dest string) (*os.File, error) {

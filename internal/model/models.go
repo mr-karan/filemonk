@@ -363,7 +363,7 @@ type IncompleteUpload struct {
 	SizeBytes          int64                `json:"size_bytes"`
 	OffsetBytes        int64                `json:"offset_bytes"`
 	MimeType           string               `json:"mime_type"`
-	StorageKey         string               `json:"storage_key"`
+	StorageKey         string               `json:"-"`
 	ChecksumState      []byte               `json:"-"`
 	TTLDays            *int                 `json:"ttl_days,omitempty"`
 	UploadedBy         uuid.UUID            `json:"uploaded_by"`
