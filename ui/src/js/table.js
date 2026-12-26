@@ -160,7 +160,7 @@ function Table({
 
     // aria-sort belongs on the cell, not the button inside it.
     reflectHeaders() {
-      this.root.querySelectorAll('th [data-sort]').forEach((el) => {
+      this.root.querySelectorAll('th button[data-sort]').forEach((el) => {
         const th = el.closest('th');
         if (th) {
           th.setAttribute('aria-sort', this.sortIndicator(el.dataset.sort));

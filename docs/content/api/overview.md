@@ -382,9 +382,10 @@ excluded. Permissions are checked on each request.
 The browser keeps filters and pagination in the URL. Each active filter has a
 clear link, and **Clear all** returns to the current folder. The uploader filter
 lists up to 100 people with live files in this project.
-Search results use the server's order. Folder listings of up to 200 entries sort in the browser. Larger folders are
-paged and sorted by the server, with `sort` (`name`, `size`, or `modified`),
-`dir`, and `page` in the URL.
+Search results use the server's order. A folder with more than 200 entries is
+shown 200 at a time and sorted by the server, with `sort` (`name`, `size`, or
+`modified`), `dir`, and `page` in the page URL. The folder endpoints of the API
+return the whole folder.
 
 ### Single-request upload
 

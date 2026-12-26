@@ -170,9 +170,9 @@ func (v folderView) CurrentURL() string {
 	return v.Viewer.FolderURL(v.Folder.ID)
 }
 
-// folderPageSize also decides when a folder is paged at all. A smaller folder
-// is sent whole and sorted in the browser. It equals the ZIP selection limit,
-// so a full page can be selected and downloaded.
+// folderPageSize also decides whether the browser or the server sorts a folder:
+// the browser can only sort one that fits on a page. It equals the ZIP selection
+// limit, so a full page can be selected and downloaded.
 const folderPageSize = 200
 
 // folderPage picks the requested page. A page past the end, as after deleting
@@ -300,9 +300,7 @@ func (s *Server) BrowserPage(w http.ResponseWriter, r *http.Request) {
 		data.SearchFilters = searchFilterLinks(r.URL.Path, r.URL.Query(), data.SearchUploader)
 	} else {
 		data.Sort, data.Desc = folderSort(r)
-		if len(data.Entries) > folderPageSize {
-			listing.Sort(data.Entries, data.Sort, data.Desc)
-		}
+		listing.Sort(data.Entries, data.Sort, data.Desc)
 		data.Entries, data.Page = folderPage(r, data.Entries)
 		if capabilities.CanUpload {
 			data.DefaultTTLDays = s.deps.Limits.InheritedTTLDays(r.Context(), project, folder.ID)

@@ -153,49 +153,38 @@ func (c Contents) Entries(v Viewer, alphabetical bool) []Entry {
 	return entries
 }
 
-// Sort orders a folder the way ui/src/js/table.js does, for a folder too large
-// to sort in the browser: folders first in both directions, names without
-// regard to case or accents and with numbers by value, ties left as they were.
+// Sort orders a folder the way ui/src/js/table.js does: folders first in both
+// directions, names without regard to case or accents and with numbers by
+// value, ties left as they were.
 func Sort(entries []Entry, key string, desc bool) {
-	var names [][]byte
+	names := make(map[string][]byte)
 	if key == "name" {
 		collator := collate.New(language.Und, collate.Loose)
-		names = make([][]byte, len(entries))
 		for i := range entries {
-			names[i] = nameKey(collator, entries[i].Name)
+			names[entries[i].Name] = nameKey(collator, entries[i].Name)
 		}
 	}
-	order := make([]int, len(entries))
-	for i := range order {
-		order[i] = i
-	}
-	slices.SortFunc(order, func(i, j int) int {
-		a, b := &entries[i], &entries[j]
+	slices.SortStableFunc(entries, func(a, b Entry) int {
 		if a.IsFolder != b.IsFolder {
 			if a.IsFolder {
 				return -1
 			}
 			return 1
 		}
-		var c int
+		var order int
 		switch key {
 		case "name":
-			c = bytes.Compare(names[i], names[j])
+			order = bytes.Compare(names[a.Name], names[b.Name])
 		case "size":
-			c = cmp.Compare(a.Size, b.Size)
+			order = cmp.Compare(a.Size, b.Size)
 		case "modified":
-			c = cmp.Compare(a.Modified.Unix(), b.Modified.Unix())
+			order = cmp.Compare(a.Modified.Unix(), b.Modified.Unix())
 		}
 		if desc {
-			c = -c
+			return -order
 		}
-		return cmp.Or(c, cmp.Compare(i, j))
+		return order
 	})
-	sorted := make([]Entry, len(entries))
-	for i, from := range order {
-		sorted[i] = entries[from]
-	}
-	copy(entries, sorted)
 }
 
 // nameKey writes each number as a digit's weight, its length and its digits.

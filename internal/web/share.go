@@ -116,7 +116,6 @@ func (s *Server) RenderPublicContents(w http.ResponseWriter, r *http.Request, sh
 		Public: public,
 	}
 	view.Entries, view.Page = folderPage(r, contents.Entries(view.Viewer, true))
-	view.Page.InPlace = true
 	return s.renderer.HTML(w, http.StatusOK, "public-contents", view)
 }
 

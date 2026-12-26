@@ -14,8 +14,7 @@
 			canUpload: {{ .Public.AllowUpload }},
 			locked: {{ .Public.NeedsPassword }},
 			isFolder: {{ .Public.IsFolder }},
-			name: {{ ToJSON .Public.Name }},
-			page: {{ .Page.Page }}
+			name: {{ ToJSON .Public.Name }}
 		})">
 		<h1 class="sr-only">Shared link</h1>
 
@@ -134,7 +133,15 @@
 				</div>
 			{{ end }}
 		</div>
-		{{ template "pager" .Page }}
+		{{/* Folders behind a link open without changing the address, and so do
+		     their pages. */}}
+		{{ with .Page }}{{ if gt .Pages 1 }}
+			<nav class="pagination" aria-label="Pages">
+				{{ if .PrevURL }}<button type="button" class="outline" @click="turnPage({{ .Page }} - 1)" data-cy="previous">Previous</button>{{ end }}
+				<span>Page {{ .Page }} of {{ .Pages }}</span>
+				{{ if .NextURL }}<button type="button" class="outline" @click="turnPage({{ .Page }} + 1)" data-cy="next">Next</button>{{ end }}
+			</nav>
+		{{ end }}{{ end }}
 	{{ else }}
 		<article class="card">
 			<div class="empty" data-compact>

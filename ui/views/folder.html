@@ -116,7 +116,7 @@
 			</div>
 		{{ end }}
 
-		<div x-data="table({ sort: {{ if or (not $project) .SearchActive (gt .Page.Pages 1) }}''{{ else }}{{ ToJSON .Sort }}, dir: {{ if .Desc }}'desc'{{ else }}'asc'{{ end }}{{ end }}, group: 'group' })" @change="onChange($event)" x-ref="tableRoot">
+		<div x-data="table({ sort: {{ if gt .Page.Pages 1 }}''{{ else }}{{ ToJSON .Sort }}{{ end }}, dir: '{{ if .Desc }}desc{{ else }}asc{{ end }}', group: 'group' })" @change="onChange($event)" x-ref="tableRoot">
 			{{ if and $project (not $emptyProject) }}
 				<div class="toolbar" x-show="numSelected === 0" data-cy="list-toolbar">
 					<form method="get" class="search-form" id="project-search-form">

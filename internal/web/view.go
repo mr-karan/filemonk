@@ -21,9 +21,6 @@ type pageNav struct {
 	NextLabel     string
 	TestPrefix    string
 	Note          string
-	// InPlace is set when the page's script loads the list without changing
-	// the address, so a link would lead somewhere else.
-	InPlace bool
 }
 
 func pageNumber(r *http.Request) int {

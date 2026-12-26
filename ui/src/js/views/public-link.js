@@ -3,7 +3,7 @@ import * as u from '../utils.js';
 import { mixin } from '../lib.js';
 import { multipartUpload, uploadQueue } from '../upload-queue.js';
 
-function shareContents({ basePath, locked, isFolder, canUpload, name, page }) {
+function shareContents({ basePath, locked, isFolder, canUpload, name }) {
   return {
     locked,
     isFolder,
@@ -12,7 +12,7 @@ function shareContents({ basePath, locked, isFolder, canUpload, name, page }) {
     password: '',
     checking: false,
     error: '',
-    crumbs: [{ id: null, name, page }],
+    crumbs: [{ id: null, name }],
     navigated: false,
     navigationID: 0,
     listingError: '',
