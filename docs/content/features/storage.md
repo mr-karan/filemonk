@@ -173,4 +173,5 @@ one, restore it from a backup, then run `storage_reconciler` under
 **Administration > Jobs**. A run that you start yourself does not wait 7 days.
 
 On S3, reading files for this check counts as data transfer from the bucket, and
-listing needs one request for every 1,000 objects.
+listing needs one request for every 1,000 objects. The credentials must be allowed
+to list the bucket (`s3:ListBucket`), or the job fails.
