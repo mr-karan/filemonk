@@ -1,5 +1,6 @@
 {{ define "folder-table" }}
 {{- $project := eq .Viewer.Surface "project" -}}
+{{- $sortable := and $project (not .SearchActive) -}}
 {{- $maxTTL := 0 -}}
 {{- if ne .Viewer.Surface "public" }}{{ $maxTTL = .MaxTTLDays }}{{ end -}}
 <table>
@@ -8,13 +9,13 @@
 					{{ if ne .Viewer.Surface "public" }}
 					<th class="col-check">
 						<label class="check-hit">
-							<input type="checkbox" aria-label="Select all" />
+							<input type="checkbox" aria-label="Select all{{ if gt .Page.Pages 1 }} on this page{{ end }}" />
 						</label>
 					</th>
 					{{ end }}
-					<th>{{ if or (not $project) .SearchActive }}Name{{ else }}<button type="button" data-sort="name" @click="sortBy('name')">Name</button>{{ end }}</th>
-					<th class="hide-sm align-right">{{ if or (not $project) .SearchActive }}Size{{ else }}<button type="button" data-sort="size" @click="sortBy('size')">Size</button>{{ end }}</th>
-					<th class="hide-md">{{ if or (not $project) .SearchActive }}Modified{{ else }}<button type="button" data-sort="modified" @click="sortBy('modified')">Modified</button>{{ end }}</th>
+					<th{{ if $sortable }} aria-sort="{{ .AriaSort "name" }}"{{ end }}>{{ if $sortable }}{{ template "sort-label" dict "Key" "name" "Label" "Name" "Page" .Page "URL" (.SortURL "name") }}{{ else }}Name{{ end }}</th>
+					<th class="hide-sm align-right"{{ if $sortable }} aria-sort="{{ .AriaSort "size" }}"{{ end }}>{{ if $sortable }}{{ template "sort-label" dict "Key" "size" "Label" "Size" "Page" .Page "URL" (.SortURL "size") }}{{ else }}Size{{ end }}</th>
+					<th class="hide-md"{{ if $sortable }} aria-sort="{{ .AriaSort "modified" }}"{{ end }}>{{ if $sortable }}{{ template "sort-label" dict "Key" "modified" "Label" "Modified" "Page" .Page "URL" (.SortURL "modified") }}{{ else }}Modified{{ end }}</th>
 					<th class="actions"><span class="sr-only">Actions</span></th>
 				</tr>
 			</thead>
