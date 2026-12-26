@@ -1,0 +1,50 @@
+name: Speed
+on:
+  push:
+    branches: [audit/webhooks-bench]
+permissions:
+  contents: read
+jobs:
+  speed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: filemonk_test
+          POSTGRES_USER: filemonk
+          POSTGRES_PASSWORD: devpassword
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U filemonk -d filemonk_test" --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { path: after }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: main, path: before }
+      - uses: ./after/.github/actions/setup-go
+        with:
+          go-version: "1.27.5"
+          cache-name: build
+          read-only: "true"
+      - run: |
+          cp after/bench/speed_test.go after/bench/after_test.go after/internal/e2e/
+          cp after/bench/speed_test.go after/bench/before_test.go before/internal/e2e/
+          (cd before && go test -c -o "$RUNNER_TEMP/before.test" ./internal/e2e)
+          (cd after && go test -c -o "$RUNNER_TEMP/after.test" ./internal/e2e)
+      - run: |
+          url() { echo "postgres://filemonk:devpassword@localhost:5432/$1?sslmode=disable"; }
+          run() {
+            tree=${1%%-*}
+            (cd "$tree/internal/e2e" && SPEED_MODE=$1 TEST_DATABASE_URL="$(url "speed_$tree")" "$RUNNER_TEMP/$tree.test" -test.run '^TestSpeed$' -test.timeout 10m) | tee -a "$RUNNER_TEMP/speed.log"
+          }
+          modes=(before after-off after-none after-webhook)
+          for round in 0 1 2 3 4 5 6 7; do
+            for i in 0 1 2 3; do run "${modes[$(( (round + i) % 4 ))]}"; done
+          done
+          echo "=== median of 8 rounds"
+          for op in upload delete; do for mode in "${modes[@]}"; do for metric in median_us mean_us p95_us; do
+            printf '%s %s %s ' "$op" "$mode" "$metric"
+            grep "^SPEED $mode $op " "$RUNNER_TEMP/speed.log" | grep -o "$metric=[0-9]*" | cut -d= -f2 | sort -n | awk '{a[NR]=$1} END {printf "%.0f (min %d max %d)\n", (a[4]+a[5])/2, a[1], a[NR]}'
+          done; done; done
+        shell: bash
