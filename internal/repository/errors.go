@@ -9,9 +9,11 @@ import (
 var (
 	ErrGroupNotFound               = errors.New("group not found")
 	ErrIdentityLinked              = errors.New("account already has a linked identity")
+	ErrNotGroupMember              = errors.New("user is not in the group")
 	ErrPersonalAccessTokenNotFound = errors.New("personal access token not found")
 	ErrShareGrantNotFound          = errors.New("share grant not found")
 	ErrShareLinkNotFound           = errors.New("share link not found")
+	ErrTeamAccessUnchanged         = errors.New("team access is already as requested")
 	ErrUploadNotFound              = errors.New("upload not found")
 
 	errUnknownPermission    = errors.New("unknown permission")

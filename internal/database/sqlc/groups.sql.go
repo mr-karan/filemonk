@@ -24,8 +24,13 @@ func (q *Queries) AddAllHumanUsersToGroup(ctx context.Context, groupID uuid.UUID
 	return err
 }
 
-const addGroupMember = `-- name: AddGroupMember :exec
-INSERT INTO group_members (group_id, user_id) VALUES ($1, $2)
+const addGroupMember = `-- name: AddGroupMember :one
+WITH added AS (
+    INSERT INTO group_members (group_id, user_id) VALUES ($1, $2)
+    RETURNING group_id, user_id
+)
+SELECT g.name AS group_name, u.name, u.email
+FROM added JOIN groups g ON g.id = added.group_id JOIN users u ON u.id = added.user_id
 `
 
 type AddGroupMemberParams struct {
@@ -33,9 +38,17 @@ type AddGroupMemberParams struct {
 	UserID  uuid.UUID `db:"user_id" json:"user_id"`
 }
 
-func (q *Queries) AddGroupMember(ctx context.Context, arg AddGroupMemberParams) error {
-	_, err := q.db.Exec(ctx, addGroupMember, arg.GroupID, arg.UserID)
-	return err
+type AddGroupMemberRow struct {
+	GroupName string `db:"group_name" json:"group_name"`
+	Name      string `db:"name" json:"name"`
+	Email     string `db:"email" json:"email"`
+}
+
+func (q *Queries) AddGroupMember(ctx context.Context, arg AddGroupMemberParams) (AddGroupMemberRow, error) {
+	row := q.db.QueryRow(ctx, addGroupMember, arg.GroupID, arg.UserID)
+	var i AddGroupMemberRow
+	err := row.Scan(&i.GroupName, &i.Name, &i.Email)
+	return i, err
 }
 
 const addUserToGroups = `-- name: AddUserToGroups :exec
@@ -197,6 +210,29 @@ func (q *Queries) GetGroupsByIDs(ctx context.Context, ids []uuid.UUID) ([]Group,
 		return nil, err
 	}
 	return items, nil
+}
+
+const getTeamProjectRole = `-- name: GetTeamProjectRole :one
+SELECT rr.id, rr.slug
+FROM team_project_access tpa JOIN rbac_roles rr ON rr.id = tpa.role_id
+WHERE tpa.group_id = $1 AND tpa.project_id = $2
+`
+
+type GetTeamProjectRoleParams struct {
+	GroupID   uuid.UUID `db:"group_id" json:"group_id"`
+	ProjectID uuid.UUID `db:"project_id" json:"project_id"`
+}
+
+type GetTeamProjectRoleRow struct {
+	ID   uuid.UUID `db:"id" json:"id"`
+	Slug string    `db:"slug" json:"slug"`
+}
+
+func (q *Queries) GetTeamProjectRole(ctx context.Context, arg GetTeamProjectRoleParams) (GetTeamProjectRoleRow, error) {
+	row := q.db.QueryRow(ctx, getTeamProjectRole, arg.GroupID, arg.ProjectID)
+	var i GetTeamProjectRoleRow
+	err := row.Scan(&i.ID, &i.Slug)
+	return i, err
 }
 
 const grantTeamProjectAccessWithRoleID = `-- name: GrantTeamProjectAccessWithRoleID :execrows
@@ -490,8 +526,35 @@ func (q *Queries) ListTeamProjects(ctx context.Context, dollar_1 uuid.UUID) ([]L
 	return items, nil
 }
 
-const removeGroupMember = `-- name: RemoveGroupMember :exec
-DELETE FROM group_members WHERE group_id = $1 AND user_id = $2
+const lockGroup = `-- name: LockGroup :one
+SELECT id, name, description, created_by, created_at, updated_at, storage_quota_bytes, max_file_size_bytes, default_ttl_days FROM groups WHERE id = $1 FOR NO KEY UPDATE
+`
+
+// The key-share lock that a new member takes does not wait for this one.
+func (q *Queries) LockGroup(ctx context.Context, id uuid.UUID) (Group, error) {
+	row := q.db.QueryRow(ctx, lockGroup, id)
+	var i Group
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Description,
+		&i.CreatedBy,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.StorageQuotaBytes,
+		&i.MaxFileSizeBytes,
+		&i.DefaultTtlDays,
+	)
+	return i, err
+}
+
+const removeGroupMember = `-- name: RemoveGroupMember :one
+WITH removed AS (
+    DELETE FROM group_members WHERE group_id = $1 AND user_id = $2
+    RETURNING group_id, user_id
+)
+SELECT g.name AS group_name, u.name, u.email
+FROM removed JOIN groups g ON g.id = removed.group_id JOIN users u ON u.id = removed.user_id
 `
 
 type RemoveGroupMemberParams struct {
@@ -499,9 +562,17 @@ type RemoveGroupMemberParams struct {
 	UserID  uuid.UUID `db:"user_id" json:"user_id"`
 }
 
-func (q *Queries) RemoveGroupMember(ctx context.Context, arg RemoveGroupMemberParams) error {
-	_, err := q.db.Exec(ctx, removeGroupMember, arg.GroupID, arg.UserID)
-	return err
+type RemoveGroupMemberRow struct {
+	GroupName string `db:"group_name" json:"group_name"`
+	Name      string `db:"name" json:"name"`
+	Email     string `db:"email" json:"email"`
+}
+
+func (q *Queries) RemoveGroupMember(ctx context.Context, arg RemoveGroupMemberParams) (RemoveGroupMemberRow, error) {
+	row := q.db.QueryRow(ctx, removeGroupMember, arg.GroupID, arg.UserID)
+	var i RemoveGroupMemberRow
+	err := row.Scan(&i.GroupName, &i.Name, &i.Email)
+	return i, err
 }
 
 const removeUserFromOtherGroups = `-- name: RemoveUserFromOtherGroups :exec

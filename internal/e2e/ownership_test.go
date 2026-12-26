@@ -86,7 +86,7 @@ func TestTeamAccessReachesProjects(t *testing.T) {
 	})
 
 	t.Run("removing the team's access removes the project", func(t *testing.T) {
-		if err := env.TeamRepo.RevokeAccess(ctx, team.ID, project.ID); err != nil {
+		if err := env.TeamRepo.RevokeAccess(ctx, team.ID, project.ID, nil); err != nil {
 			t.Fatalf("failed to revoke: %v", err)
 		}
 
@@ -633,7 +633,7 @@ func setGroupLimits(t *testing.T, env *testutil.TestEnv, groupID uuid.UUID, quot
 		group.DefaultTTLDays = &ttlDays
 	}
 
-	if err := env.GroupRepo.Update(context.Background(), group); err != nil {
+	if err := env.GroupRepo.Update(context.Background(), group, nil); err != nil {
 		t.Fatalf("failed to set group limits: %v", err)
 	}
 }

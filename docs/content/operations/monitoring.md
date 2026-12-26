@@ -105,7 +105,7 @@ alerts for those.
 ## The audit log
 
 Metrics show that something happened. The audit log shows who did it: uploads,
-downloads, renames, deletions, restores, shares, membership, and settings.
+downloads, renames, deletions, restores, shares, membership, teams, and settings.
 
 ![The instance audit log, with filters above a list of actions, files, projects, people, and addresses](../screenshots/09-admin-audit.png){ width="1760" height="1038" }
 
@@ -115,8 +115,8 @@ downloads, renames, deletions, restores, shares, membership, and settings.
   permission, which project administrators have.
 - `GET /api/v1/projects/{slug}/audit` returns the same entries as JSON.
 
-A change to files, folders, the trash, projects, members, roles, share links, or
-grants is saved together with its entry. If the entry cannot be written, the change
+A change to files, folders, the trash, projects, members, teams, roles, share links,
+or grants is saved together with its entry. If the entry cannot be written, the change
 fails and nothing has changed. This includes removing a member and revoking a link.
 
 FileMonk writes the other entries, such as downloads and sign-ins, in the

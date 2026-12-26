@@ -58,6 +58,14 @@ const (
 	AuditStorageCredentialUpdate    AuditAction = "storage.credential.update"
 	AuditStorageLocationCreate      AuditAction = "storage.location.create"
 	AuditStorageLocationUpdate      AuditAction = "storage.location.update"
+	AuditTeamAccessGrant            AuditAction = "team.access.grant"
+	AuditTeamAccessRevoke           AuditAction = "team.access.revoke"
+	AuditTeamAccessUpdate           AuditAction = "team.access.update"
+	AuditTeamCreate                 AuditAction = "team.create"
+	AuditTeamDelete                 AuditAction = "team.delete"
+	AuditTeamMemberAdd              AuditAction = "team.member.add"
+	AuditTeamMemberRemove           AuditAction = "team.member.remove"
+	AuditTeamUpdate                 AuditAction = "team.update"
 	AuditTokenIssue                 AuditAction = "token.issue"
 	AuditTokenRevoke                AuditAction = "token.revoke"
 	AuditUserApprove                AuditAction = "user.approve"
@@ -167,6 +175,14 @@ var auditLabels = map[AuditAction]string{
 	AuditStorageCredentialUpdate:    "Updated storage credentials",
 	AuditStorageLocationCreate:      "Added storage location",
 	AuditStorageLocationUpdate:      "Updated storage location",
+	AuditTeamAccessGrant:            "Gave team access",
+	AuditTeamAccessRevoke:           "Removed team access",
+	AuditTeamAccessUpdate:           "Changed team role",
+	AuditTeamCreate:                 "Created team",
+	AuditTeamDelete:                 "Deleted team",
+	AuditTeamMemberAdd:              "Added team member",
+	AuditTeamMemberRemove:           "Removed team member",
+	AuditTeamUpdate:                 "Updated team",
 	AuditTokenIssue:                 "Issued access token",
 	AuditTokenRevoke:                "Revoked access token",
 	AuditUserApprove:                "Approved user",

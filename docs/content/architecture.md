@@ -348,7 +348,7 @@ and every entry left in the queue is storage being paid for.
 ## The audit pipeline
 
 Every change to a file, folder, upload, or trash entry, and to a project, member,
-role, share link, or grant, writes its event in the same transaction as the
+team, role, share link, or grant, writes its event in the same transaction as the
 change (`AuditEvent` in `internal/repository/audit.go`). If the change rolls
 back, there is no event. If the event cannot be written, the change fails and
 nothing has changed.

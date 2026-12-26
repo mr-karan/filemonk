@@ -25,6 +25,11 @@ SELECT * FROM groups
 WHERE name ILIKE $1
 ORDER BY name
 LIMIT $2 OFFSET $3;
+
+-- name: LockGroup :one
+-- The key-share lock that a new member takes does not wait for this one.
+SELECT * FROM groups WHERE id = $1 FOR NO KEY UPDATE;
+
 -- name: UpdateGroup :one
 UPDATE groups
 SET name = $2, description = $3,
@@ -35,11 +40,22 @@ RETURNING *;
 
 -- name: DeleteGroup :exec
 DELETE FROM groups WHERE id = $1;
--- name: AddGroupMember :exec
-INSERT INTO group_members (group_id, user_id) VALUES ($1, $2);
 
--- name: RemoveGroupMember :exec
-DELETE FROM group_members WHERE group_id = $1 AND user_id = $2;
+-- name: AddGroupMember :one
+WITH added AS (
+    INSERT INTO group_members (group_id, user_id) VALUES ($1, $2)
+    RETURNING group_id, user_id
+)
+SELECT g.name AS group_name, u.name, u.email
+FROM added JOIN groups g ON g.id = added.group_id JOIN users u ON u.id = added.user_id;
+
+-- name: RemoveGroupMember :one
+WITH removed AS (
+    DELETE FROM group_members WHERE group_id = $1 AND user_id = $2
+    RETURNING group_id, user_id
+)
+SELECT g.name AS group_name, u.name, u.email
+FROM removed JOIN groups g ON g.id = removed.group_id JOIN users u ON u.id = removed.user_id;
 
 -- name: ListGroupMembers :many
 SELECT u.*
@@ -84,6 +100,11 @@ LEFT JOIN team_project_access tpa ON tpa.project_id = p.id AND tpa.group_id = $1
 LEFT JOIN rbac_roles rr ON rr.id = tpa.role_id
 WHERE p.personal_owner_id IS NULL AND (p.owner_group_id = $1::uuid OR tpa.group_id = $1::uuid)
 ORDER BY p.name;
+
+-- name: GetTeamProjectRole :one
+SELECT rr.id, rr.slug
+FROM team_project_access tpa JOIN rbac_roles rr ON rr.id = tpa.role_id
+WHERE tpa.group_id = $1 AND tpa.project_id = $2;
 
 -- name: GrantTeamProjectAccessWithRoleID :execrows
 INSERT INTO team_project_access (group_id, project_id, role_id)

@@ -102,6 +102,26 @@ Every instance has a team called **Everyone** that holds all the people. Service
 accounts are not in it. It gives no access until you use it, for example to let
 everyone view a handbook project or a shared folder.
 
+### Team changes in the audit log
+
+| Action | Label | Recorded when |
+|---|---|---|
+| `team.create` | Created team | A team is created. Includes its name and `description`. |
+| `team.update` | Updated team | The name, description, or limits change. Includes the old and new values. |
+| `team.delete` | Deleted team | A team is deleted. Includes `project_roles`, the access that ended with it. |
+| `team.member.add` | Added team member | A person joins a team. Includes their name and `email`, the `team`, and `project_roles`, the roles that they get. |
+| `team.member.remove` | Removed team member | A person leaves a team. Includes the same details. |
+| `team.access.grant` | Gave team access | A team gets a role in a project. Includes `new_role`. |
+| `team.access.update` | Changed team role | The role of a team in a project changes. Includes `old_role` and `new_role`. |
+| `team.access.revoke` | Removed team access | A team loses its role in a project. Includes `old_role`. |
+
+To see them all, choose **Team** as the action in the instance audit log. The three
+`team.access` events are also in the audit log of the project.
+
+If you change a person's teams under **Administration > Users**, the log has one
+`user.groups.update` event with their new teams. If you choose teams while you approve
+a sign-up, they are in the `user.approve` event.
+
 ## Personal workspaces
 
 If an administrator turns on **My files** under **Administration > Settings >

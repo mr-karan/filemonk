@@ -60,55 +60,109 @@ func (r *GroupRepository) GetByID(ctx context.Context, id uuid.UUID) (*model.Gro
 	return groupToModel(results), nil
 }
 
-func (r *GroupRepository) Create(ctx context.Context, group *model.Group) error {
+func (r *GroupRepository) Create(ctx context.Context, group *model.Group, audit AuditEvent[*model.Group]) error {
 	if group.ID == uuid.Nil {
 		group.ID = NewUUID()
 	}
-	result, err := r.db.Queries.CreateGroup(ctx, sqlc.CreateGroupParams{
-		ID:          group.ID,
-		Name:        group.Name,
-		Description: nullableString(group.Description),
-		CreatedBy:   group.CreatedBy,
+	_, err := changeWithEvent(ctx, r.db, audit, func(queries *sqlc.Queries) (*model.Group, error) {
+		result, err := queries.CreateGroup(ctx, sqlc.CreateGroupParams{
+			ID:          group.ID,
+			Name:        group.Name,
+			Description: nullableString(group.Description),
+			CreatedBy:   group.CreatedBy,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("failed to create group: %w", err)
+		}
+		group.CreatedAt = TimestamptzToTime(result.CreatedAt)
+		group.UpdatedAt = TimestamptzToTime(result.UpdatedAt)
+		return group, nil
 	})
-	if err != nil {
-		return fmt.Errorf("failed to create group: %w", err)
-	}
-	group.CreatedAt = TimestamptzToTime(result.CreatedAt)
-	group.UpdatedAt = TimestamptzToTime(result.UpdatedAt)
-	return nil
+	return err
 }
 
-func (r *GroupRepository) Update(ctx context.Context, group *model.Group) error {
-	result, err := r.db.Queries.UpdateGroup(ctx, sqlc.UpdateGroupParams{
-		ID:                group.ID,
-		Name:              group.Name,
-		Description:       nullableString(group.Description),
-		StorageQuotaBytes: group.StorageQuotaBytes,
-		MaxFileSizeBytes:  group.MaxFileSizeBytes,
-		DefaultTtlDays:    IntPtrToInt32(group.DefaultTTLDays),
-	})
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrGroupNotFound
+type GroupUpdate struct {
+	Before, After *model.Group
+}
+
+func (r *GroupRepository) Update(ctx context.Context, group *model.Group, audit AuditEvent[GroupUpdate]) error {
+	_, err := changeWithEvent(ctx, r.db, audit, func(queries *sqlc.Queries) (GroupUpdate, error) {
+		before, err := lockGroup(ctx, queries, group.ID)
+		if err != nil {
+			return GroupUpdate{}, err
 		}
-		return fmt.Errorf("failed to update group: %w", err)
+		result, err := queries.UpdateGroup(ctx, sqlc.UpdateGroupParams{
+			ID:                group.ID,
+			Name:              group.Name,
+			Description:       nullableString(group.Description),
+			StorageQuotaBytes: group.StorageQuotaBytes,
+			MaxFileSizeBytes:  group.MaxFileSizeBytes,
+			DefaultTtlDays:    IntPtrToInt32(group.DefaultTTLDays),
+		})
+		if err != nil {
+			return GroupUpdate{}, fmt.Errorf("failed to update group: %w", err)
+		}
+		group.UpdatedAt = TimestamptzToTime(result.UpdatedAt)
+		return GroupUpdate{Before: before, After: groupToModel(result)}, nil
+	})
+	return err
+}
+
+func lockGroup(ctx context.Context, queries *sqlc.Queries, id uuid.UUID) (*model.Group, error) {
+	row, err := queries.LockGroup(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrGroupNotFound
 	}
-	group.UpdatedAt = TimestamptzToTime(result.UpdatedAt)
-	return nil
+	if err != nil {
+		return nil, fmt.Errorf("failed to lock group: %w", err)
+	}
+	return groupToModel(row), nil
 }
 
 // ErrGroupOwnsProjects requires the caller to transfer ownership before deletion.
 var ErrGroupOwnsProjects = errors.New("group still owns projects")
 
+type GroupDeletion struct {
+	Group *model.Group
+	// ProjectRoles is the access that ended with the group.
+	ProjectRoles []string
+}
+
 // Delete refuses to remove a group that still supplies policy and accounting for projects.
-func (r *GroupRepository) Delete(ctx context.Context, id uuid.UUID) error {
-	if err := r.db.Queries.DeleteGroup(ctx, id); err != nil {
-		if matchesPostgresError(err, pgForeignKeyViolation, "") {
-			return ErrGroupOwnsProjects
+func (r *GroupRepository) Delete(ctx context.Context, id uuid.UUID, audit AuditEvent[GroupDeletion]) error {
+	_, err := changeWithEvent(ctx, r.db, audit, func(queries *sqlc.Queries) (GroupDeletion, error) {
+		group, err := lockGroup(ctx, queries, id)
+		if err != nil {
+			return GroupDeletion{}, err
 		}
-		return fmt.Errorf("failed to delete group: %w", err)
+		roles, err := groupProjectRoles(ctx, queries, id)
+		if err != nil {
+			return GroupDeletion{}, err
+		}
+		if err := queries.DeleteGroup(ctx, id); err != nil {
+			if matchesPostgresError(err, pgForeignKeyViolation, "") {
+				return GroupDeletion{}, ErrGroupOwnsProjects
+			}
+			return GroupDeletion{}, fmt.Errorf("failed to delete group: %w", err)
+		}
+		return GroupDeletion{Group: group, ProjectRoles: roles}, nil
+	})
+	return err
+}
+
+// groupProjectRoles names each project that the group gives access to, with the role.
+func groupProjectRoles(ctx context.Context, queries *sqlc.Queries, id uuid.UUID) ([]string, error) {
+	rows, err := queries.ListTeamProjects(ctx, id)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list projects for group: %w", err)
 	}
-	return nil
+	roles := make([]string, 0, len(rows))
+	for _, row := range rows {
+		if row.RoleSlug != nil {
+			roles = append(roles, fmt.Sprintf("%s (%s)", row.Project.Name, *row.RoleSlug))
+		}
+	}
+	return roles, nil
 }
 
 func (r *GroupRepository) ListMembers(ctx context.Context, groupID uuid.UUID) ([]*model.User, error) {
@@ -162,24 +216,46 @@ func (r *GroupRepository) ListForUsers(ctx context.Context, userIDs []uuid.UUID)
 	return groups, nil
 }
 
-func (r *GroupRepository) AddMember(ctx context.Context, groupID, userID uuid.UUID) error {
-	if err := r.db.Queries.AddGroupMember(ctx, sqlc.AddGroupMemberParams{
-		GroupID: groupID,
-		UserID:  userID,
-	}); err != nil {
-		return fmt.Errorf("failed to add group member: %w", err)
-	}
-	return nil
+// GroupMemberChange is a person who joined or left a group.
+type GroupMemberChange struct {
+	GroupID, UserID        uuid.UUID
+	GroupName, Name, Email string
+	// ProjectRoles is what the membership gives. A member has no role in the
+	// group itself.
+	ProjectRoles []string
 }
 
-func (r *GroupRepository) RemoveMember(ctx context.Context, groupID, userID uuid.UUID) error {
-	if err := r.db.Queries.RemoveGroupMember(ctx, sqlc.RemoveGroupMemberParams{
-		GroupID: groupID,
-		UserID:  userID,
-	}); err != nil {
-		return fmt.Errorf("failed to remove group member: %w", err)
-	}
-	return nil
+func (r *GroupRepository) AddMember(ctx context.Context, groupID, userID uuid.UUID, audit AuditEvent[GroupMemberChange]) error {
+	_, err := changeWithEvent(ctx, r.db, audit, func(queries *sqlc.Queries) (GroupMemberChange, error) {
+		row, err := queries.AddGroupMember(ctx, sqlc.AddGroupMemberParams{GroupID: groupID, UserID: userID})
+		if err != nil {
+			return GroupMemberChange{}, fmt.Errorf("failed to add group member: %w", err)
+		}
+		roles, err := groupProjectRoles(ctx, queries, groupID)
+		if err != nil {
+			return GroupMemberChange{}, err
+		}
+		return GroupMemberChange{GroupID: groupID, UserID: userID, GroupName: row.GroupName, Name: row.Name, Email: row.Email, ProjectRoles: roles}, nil
+	})
+	return err
+}
+
+func (r *GroupRepository) RemoveMember(ctx context.Context, groupID, userID uuid.UUID, audit AuditEvent[GroupMemberChange]) error {
+	_, err := changeWithEvent(ctx, r.db, audit, func(queries *sqlc.Queries) (GroupMemberChange, error) {
+		row, err := queries.RemoveGroupMember(ctx, sqlc.RemoveGroupMemberParams{GroupID: groupID, UserID: userID})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return GroupMemberChange{}, ErrNotGroupMember
+		}
+		if err != nil {
+			return GroupMemberChange{}, fmt.Errorf("failed to remove group member: %w", err)
+		}
+		roles, err := groupProjectRoles(ctx, queries, groupID)
+		if err != nil {
+			return GroupMemberChange{}, err
+		}
+		return GroupMemberChange{GroupID: groupID, UserID: userID, GroupName: row.GroupName, Name: row.Name, Email: row.Email, ProjectRoles: roles}, nil
+	})
+	return err
 }
 
 func (r *GroupRepository) GetByIDs(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]*model.Group, error) {
