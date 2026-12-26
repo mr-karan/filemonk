@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
 	"github.com/mr-karan/filemonk/internal/storage"
@@ -128,6 +130,92 @@ func TestPublicationOutlivesTheRequest(t *testing.T) {
 	for key, want := range wantMetadata {
 		if got := logs[0].Metadata[key]; got != want {
 			t.Errorf("upload metadata %s = %v, want %v", key, got, want)
+		}
+	}
+}
+
+// A request can read the session just before a publication deletes it. It must
+// then report the finished file, or the client starts the whole upload again.
+func TestPublicationFinishesBetweenReadAndLease(t *testing.T) {
+	env := testutil.NewTestEnv(t)
+	defer env.Close()
+
+	owner := env.CreateUser("finish@test.com", "Owner", true)
+	project := env.CreateProject(owner, "Finish", "finish")
+	root := env.GetRootFolder(project)
+	token := env.GetToken(owner)
+
+	for _, tc := range []struct {
+		method    string
+		published bool
+		want      int
+	}{
+		{http.MethodHead, true, http.StatusOK},
+		{http.MethodPatch, true, http.StatusNoContent},
+		{http.MethodPatch, false, http.StatusNotFound},
+	} {
+		upload := &model.IncompleteUpload{
+			ProjectID: project.ID, FolderID: root.ID, Filename: "finish.bin", SizeBytes: 4, OffsetBytes: 4,
+			StorageKey: "finish", UploadedBy: owner.ID,
+		}
+		if err := env.UploadRepo.Create(t.Context(), upload, env.Settings.Get().FileVersionLimit); err != nil {
+			t.Fatal(err)
+		}
+		tx, err := env.DB.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(context.Background()) }()
+		var pid int
+		if err := tx.QueryRow(t.Context(), `SELECT pg_backend_pid()`).Scan(&pid); err != nil {
+			t.Fatal(err)
+		}
+		// The delete stays invisible until the commit, so the request still
+		// reads the session and then waits for it.
+		if _, err := tx.Exec(t.Context(), `DELETE FROM incomplete_uploads WHERE id = $1`, upload.ID); err != nil {
+			t.Fatal(err)
+		}
+		fileID := uuid.New()
+		if tc.published {
+			if _, err := tx.Exec(t.Context(), `INSERT INTO upload_receipts (id, project_id, uploaded_by, size_bytes, filename, file_id)
+				VALUES ($1, $2, $3, 4, 'finish.bin', $4)`, upload.ID, project.ID, owner.ID, fileID); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		answered := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			req := httptest.NewRequest(tc.method, "/api/v1/projects/"+project.Slug+"/upload/"+upload.ID.String(), nil)
+			req.Header.Set("Authorization", "Bearer "+token)
+			req.Header.Set("Tus-Resumable", "1.0.0")
+			req.Header.Set("Upload-Offset", "4")
+			req.Header.Set("Content-Type", "application/offset+octet-stream")
+			rr := httptest.NewRecorder()
+			env.Router.ServeHTTP(rr, req)
+			answered <- rr
+		}()
+		for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+			var waiting bool
+			if err := env.DB.Pool.QueryRow(t.Context(), `SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))`, pid).Scan(&waiting); err != nil {
+				t.Fatal(err)
+			}
+			if waiting {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("%s never waited for the session", tc.method)
+			}
+		}
+		if err := tx.Commit(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+
+		rr := <-answered
+		if rr.Code != tc.want {
+			t.Errorf("%s with published=%v returned %d, want %d: %s", tc.method, tc.published, rr.Code, tc.want, rr.Body.String())
+		}
+		if got := rr.Header().Get("X-File-Id"); tc.published && got != fileID.String() {
+			t.Errorf("%s X-File-Id = %q, want %s", tc.method, got, fileID)
 		}
 	}
 }
