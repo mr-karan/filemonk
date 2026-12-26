@@ -60,15 +60,6 @@ jobs:
           cache-name: race
       - name: Run Go tests with the race detector
         run: go test -race -timeout 20m ./...
-      - name: Temporary proof that the tests catch mistakes and are stable
-        run: |
-          python3 .github/mutate.py
-          echo "=== twice, then with a changed compose file"
-          sleep 3
-          go test ./internal/storage; go test ./internal/storage
-          touch -d '1 minute ago' docker-compose.yml; go test ./internal/storage
-          echo "=== without the address"
-          env -u TEST_S3_ENDPOINT go test -run TestS3Multipart ./internal/storage || true
 
   build:
     runs-on: ubuntu-latest
