@@ -3,6 +3,67 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 FileMonk uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
+## v0.5.0 - 2026-12-26
+
+This release does not change the database, and no setting has to change. To go
+back to v0.4.0, start the old version again on the same database.
+
+Check these before you upgrade:
+
+- Scripts that read a folder with more than 10,000 entries in one API call must
+  read it in pages with `limit` and `offset`. Such a call now gets a 400.
+- With S3 storage, the credentials must be allowed to list the bucket
+  (`s3:ListBucket`), or the `storage_reconciler` job fails. On AWS the server
+  already needs this permission to start. Check it if your policy allows only
+  some prefixes, or if you use another S3 store.
+- If the audit log cannot be written, a change to files, projects, members,
+  teams, roles or shares now fails, and nothing is changed. This includes
+  removing a member and revoking a share.
+- Scripts that filter the audit API by date must send a full time, such as
+  `2026-01-31T00:00:00Z`. An invalid filter now gets a 400.
+
+### Added
+
+- The folder endpoints of the API take `limit` (up to 1,000) and `offset`. Each
+  page has a `total` for the whole folder.
+- The storage check lists the whole storage once a week and reports objects that
+  the database does not know, for example after you restore an older backup. It
+  never deletes them. Two servers that share a bucket report each other's
+  objects.
+- The audit log records who created, changed or deleted a team, who added or
+  removed its members, and who changed its access to projects.
+- The server logs a warning for each unknown key in the config file.
+
+### Changed
+
+- Folders with more than 200 entries open in pages of 200, sorted by the server.
+  A folder with 20,000 files opened in half a second in our test, and in about
+  two minutes before. Shared folders and public links have the same pages.
+- The API answers 400 when a folder has more than 10,000 entries and the request
+  has no `limit`, or when a project's folder tree has more than 10,000 folders.
+  It never returns a shortened list. WebDAV and the web pages have no such limit.
+- Changes to files, folders, uploads, the trash, projects, members, teams, roles,
+  share links and grants are saved together with their audit entry. Either both
+  are saved or neither is.
+- An invalid `from`, `to` or `user_id` in the audit API gets a 400. It was
+  ignored before, so the answer covered everything. The audit page and its CSV
+  export refuse invalid dates too.
+- Uploads in progress reserve space from the project's limit, not only from the
+  person's. An upload that does not fit is usually refused before it is sent.
+
+### Fixed
+
+- Audit entries for the changes above could be lost in a crash or under heavy
+  load. Entries for two changes at the same moment could be in the wrong order.
+- Deleting a file or folder for good left its shares behind. A custom share role
+  that only such shares used could not be deleted.
+- A resumable upload that finished while the client asked for its status was
+  reported as a conflict. It is now reported as finished.
+- Some database errors during an upload were reported as "invalid folder" or
+  "upload not found".
+- A copy made over WebDAV on local storage was listed before it was safely on
+  disk, so a crash could lose it.
+
 ## v0.4.0 - 2026-12-25
 
 This release changes the database (migrations 8 and 9). Take a backup before
