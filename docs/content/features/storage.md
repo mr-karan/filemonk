@@ -156,6 +156,11 @@ next time:
   every file, it waits 7 days before it starts again. If it could not read a file,
   it does not wait.
 - It reports uploads that have made no progress for 24 hours.
+- Every 7 days it lists the whole storage and reports objects that the database does
+  not know, for example after you restored an older database. The server log names each
+  one. It leaves out objects written in the last 15 minutes and anything that FileMonk
+  did not store. If two FileMonk servers share a bucket, each reports the other's
+  objects.
 
 The job reports problems and never changes a file, because it cannot know which
 copy is right. A file with missing or changed contents still looks normal in every
@@ -163,4 +168,5 @@ listing, so load the [alert rules](../operations/monitoring.md#alerts). To repai
 one, restore it from a backup, then run `storage_reconciler` under
 **Administration > Jobs**. A run that you start yourself does not wait 7 days.
 
-On S3, reading files for this check counts as data transfer from the bucket.
+On S3, reading files for this check counts as data transfer from the bucket, and
+listing needs one request for every 1,000 objects.

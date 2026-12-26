@@ -75,6 +75,7 @@ you know otherwise.
 | `FilemonkChecksumMismatch` | Critical | The contents of a file changed after the upload. FileMonk does not repair it. Restore it from a backup. |
 | `FilemonkObjectDeletionsNotDraining` | Warning | More than 1,000 deletions have waited for an hour. Check that FileMonk can delete from the store. |
 | `FilemonkStalledFinalizingUploads` | Warning | An upload has made no progress for a day. If the log says that all bytes arrived, they use storage without a file. |
+| `FilemonkUnknownObjects` | Warning | Storage has objects that the database does not know, usually after an older database was restored. The log names them. Nothing deletes them. |
 
 ### Problems that people would notice
 
@@ -134,12 +135,13 @@ database stops accepting them, the buffer fills and entries are lost. The
 | `filemonk_reconciler_missing_objects` | Files whose contents are missing |
 | `filemonk_reconciler_checksum_mismatches` | Files whose contents no longer match the checksum |
 | `filemonk_reconciler_stalled_uploads` | Uploads with no progress for more than a day |
+| `filemonk_reconciler_unknown_objects` | Stored objects that the database does not know |
 | `filemonk_pending_object_deletions` | Deleted contents waiting to be removed from storage |
 
-The first three should be zero. The last one should be small and steady. The checks
+The first four should be zero. The last one should be small and steady. The checks
 cover [part of the storage on each run](../features/storage.md#integrity-checks),
-and a finding stays until a full pass finds nothing. The next checksum pass can be
-7 days away. To start it now, run `storage_reconciler` under
+and a finding stays until a full pass finds nothing. The next pass over the checksums
+or the stored objects can be 7 days away. To start it now, run `storage_reconciler` under
 **Administration > Jobs**.
 
 | Metric | Labels |
@@ -148,8 +150,8 @@ and a finding stays until a full pass finds nothing. The next checksum pass can 
 | `filemonk_storage_operation_errors_total` | `backend`, `operation` |
 | `filemonk_storage_bytes_transferred_total` | `backend`, `direction` (`upload`/`download`) |
 
-`operation` is `put`, `get`, `get_range`, `delete`, `exists`, or `copy`. `backend` is
-`s3` or `local`.
+`operation` is `put`, `get`, `get_range`, `delete`, `exists`, `copy`, or `list`.
+`backend` is `s3` or `local`.
 
 ### HTTP
 

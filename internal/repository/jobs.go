@@ -251,6 +251,18 @@ func (r *JobRepository) MissingObjectCandidates(ctx context.Context, after Recon
 	return candidates, nil
 }
 
+// UnknownObjectKeys returns the keys that no file, version, upload, or queued
+// deletion refers to.
+func (r *JobRepository) UnknownObjectKeys(ctx context.Context, backend model.StorageBackend, keys []string) ([]string, error) {
+	unknown, err := r.q.ListUnknownObjectKeys(ctx, sqlc.ListUnknownObjectKeysParams{
+		StorageKeys: keys, StorageBackend: string(backend),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("looking up stored objects: %w", err)
+	}
+	return unknown, nil
+}
+
 func (r *JobRepository) CountStalledUploads(ctx context.Context, stalledBefore, finalizingBefore time.Time) (stalled, finalizing int64, err error) {
 	counts, err := r.q.CountStalledUploads(ctx, sqlc.CountStalledUploadsParams{
 		StalledBefore: TimeToTimestamptz(stalledBefore), FinalizingBefore: TimeToTimestamptz(finalizingBefore),

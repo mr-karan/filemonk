@@ -331,6 +331,10 @@ metrics until a clean full pass completes. It reports rather than repairs:
   scans. A mismatch is reported and never repaired. The correct bytes
   are not available to the job, and overwriting either side would destroy what
   a restore needs.
+- **Unknown objects**: lists every object in one run and reports those that no
+  file, version, upload session, staged block, or queued deletion refers to.
+  Every write registers its key first, so an upload in progress is known. Once
+  the listing succeeds, scheduled runs skip this scan for 7 days as well.
 
 Numbers surface as `filemonk_reconciler_*` metrics. Alert on
 `filemonk_reconciler_missing_objects` and `FilemonkChecksumMismatch`.

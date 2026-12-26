@@ -38,7 +38,20 @@ type Backend interface {
 	Exists(ctx context.Context, key string) (bool, error)
 
 	Copy(ctx context.Context, srcKey, dstKey string) error
+
+	// List passes every object that FileMonk stored to fn, in batches. It
+	// leaves out anything whose key FileMonk could not have made.
+	List(ctx context.Context, fn func([]Object) error) error
 }
+
+type Object struct {
+	Key        string
+	SizeBytes  int64
+	ModifiedAt time.Time
+}
+
+// listBatchSize is the most objects S3 returns for one request.
+const listBatchSize = 1000
 
 // RangeReader is implemented by backends that can serve part of an object
 // without transferring the rest.
