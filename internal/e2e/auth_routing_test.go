@@ -24,7 +24,7 @@ func TestBearerAuthRoutesTokensByPrefix(t *testing.T) {
 	defer env.Close()
 
 	user := env.CreateUser("bearer-routing@test.com", "Bearer routing", false)
-	_, pat, err := env.PATRepo.Create(t.Context(), user.ID, "CLI", nil, model.PATScope{})
+	_, pat, err := env.PATRepo.Create(t.Context(), user.ID, "CLI", nil, model.PATScope{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

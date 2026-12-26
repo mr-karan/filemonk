@@ -68,14 +68,18 @@ const (
 	AuditTeamUpdate                 AuditAction = "team.update"
 	AuditTokenIssue                 AuditAction = "token.issue"
 	AuditTokenRevoke                AuditAction = "token.revoke"
+	AuditUserAdminGrant             AuditAction = "user.admin.grant"
+	AuditUserAdminRevoke            AuditAction = "user.admin.revoke"
 	AuditUserApprove                AuditAction = "user.approve"
 	AuditUserCreate                 AuditAction = "user.create"
 	AuditUserDeactivate             AuditAction = "user.deactivate"
 	AuditUserDecline                AuditAction = "user.decline"
+	AuditUserDelete                 AuditAction = "user.delete"
 	AuditUserGroupsUpdate           AuditAction = "user.groups.update"
 	AuditUserReactivate             AuditAction = "user.reactivate"
 	AuditUserInvite                 AuditAction = "user.invite"
 	AuditUserInviteRedeem           AuditAction = "user.invite.redeem"
+	AuditUserLogout                 AuditAction = "user.logout"
 	AuditUserOIDCDenied             AuditAction = "user.oidc.denied"
 	AuditUserOIDCLink               AuditAction = "user.oidc.link"
 	AuditUserOIDCLogin              AuditAction = "user.oidc.login"
@@ -185,14 +189,18 @@ var auditLabels = map[AuditAction]string{
 	AuditTeamUpdate:                 "Updated team",
 	AuditTokenIssue:                 "Issued access token",
 	AuditTokenRevoke:                "Revoked access token",
+	AuditUserAdminGrant:             "Gave administrator rights",
+	AuditUserAdminRevoke:            "Removed administrator rights",
 	AuditUserApprove:                "Approved user",
 	AuditUserCreate:                 "Created user",
 	AuditUserDeactivate:             "Deactivated user",
 	AuditUserDecline:                "Declined user",
+	AuditUserDelete:                 "Deleted user",
 	AuditUserGroupsUpdate:           "Changed user's teams",
 	AuditUserReactivate:             "Reactivated user",
 	AuditUserInvite:                 "Invited user",
 	AuditUserInviteRedeem:           "Accepted invitation",
+	AuditUserLogout:                 "Signed out",
 	AuditUserOIDCDenied:             "SSO sign-in denied",
 	AuditUserOIDCLink:               "Linked SSO identity",
 	AuditUserOIDCLogin:              "Signed in with SSO",

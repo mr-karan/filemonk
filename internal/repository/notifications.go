@@ -9,11 +9,14 @@ import (
 	"github.com/mr-karan/filemonk/internal/model"
 )
 
-func (r *UserRepository) SetEmailNotifications(ctx context.Context, id uuid.UUID, enabled bool) error {
-	n, err := r.db.Queries.SetEmailNotifications(ctx, sqlc.SetEmailNotificationsParams{ID: id, EmailNotifications: enabled})
-	if err == nil && n == 0 {
-		return ErrUserNotFound
-	}
+func (r *UserRepository) SetEmailNotifications(ctx context.Context, id uuid.UUID, enabled bool, audit AuditEvent[uuid.UUID]) error {
+	_, err := changeWithEvent(ctx, r.db, audit, func(queries *sqlc.Queries) (uuid.UUID, error) {
+		n, err := queries.SetEmailNotifications(ctx, sqlc.SetEmailNotificationsParams{ID: id, EmailNotifications: enabled})
+		if err == nil && n == 0 {
+			err = ErrUserNotFound
+		}
+		return id, err
+	})
 	return err
 }
 

@@ -51,7 +51,7 @@ func TestInstanceAdminFollowsSharedGrant(t *testing.T) {
 func TestBearerPATLookupFailureReturnsServerError(t *testing.T) {
 	env := testutil.NewTestEnv(t)
 	user := env.CreateUser("pat-outage@example.com", "PAT user", false)
-	_, raw, err := env.PATRepo.Create(t.Context(), user.ID, "automation", nil, model.PATScope{})
+	_, raw, err := env.PATRepo.Create(t.Context(), user.ID, "automation", nil, model.PATScope{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,11 +173,11 @@ func TestSMTPPasswordSurvivesRemovingPreviousKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := oldMail.SaveRelay(t.Context(), relay); err != nil {
+	if err := oldMail.SaveRelay(t.Context(), relay, nil); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		if err := repo.Delete(context.Background()); err != nil {
+		if err := repo.Delete(context.Background(), nil); err != nil {
 			t.Errorf("remove fixture relay: %v", err)
 		}
 	})

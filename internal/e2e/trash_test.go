@@ -563,7 +563,7 @@ func TestRetentionPurgesPastTheWindow(t *testing.T) {
 
 	settings := env.Settings.Get()
 	settings.TrashRetentionDays = 30
-	if err := env.Settings.Save(ctx, settings, owner.ID); err != nil {
+	if err := env.Settings.Save(ctx, settings, owner.ID, nil); err != nil {
 		t.Fatalf("failed to set retention: %v", err)
 	}
 
@@ -663,7 +663,7 @@ func TestEveryDeleteSurfaceUsesTheTrash(t *testing.T) {
 	project := env.CreateProject(owner, "Delete Surfaces", "delete-surfaces")
 	root := env.GetRootFolder(project)
 
-	_, pat, err := env.PATRepo.Create(ctx, owner.ID, "webdav", nil, model.PATScope{})
+	_, pat, err := env.PATRepo.Create(ctx, owner.ID, "webdav", nil, model.PATScope{}, nil)
 	if err != nil {
 		t.Fatalf("failed to create a token: %v", err)
 	}
@@ -788,7 +788,7 @@ func TestExpiredFileGoesToTrashNotOblivion(t *testing.T) {
 
 	settings := env.Settings.Get()
 	settings.TrashRetentionDays = 30
-	if err := env.Settings.Save(ctx, settings, owner.ID); err != nil {
+	if err := env.Settings.Save(ctx, settings, owner.ID, nil); err != nil {
 		t.Fatalf("failed to set retention: %v", err)
 	}
 

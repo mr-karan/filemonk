@@ -56,6 +56,11 @@ func newStorageFixture(t *testing.T, cfg *config.Config) *storageFixture {
 
 	env := testutil.NewTestEnv(t)
 	t.Cleanup(env.Close)
+	return newStorageFixtureIn(t, env, cfg)
+}
+
+func newStorageFixtureIn(t *testing.T, env *testutil.TestEnv, cfg *config.Config) *storageFixture {
+	t.Helper()
 
 	repo := repository.NewStorageLocationRepository(env.DB)
 
@@ -86,7 +91,7 @@ func newStorageFixture(t *testing.T, cfg *config.Config) *storageFixture {
 	admin := env.CreateUser("storage-admin@example.com", "Storage Admin", true)
 
 	authMW := middleware.NewAuthenticator(env.JWTManager, env.UserRepo, env.PATRepo, env.TokenRepo, "http://localhost:8080")
-	h := handler.NewSettingsHandler(env.Settings, env.AuditService, service.DescribeSystem(cfg), svc, nil, nil, nil)
+	h := handler.NewSettingsHandler(env.Settings, service.DescribeSystem(cfg), svc, nil, nil, nil)
 
 	r := chi.NewRouter()
 	r.Use(middleware.RequestInfo)
@@ -160,7 +165,7 @@ func TestStorageChangesPublishActiveBackend(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.svc.Update(ctx, view.ID, inputFrom(view, "other-bucket")); err != nil {
+	if _, err := f.svc.Update(ctx, view.ID, inputFrom(view, "other-bucket"), f.actor()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -342,7 +347,7 @@ func TestStorageCredentials_BoundToTheirLocation(t *testing.T) {
 		CredentialMode: repository.CredentialModeExternal,
 		State:          "disabled",
 	}
-	if err := f.repo.Create(ctx, &other); err != nil {
+	if err := f.repo.Create(ctx, &other, nil); err != nil {
 		t.Fatalf("failed to create the second location: %v", err)
 	}
 
@@ -379,7 +384,7 @@ func TestStorageLocation_IdentityFrozenOnceUsed(t *testing.T) {
 
 	// Nothing stored yet, so the bucket may still change — except that a stored
 	// credential is sealed against the identity it was issued for.
-	_, err := f.svc.Update(ctx, view.ID, inputFrom(view, "filemonk-secondary"))
+	_, err := f.svc.Update(ctx, view.ID, inputFrom(view, "filemonk-secondary"), f.actor())
 	if err == nil || !strings.Contains(err.Error(), "external credentials") {
 		t.Fatalf("expected a stored credential to block an identity change, got %v", err)
 	}
@@ -579,7 +584,7 @@ func TestStorageLocationCannotRetypeABackendUsedByAnEmptyProject(t *testing.T) {
 	f.env.CreateProject(f.admin, "Empty local project", "empty-local")
 	if _, err := f.svc.Update(t.Context(), loc.ID, service.StorageLocationInput{
 		Name: loc.Name, Type: model.StorageBackendS3, Bucket: "storage",
-	}); err == nil {
+	}, f.actor()); err == nil {
 		t.Fatal("a project lost the active backend it references")
 	}
 	if !f.svc.Backends().IsConfigured(model.StorageBackendLocal) {

@@ -198,7 +198,7 @@ func TestProvisioning_ExpiredInviteIsRefused(t *testing.T) {
 
 	user := env.CreateUser("expired@test.com", "Expired", false)
 
-	_, token, err := env.UserRepo.CreateInvite(context.Background(), user.ID, nil, -time.Minute, repository.PurposeInvite)
+	_, token, err := env.UserRepo.CreateInvite(context.Background(), user.ID, nil, -time.Minute, repository.PurposeInvite, nil)
 	if err != nil {
 		t.Fatalf("Failed to create an expired invitation: %v", err)
 	}
@@ -261,7 +261,7 @@ func TestProvisioning_JoinedAccountResetIsEmailOnly(t *testing.T) {
 	}
 	if err := repository.NewSMTPRepository(env.DB).Save(t.Context(), &repository.SMTPConfig{
 		Host: host, Port: port, FromAddress: "filemonk@example.test", TLSMode: repository.TLSNone,
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -350,7 +350,7 @@ func TestProvisioning_SSOAccountResetWithoutSMTPDoesNotExposeInvite(t *testing.T
 		OIDCIssuer:   &fake.Issuer,
 		OIDCSubject:  &subject,
 	}
-	if err := env.UserRepo.Create(t.Context(), user); err != nil {
+	if err := env.UserRepo.Create(t.Context(), user, nil); err != nil {
 		t.Fatal(err)
 	}
 	if user.PasswordHash != "" || user.OIDCProvider == nil || user.LastSignInAt != nil {

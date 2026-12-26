@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -23,7 +22,6 @@ import (
 // read-only bootstrap configuration behind them, and the storage locations.
 type SettingsHandler struct {
 	settings  *service.SettingsService
-	audit     *service.AuditService
 	system    service.SystemInfo
 	storage   *service.StorageConfigService
 	providers []auth.ProviderInfo
@@ -33,7 +31,6 @@ type SettingsHandler struct {
 
 func NewSettingsHandler(
 	settings *service.SettingsService,
-	audit *service.AuditService,
 	system service.SystemInfo,
 	storage *service.StorageConfigService,
 	providers []auth.ProviderInfo,
@@ -42,7 +39,6 @@ func NewSettingsHandler(
 ) *SettingsHandler {
 	return &SettingsHandler{
 		settings:  settings,
-		audit:     audit,
 		system:    system,
 		storage:   storage,
 		providers: providers,
@@ -113,36 +109,30 @@ func (h *SettingsHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.settings.Save(r.Context(), in, user.ID); err != nil {
+	if err := in.Validate(); err != nil {
 		BadRequest(w, err.Error())
 		return
 	}
-
-	after := h.settings.Get()
-	metadata := model.JSONB{"name": "Instance settings"}
-	previousFields, previousErr := before.Fields()
-	currentFields, currentErr := after.Fields()
-	if err := errors.Join(previousErr, currentErr); err != nil {
-		slog.WarnContext(r.Context(), "failed to compare audit settings", "error", err)
-	} else {
-		changed := make([]string, 0)
-		for key, value := range currentFields {
-			if !bytes.Equal(value, previousFields[key]) {
-				changed = append(changed, key)
-			}
+	facts := middleware.RequestFacts(r.Context())
+	if err := h.settings.Save(r.Context(), in, user.ID, func(changed []string) *model.AuditLog {
+		metadata := model.JSONB{"name": "Instance settings"}
+		if changed != nil {
+			metadata["changed_settings"] = changed
 		}
-		slices.Sort(changed)
-		metadata["changed_settings"] = changed
+		return service.NewAuditLog(facts, service.AuditEntry{
+			UserID:       &user.ID,
+			ActorLabel:   user.Email,
+			Action:       model.AuditSettingsUpdate,
+			ResourceType: "settings",
+			Metadata:     metadata,
+		})
+	}); err != nil {
+		slog.ErrorContext(r.Context(), "failed to save settings", "error", err)
+		InternalError(w, "failed to save settings")
+		return
 	}
-	h.audit.Log(middleware.RequestFacts(r.Context()), service.AuditEntry{
-		UserID:       &user.ID,
-		ActorLabel:   user.Email,
-		Action:       model.AuditSettingsUpdate,
-		ResourceType: "settings",
-		Metadata:     metadata,
-	})
 
-	Success(w, after)
+	Success(w, h.settings.Get())
 }
 
 func (h *SettingsHandler) PreviewFileTTL(w http.ResponseWriter, r *http.Request) {
@@ -220,23 +210,11 @@ func (h *SettingsHandler) CreateStorage(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	facts := middleware.RequestFacts(r.Context())
-	view, err := h.storage.Create(r.Context(), in, facts)
+	view, err := h.storage.Create(r.Context(), in, middleware.RequestFacts(r.Context()))
 	if err != nil {
-		BadRequest(w, err.Error())
+		storageError(w, r, err)
 		return
 	}
-
-	// The location itself is logged asynchronously; only credential changes
-	// need the transactional record the service writes.
-	h.audit.Log(facts, service.AuditEntry{
-		UserID:       &user.ID,
-		ActorLabel:   user.Email,
-		Action:       model.AuditStorageLocationCreate,
-		ResourceType: "storage_location",
-		ResourceID:   view.ID,
-		Metadata:     model.JSONB{"name": view.Name, "type": view.Type},
-	})
 
 	Created(w, view)
 }
@@ -262,20 +240,11 @@ func (h *SettingsHandler) UpdateStorage(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	view, err := h.storage.Update(r.Context(), id, in)
+	view, err := h.storage.Update(r.Context(), id, in, middleware.RequestFacts(r.Context()))
 	if err != nil {
-		storageError(w, err)
+		storageError(w, r, err)
 		return
 	}
-
-	h.audit.Log(middleware.RequestFacts(r.Context()), service.AuditEntry{
-		UserID:       &user.ID,
-		ActorLabel:   user.Email,
-		Action:       model.AuditStorageLocationUpdate,
-		ResourceType: "storage_location",
-		ResourceID:   view.ID,
-		Metadata:     model.JSONB{"name": view.Name, "type": view.Type},
-	})
 
 	Success(w, view)
 }
@@ -301,22 +270,23 @@ func (h *SettingsHandler) UpdateStorageCredentials(w http.ResponseWriter, r *htt
 		return
 	}
 
-	// The service writes the audit record for this one, in the same transaction
-	// as the secret, because a dropped entry for a credential change is not
-	// acceptable the way a dropped download entry is.
 	view, err := h.storage.SetCredentials(r.Context(), id, in, middleware.RequestFacts(r.Context()))
 	if err != nil {
-		storageError(w, err)
+		storageError(w, r, err)
 		return
 	}
 
 	Success(w, view)
 }
 
-func storageError(w http.ResponseWriter, err error) {
-	if errors.Is(err, repository.ErrStorageLocationNotFound) {
+func storageError(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case errors.Is(err, repository.ErrStorageLocationNotFound):
 		NotFound(w, "storage location not found")
-		return
+	case errors.Is(err, service.ErrStorageNotSaved):
+		slog.ErrorContext(r.Context(), "failed to save storage location", "error", err)
+		InternalError(w, "failed to save the storage location")
+	default:
+		BadRequest(w, err.Error())
 	}
-	BadRequest(w, err.Error())
 }

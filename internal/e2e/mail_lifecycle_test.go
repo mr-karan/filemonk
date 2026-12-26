@@ -32,7 +32,7 @@ func newMailFixture(t *testing.T, env *testutil.TestEnv) *service.MailService {
 	if err := repo.Save(context.Background(), &repository.SMTPConfig{
 		Host: "127.0.0.1", Port: 1, FromAddress: "filemonk@example.test",
 		FromName: "FileMonk", TLSMode: repository.TLSNone,
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatalf("could not save a relay: %v", err)
 	}
 
@@ -113,26 +113,25 @@ func TestUnknownTLSModeRefusesToSend(t *testing.T) {
 		t.Fatal(err)
 	}
 	repo := repository.NewSMTPRepository(&repository.DB{Queries: sqlc.New(tx)})
-	mail := service.NewMailService(repo, nil, "https://files.example.test", slog.New(slog.DiscardHandler))
-	defer mail.Close()
-
-	relay := &repository.SMTPConfig{
-		Host: host, Port: port, FromAddress: "filemonk@example.test", TLSMode: "unknown-mode",
-	}
-	if err := mail.SaveRelay(ctx, relay); err != nil {
-		t.Fatal(err)
+	// Each service reads the relay for itself, because a service caches it.
+	mailWithMode := func(mode string) *service.MailService {
+		t.Helper()
+		if err := sqlc.New(tx).UpsertSMTPConfig(ctx, sqlc.UpsertSMTPConfigParams{
+			Host: host, Port: int32(port), FromAddress: "filemonk@example.test", TlsMode: mode,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		mail := service.NewMailService(repo, nil, "https://files.example.test", slog.New(slog.DiscardHandler))
+		t.Cleanup(func() { mail.Close() })
+		return mail
 	}
 	const recipient = "admin@example.test"
-	if err := mail.SendTest(ctx, recipient); err == nil {
+	if err := mailWithMode("unknown-mode").SendTest(ctx, recipient); err == nil {
 		t.Fatal("mail was sent using an unknown TLS mode")
 	}
 
 	// The same relay must accept the message once its mode is supported.
-	relay.TLSMode = repository.TLSNone
-	if err := mail.SaveRelay(ctx, relay); err != nil {
-		t.Fatal(err)
-	}
-	if err := mail.SendTest(ctx, recipient); err != nil {
+	if err := mailWithMode(repository.TLSNone).SendTest(ctx, recipient); err != nil {
 		t.Fatalf("valid relay could not send after the invalid mode was refused: %v", err)
 	}
 	select {
@@ -236,7 +235,7 @@ func TestTestMessageReachesTheRelay(t *testing.T) {
 	if err := repo.Save(context.Background(), &repository.SMTPConfig{
 		Host: host, Port: port, FromAddress: "filemonk@example.test",
 		FromName: "FileMonk", TLSMode: repository.TLSNone,
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatalf("could not save a relay: %v", err)
 	}
 
@@ -328,7 +327,7 @@ func TestMailClosesConnectionWhenRelayRejectsQuit(t *testing.T) {
 	if err := repo.Save(t.Context(), &repository.SMTPConfig{
 		Host: addr.IP.String(), Port: addr.Port, FromAddress: "filemonk@example.test",
 		TLSMode: repository.TLSNone,
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatalf("save relay config: %v", err)
 	}
 	mail := service.NewMailService(repo, nil, "https://files.example.com:8443", slog.New(slog.DiscardHandler))

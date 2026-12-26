@@ -99,6 +99,14 @@ fixed message. Text supplied by the identity provider is never displayed.
 | `user.register` | Signed up | Auto-provisioned SSO account. Includes `provider`, `issuer`, and `pending_approval`. |
 | `user.approve` | Approved user | An administrator approves a sign-up. Includes `email` and `groups`. |
 | `user.decline` | Declined user | An administrator declines a sign-up. Includes `email`. |
+| `user.admin.grant` | Gave administrator rights | An account becomes an administrator. Includes `name` and `email`. |
+| `user.admin.revoke` | Removed administrator rights | An account stops being an administrator. Includes `name` and `email`. |
+| `user.delete` | Deleted user | An administrator deletes a person's account. Includes `name` and `email`. |
+| `user.logout` | Signed out | Someone ends their session. |
+
+`user.oidc.link` and `user.register` are saved together with the account. If the
+entry cannot be written, that first sign-in fails with `failed` and can be tried
+again. Later sign-ins do not depend on the audit log.
 
 Protocol failures before a verified token (such as a bad state cookie or an
 invalid authorization code) are logged as warnings and counted in

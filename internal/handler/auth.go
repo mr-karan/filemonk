@@ -279,7 +279,23 @@ func (h *AuthHandler) RedeemInvite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	user, purpose, err := h.userRepo.RedeemInvite(r.Context(), req.Token, string(hash))
+	facts := middleware.RequestFacts(r.Context())
+	user, purpose, err := h.userRepo.RedeemInvite(r.Context(), req.Token, string(hash), func(redeemed repository.InviteRedemption) *model.AuditLog {
+		// The invitee is the audit actor on this unauthenticated route. Keep
+		// onboarding and password recovery distinct so administrators can
+		// investigate a reported lost or stolen link.
+		action := model.AuditUserInviteRedeem
+		if redeemed.Purpose == repository.PurposePasswordReset {
+			action = model.AuditUserPasswordResetCompleted
+		}
+		return service.NewAuditLog(facts, service.AuditEntry{
+			UserID:       &redeemed.User.ID,
+			ActorLabel:   redeemed.User.Email,
+			Action:       action,
+			ResourceType: "user",
+			ResourceID:   redeemed.User.ID,
+		})
+	})
 	if err != nil {
 		if errors.Is(err, repository.ErrInviteNotRedeemable) {
 			h.spendAttempt(r)
@@ -293,28 +309,12 @@ func (h *AuthHandler) RedeemInvite(w http.ResponseWriter, r *http.Request) {
 		InternalError(w, "failed to redeem invitation")
 		return
 	}
-	if user == nil {
-		InternalError(w, "failed to redeem invitation")
-		return
-	}
 
 	metrics.AuthAttempts.WithLabelValues("invite", "success").Inc()
 
-	// The invitee is the audit actor on this unauthenticated route. Keep
-	// onboarding and password recovery distinct so administrators can
-	// investigate a reported lost or stolen link.
-	action := model.AuditUserInviteRedeem
 	if purpose == repository.PurposePasswordReset {
-		action = model.AuditUserPasswordResetCompleted
 		h.mail.SendPasswordChanged(user.ID)
 	}
-	h.auditService.Log(middleware.RequestFacts(r.Context()), service.AuditEntry{
-		UserID:       &user.ID,
-		ActorLabel:   user.Email,
-		Action:       action,
-		ResourceType: "user",
-		ResourceID:   user.ID,
-	})
 
 	accessToken, refreshToken, expiresAt, err := h.issueTokens(r, user)
 	if err != nil {
@@ -720,7 +720,7 @@ func (h *AuthHandler) Logout(w http.ResponseWriter, r *http.Request) {
 	// Revoke the refresh token. A token that is already gone (expired, or
 	// revoked by an earlier logout) is success here, and a database failure is
 	// not worth failing the logout over, but it is worth a trace.
-	if err := h.tokenRepo.Revoke(r.Context(), req.RefreshToken); err != nil {
+	if err := service.SignOut(r.Context(), h.tokenRepo, h.auditService, middleware.RequestFacts(r.Context()), req.RefreshToken); err != nil {
 		slog.Warn("logout: refresh token revocation failed",
 			"error", err)
 	}

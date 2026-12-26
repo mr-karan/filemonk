@@ -534,7 +534,7 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 		// window, and the uploader controls how long it lasts.
 		settings := env.Settings.Get()
 		settings.ShareAllowUploadLinks = true
-		if err := env.Settings.Save(ctx, settings, owner.ID); err != nil {
+		if err := env.Settings.Save(ctx, settings, owner.ID, nil); err != nil {
 			t.Fatal(err)
 		}
 		dest := env.CreateFolder(project, owner, "droplink", &root.ID)

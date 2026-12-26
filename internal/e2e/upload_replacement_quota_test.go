@@ -32,7 +32,7 @@ func TestTUSReplacementQuotaAfterPruning(t *testing.T) {
 			file := env.CreateFile(env.GetRootFolder(project), owner, "replace.bin", []byte(strings.Repeat("x", 80)))
 			settings := env.Settings.Get()
 			settings.FileVersionLimit = 1
-			if err := env.Settings.Save(t.Context(), settings, owner.ID); err != nil {
+			if err := env.Settings.Save(t.Context(), settings, owner.ID, nil); err != nil {
 				t.Fatal(err)
 			}
 			setQuota := func(quota int) {

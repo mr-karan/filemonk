@@ -132,8 +132,22 @@ func (r *ProjectRepository) Update(ctx context.Context, project *model.Project) 
 	return r.UpdateSettings(ctx, project, false, nil)
 }
 
-func (r *ProjectRepository) UpdateSettings(ctx context.Context, project *model.Project, setDefaultTTL bool, audit AuditEvent[*model.Project]) error {
-	_, err := changeWithEvent(ctx, r.db, audit, func(queries *sqlc.Queries) (*model.Project, error) {
+type ProjectUpdate struct {
+	Project *model.Project
+	// OldTeam and NewTeam owned the project before and after the update. Both
+	// are nil when the owning team did not change.
+	OldTeam, NewTeam *model.Group
+}
+
+func (r *ProjectRepository) UpdateSettings(ctx context.Context, project *model.Project, setDefaultTTL bool, audit AuditEvent[ProjectUpdate]) error {
+	_, err := changeWithEvent(ctx, r.db, audit, func(queries *sqlc.Queries) (ProjectUpdate, error) {
+		before, err := queries.LockProject(ctx, project.ID)
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ProjectUpdate{}, ErrProjectNotFound
+			}
+			return ProjectUpdate{}, fmt.Errorf("failed to lock project: %w", err)
+		}
 		result, err := queries.UpdateProject(ctx, sqlc.UpdateProjectParams{
 			ID:                project.ID,
 			Name:              project.Name,
@@ -146,16 +160,38 @@ func (r *ProjectRepository) UpdateSettings(ctx context.Context, project *model.P
 		})
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
-				return nil, ErrProjectNotFound
+				return ProjectUpdate{}, ErrProjectNotFound
 			}
-			return nil, fmt.Errorf("failed to update project: %w", err)
+			return ProjectUpdate{}, fmt.Errorf("failed to update project: %w", err)
 		}
 
 		project.UpdatedAt = TimestamptzToTime(result.UpdatedAt)
 		project.DefaultTTLDays = Int32PtrToInt(result.DefaultTtlDays)
-		return project, nil
+		update := ProjectUpdate{Project: project}
+		if before.OwnerGroupID != result.OwnerGroupID {
+			if update.OldTeam, err = owningTeam(ctx, queries, before); err != nil {
+				return ProjectUpdate{}, err
+			}
+			if update.NewTeam, err = owningTeam(ctx, queries, result); err != nil {
+				return ProjectUpdate{}, err
+			}
+		}
+		return update, nil
 	})
 	return err
+}
+
+// owningTeam returns nil when no team owns the project.
+func owningTeam(ctx context.Context, queries *sqlc.Queries, project sqlc.Project) (*model.Group, error) {
+	id := NullableToUUIDPtr(project.OwnerGroupID)
+	if id == nil {
+		return nil, nil
+	}
+	row, err := queries.GetGroupByID(ctx, *id)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get owning team: %w", err)
+	}
+	return groupToModel(row), nil
 }
 
 // DeleteWithCleanup keeps the storage references that the database cascade

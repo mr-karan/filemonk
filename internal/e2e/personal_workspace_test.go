@@ -65,7 +65,7 @@ func workspaceDAV(env *testutil.TestEnv, method, path, email, pat string) *httpt
 
 func workspacePAT(t *testing.T, env *testutil.TestEnv, user *model.User, admin bool) string {
 	t.Helper()
-	_, raw, err := env.PATRepo.Create(t.Context(), user.ID, "Workspace access", nil, model.PATScope{Admin: admin})
+	_, raw, err := env.PATRepo.Create(t.Context(), user.ID, "Workspace access", nil, model.PATScope{Admin: admin}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +144,7 @@ func TestPersonalWorkspaceToggleAndConcurrentFirstVisits(t *testing.T) {
 		t.Errorf("concurrent first visits created %d workspaces", count)
 	}
 
-	svc, err := env.UserRepo.CreateServiceAccount(t.Context(), "Automation", "automation@service.filemonk.local")
+	svc, err := env.UserRepo.CreateServiceAccount(t.Context(), "Automation", "automation@service.filemonk.local", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

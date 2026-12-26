@@ -44,7 +44,7 @@ func TestWebDAVOverwriteKeepsThePreviousVersion(t *testing.T) {
 	project := env.CreateProject(owner, "Overwrite", "overwrite")
 	token := env.GetToken(owner)
 
-	_, pat, err := env.PATRepo.Create(ctx, owner.ID, "webdav", nil, model.PATScope{})
+	_, pat, err := env.PATRepo.Create(ctx, owner.ID, "webdav", nil, model.PATScope{}, nil)
 	if err != nil {
 		t.Fatalf("failed to create a token: %v", err)
 	}
@@ -141,7 +141,7 @@ func TestWebDAVOverwriteNeedsDeletePermission(t *testing.T) {
 	inbox := env.CreateFolder(project, owner, "inbox", &root.ID)
 	path := "inbox/shared.txt"
 
-	_, ownerPAT, err := env.PATRepo.Create(ctx, owner.ID, "webdav", nil, model.PATScope{})
+	_, ownerPAT, err := env.PATRepo.Create(ctx, owner.ID, "webdav", nil, model.PATScope{}, nil)
 	if err != nil {
 		t.Fatalf("failed to create the owner token: %v", err)
 	}

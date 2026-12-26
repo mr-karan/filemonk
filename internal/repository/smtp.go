@@ -56,7 +56,7 @@ func (r *SMTPRepository) Get(ctx context.Context) (*SMTPConfig, error) {
 }
 
 // Save clears the stored password when password is nil.
-func (r *SMTPRepository) Save(ctx context.Context, c *SMTPConfig) error {
+func (r *SMTPRepository) Save(ctx context.Context, c *SMTPConfig, audit AuditEvent[*SMTPConfig]) error {
 	var version *int32
 	var keyID *string
 	var nonce, cipher []byte
@@ -65,21 +65,26 @@ func (r *SMTPRepository) Save(ctx context.Context, c *SMTPConfig) error {
 		version, keyID = &v, &c.Password.KeyID
 		nonce, cipher = c.Password.Nonce, c.Password.Ciphertext
 	}
-	err := r.db.Queries.UpsertSMTPConfig(ctx, sqlc.UpsertSMTPConfigParams{
-		Host: c.Host, Port: int32(c.Port), Username: c.Username, FromAddress: c.FromAddress, FromName: c.FromName,
-		TlsMode: c.TLSMode, FormatVersion: version, KeyID: keyID, Nonce: nonce, Ciphertext: cipher, UpdatedBy: UUIDToNullable(c.UpdatedBy),
+	_, err := changeWithEvent(ctx, r.db, audit, func(queries *sqlc.Queries) (*SMTPConfig, error) {
+		if err := queries.UpsertSMTPConfig(ctx, sqlc.UpsertSMTPConfigParams{
+			Host: c.Host, Port: int32(c.Port), Username: c.Username, FromAddress: c.FromAddress, FromName: c.FromName,
+			TlsMode: c.TLSMode, FormatVersion: version, KeyID: keyID, Nonce: nonce, Ciphertext: cipher, UpdatedBy: UUIDToNullable(c.UpdatedBy),
+		}); err != nil {
+			return nil, fmt.Errorf("failed to save the smtp configuration: %w", err)
+		}
+		return c, nil
 	})
-	if err != nil {
-		return fmt.Errorf("failed to save the smtp configuration: %w", err)
-	}
-	return nil
+	return err
 }
 
-func (r *SMTPRepository) Delete(ctx context.Context) error {
-	if err := r.db.Queries.DeleteSMTPConfig(ctx); err != nil {
-		return fmt.Errorf("failed to remove the smtp configuration: %w", err)
-	}
-	return nil
+func (r *SMTPRepository) Delete(ctx context.Context, audit AuditEvent[struct{}]) error {
+	_, err := changeWithEvent(ctx, r.db, audit, func(queries *sqlc.Queries) (struct{}, error) {
+		if err := queries.DeleteSMTPConfig(ctx); err != nil {
+			return struct{}{}, fmt.Errorf("failed to remove the smtp configuration: %w", err)
+		}
+		return struct{}{}, nil
+	})
+	return err
 }
 
 // ReplacePasswordEnvelope only updates the password read by the caller. A

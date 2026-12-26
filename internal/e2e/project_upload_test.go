@@ -25,7 +25,7 @@ func TestProjectMultipartUpload(t *testing.T) {
 	folder := env.CreateFolder(project, owner, "Reports", &root.ID)
 	viewer := env.CreateUser("viewer-multipart@test.com", "Viewer", false)
 	env.AddMember(project.ID, viewer.ID, model.RoleViewer)
-	_, token, err := env.PATRepo.Create(t.Context(), owner.ID, "script", nil, model.PATScope{ProjectID: &project.ID})
+	_, token, err := env.PATRepo.Create(t.Context(), owner.ID, "script", nil, model.PATScope{ProjectID: &project.ID}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,11 +108,11 @@ func TestProjectMultipartUpload(t *testing.T) {
 
 	other := env.CreateProject(owner, "Other", "multipart-other")
 	env.AssertStatus(upload(token, env.GetRootFolder(other).ID.String(), "wrong.txt", "", "wrong"), http.StatusNotFound)
-	_, readOnly, err := env.PATRepo.Create(t.Context(), owner.ID, "read only", nil, model.PATScope{ProjectID: &project.ID, ReadOnly: true})
+	_, readOnly, err := env.PATRepo.Create(t.Context(), owner.ID, "read only", nil, model.PATScope{ProjectID: &project.ID, ReadOnly: true}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, otherProject, err := env.PATRepo.Create(t.Context(), owner.ID, "other project", nil, model.PATScope{ProjectID: &other.ID})
+	_, otherProject, err := env.PATRepo.Create(t.Context(), owner.ID, "other project", nil, model.PATScope{ProjectID: &other.ID}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +124,7 @@ func TestProjectMultipartUpload(t *testing.T) {
 
 	settings := env.Settings.Get()
 	settings.MaxFileSizeBytes = 6 << 20
-	if err := env.Settings.Save(t.Context(), settings, owner.ID); err != nil {
+	if err := env.Settings.Save(t.Context(), settings, owner.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 	env.AssertStatus(upload(token, folderID, "oversize.txt", "", strings.Repeat("x", 8<<20)), http.StatusRequestEntityTooLarge)
@@ -142,11 +142,11 @@ func TestReadOnlyPATCannotAccessTUS(t *testing.T) {
 	if err := env.UploadRepo.Create(t.Context(), upload, env.Settings.Get().FileVersionLimit); err != nil {
 		t.Fatal(err)
 	}
-	_, readOnly, err := env.PATRepo.Create(t.Context(), owner.ID, "read only", nil, model.PATScope{ProjectID: &project.ID, ReadOnly: true})
+	_, readOnly, err := env.PATRepo.Create(t.Context(), owner.ID, "read only", nil, model.PATScope{ProjectID: &project.ID, ReadOnly: true}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, writer, err := env.PATRepo.Create(t.Context(), owner.ID, "writer", nil, model.PATScope{ProjectID: &project.ID})
+	_, writer, err := env.PATRepo.Create(t.Context(), owner.ID, "writer", nil, model.PATScope{ProjectID: &project.ID}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

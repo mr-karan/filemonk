@@ -45,7 +45,7 @@ var ErrLastInstanceAdmin = errors.New("cannot remove the last active instance ad
 
 // CreateBootstrap bypasses the allowlist so -create-admin can recover an instance with a bad configuration.
 func (r *UserRepository) CreateBootstrap(ctx context.Context, user *model.User) error {
-	return r.create(ctx, user)
+	return insertUser(ctx, r.db.Queries, user)
 }
 
 // GetByID returns nil without error if there is no active account.
@@ -175,7 +175,7 @@ func (r *UserRepository) SetPassword(ctx context.Context, userID uuid.UUID, hash
 
 // ChangePassword checks the verified hash and retires other sign-ins in one
 // transaction, under the same user lock used by sign-in and refresh.
-func (r *UserRepository) ChangePassword(ctx context.Context, id uuid.UUID, verifiedHash, newHash, currentRefreshToken string) error {
+func (r *UserRepository) ChangePassword(ctx context.Context, id uuid.UUID, verifiedHash, newHash, currentRefreshToken string, audit AuditEvent[uuid.UUID]) error {
 	tx, queries, err := r.db.BeginTx(ctx)
 	if err != nil {
 		return err
@@ -200,6 +200,9 @@ func (r *UserRepository) ChangePassword(ctx context.Context, id uuid.UUID, verif
 	if err := queries.ExpireOtherOutstandingInvites(ctx, sqlc.ExpireOtherOutstandingInvitesParams{UserID: id, ID: uuid.Nil}); err != nil {
 		return fmt.Errorf("retire outstanding account links: %w", err)
 	}
+	if err := audit.record(ctx, queries, id); err != nil {
+		return err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit password change: %w", err)
 	}
@@ -210,7 +213,7 @@ func (r *UserRepository) ChangePassword(ctx context.Context, id uuid.UUID, verif
 // An existing provider identity must remain bound even if someone else
 // asserts the same email address, and linking retires any outstanding
 // invitation or reset tokens in the same transaction.
-func (r *UserRepository) LinkOIDC(ctx context.Context, userID uuid.UUID, provider, issuer, subject string) error {
+func (r *UserRepository) LinkOIDC(ctx context.Context, userID uuid.UUID, provider, issuer, subject string, audit AuditEvent[uuid.UUID]) error {
 	tx, queries, err := r.db.BeginTx(ctx)
 	if err != nil {
 		return err
@@ -235,22 +238,47 @@ func (r *UserRepository) LinkOIDC(ctx context.Context, userID uuid.UUID, provide
 	}); err != nil {
 		return fmt.Errorf("failed to retire outstanding invitations on oidc link: %w", err)
 	}
+	if err := audit.record(ctx, queries, userID); err != nil {
+		return err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("failed to commit oidc link: %w", err)
 	}
 	return nil
 }
 
-// UnlinkOIDC clears the stored OIDC identity from an active account.
-func (r *UserRepository) UnlinkOIDC(ctx context.Context, userID uuid.UUID) error {
-	updated, err := r.db.Queries.UnlinkUserOIDC(ctx, userID)
+// UnlinkOIDC clears the stored OIDC identity from an active account. The event
+// gets the account as it was with the identity.
+func (r *UserRepository) UnlinkOIDC(ctx context.Context, userID uuid.UUID, audit AuditEvent[*model.User]) error {
+	_, err := changeWithEvent(ctx, r.db, audit, func(queries *sqlc.Queries) (*model.User, error) {
+		user, err := lockUser(ctx, queries, userID)
+		if err != nil {
+			return nil, err
+		}
+		updated, err := queries.UnlinkUserOIDC(ctx, userID)
+		if err != nil {
+			return nil, fmt.Errorf("failed to unlink oidc identity: %w", err)
+		}
+		if updated == 0 {
+			return nil, ErrUserNotFound
+		}
+		return user, nil
+	})
+	return err
+}
+
+func lockUser(ctx context.Context, queries *sqlc.Queries, id uuid.UUID) (*model.User, error) {
+	if _, err := queries.LockUserForDeletion(ctx, id); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrUserNotFound
+		}
+		return nil, fmt.Errorf("failed to lock account: %w", err)
+	}
+	row, err := queries.GetActiveUserByID(ctx, id)
 	if err != nil {
-		return fmt.Errorf("failed to unlink oidc identity: %w", err)
+		return nil, fmt.Errorf("failed to read the locked account: %w", err)
 	}
-	if updated == 0 {
-		return ErrUserNotFound
-	}
-	return nil
+	return modelUser(row), nil
 }
 
 func (r *UserRepository) GetByOIDCIdentity(ctx context.Context, issuer, subject string) (*model.User, error) {
@@ -269,32 +297,65 @@ func (r *UserRepository) GetByOIDCIdentity(ctx context.Context, issuer, subject 
 
 // ClaimLegacyOIDC upgrades a pre-issuer binding (oidc_provider, oidc_subject)
 // by recording the verified issuer in place.
-func (r *UserRepository) ClaimLegacyOIDC(ctx context.Context, provider, subject, issuer string) (*model.User, error) {
-	row, err := r.db.Queries.ClaimLegacyOIDCIdentity(ctx, sqlc.ClaimLegacyOIDCIdentityParams{
-		Issuer:   &issuer,
-		Provider: &provider,
-		Subject:  &subject,
+func (r *UserRepository) ClaimLegacyOIDC(ctx context.Context, provider, subject, issuer string, audit AuditEvent[*model.User]) (*model.User, error) {
+	user, err := changeWithEvent(ctx, r.db, audit, func(queries *sqlc.Queries) (*model.User, error) {
+		row, err := queries.ClaimLegacyOIDCIdentity(ctx, sqlc.ClaimLegacyOIDCIdentityParams{
+			Issuer:   &issuer,
+			Provider: &provider,
+			Subject:  &subject,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("failed to claim legacy oidc identity: %w", err)
+		}
+		return modelUser(row), nil
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	return user, err
+}
+
+func (r *UserRepository) Create(ctx context.Context, user *model.User, audit AuditEvent[*model.User]) error {
+	if err := r.checkEmail(user); err != nil {
+		return err
+	}
+	_, err := changeWithEvent(ctx, r.db, audit, func(queries *sqlc.Queries) (*model.User, error) {
+		return user, insertUser(ctx, queries, user)
+	})
+	return err
+}
+
+// CreateInvited creates an account together with the invitation for it. It also
+// returns the raw token, which is the only time that token is available.
+func (r *UserRepository) CreateInvited(ctx context.Context, user *model.User, createdBy *uuid.UUID, ttl time.Duration, audit AuditEvent[*Invite]) (*Invite, string, error) {
+	if err := r.checkEmail(user); err != nil {
+		return nil, "", err
+	}
+	raw, hash, err := generateToken(InvitePrefix)
+	if err != nil {
+		return nil, "", err
+	}
+	invite, err := changeWithEvent(ctx, r.db, audit, func(queries *sqlc.Queries) (*Invite, error) {
+		if err := insertUser(ctx, queries, user); err != nil {
+			return nil, err
+		}
+		return insertInvite(ctx, queries, user.ID, createdBy, hash, ttl, PurposeInvite)
 	})
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("failed to claim legacy oidc identity: %w", err)
+		return nil, "", err
 	}
-	return modelUser(row), nil
+	return invite, raw, nil
 }
 
-func (r *UserRepository) Create(ctx context.Context, user *model.User) error {
-	if r.emailPolicy != nil {
-		if err := r.emailPolicy(user.Email, user.IsServiceAccount); err != nil {
-			return err
-		}
+func (r *UserRepository) checkEmail(user *model.User) error {
+	if r.emailPolicy == nil {
+		return nil
 	}
-	return r.create(ctx, user)
+	return r.emailPolicy(user.Email, user.IsServiceAccount)
 }
 
-func (r *UserRepository) create(ctx context.Context, user *model.User) error {
-	row, err := r.db.Queries.CreateUser(ctx, sqlc.CreateUserParams{
+func insertUser(ctx context.Context, queries *sqlc.Queries, user *model.User) error {
+	row, err := queries.CreateUser(ctx, sqlc.CreateUserParams{
 		ID:               NewUUID(),
 		Email:            user.Email,
 		Name:             user.Name,
@@ -314,9 +375,9 @@ func (r *UserRepository) create(ctx context.Context, user *model.User) error {
 	return nil
 }
 
-func (r *UserRepository) CreateServiceAccount(ctx context.Context, name, email string) (*model.User, error) {
+func (r *UserRepository) CreateServiceAccount(ctx context.Context, name, email string, audit AuditEvent[*model.User]) (*model.User, error) {
 	user := &model.User{Name: name, Email: email, IsServiceAccount: true}
-	if err := r.Create(ctx, user); err != nil {
+	if err := r.Create(ctx, user, audit); err != nil {
 		return nil, err
 	}
 	return user, nil
@@ -329,7 +390,12 @@ type UserQuotaChanges struct {
 	PersonalQuotaBytes *int64
 }
 
-func (r *UserRepository) Update(ctx context.Context, user *model.User, quotas UserQuotaChanges) error {
+type UserUpdate struct {
+	Before, After *model.User
+}
+
+// Update records each of the events that apply to the update.
+func (r *UserRepository) Update(ctx context.Context, user *model.User, quotas UserQuotaChanges, audits ...AuditEvent[UserUpdate]) error {
 	tx, queries, err := r.db.BeginTx(ctx)
 	if err != nil {
 		return err
@@ -350,6 +416,13 @@ func (r *UserRepository) Update(ctx context.Context, user *model.User, quotas Us
 			return fmt.Errorf("locking user storage quota: %w", err)
 		}
 	}
+	before, err := queries.GetActiveUserByID(ctx, user.ID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrUserNotFound
+		}
+		return fmt.Errorf("failed to read user before the update: %w", err)
+	}
 	row, err := queries.UpdateUser(ctx, sqlc.UpdateUserParams{
 		ID: user.ID, Name: user.Name, AvatarUrl: user.AvatarURL, IsAdmin: user.IsAdmin,
 		SetStorageQuota: quotas.SetStorageQuota, StorageQuotaBytes: quotas.StorageQuotaBytes,
@@ -361,10 +434,16 @@ func (r *UserRepository) Update(ctx context.Context, user *model.User, quotas Us
 		}
 		return fmt.Errorf("failed to update user: %w", err)
 	}
+	updated := modelUser(row)
+	for _, audit := range audits {
+		if err := audit.record(ctx, queries, UserUpdate{Before: modelUser(before), After: updated}); err != nil {
+			return err
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("failed to commit user update: %w", err)
 	}
-	*user = *modelUser(row)
+	*user = *updated
 	return nil
 }
 
@@ -388,7 +467,10 @@ func protectLastInstanceAdmin(ctx context.Context, queries *sqlc.Queries, id uui
 // cannot prevent deadlocks when different IDs hash to the same keys, so
 // cleanup holds one project lock at a time. A failed deletion may leave
 // trash entries without an actor name. Retrying finishes the cleanup.
-func (r *UserRepository) Delete(ctx context.Context, id uuid.UUID, facts model.RequestFacts) error {
+//
+// The event gets the account as it was before the deletion. A personal
+// workspace that ends with the account has an event of its own.
+func (r *UserRepository) Delete(ctx context.Context, id uuid.UUID, facts model.RequestFacts, audit AuditEvent[*model.User]) error {
 	if err := protectLastInstanceAdmin(ctx, r.db.Queries, id); err != nil {
 		return err
 	}
@@ -413,11 +495,9 @@ func (r *UserRepository) Delete(ctx context.Context, id uuid.UUID, facts model.R
 	if err != nil {
 		return err
 	}
-	if _, err := queries.LockUserForDeletion(ctx, id); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrUserNotFound
-		}
-		return fmt.Errorf("failed to lock user for deletion: %w", err)
+	user, err := lockUser(ctx, queries, id)
+	if err != nil {
+		return err
 	}
 
 	if workspace.ID != uuid.Nil {
@@ -442,6 +522,9 @@ func (r *UserRepository) Delete(ctx context.Context, id uuid.UUID, facts model.R
 		return ErrUserNotFound
 	}
 
+	if err := audit.record(ctx, queries, user); err != nil {
+		return err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("failed to commit user deletion: %w", err)
 	}
@@ -503,17 +586,17 @@ type Invite struct {
 
 // CreateInvite issues an invitation for userID and returns it together with
 // the raw token, which is the only time that token is available.
-func (r *UserRepository) CreateInvite(ctx context.Context, userID uuid.UUID, createdBy *uuid.UUID, ttl time.Duration, purpose TokenPurpose) (*Invite, string, error) {
-	return r.createInvite(ctx, userID, createdBy, ttl, purpose, false)
+func (r *UserRepository) CreateInvite(ctx context.Context, userID uuid.UUID, createdBy *uuid.UUID, ttl time.Duration, purpose TokenPurpose, audit AuditEvent[*Invite]) (*Invite, string, error) {
+	return r.createInvite(ctx, userID, createdBy, ttl, purpose, false, audit)
 }
 
 // CreatePendingInvite checks whether the token can be shared with the inviting
 // administrator under the same account lock used for first sign-in.
-func (r *UserRepository) CreatePendingInvite(ctx context.Context, userID uuid.UUID, createdBy *uuid.UUID, ttl time.Duration) (*Invite, string, error) {
-	return r.createInvite(ctx, userID, createdBy, ttl, PurposeInvite, true)
+func (r *UserRepository) CreatePendingInvite(ctx context.Context, userID uuid.UUID, createdBy *uuid.UUID, ttl time.Duration, audit AuditEvent[*Invite]) (*Invite, string, error) {
+	return r.createInvite(ctx, userID, createdBy, ttl, PurposeInvite, true, audit)
 }
 
-func (r *UserRepository) createInvite(ctx context.Context, userID uuid.UUID, createdBy *uuid.UUID, ttl time.Duration, purpose TokenPurpose, pendingOnly bool) (*Invite, string, error) {
+func (r *UserRepository) createInvite(ctx context.Context, userID uuid.UUID, createdBy *uuid.UUID, ttl time.Duration, purpose TokenPurpose, pendingOnly bool, audit AuditEvent[*Invite]) (*Invite, string, error) {
 	prefix := InvitePrefix
 	if purpose == PurposePasswordReset {
 		prefix = ResetPrefix
@@ -555,17 +638,27 @@ func (r *UserRepository) createInvite(ctx context.Context, userID uuid.UUID, cre
 		return nil, "", fmt.Errorf("failed to retire outstanding tokens: %w", err)
 	}
 
-	invite, err := queries.CreateUserInvite(ctx, sqlc.CreateUserInviteParams{UserID: userID, TokenHash: hash, CreatedBy: UUIDToNullable(createdBy), ExpiresAt: time.Now().Add(ttl), Purpose: sqlc.UserTokenPurpose(purpose)})
+	invite, err := insertInvite(ctx, queries, userID, createdBy, hash, ttl, purpose)
 	if err != nil {
-		return nil, "", fmt.Errorf("failed to create token: %w", err)
+		return nil, "", err
 	}
-	inv := &Invite{ID: invite.ID, UserID: userID, ExpiresAt: invite.ExpiresAt, CreatedAt: invite.CreatedAt}
+	if err := audit.record(ctx, queries, invite); err != nil {
+		return nil, "", err
+	}
 
 	if err := tx.Commit(ctx); err != nil {
 		return nil, "", fmt.Errorf("failed to commit invitation: %w", err)
 	}
 
-	return inv, raw, nil
+	return invite, raw, nil
+}
+
+func insertInvite(ctx context.Context, queries *sqlc.Queries, userID uuid.UUID, createdBy *uuid.UUID, hash string, ttl time.Duration, purpose TokenPurpose) (*Invite, error) {
+	row, err := queries.CreateUserInvite(ctx, sqlc.CreateUserInviteParams{UserID: userID, TokenHash: hash, CreatedBy: UUIDToNullable(createdBy), ExpiresAt: time.Now().Add(ttl), Purpose: sqlc.UserTokenPurpose(purpose)})
+	if err != nil {
+		return nil, fmt.Errorf("failed to create token: %w", err)
+	}
+	return &Invite{ID: row.ID, UserID: userID, ExpiresAt: row.ExpiresAt, CreatedAt: row.CreatedAt}, nil
 }
 
 type TokenPurpose string
@@ -587,9 +680,16 @@ func (r *UserRepository) TokenRedeemable(ctx context.Context, rawToken string) (
 	return ok, nil
 }
 
+// InviteRedemption is an account that has just set its password, and the kind of
+// token that allowed it.
+type InviteRedemption struct {
+	User    *model.User
+	Purpose TokenPurpose
+}
+
 // RedeemInvite returns ErrInviteNotRedeemable for unknown, expired, or spent
 // tokens. Callers must not reveal which condition matched.
-func (r *UserRepository) RedeemInvite(ctx context.Context, rawToken, passwordHash string) (*model.User, TokenPurpose, error) {
+func (r *UserRepository) RedeemInvite(ctx context.Context, rawToken, passwordHash string, audit AuditEvent[InviteRedemption]) (*model.User, TokenPurpose, error) {
 	tx, err := r.db.Pool.Begin(ctx)
 	if err != nil {
 		return nil, "", fmt.Errorf("failed to begin transaction: %w", err)
@@ -637,12 +737,18 @@ func (r *UserRepository) RedeemInvite(ctx context.Context, rawToken, passwordHas
 		return nil, "", fmt.Errorf("failed to end existing sessions: %w", err)
 	}
 
+	row, err := queries.GetActiveUserByID(ctx, userID)
+	if err != nil {
+		return nil, "", fmt.Errorf("failed to read the redeemed account: %w", err)
+	}
+	user := modelUser(row)
+	if err := audit.record(ctx, queries, InviteRedemption{User: user, Purpose: purpose}); err != nil {
+		return nil, "", err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, "", fmt.Errorf("failed to commit redemption: %w", err)
 	}
-
-	user, err := r.GetByID(ctx, userID)
-	return user, purpose, err
+	return user, purpose, nil
 }
 
 func (r *UserRepository) GetByIDs(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]*model.User, error) {
@@ -768,15 +874,9 @@ func (r *UserRepository) SetGroups(ctx context.Context, id uuid.UUID, groupIDs [
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	// Serialises concurrent replacements, and deletion, for this account.
-	if _, err := q.LockUserForDeletion(ctx, id); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrUserNotFound
-		}
-		return fmt.Errorf("lock account: %w", err)
-	}
-	user, err := q.GetActiveUserByID(ctx, id)
+	user, err := lockUser(ctx, q, id)
 	if err != nil {
-		return fmt.Errorf("read account: %w", err)
+		return err
 	}
 	groupNames, err := groupNamesByID(ctx, q, groupIDs)
 	if err != nil {

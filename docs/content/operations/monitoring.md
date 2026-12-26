@@ -115,11 +115,12 @@ downloads, renames, deletions, restores, shares, membership, teams, and settings
   permission, which project administrators have.
 - `GET /api/v1/projects/{slug}/audit` returns the same entries as JSON.
 
-A change to files, folders, the trash, projects, members, teams, roles, share links,
-or grants is saved together with its entry. If the entry cannot be written, the change
-fails and nothing has changed. This includes removing a member and revoking a link.
+A change is saved together with its entry. If the entry cannot be written, the change
+fails and nothing has changed. This includes changes that remove access: removing a
+member, revoking a link or a token, changing or resetting a password, deleting a
+user, and taking away administrator rights. Signing out always works.
 
-FileMonk writes the other entries, such as downloads and sign-ins, in the
+FileMonk writes the other entries, such as downloads, sign-ins, and sign-outs, in the
 background through a buffer of 10,000. If the database stops accepting them, the
 buffer fills and entries are lost. The `FilemonkAuditDropping` alert reports this.
 

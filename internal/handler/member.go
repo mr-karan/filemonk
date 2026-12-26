@@ -2,7 +2,7 @@ package handler
 
 import (
 	"encoding/json"
-	"log/slog"
+	"errors"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
@@ -217,20 +217,23 @@ func (h *MemberHandler) UpdateRole(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	metadata := h.memberAuditMetadata(r, userID)
-	metadata["old_role"], metadata["old_role_id"] = member.Role, member.RoleID
-	metadata["new_role"], metadata["new_role_id"] = role.Slug, role.ID
 	facts := middleware.RequestFacts(r.Context())
-	if err := h.memberRepo.UpdateRoleID(r.Context(), project.ID, userID, role.ID, func(id uuid.UUID) *model.AuditLog {
+	if err := h.memberRepo.UpdateRoleID(r.Context(), project.ID, userID, role.ID, func(previous repository.PreviousMember) *model.AuditLog {
+		metadata := previousMemberMetadata(previous)
+		metadata["new_role"], metadata["new_role_id"] = role.Slug, role.ID
 		return service.NewAuditLog(facts, service.AuditEntry{
 			UserID:       &currentUser.ID,
 			Action:       model.AuditMemberUpdate,
 			ResourceType: "member",
-			ResourceID:   id,
+			ResourceID:   previous.UserID,
 			ProjectID:    project.ID,
 			Metadata:     metadata,
 		})
 	}); err != nil {
+		if errors.Is(err, repository.ErrMemberNotFound) {
+			NotFound(w, "member not found")
+			return
+		}
 		InternalError(w, "failed to update role")
 		return
 	}
@@ -267,28 +270,17 @@ func (h *MemberHandler) Remove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	member, err := h.memberRepo.Get(r.Context(), project.ID, userID)
-	if err != nil {
-		InternalError(w, "failed to get member")
-		return
-	}
-	if member == nil {
-		NoContent(w)
-		return
-	}
-	metadata := h.memberAuditMetadata(r, userID)
-	metadata["old_role"], metadata["old_role_id"] = member.Role, member.RoleID
 	facts := middleware.RequestFacts(r.Context())
-	if err := h.memberRepo.Remove(r.Context(), project.ID, userID, func(id uuid.UUID) *model.AuditLog {
+	if err := h.memberRepo.Remove(r.Context(), project.ID, userID, func(previous repository.PreviousMember) *model.AuditLog {
 		return service.NewAuditLog(facts, service.AuditEntry{
 			UserID:       &currentUser.ID,
 			Action:       model.AuditMemberRemove,
 			ResourceType: "member",
-			ResourceID:   id,
+			ResourceID:   previous.UserID,
 			ProjectID:    project.ID,
-			Metadata:     metadata,
+			Metadata:     previousMemberMetadata(previous),
 		})
-	}); err != nil {
+	}); err != nil && !errors.Is(err, repository.ErrMemberNotFound) {
 		InternalError(w, "failed to remove member")
 		return
 	}
@@ -296,13 +288,6 @@ func (h *MemberHandler) Remove(w http.ResponseWriter, r *http.Request) {
 	NoContent(w)
 }
 
-func (h *MemberHandler) memberAuditMetadata(r *http.Request, id uuid.UUID) model.JSONB {
-	user, err := h.userRepo.GetByID(r.Context(), id)
-	if err != nil {
-		slog.WarnContext(r.Context(), "failed to get audit member", "error", err)
-	}
-	if user == nil {
-		return model.JSONB{}
-	}
-	return model.JSONB{"name": user.Name, "email": user.Email}
+func previousMemberMetadata(member repository.PreviousMember) model.JSONB {
+	return model.JSONB{"name": member.Name, "email": member.Email, "old_role": member.Role, "old_role_id": member.RoleID}
 }

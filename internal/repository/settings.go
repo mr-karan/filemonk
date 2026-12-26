@@ -27,20 +27,24 @@ func (r *SettingsRepository) All(ctx context.Context) (map[string]json.RawMessag
 	return out, nil
 }
 
-// SetMany upserts every supplied key in one transaction, so a failed save never leaves settings half-applied.
-func (r *SettingsRepository) SetMany(ctx context.Context, values map[string]json.RawMessage, updatedBy uuid.UUID) error {
-	tx, queries, err := r.db.BeginTx(ctx)
-	if err != nil {
-		return fmt.Errorf("failed to begin settings transaction: %w", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	for key, value := range values {
-		if err := queries.UpsertSetting(ctx, sqlc.UpsertSettingParams{Key: key, Value: value, UpdatedBy: UUIDToNullable(&updatedBy)}); err != nil {
-			return fmt.Errorf("failed to save setting %s: %w", key, err)
+// SetMany upserts every supplied key in one transaction, so a failed save never
+// leaves settings half-applied. The event gets the stored values that it replaced.
+func (r *SettingsRepository) SetMany(ctx context.Context, values map[string]json.RawMessage, updatedBy uuid.UUID, audit AuditEvent[map[string]json.RawMessage]) error {
+	_, err := changeWithEvent(ctx, r.db, audit, func(queries *sqlc.Queries) (map[string]json.RawMessage, error) {
+		rows, err := queries.LockSettings(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("failed to lock settings: %w", err)
 		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("failed to commit settings: %w", err)
-	}
-	return nil
+		replaced := make(map[string]json.RawMessage, len(rows))
+		for _, row := range rows {
+			replaced[row.Key] = row.Value
+		}
+		for key, value := range values {
+			if err := queries.UpsertSetting(ctx, sqlc.UpsertSettingParams{Key: key, Value: value, UpdatedBy: UUIDToNullable(&updatedBy)}); err != nil {
+				return nil, fmt.Errorf("failed to save setting %s: %w", key, err)
+			}
+		}
+		return replaced, nil
+	})
+	return err
 }
