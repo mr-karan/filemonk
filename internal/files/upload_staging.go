@@ -66,7 +66,10 @@ func (u *UploadSession) Stage(ctx context.Context, body io.Reader, length int64)
 				Offset:     base, Size: tail + int64(n),
 			}
 			if err := s.repo.RegisterBlock(ctx, upload.ID, lease, block, project.StorageBackend); err != nil {
-				return &UploadSessionError{Issue: UploadConflict, Message: "upload lease changed", Cause: err}
+				if errors.Is(err, repository.ErrOffsetConflict) {
+					return &UploadSessionError{Issue: UploadConflict, Message: "upload lease changed", Cause: err}
+				}
+				return &UploadSessionError{Issue: UploadFailed, Message: "failed to register upload bytes", Cause: err}
 			}
 			if err := backend.Put(ctx, block.StorageKey, bytes.NewReader(buffer[:block.Size]), block.Size, "application/octet-stream"); err != nil {
 				return &UploadSessionError{Issue: UploadFailed, Message: "failed to stage upload bytes", Cause: err}
@@ -80,7 +83,10 @@ func (u *UploadSession) Stage(ctx context.Context, body io.Reader, length int64)
 				if errors.Is(err, repository.ErrUserQuotaExceeded) {
 					return err
 				}
-				return &UploadSessionError{Issue: UploadConflict, Message: "upload offset changed", Cause: err}
+				if errors.Is(err, repository.ErrOffsetConflict) {
+					return &UploadSessionError{Issue: UploadConflict, Message: "upload offset changed", Cause: err}
+				}
+				return &UploadSessionError{Issue: UploadFailed, Message: "failed to save upload progress", Cause: err}
 			}
 			upload.OffsetBytes = block.Offset + block.Size
 			upload.ChecksumState = state
@@ -310,6 +316,16 @@ func (u *UploadSession) Publish(ctx context.Context) (*model.File, error) {
 				return s.waitPublication(ctx, running.(*publication))
 			}
 			return nil, nil
+		case errors.Is(err, repository.ErrOffsetConflict):
+			// A publication that finished after the session was read deleted it.
+			receipt, receiptErr := s.receipt(ctx, u.actor, u.project.ID, u.ID)
+			if receiptErr != nil {
+				return nil, receiptErr
+			}
+			if receipt == nil {
+				return nil, err
+			}
+			return &model.File{ID: receipt.FileID, Name: receipt.Filename}, nil
 		case err != nil:
 			return nil, err
 		}

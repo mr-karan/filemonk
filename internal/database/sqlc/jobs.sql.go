@@ -445,6 +445,43 @@ func (q *Queries) ListJobs(ctx context.Context) ([]BackgroundJob, error) {
 	return items, nil
 }
 
+const listUnknownObjectKeys = `-- name: ListUnknownObjectKeys :many
+SELECT k::text AS storage_key
+FROM unnest($1::text[]) AS k
+WHERE NOT EXISTS (SELECT 1 FROM files f WHERE f.storage_key = k)
+  AND NOT EXISTS (SELECT 1 FROM file_revisions v WHERE v.storage_key = k)
+  AND NOT EXISTS (SELECT 1 FROM incomplete_uploads i WHERE i.storage_key = k)
+  AND NOT EXISTS (SELECT 1 FROM upload_blocks b WHERE b.storage_key = k)
+  AND NOT EXISTS (SELECT 1 FROM pending_object_deletions d
+                  WHERE d.storage_backend = $2 AND d.storage_key = k)
+`
+
+type ListUnknownObjectKeysParams struct {
+	StorageKeys    []string `db:"storage_keys" json:"storage_keys"`
+	StorageBackend string   `db:"storage_backend" json:"storage_backend"`
+}
+
+// trash-exempt: The object of an item in the trash is not unknown.
+func (q *Queries) ListUnknownObjectKeys(ctx context.Context, arg ListUnknownObjectKeysParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, listUnknownObjectKeys, arg.StorageKeys, arg.StorageBackend)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var storage_key string
+		if err := rows.Scan(&storage_key); err != nil {
+			return nil, err
+		}
+		items = append(items, storage_key)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const recordJobFailure = `-- name: RecordJobFailure :execrows
 UPDATE background_jobs
 SET status = 'idle', last_run_at = NOW(), last_error = $1,

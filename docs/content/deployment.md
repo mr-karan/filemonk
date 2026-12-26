@@ -225,7 +225,9 @@ DKIM and DMARC results.
 
 Replicas share the database, the JWT secret, the encryption key, and the storage.
 Local storage works across replicas only on a shared filesystem that is mounted
-at the same path.
+at the same path. The server cannot tell at startup that a disk is not shared.
+Uploads then land on one replica and fail to download from the others, and the
+[`FilemonkFilesWithoutObjects` alert](operations/monitoring.md#alerts) fires.
 
 1. Run `filemonk-server -migrate` once, and leave `database.auto_migrate` off.
 2. On a new database, start one replica first. It records the storage locations.

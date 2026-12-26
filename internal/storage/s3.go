@@ -615,6 +615,31 @@ func (b *S3Backend) Exists(ctx context.Context, key string) (bool, error) {
 	return true, nil
 }
 
+func (b *S3Backend) List(ctx context.Context, fn func([]Object) error) error {
+	pages := s3.NewListObjectsV2Paginator(b.client, &s3.ListObjectsV2Input{
+		Bucket:  aws.String(b.bucket),
+		MaxKeys: aws.Int32(listBatchSize),
+	})
+	for pages.HasMorePages() {
+		start := time.Now()
+		page, err := pages.NextPage(ctx)
+		observeOperation(s3BackendLabel, "list", start, err)
+		if err != nil {
+			return fmt.Errorf("failed to list S3 bucket %q: %w", b.bucket, err)
+		}
+		objects := make([]Object, 0, len(page.Contents))
+		for _, item := range page.Contents {
+			if key := aws.ToString(item.Key); isObjectKey(key) {
+				objects = append(objects, Object{Key: key, SizeBytes: aws.ToInt64(item.Size), ModifiedAt: aws.ToTime(item.LastModified)})
+			}
+		}
+		if err := fn(objects); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (b *S3Backend) Copy(ctx context.Context, srcKey, dstKey string) error {
 	start := time.Now()
 	err := b.copy(ctx, srcKey, dstKey)
