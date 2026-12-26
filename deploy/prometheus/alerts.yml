@@ -320,6 +320,22 @@ groups:
             file row was never written, so the bytes are paid for and nothing
             references them. The reconciler logs those separately at ERROR.
 
+      - alert: FilemonkUnknownObjects
+        expr: |
+          filemonk_reconciler_unknown_objects > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value }} stored objects are not in the database"
+          description: >-
+            Usually the database was restored from a backup older than the
+            storage, so files that people uploaded since then are stored but do
+            not show. The reconciler logs the storage key of each one at WARN.
+            Nothing deletes them. To recover the files, restore a newer
+            database. Until someone runs the job by hand, the number changes
+            only every 7 days.
+
       - alert: FilemonkChecksumMismatch
         expr: |
           filemonk_reconciler_checksum_mismatches > 0

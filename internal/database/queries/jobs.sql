@@ -168,6 +168,17 @@ SET last_created_at = EXCLUDED.last_created_at,
                       THEN '-infinity' ELSE EXCLUDED.updated_at END
 RETURNING greatest(cycle_findings, last_cycle_findings)::bigint;
 
+-- name: ListUnknownObjectKeys :many
+-- trash-exempt: The object of an item in the trash is not unknown.
+SELECT k::text AS storage_key
+FROM unnest(sqlc.arg(storage_keys)::text[]) AS k
+WHERE NOT EXISTS (SELECT 1 FROM files f WHERE f.storage_key = k)
+  AND NOT EXISTS (SELECT 1 FROM file_revisions v WHERE v.storage_key = k)
+  AND NOT EXISTS (SELECT 1 FROM incomplete_uploads i WHERE i.storage_key = k)
+  AND NOT EXISTS (SELECT 1 FROM upload_blocks b WHERE b.storage_key = k)
+  AND NOT EXISTS (SELECT 1 FROM pending_object_deletions d
+                  WHERE d.storage_backend = sqlc.arg(storage_backend) AND d.storage_key = k);
+
 -- name: CountStalledUploads :one
 SELECT COUNT(*) FILTER (WHERE updated_at < sqlc.arg('stalled_before')) AS stalled,
        COUNT(*) FILTER (WHERE offset_bytes = size_bytes AND updated_at < sqlc.arg('finalizing_before')) AS finalizing

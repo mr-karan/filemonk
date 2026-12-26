@@ -2,15 +2,19 @@ package storage
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
 	"net/http/httptest"
 	neturl "net/url"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 // A part size that leaves an object needing more than 10,000 parts is rejected
@@ -124,6 +128,46 @@ func TestS3ExistsDistinguishesMissingObjectsFromAccessFailures(t *testing.T) {
 		if exists != tc.exists || (err != nil) != tc.wantErr {
 			t.Errorf("Exists(%q) = %v, %v, want exists=%v and error=%v", tc.key, exists, err, tc.exists, tc.wantErr)
 		}
+	}
+}
+
+func TestS3ListReadsEveryPage(t *testing.T) {
+	first, last := NewObjectKey(uuid.New()), NewUploadBlockKey(uuid.New())
+	const entry = `<Contents><Key>%s</Key><Size>5</Size><LastModified>2026-01-02T03:04:05.000Z</LastModified></Contents>`
+	var requests int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodHead {
+			return
+		}
+		requests++
+		w.Header().Set("Content-Type", "application/xml")
+		if r.URL.Query().Get("continuation-token") == "" {
+			_, _ = fmt.Fprintf(w, `<ListBucketResult><IsTruncated>true</IsTruncated><NextContinuationToken>more</NextContinuationToken>`+
+				entry+entry+`</ListBucketResult>`, first, "backup/notes.txt")
+			return
+		}
+		_, _ = fmt.Fprintf(w, `<ListBucketResult><IsTruncated>false</IsTruncated>`+entry+`</ListBucketResult>`, last)
+	}))
+	defer server.Close()
+
+	backend, err := NewS3Backend(t.Context(), S3Config{
+		Endpoint: server.URL, Region: "us-east-1", Bucket: "bucket",
+		AccessKeyID: "test", SecretAccessKey: "test", ForcePathStyle: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []Object
+	if err := backend.List(t.Context(), func(objects []Object) error {
+		got = append(got, objects...)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	modified := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	want := []Object{{first, 5, modified}, {last, 5, modified}}
+	if !slices.Equal(got, want) || requests != 2 {
+		t.Errorf("List made %d requests and returned %v, want 2 and %v", requests, got, want)
 	}
 }
 
