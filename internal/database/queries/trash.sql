@@ -204,6 +204,26 @@ SET deleted_at = NULL, deleted_by = NULL,
     updated_at = NOW()
 WHERE files.folder_id IN (SELECT id FROM subtree) AND files.deleted_at = $2;
 
+-- name: DeletePurgedEntryShares :exec
+-- trash-exempt: The caller purges this entry and everything below it.
+WITH RECURSIVE subtree AS (
+    SELECT folders.id FROM folders WHERE folders.id = sqlc.arg(entry_id)
+    UNION ALL
+    SELECT f.id FROM folders f JOIN subtree s ON f.parent_id = s.id
+), purged AS (
+    SELECT 'folder'::resource_type AS kind, subtree.id FROM subtree
+    UNION ALL
+    SELECT 'file'::resource_type, files.id FROM files WHERE files.folder_id IN (SELECT id FROM subtree)
+    UNION ALL
+    SELECT 'file'::resource_type, sqlc.arg(entry_id)::uuid
+), purged_grants AS (
+    DELETE FROM share_grants sg USING purged
+    WHERE sg.resource_type = purged.kind AND sg.resource_id = purged.id
+    RETURNING 1
+)
+DELETE FROM share_links sl USING purged
+WHERE sl.resource_type = purged.kind AND sl.resource_id = purged.id;
+
 -- name: PurgeFile :one
 -- trash-exempt: Purge removes trashed files and returns their object keys.
 DELETE FROM files f
