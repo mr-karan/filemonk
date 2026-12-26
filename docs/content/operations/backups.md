@@ -156,7 +156,9 @@ docker compose run --rm --no-deps -T s3-init
 7. Check the result before you let people in. Sign in and download a few files. Then
    run `storage_reconciler` under **Administration > Jobs**, and check that
    `filemonk_reconciler_missing_objects` is `0`. One run checks up to 500 files, so
-   a large instance needs several.
+   a large instance needs several. If `filemonk_reconciler_unknown_objects` is not
+   `0`, the storage is newer than the database. The server log names each object that
+   the database does not know, and nothing deletes them.
 
 ## Test the backup with a drill
 

@@ -132,6 +132,14 @@ to `config.huml`, edit it, and pass `-config config.huml`. You can omit
 pass `-config` pointing to a missing path, the server falls back to defaults
 and environment variables. A syntax error or unreadable file stops startup.
 
+An unknown key in the file does not stop startup, so an old key cannot take a
+working server down. The server ignores the key and logs a warning with its full
+path and the names that are valid there:
+
+```json
+{"level":"WARN","msg":"ignoring an unknown key in the config file","key":"storage.s3.buket","known_keys":"access_key_id, bucket, disable_ssl, endpoint, force_path_style, public_endpoint, region, secret_access_key"}
+```
+
 ---
 
 ## 2. Environment variables

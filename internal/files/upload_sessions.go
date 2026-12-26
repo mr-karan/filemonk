@@ -209,8 +209,11 @@ func (s *UploadSessions) destination(ctx context.Context, actor Actor, projectID
 		return uuid.Nil, fmt.Errorf("%w: %w", ErrUploadFolderID, err)
 	}
 	folder, err := tree.GetFolder(ctx, folderID)
-	if err != nil || folder == nil || folder.ProjectID != projectID {
-		return uuid.Nil, &UploadSessionError{Issue: UploadInvalid, Message: "invalid folder", Cause: err}
+	if err != nil {
+		return uuid.Nil, &UploadSessionError{Issue: UploadStateUnavailable, Message: "failed to get folder", Cause: err}
+	}
+	if folder == nil || folder.ProjectID != projectID {
+		return uuid.Nil, &UploadSessionError{Issue: UploadInvalid, Message: "invalid folder"}
 	}
 	return folderID, nil
 }
@@ -270,12 +273,9 @@ func (s *UploadSessions) Claim(ctx context.Context, actor Actor, project *model.
 		return nil, nil, &UploadSessionError{Issue: UploadStateUnavailable, Message: "failed to get upload", Cause: err}
 	}
 	if upload == nil && mode != CancelUploadSession {
-		receipt, err := s.repo.CompletedUpload(ctx, id, project.ID, actor.Principal.ID)
-		if err != nil {
-			return nil, nil, &UploadSessionError{Issue: UploadFailed, Message: "failed to check upload completion", Cause: err}
-		}
-		if receipt != nil {
-			return nil, receipt, nil
+		receipt, err := s.receipt(ctx, actor, project.ID, id)
+		if receipt != nil || err != nil {
+			return nil, receipt, err
 		}
 	}
 	if !ownsUpload(upload, project.ID, actor.Principal.ID) {
@@ -290,16 +290,27 @@ func (s *UploadSessions) Claim(ctx context.Context, actor Actor, project *model.
 		switch {
 		case errors.Is(err, repository.ErrUploadBusy):
 			return nil, nil, &UploadSessionError{Issue: UploadConflict, Message: "another request is writing to this upload", Cause: err}
-		case errors.Is(err, repository.ErrOffsetConflict), mode == ReadUploadSession:
+		case errors.Is(err, repository.ErrOffsetConflict):
+			// A publication that finished after the row was read deleted it.
+			if mode != CancelUploadSession {
+				receipt, err := s.receipt(ctx, actor, project.ID, id)
+				if receipt != nil || err != nil {
+					return nil, receipt, err
+				}
+			}
 			return nil, nil, &UploadSessionError{Issue: UploadMissing, Message: "upload not found", Cause: err}
 		default:
 			return nil, nil, &UploadSessionError{Issue: UploadStateUnavailable, Message: "failed to lock upload", Cause: err}
 		}
 	}
 	upload, err = s.repo.GetByID(ctx, id)
-	if err != nil || !ownsUpload(upload, project.ID, actor.Principal.ID) {
+	if err != nil {
 		session.Release()
-		return nil, nil, &UploadSessionError{Issue: UploadMissing, Message: "upload not found", Cause: err}
+		return nil, nil, &UploadSessionError{Issue: UploadStateUnavailable, Message: "failed to get upload", Cause: err}
+	}
+	if !ownsUpload(upload, project.ID, actor.Principal.ID) {
+		session.Release()
+		return nil, nil, &UploadSessionError{Issue: UploadMissing, Message: "upload not found"}
 	}
 	session.IncompleteUpload = upload
 	if mode != CancelUploadSession && session.expired() {
@@ -308,6 +319,14 @@ func (s *UploadSessions) Claim(ctx context.Context, actor Actor, project *model.
 		return nil, nil, &UploadSessionError{Issue: UploadMissing, Message: "upload expired"}
 	}
 	return session, nil, nil
+}
+
+func (s *UploadSessions) receipt(ctx context.Context, actor Actor, projectID, id uuid.UUID) (*repository.UploadReceipt, error) {
+	receipt, err := s.repo.CompletedUpload(ctx, id, projectID, actor.Principal.ID)
+	if err != nil {
+		return nil, &UploadSessionError{Issue: UploadFailed, Message: "failed to check upload completion", Cause: err}
+	}
+	return receipt, nil
 }
 
 func ownsUpload(upload *model.IncompleteUpload, projectID, userID uuid.UUID) bool {

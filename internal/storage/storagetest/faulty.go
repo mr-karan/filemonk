@@ -48,7 +48,7 @@ func (f *FaultyBackend) Delay(op string, d time.Duration) {
 }
 
 // FailNext arms the next n calls to op ("Put", "Get", "Delete", "Copy",
-// "Exists") to return ErrInjected.
+// "Exists", "List") to return ErrInjected.
 func (f *FaultyBackend) FailNext(op string, n int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -123,6 +123,13 @@ func (f *FaultyBackend) Copy(ctx context.Context, srcKey, dstKey string) error {
 		return ErrInjected
 	}
 	return f.Backend.Copy(ctx, srcKey, dstKey)
+}
+
+func (f *FaultyBackend) List(ctx context.Context, fn func([]storage.Object) error) error {
+	if f.shouldFail("List") {
+		return ErrInjected
+	}
+	return f.Backend.List(ctx, fn)
 }
 
 func (f *FaultyBackend) GetPresignedURL(ctx context.Context, key, downloadName string, expiry time.Duration) (string, error) {
