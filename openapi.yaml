@@ -748,6 +748,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/AuditPage' }
+        '400': { description: Invalid user_id, from, to or offset }
         'default': { $ref: '#/components/responses/Error' }
   /api/v1/projects/{slug}/download-zip:
     parameters:

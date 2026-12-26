@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/csv"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html/template"
 	"net/http"
@@ -718,8 +719,8 @@ type adminAuditView struct {
 	Query template.URL
 }
 
-// Dates are held as the strings the date inputs produce rather than as times,
-// so an invalid one round-trips back to the user instead of vanishing.
+// Dates are held as the strings the date inputs produce, so the form and the
+// export link repeat exactly what was asked for.
 type auditFilters struct {
 	Action   string
 	Actor    string
@@ -741,7 +742,11 @@ func (s *Server) AdminAuditPage(w http.ResponseWriter, r *http.Request) {
 
 	filters := auditFiltersFrom(r)
 
-	query := s.auditQuery(filters)
+	query, err := auditQuery(filters)
+	if err != nil {
+		s.errorPage(w, r, http.StatusBadRequest, "Invalid audit filters", err.Error())
+		return
+	}
 	query.Limit = perPage
 	query.Offset = (page - 1) * perPage
 
@@ -804,7 +809,7 @@ func (f auditFilters) encode() string {
 // joining to the users and projects tables, because an audit search is most
 // often about an account or a project that no longer exists — which is the
 // case a join would silently drop.
-func (s *Server) auditQuery(f auditFilters) repository.AuditQuery {
+func auditQuery(f auditFilters) (repository.AuditQuery, error) {
 	q := repository.AuditQuery{
 		Action: f.Action,
 		Search: f.Search,
@@ -818,25 +823,37 @@ func (s *Server) auditQuery(f auditFilters) repository.AuditQuery {
 	// The date inputs give a day; the range runs from the start of "from" to
 	// the start of the day after "to", so a single day selects that whole day
 	// rather than nothing.
-	if t, err := time.Parse("2006-01-02", f.From); err == nil {
-		q.From = &t
+	if f.From != "" {
+		start, err := time.Parse(time.DateOnly, f.From)
+		if err != nil {
+			return q, errors.New("from must be a date in YYYY-MM-DD format")
+		}
+		q.From = &start
 	}
-	if t, err := time.Parse("2006-01-02", f.To); err == nil {
-		end := t.AddDate(0, 0, 1)
+	if f.To != "" {
+		day, err := time.Parse(time.DateOnly, f.To)
+		if err != nil {
+			return q, errors.New("to must be a date in YYYY-MM-DD format")
+		}
+		end := day.AddDate(0, 0, 1)
 		q.To = &end
 	}
 
 	q.ActorLabel = f.Actor
 	q.ProjectLabel = f.Project
 
-	return q
+	return q, nil
 }
 
 // AdminAuditExport honours the listing filters and ignores pagination.
 func (s *Server) AdminAuditExport(w http.ResponseWriter, r *http.Request) {
 	filters := auditFiltersFrom(r)
 
-	query := s.auditQuery(filters)
+	query, err := auditQuery(filters)
+	if err != nil {
+		s.errorPage(w, r, http.StatusBadRequest, "Invalid audit filters", err.Error())
+		return
+	}
 	query.Limit = repository.AuditMaxLimit
 	query.Offset = 0
 	// Keep the count for the export so the truncation marker is exact. A
