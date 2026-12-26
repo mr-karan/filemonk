@@ -26,7 +26,7 @@ import (
 	"github.com/mr-karan/filemonk/internal/service"
 )
 
-type PublicContentsRenderer func(http.ResponseWriter, *model.ShareLink, string, listing.Contents, *model.File) error
+type PublicContentsRenderer func(http.ResponseWriter, *http.Request, *model.ShareLink, string, listing.Contents, *model.File) error
 
 type ShareHandler struct {
 	mail            *service.MailService
@@ -422,7 +422,7 @@ func (h *ShareHandler) listContents(w http.ResponseWriter, r *http.Request, shar
 			return
 		}
 		w.Header().Set("Cache-Control", "private, no-store")
-		if err := h.renderContents(w, share, file.Name, listing.Contents{}, file); err != nil {
+		if err := h.renderContents(w, r, share, file.Name, listing.Contents{}, file); err != nil {
 			h.logger.Error("failed to render public file", "error", err)
 			InternalError(w, "could not load this file")
 		}
@@ -445,7 +445,7 @@ func (h *ShareHandler) listContents(w http.ResponseWriter, r *http.Request, shar
 	}
 	if html {
 		w.Header().Set("Cache-Control", "private, no-store")
-		if err := h.renderContents(w, share, targetFolder.Name, contents.Contents, nil); err != nil {
+		if err := h.renderContents(w, r, share, targetFolder.Name, contents.Contents, nil); err != nil {
 			h.logger.Error("failed to render public folder", "error", err)
 			InternalError(w, "could not load this folder")
 		}

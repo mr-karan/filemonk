@@ -18,9 +18,10 @@ function shareContents({ basePath, locked, isFolder, canUpload, name }) {
     listingError: '',
     listingLoading: false,
 
-    async fetchContents(id) {
-      const query = id ? `?folder_id=${encodeURIComponent(id)}` : '';
-      const response = await api('shareContents', `${basePath}/contents${query}`, 'GET', null, {
+    async fetchContents({ id, page = 1 }) {
+      const query = new URLSearchParams({ page });
+      if (id) query.set('folder_id', id);
+      const response = await api('shareContents', `${basePath}/contents?${query}`, 'GET', null, {
         raw: true, silent: true, headers: { Accept: 'text/html' },
       });
       if (!response.headers.get('Content-Type')?.startsWith('text/html')) {
@@ -29,12 +30,12 @@ function shareContents({ basePath, locked, isFolder, canUpload, name }) {
       return response.text();
     },
 
-    async navigate(id) {
+    async navigate(crumb) {
       const navigationID = ++this.navigationID;
       this.listingLoading = true;
       this.listingError = '';
       try {
-        const html = await this.fetchContents(id);
+        const html = await this.fetchContents(crumb);
         if (navigationID === this.navigationID) {
           this.$refs.contents.innerHTML = html;
         }
@@ -50,12 +51,32 @@ function shareContents({ basePath, locked, isFolder, canUpload, name }) {
     open(id, name) {
       this.navigated = true;
       this.crumbs.push({ id, name });
-      this.navigate(id);
+      this.navigate(this.crumbs.at(-1));
     },
 
     goTo(index) {
       this.crumbs = this.crumbs.slice(0, index + 1);
-      this.navigate(this.crumbs.at(-1).id);
+      this.navigate(this.crumbs.at(-1));
+    },
+
+    // A page that fails to load leaves the current one up, so the same button
+    // is there to try again.
+    async turnPage(page) {
+      const crumb = this.crumbs.at(-1);
+      const navigationID = ++this.navigationID;
+      this.listingLoading = true;
+      try {
+        const html = await this.fetchContents({ id: crumb.id, page });
+        if (navigationID !== this.navigationID) return;
+        crumb.page = page;
+        this.$refs.contents.innerHTML = html;
+        this.$refs.contents.focus({ preventScroll: true });
+        this.$refs.contents.scrollIntoView();
+      } catch (err) {
+        if (navigationID === this.navigationID) u.toastError(err);
+      } finally {
+        if (navigationID === this.navigationID) this.listingLoading = false;
+      }
     },
 
     async unlock() {
@@ -68,7 +89,7 @@ function shareContents({ basePath, locked, isFolder, canUpload, name }) {
           return;
         }
         if (!this.allowUpload) {
-          this.$refs.contents.innerHTML = await this.fetchContents(null);
+          this.$refs.contents.innerHTML = await this.fetchContents({ id: null });
           this.name = this.$refs.contents.firstElementChild.dataset.resourceName;
           this.crumbs = [{ id: null, name: this.name }];
           this.navigated = true;

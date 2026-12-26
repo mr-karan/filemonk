@@ -77,7 +77,8 @@ FROM incomplete_uploads
 WHERE id = sqlc.arg(id) AND lease_token = sqlc.arg(lease_token) AND lease_expires_at > NOW();
 
 -- name: LockUploadQuotaReservation :one
-SELECT uploaded_by, quota_reserved_bytes FROM incomplete_uploads
+SELECT uploaded_by, size_bytes, replace_file_id, expected_revision_id, quota_reserved_bytes
+FROM incomplete_uploads
 WHERE id = sqlc.arg(id) AND lease_token = sqlc.arg(lease_token) AND lease_expires_at > NOW()
 FOR UPDATE;
 

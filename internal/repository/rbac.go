@@ -257,6 +257,9 @@ func (r *AuthorizationRepository) DeleteRole(ctx context.Context, id uuid.UUID, 
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if err := queries.DeleteLeftoverShareGrantsForRole(ctx, id); err != nil {
+		return fmt.Errorf("failed to remove leftover share grants: %w", err)
+	}
 	bindings, err := queries.CountRBACRoleBindings(ctx, id)
 	if err != nil {
 		return fmt.Errorf("failed to count role assignments: %w", err)

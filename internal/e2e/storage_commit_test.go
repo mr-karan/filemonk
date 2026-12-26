@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"io/fs"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mr-karan/filemonk/internal/jobs"
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/storage"
 	"github.com/mr-karan/filemonk/internal/storage/storagetest"
@@ -47,31 +49,41 @@ func afterWrites(t *testing.T, env *testutil.TestEnv, after func(key string) err
 }
 
 const (
-	refuseFileCommit  = `CONSTRAINT TRIGGER test_refuse AFTER INSERT OR UPDATE OR DELETE ON files DEFERRABLE INITIALLY DEFERRED`
-	refuseBlockCommit = `CONSTRAINT TRIGGER test_refuse AFTER UPDATE ON upload_blocks DEFERRABLE INITIALLY DEFERRED`
-	refuseQueueing    = `TRIGGER test_refuse BEFORE INSERT ON pending_object_deletions`
+	onFileCommit  = `CONSTRAINT TRIGGER test_refuse AFTER INSERT OR UPDATE OR DELETE ON files DEFERRABLE INITIALLY DEFERRED`
+	onBlockCommit = `CONSTRAINT TRIGGER test_refuse AFTER UPDATE ON upload_blocks DEFERRABLE INITIALLY DEFERRED`
+	onQueueing    = `TRIGGER test_refuse BEFORE INSERT ON pending_object_deletions`
+	onDequeueing  = `TRIGGER test_refuse BEFORE DELETE ON pending_object_deletions`
 )
 
 // refuse makes the database reject a change until the returned function runs.
 // A deferred trigger lets every statement pass and fails the commit.
 func refuse(t *testing.T, env *testutil.TestEnv, trigger string) (allow func()) {
 	t.Helper()
+	return raise(t, env, "EXCEPTION 'injected failure'", trigger)
+}
+
+// raise makes the database raise a message on a change until the returned
+// function runs. It also removes the trigger in a cleanup, so a test that passes
+// its own t must leave closing env to NewTestEnv.
+func raise(t *testing.T, env *testutil.TestEnv, message, trigger string) (remove func()) {
+	t.Helper()
 	if _, err := env.DB.Pool.Exec(t.Context(), `
 		CREATE FUNCTION test_refuse() RETURNS trigger LANGUAGE plpgsql AS $$
 		BEGIN
-			RAISE EXCEPTION 'injected failure';
+			RAISE `+message+`;
+			RETURN NULL;
 		END;
 		$$;
 		CREATE `+trigger+` FOR EACH ROW EXECUTE FUNCTION test_refuse()`); err != nil {
 		t.Fatal(err)
 	}
-	allow = func() {
+	remove = func() {
 		if _, err := env.DB.Pool.Exec(context.Background(), `DROP FUNCTION IF EXISTS test_refuse() CASCADE`); err != nil {
 			t.Error(err)
 		}
 	}
-	t.Cleanup(allow)
-	return allow
+	t.Cleanup(remove)
+	return remove
 }
 
 // contentRows lists the object of every file and version. Files in the trash
@@ -204,7 +216,7 @@ func TestFailedWritesKeepRowsAndObjectsInStep(t *testing.T) {
 			return func() error { return storagetest.ErrInjected }
 		}},
 		{"the commit fails", func(t *testing.T) func() error {
-			refuse(t, env, refuseFileCommit)
+			refuse(t, env, onFileCommit)
 			return func() error { return nil }
 		}},
 		// A writer that stalls loses its claim on the object. For a resumable
@@ -293,7 +305,7 @@ func TestResentUploadBlockLeavesNoObjectBehind(t *testing.T) {
 		err     error
 	}{
 		{"the store reports a failure after it kept the block", "", storagetest.ErrInjected},
-		{"the commit fails", refuseBlockCommit, nil},
+		{"the commit fails", onBlockCommit, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			started := sendStorageRequest(env, limitTUSStart("/api/v1/projects/"+project.Slug, token, map[string]string{"filename": tc.name}))
@@ -343,8 +355,8 @@ func TestFailedPurgeKeepsRowsAndObjectsInStep(t *testing.T) {
 		{"project", base},
 	} {
 		for _, fault := range []struct{ name, trigger string }{
-			{"the commit fails", refuseFileCommit},
-			{"the deletion cannot be queued", refuseQueueing},
+			{"the commit fails", onFileCommit},
+			{"the deletion cannot be queued", onQueueing},
 		} {
 			passed := t.Run(purge.name+"/"+fault.name, func(t *testing.T) {
 				allow := refuse(t, env, fault.trigger)
@@ -363,6 +375,74 @@ func TestFailedPurgeKeepsRowsAndObjectsInStep(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestFailedScheduledPurgeWorksOnTheNextRun(t *testing.T) {
+	env := testutil.NewTestEnv(t)
+
+	owner := env.CreateUser("scheduled-purge@test.com", "Owner", true)
+	project := env.CreateProject(owner, "Scheduled purge", "scheduled-purge")
+	root := env.GetRootFolder(project)
+	settings := env.Settings.Get()
+	settings.TrashRetentionDays = 30
+	if err := env.Settings.Save(t.Context(), settings, owner.ID); err != nil {
+		t.Fatal(err)
+	}
+	folder := env.CreateFolder(project, owner, "folder", &root.ID)
+	env.CreateFile(folder, owner, "inside.txt", []byte("inside"))
+	env.CreateFile(root, owner, "file.txt", []byte("file"))
+	if _, err := env.DB.Pool.Exec(t.Context(), `
+		UPDATE files SET deleted_at = NOW() - INTERVAL '31 days';
+		UPDATE folders SET deleted_at = NOW() - INTERVAL '31 days' WHERE parent_id IS NOT NULL`); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := contentRows(t, env)
+	reaper := jobs.NewTTLReaperJob(env.Tree, env.Settings.TrashRetentionDays, slog.New(slog.DiscardHandler))
+
+	allow := refuse(t, env, onFileCommit)
+	if purged, err := reaper.Run(t.Context()); err != nil || purged != 0 {
+		t.Errorf("run with failing commits purged %d entries, %v, want none", purged, err)
+	}
+	allow()
+	if rows, _ := contentRows(t, env); !slices.Equal(rows, before) {
+		t.Errorf("files after the failed run = %v, want %v", rows, before)
+	}
+	requireObjectsMatchRows(t, env)
+
+	if purged, err := reaper.Run(t.Context()); err != nil || purged != 2 {
+		t.Errorf("next run purged %d entries, %v, want the file and the folder", purged, err)
+	}
+	if rows, _ := contentRows(t, env); len(rows) != 0 {
+		t.Errorf("files after the next run = %v, want none", rows)
+	}
+	requireObjectsMatchRows(t, env)
+}
+
+func TestReaperClearsTheEntryOfAnObjectItAlreadyDeleted(t *testing.T) {
+	env := testutil.NewTestEnv(t)
+
+	const key = "deleted-but-queued"
+	backend := env.StorageManager.GetDefaultBackend()
+	if err := backend.Put(t.Context(), key, strings.NewReader("content"), 7, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.ObjectDeletionRepo.Enqueue(t.Context(), model.StorageBackendLocal, []string{key}); err != nil {
+		t.Fatal(err)
+	}
+	run := func(wantPending int) {
+		t.Helper()
+		env.DrainObjectDeletions(t)
+		if exists, err := backend.Exists(t.Context(), key); err != nil || exists {
+			t.Errorf("object exists = %v, %v, want it deleted", exists, err)
+		}
+		if pending, err := env.ObjectDeletionRepo.Pending(t.Context()); err != nil || pending != wantPending {
+			t.Errorf("queued deletions = %d, %v, want %d", pending, err, wantPending)
+		}
+	}
+	allow := refuse(t, env, onDequeueing)
+	run(1)
+	allow()
+	run(0)
 }
 
 func TestDeletionWaitsForItsOwnBackend(t *testing.T) {
