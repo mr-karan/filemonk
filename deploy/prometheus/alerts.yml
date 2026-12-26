@@ -283,7 +283,9 @@ groups:
             A file that lists and will not download. To the person who owns it
             this is data loss, and nothing else in the system reports it — the
             row looks perfectly healthy. Check the reconciler's log lines for
-            the storage keys, then look for them in a backup.
+            the file IDs. With local storage and several replicas, make sure
+            they all mount the same shared filesystem. Otherwise look for the
+            files in a backup.
             The 30m delay is because the reconciler already skips anything
             written in the last 15 minutes; a value that survives this long is
             not an upload still settling.

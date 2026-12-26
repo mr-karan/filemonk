@@ -71,7 +71,7 @@ you know otherwise.
 
 | Alert | Severity | What it means and what to do |
 |---|---|---|
-| `FilemonkFilesWithoutObjects` | Critical | A file is listed but its contents are missing. The log names the file and project IDs at `ERROR`. Restore it from a [backup](backups.md). |
+| `FilemonkFilesWithoutObjects` | Critical | A file is listed but its contents are missing. The log names the file and project IDs at `ERROR`. With local storage and several replicas, check first that every replica mounts the same shared filesystem. Otherwise restore it from a [backup](backups.md). |
 | `FilemonkChecksumMismatch` | Critical | The contents of a file changed after the upload. FileMonk does not repair it. Restore it from a backup. |
 | `FilemonkObjectDeletionsNotDraining` | Warning | More than 1,000 deletions have waited for an hour. Check that FileMonk can delete from the store. |
 | `FilemonkStalledFinalizingUploads` | Warning | An upload has made no progress for a day. If the log says that all bytes arrived, they use storage without a file. |
