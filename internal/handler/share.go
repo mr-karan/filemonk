@@ -439,7 +439,17 @@ func (h *ShareHandler) listContents(w http.ResponseWriter, r *http.Request, shar
 	if !ok {
 		return
 	}
-	contents, err := h.operations.ReadFolder(r.Context(), linkActor(r, share), project, targetFolder, true)
+	var page *listing.Page
+	var contents files.FolderRead
+	var err error
+	if html {
+		contents, err = h.operations.ReadFolder(r.Context(), linkActor(r, share), project, targetFolder, true)
+	} else {
+		if page, ok = listingPage(w, r); !ok {
+			return
+		}
+		contents, err = h.operations.ReadFolderPage(r.Context(), linkActor(r, share), project, targetFolder, page)
+	}
 	if err != nil {
 		writeJSONFileError(w, err, "failed to list folder contents")
 		return
@@ -453,11 +463,7 @@ func (h *ShareHandler) listContents(w http.ResponseWriter, r *http.Request, shar
 		return
 	}
 
-	Success(w, &FolderContents{
-		Folder:  targetFolder,
-		Folders: contents.Folders,
-		Files:   contents.Files,
-	})
+	Success(w, folderContents(targetFolder, contents, page))
 }
 
 func (h *ShareHandler) downloadFile(w http.ResponseWriter, r *http.Request, share *model.ShareLink) {

@@ -12,6 +12,28 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const countFolderEntries = `-- name: CountFolderEntries :one
+SELECT (SELECT COUNT(*) FROM folders fo WHERE fo.project_id = $1 AND fo.parent_id = $2::uuid AND fo.deleted_at IS NULL)::bigint AS folders,
+       (SELECT COUNT(*) FROM files f WHERE f.folder_id = $2::uuid AND f.deleted_at IS NULL AND (f.expires_at IS NULL OR f.expires_at > NOW()))::bigint AS files
+`
+
+type CountFolderEntriesParams struct {
+	ProjectID uuid.UUID `db:"project_id" json:"project_id"`
+	FolderID  uuid.UUID `db:"folder_id" json:"folder_id"`
+}
+
+type CountFolderEntriesRow struct {
+	Folders int64 `db:"folders" json:"folders"`
+	Files   int64 `db:"files" json:"files"`
+}
+
+func (q *Queries) CountFolderEntries(ctx context.Context, arg CountFolderEntriesParams) (CountFolderEntriesRow, error) {
+	row := q.db.QueryRow(ctx, countFolderEntries, arg.ProjectID, arg.FolderID)
+	var i CountFolderEntriesRow
+	err := row.Scan(&i.Folders, &i.Files)
+	return i, err
+}
+
 const createFolder = `-- name: CreateFolder :one
 
 INSERT INTO folders (id, project_id, parent_id, name, path, default_ttl_days, created_by)
@@ -270,17 +292,24 @@ WITH RECURSIVE root_info AS (
                 ELSE length(f.path) - length(replace(f.path, '/', '')) + 1 END) - ri.base_depth <= $3::int
 )
 SELECT f.id, f.project_id, f.parent_id, f.name, f.path, f.default_ttl_days, f.created_by, f.created_at, f.updated_at, f.deleted_at, f.deleted_by FROM folder_tree ft JOIN folders f ON f.id = ft.id
+LIMIT $4::integer
 `
 
 type GetFolderTreeParams struct {
 	RootID    pgtype.UUID `db:"root_id" json:"root_id"`
 	ProjectID uuid.UUID   `db:"project_id" json:"project_id"`
 	MaxDepth  int32       `db:"max_depth" json:"max_depth"`
+	MaxRows   int32       `db:"max_rows" json:"max_rows"`
 }
 
 // trash-exempt: The caller resolves the root. Its row supplies depth; recursive candidates are filtered before hydration.
 func (q *Queries) GetFolderTree(ctx context.Context, arg GetFolderTreeParams) ([]Folder, error) {
-	rows, err := q.db.Query(ctx, getFolderTree, arg.RootID, arg.ProjectID, arg.MaxDepth)
+	rows, err := q.db.Query(ctx, getFolderTree,
+		arg.RootID,
+		arg.ProjectID,
+		arg.MaxDepth,
+		arg.MaxRows,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -354,16 +383,25 @@ func (q *Queries) GetRootFolder(ctx context.Context, projectID uuid.UUID) (Folde
 }
 
 const listFoldersByParent = `-- name: ListFoldersByParent :many
-SELECT id, project_id, parent_id, name, path, default_ttl_days, created_by, created_at, updated_at, deleted_at, deleted_by FROM folders WHERE project_id = $1 AND parent_id = $2 AND deleted_at IS NULL ORDER BY name
+SELECT id, project_id, parent_id, name, path, default_ttl_days, created_by, created_at, updated_at, deleted_at, deleted_by FROM folders WHERE project_id = $1 AND parent_id = $2 AND deleted_at IS NULL
+ORDER BY name
+LIMIT $3::integer OFFSET $4::integer
 `
 
 type ListFoldersByParentParams struct {
 	ProjectID uuid.UUID   `db:"project_id" json:"project_id"`
 	ParentID  pgtype.UUID `db:"parent_id" json:"parent_id"`
+	MaxRows   *int32      `db:"max_rows" json:"max_rows"`
+	SkipRows  int32       `db:"skip_rows" json:"skip_rows"`
 }
 
 func (q *Queries) ListFoldersByParent(ctx context.Context, arg ListFoldersByParentParams) ([]Folder, error) {
-	rows, err := q.db.Query(ctx, listFoldersByParent, arg.ProjectID, arg.ParentID)
+	rows, err := q.db.Query(ctx, listFoldersByParent,
+		arg.ProjectID,
+		arg.ParentID,
+		arg.MaxRows,
+		arg.SkipRows,
+	)
 	if err != nil {
 		return nil, err
 	}
