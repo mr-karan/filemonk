@@ -10,5 +10,5 @@
 {{ end }}
 
 {{ define "sort-label" }}
-	{{ if eq .Page.Pages 1 }}<button type="button" data-sort="{{ .Key }}" @click="sortBy({{ ToJSON .Key }})">{{ .Label }}</button>{{ else }}{{ .Label }}{{ end }}
+	{{ if eq .Page.Pages 1 }}<button type="button" data-sort="{{ .Key }}" @click="sortBy({{ ToJSON .Key }})">{{ .Label }}</button>{{ else if .URL }}<a href="{{ .URL }}" data-sort="{{ .Key }}">{{ .Label }}</a>{{ else }}{{ .Label }}{{ end }}
 {{ end }}

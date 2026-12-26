@@ -2,10 +2,11 @@
 // top of it. With JavaScript off the table still renders, in the order the
 // server chose, which is why none of this lives in the template.
 //
-// It only ever reorders and hides rows that are already in the DOM. That is
-// correct for the tables it is used on because they are not paginated: every
-// row is on the page. Do not put it on a paginated table, where sorting one
-// page of results reads as sorting the whole set and is a lie.
+// It only ever reorders and hides rows that are already in the DOM, so sorting
+// and filtering need every row on the page. A paginated table may use it for
+// selection only: sorting one page of results reads as sorting the whole set
+// and is a lie. A large folder is sorted by listing.Sort on the server, which
+// has to agree with compareValues below.
 //
 // The markup contract:
 //
@@ -159,7 +160,7 @@ function Table({
 
     // aria-sort belongs on the cell, not the button inside it.
     reflectHeaders() {
-      this.root.querySelectorAll('th [data-sort]').forEach((el) => {
+      this.root.querySelectorAll('th button[data-sort]').forEach((el) => {
         const th = el.closest('th');
         if (th) {
           th.setAttribute('aria-sort', this.sortIndicator(el.dataset.sort));

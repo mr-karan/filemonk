@@ -109,7 +109,7 @@
 						<div role="alert" data-variant="error" x-text="listingError"></div>
 					</template>
 				{{ end }}
-				<div x-ref="contents" x-show="!listingError" :aria-busy="listingLoading || null">
+				<div x-ref="contents" tabindex="-1" x-show="!listingError" :aria-busy="listingLoading || null">
 					{{ if not .Public.NeedsPassword }}{{ template "public-contents" . }}{{ end }}
 				</div>
 				{{ if .Public.IsFolder }}{{ template "share-footer" .Public }}{{ end }}
@@ -133,6 +133,15 @@
 				</div>
 			{{ end }}
 		</div>
+		{{/* Folders behind a link open without changing the address, and so do
+		     their pages. */}}
+		{{ with .Page }}{{ if gt .Pages 1 }}
+			<nav class="pagination" aria-label="Pages">
+				{{ if .PrevURL }}<button type="button" class="outline" @click="turnPage({{ .Page }} - 1)" data-cy="previous">Previous</button>{{ end }}
+				<span>Page {{ .Page }} of {{ .Pages }}</span>
+				{{ if .NextURL }}<button type="button" class="outline" @click="turnPage({{ .Page }} + 1)" data-cy="next">Next</button>{{ end }}
+			</nav>
+		{{ end }}{{ end }}
 	{{ else }}
 		<article class="card">
 			<div class="empty" data-compact>
