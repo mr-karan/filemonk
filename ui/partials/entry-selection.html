@@ -1,12 +1,11 @@
 {{ define "entry-selection" }}
 <div class="toolbar" x-cloak x-show="numSelected > 0" data-cy="selection-toolbar">
-	<strong x-text="`${numSelected} selected`"></strong>
+	<strong x-text="`${numSelected} selected{{ if .Paged }} on this page{{ end }}`"></strong>
 	<button type="button" class="ghost small" @click="clear()">Clear</button>
 	<div class="toolbar-end">
 		{{ if .CanZip }}
-			<a class="button outline small" x-show="numSelected <= 200 && canActOnSelection($root, selected, 'zip')"
+			<a class="button outline small" x-show="canActOnSelection($root, selected, 'zip')"
 				:href="selectionZIPURL($root, selected)" aria-label="Download ZIP" data-cy="btn-selection-zip">{{ Icon "download" }} <span class="hide-sm">Download ZIP</span></a>
-			<span class="text-light" x-show="numSelected > 200">Select up to 200 items per ZIP.</span>
 		{{ end }}
 		{{ if .CanMove }}
 			<button type="button" class="outline small" x-show="canActOnSelection($root, selected, 'move')"
