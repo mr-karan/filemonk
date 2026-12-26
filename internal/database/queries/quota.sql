@@ -1,10 +1,39 @@
 -- name: ProjectQuota :one
-SELECT COALESCE(l.storage_quota_bytes, 0)::bigint AS storage_quota_bytes
+-- An instance that has never saved the version setting uses the default, 10.
+SELECT COALESCE(l.storage_quota_bytes, 0)::bigint AS storage_quota_bytes,
+       COALESCE((SELECT value::integer FROM settings WHERE key = 'file_version_limit'), 10)::integer AS file_version_limit
 FROM project_limits(sqlc.arg(project_id)::uuid) l;
 
 -- Retained versions of live files count toward quota.
 -- name: StorageUsedForProject :one
 SELECT project_storage_used(sqlc.arg(project_id)::uuid)::bigint AS storage_used;
+
+-- The rules for a reservation that counts are those of user_storage_reserved.
+-- quota_reserved_bytes is what the uploader is charged. A replacement adds less
+-- to the project when it prunes versions that other people uploaded. A pending
+-- object does not say what it replaces, so its charge is an upper bound.
+-- name: ProjectStorageCommittedAndReserved :one
+SELECT (project_storage_used(sqlc.arg(project_id)::uuid)
+    + COALESCE((SELECT SUM(d.quota_reserved_bytes) FROM pending_object_deletions d
+                WHERE starts_with(d.storage_key, sqlc.arg(project_id)::uuid::text || '/') AND d.quota_reserved_bytes > 0
+                  AND d.delete_after > statement_timestamp() AND d.attempts = 0
+                  AND d.storage_key IS DISTINCT FROM sqlc.narg(object_key)::text), 0)
+    + COALESCE((SELECT SUM(GREATEST(i.size_bytes - pruned.size_bytes, 0)) FROM incomplete_uploads i
+                CROSS JOIN LATERAL (
+                    SELECT COALESCE(SUM(old.size_bytes), 0) AS size_bytes FROM (
+                        SELECT v.size_bytes FROM file_revision_storage v
+                        WHERE v.file_id = i.replace_file_id
+                        ORDER BY v.revision_number DESC OFFSET GREATEST(sqlc.arg(version_limit)::integer - 1, 0)
+                    ) old
+                ) pruned
+                WHERE i.project_id = sqlc.arg(project_id)::uuid AND i.quota_reserved_bytes > 0
+                  AND i.updated_at > statement_timestamp() - upload_quota_reservation_ttl()
+                  AND i.id IS DISTINCT FROM sqlc.narg(upload_id)::uuid
+                  AND (i.replace_file_id IS NULL OR EXISTS (
+                      SELECT 1 FROM files f WHERE f.id = i.replace_file_id AND f.deleted_at IS NULL
+                        AND f.revision_id = i.expected_revision_id
+                  ))), 0)
+)::bigint AS storage_used;
 
 -- name: LockUserStorageQuotas :exec
 SELECT lock_user_storage_quotas(sqlc.arg(user_ids)::uuid[]);

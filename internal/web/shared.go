@@ -64,9 +64,9 @@ func (s *Server) SharedFolderPage(w http.ResponseWriter, r *http.Request) {
 		Folder:      folder,
 		ProjectName: project.Name,
 		Role:        model.Role(access.Role),
-		Entries:     contents.Entries(viewer, true),
 		Crumbs:      s.sharedCrumbs(r, viewer, folder, access.RootPath),
 	}
+	data.Entries, data.Page = folderPage(r, contents.Entries(viewer, true))
 
 	s.render(w, r, "page-folder", data)
 }

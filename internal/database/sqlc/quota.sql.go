@@ -56,15 +56,69 @@ func (q *Queries) LockUserStorageQuotas(ctx context.Context, userIds []uuid.UUID
 }
 
 const projectQuota = `-- name: ProjectQuota :one
-SELECT COALESCE(l.storage_quota_bytes, 0)::bigint AS storage_quota_bytes
+SELECT COALESCE(l.storage_quota_bytes, 0)::bigint AS storage_quota_bytes,
+       COALESCE((SELECT value::integer FROM settings WHERE key = 'file_version_limit'), 10)::integer AS file_version_limit
 FROM project_limits($1::uuid) l
 `
 
-func (q *Queries) ProjectQuota(ctx context.Context, projectID uuid.UUID) (int64, error) {
+type ProjectQuotaRow struct {
+	StorageQuotaBytes int64 `db:"storage_quota_bytes" json:"storage_quota_bytes"`
+	FileVersionLimit  int32 `db:"file_version_limit" json:"file_version_limit"`
+}
+
+// An instance that has never saved the version setting uses the default, 10.
+func (q *Queries) ProjectQuota(ctx context.Context, projectID uuid.UUID) (ProjectQuotaRow, error) {
 	row := q.db.QueryRow(ctx, projectQuota, projectID)
-	var storage_quota_bytes int64
-	err := row.Scan(&storage_quota_bytes)
-	return storage_quota_bytes, err
+	var i ProjectQuotaRow
+	err := row.Scan(&i.StorageQuotaBytes, &i.FileVersionLimit)
+	return i, err
+}
+
+const projectStorageCommittedAndReserved = `-- name: ProjectStorageCommittedAndReserved :one
+SELECT (project_storage_used($1::uuid)
+    + COALESCE((SELECT SUM(d.quota_reserved_bytes) FROM pending_object_deletions d
+                WHERE starts_with(d.storage_key, $1::uuid::text || '/') AND d.quota_reserved_bytes > 0
+                  AND d.delete_after > statement_timestamp() AND d.attempts = 0
+                  AND d.storage_key IS DISTINCT FROM $2::text), 0)
+    + COALESCE((SELECT SUM(GREATEST(i.size_bytes - pruned.size_bytes, 0)) FROM incomplete_uploads i
+                CROSS JOIN LATERAL (
+                    SELECT COALESCE(SUM(old.size_bytes), 0) AS size_bytes FROM (
+                        SELECT v.size_bytes FROM file_revision_storage v
+                        WHERE v.file_id = i.replace_file_id
+                        ORDER BY v.revision_number DESC OFFSET GREATEST($3::integer - 1, 0)
+                    ) old
+                ) pruned
+                WHERE i.project_id = $1::uuid AND i.quota_reserved_bytes > 0
+                  AND i.updated_at > statement_timestamp() - upload_quota_reservation_ttl()
+                  AND i.id IS DISTINCT FROM $4::uuid
+                  AND (i.replace_file_id IS NULL OR EXISTS (
+                      SELECT 1 FROM files f WHERE f.id = i.replace_file_id AND f.deleted_at IS NULL
+                        AND f.revision_id = i.expected_revision_id
+                  ))), 0)
+)::bigint AS storage_used
+`
+
+type ProjectStorageCommittedAndReservedParams struct {
+	ProjectID    uuid.UUID   `db:"project_id" json:"project_id"`
+	ObjectKey    *string     `db:"object_key" json:"object_key"`
+	VersionLimit int32       `db:"version_limit" json:"version_limit"`
+	UploadID     pgtype.UUID `db:"upload_id" json:"upload_id"`
+}
+
+// The rules for a reservation that counts are those of user_storage_reserved.
+// quota_reserved_bytes is what the uploader is charged. A replacement adds less
+// to the project when it prunes versions that other people uploaded. A pending
+// object does not say what it replaces, so its charge is an upper bound.
+func (q *Queries) ProjectStorageCommittedAndReserved(ctx context.Context, arg ProjectStorageCommittedAndReservedParams) (int64, error) {
+	row := q.db.QueryRow(ctx, projectStorageCommittedAndReserved,
+		arg.ProjectID,
+		arg.ObjectKey,
+		arg.VersionLimit,
+		arg.UploadID,
+	)
+	var storage_used int64
+	err := row.Scan(&storage_used)
+	return storage_used, err
 }
 
 const releaseObjectWriteReservation = `-- name: ReleaseObjectWriteReservation :exec
