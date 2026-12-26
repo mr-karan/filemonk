@@ -337,6 +337,8 @@ func changeableRows(t *testing.T, env *testutil.TestEnv) []string {
 		UNION ALL SELECT p::text FROM projects p UNION ALL SELECT pm::text FROM project_members pm
 		UNION ALL SELECT rr::text FROM rbac_roles rr UNION ALL SELECT rp::text FROM rbac_role_permissions rp
 		UNION ALL SELECT sl::text FROM share_links sl UNION ALL SELECT sg::text FROM share_grants sg
+		UNION ALL SELECT g::text FROM groups g UNION ALL SELECT gm::text FROM group_members gm
+		UNION ALL SELECT tpa::text FROM team_project_access tpa
 		ORDER BY 1`)
 	if err != nil {
 		t.Fatal(err)

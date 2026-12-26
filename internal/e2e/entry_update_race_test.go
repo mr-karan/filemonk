@@ -18,6 +18,17 @@ import (
 // Wait for the actual lock dependency so the race does not depend on timing.
 func requestDuringEntryMutation(t *testing.T, env *testutil.TestEnv, projectID uuid.UUID, request func() *httptest.ResponseRecorder, change func(pgx.Tx)) *httptest.ResponseRecorder {
 	t.Helper()
+	return requestDuringTransaction(t, env, func(tx pgx.Tx) {
+		if err := repository.LockProjectMutation(t.Context(), tx, projectID); err != nil {
+			t.Fatal(err)
+		}
+	}, request, change)
+}
+
+// requestDuringTransaction sends the request while another transaction holds a
+// lock, and lets that transaction change something once the request waits for it.
+func requestDuringTransaction(t *testing.T, env *testutil.TestEnv, lock func(pgx.Tx), request func() *httptest.ResponseRecorder, change func(pgx.Tx)) *httptest.ResponseRecorder {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	tx, err := env.DB.Pool.Begin(ctx)
@@ -25,9 +36,7 @@ func requestDuringEntryMutation(t *testing.T, env *testutil.TestEnv, projectID u
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	if err := repository.LockProjectMutation(ctx, tx, projectID); err != nil {
-		t.Fatal(err)
-	}
+	lock(tx)
 	pid := backendPID(t, tx)
 	done := make(chan *httptest.ResponseRecorder, 1)
 	go func() { done <- request() }()
@@ -42,7 +51,7 @@ func requestDuringEntryMutation(t *testing.T, env *testutil.TestEnv, projectID u
 		if err := env.DB.Pool.QueryRow(ctx,
 			"SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))",
 			pid).Scan(&waiting); err != nil {
-			t.Fatalf("wait for request to reach the project lock: %v", err)
+			t.Fatalf("wait for request to reach the lock: %v", err)
 		}
 		if waiting {
 			break
