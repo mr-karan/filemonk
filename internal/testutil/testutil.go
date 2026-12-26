@@ -195,7 +195,7 @@ func (e *TestEnv) GrantTeamAccess(projectID, groupID uuid.UUID, role model.Role)
 	ctx := context.Background()
 
 	roleID := e.projectRoleID(ctx, role)
-	if err := e.TeamRepo.GrantAccessWithRoleID(ctx, groupID, projectID, roleID); err != nil {
+	if err := e.TeamRepo.GrantAccessWithRoleID(ctx, groupID, projectID, roleID, nil); err != nil {
 		e.T.Fatalf("Failed to grant team access: %v", err)
 	}
 }
@@ -294,7 +294,7 @@ func (e *TestEnv) CreateGroup(createdBy *model.User, name string) *model.Group {
 		CreatedBy: createdBy.ID,
 	}
 
-	err := e.GroupRepo.Create(ctx, group)
+	err := e.GroupRepo.Create(ctx, group, nil)
 	if err != nil {
 		e.T.Fatalf("Failed to create group: %v", err)
 	}
@@ -306,7 +306,7 @@ func (e *TestEnv) AddGroupMember(groupID, userID uuid.UUID) {
 	e.T.Helper()
 	ctx := context.Background()
 
-	err := e.GroupRepo.AddMember(ctx, groupID, userID)
+	err := e.GroupRepo.AddMember(ctx, groupID, userID, nil)
 	if err != nil {
 		e.T.Fatalf("Failed to add group member: %v", err)
 	}

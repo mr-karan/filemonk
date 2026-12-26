@@ -109,7 +109,14 @@ func (h *GroupHandler) Create(w http.ResponseWriter, r *http.Request) {
 		CreatedBy: user.ID,
 	}
 
-	if err := h.groupRepo.Create(r.Context(), group); err != nil {
+	if err := h.groupRepo.Create(r.Context(), group, func(group *model.Group) *model.AuditLog {
+		return teamAuditLog(r, service.AuditEntry{
+			Action:       model.AuditTeamCreate,
+			ResourceType: "team",
+			ResourceID:   group.ID,
+			Metadata:     model.JSONB{"name": group.Name, "description": group.Description},
+		})
+	}); err != nil {
 		if isDuplicateError(err) {
 			Conflict(w, "group with this name already exists")
 			return
@@ -160,7 +167,7 @@ func (h *GroupHandler) Update(w http.ResponseWriter, r *http.Request) {
 		group.Description = *req.Description
 	}
 
-	if err := h.groupRepo.Update(r.Context(), group); err != nil {
+	if err := h.groupRepo.Update(r.Context(), group, teamUpdateEvent(r)); err != nil {
 		if isDuplicateError(err) {
 			Conflict(w, "group with this name already exists")
 			return
@@ -180,13 +187,17 @@ func (h *GroupHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.groupRepo.Delete(r.Context(), id); err != nil {
+	err = h.groupRepo.Delete(r.Context(), id, func(deleted repository.GroupDeletion) *model.AuditLog {
+		return teamAuditLog(r, service.AuditEntry{
+			Action:       model.AuditTeamDelete,
+			ResourceType: "team",
+			ResourceID:   deleted.Group.ID,
+			Metadata:     model.JSONB{"name": deleted.Group.Name, "project_roles": deleted.ProjectRoles},
+		})
+	})
+	if err != nil && !errors.Is(err, repository.ErrGroupNotFound) {
 		if errors.Is(err, repository.ErrGroupOwnsProjects) {
 			Conflict(w, "this team still owns projects; transfer them to another team first")
-			return
-		}
-		if errors.Is(err, repository.ErrGroupNotFound) {
-			NotFound(w, "group not found")
 			return
 		}
 		InternalError(w, "failed to delete group")
@@ -248,7 +259,7 @@ func (h *GroupHandler) SetLimits(w http.ResponseWriter, r *http.Request) {
 	group.MaxFileSizeBytes = req.MaxFileSizeBytes
 	group.DefaultTTLDays = req.DefaultTTLDays
 
-	if err := h.groupRepo.Update(r.Context(), group); err != nil {
+	if err := h.groupRepo.Update(r.Context(), group, teamUpdateEvent(r)); err != nil {
 		InternalError(w, "failed to update team limits")
 		return
 	}
@@ -305,7 +316,8 @@ func (h *GroupHandler) GrantProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.teamRepo.GrantAccessWithRoleID(r.Context(), groupID, req.ProjectID, role.ID); err != nil {
+	err = h.teamRepo.GrantAccessWithRoleID(r.Context(), groupID, req.ProjectID, role.ID, teamAccessEvent(r))
+	if err != nil && !errors.Is(err, repository.ErrTeamAccessUnchanged) {
 		InternalError(w, "failed to grant team access")
 		return
 	}
@@ -326,7 +338,8 @@ func (h *GroupHandler) RevokeProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.teamRepo.RevokeAccess(r.Context(), groupID, projectID); err != nil {
+	err = h.teamRepo.RevokeAccess(r.Context(), groupID, projectID, teamAccessEvent(r))
+	if err != nil && !errors.Is(err, repository.ErrTeamAccessUnchanged) && !errors.Is(err, repository.ErrGroupNotFound) {
 		InternalError(w, "failed to revoke team access")
 		return
 	}
@@ -404,7 +417,7 @@ func (h *GroupHandler) AddMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.groupRepo.AddMember(r.Context(), groupID, req.UserID); err != nil {
+	if err := h.groupRepo.AddMember(r.Context(), groupID, req.UserID, teamMemberEvent(r, model.AuditTeamMemberAdd)); err != nil {
 		if isDuplicateError(err) {
 			Conflict(w, "user already in group")
 			return
@@ -431,10 +444,72 @@ func (h *GroupHandler) RemoveMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.groupRepo.RemoveMember(r.Context(), groupID, userID); err != nil {
+	err = h.groupRepo.RemoveMember(r.Context(), groupID, userID, teamMemberEvent(r, model.AuditTeamMemberRemove))
+	if err != nil && !errors.Is(err, repository.ErrNotGroupMember) {
 		InternalError(w, "failed to remove group member")
 		return
 	}
 
 	NoContent(w)
+}
+
+func teamAuditLog(r *http.Request, entry service.AuditEntry) *model.AuditLog {
+	entry.UserID = &middleware.GetUserFromContext(r.Context()).ID
+	return service.NewAuditLog(middleware.RequestFacts(r.Context()), entry)
+}
+
+func teamUpdateEvent(r *http.Request) repository.AuditEvent[repository.GroupUpdate] {
+	return func(update repository.GroupUpdate) *model.AuditLog {
+		before, after := update.Before, update.After
+		return teamAuditLog(r, service.AuditEntry{
+			Action:       model.AuditTeamUpdate,
+			ResourceType: "team",
+			ResourceID:   after.ID,
+			Metadata: model.JSONB{
+				"name":     after.Name,
+				"old_name": before.Name, "new_name": after.Name,
+				"old_description": before.Description, "new_description": after.Description,
+				"old_storage_quota_bytes": before.StorageQuotaBytes, "new_storage_quota_bytes": after.StorageQuotaBytes,
+				"old_max_file_size_bytes": before.MaxFileSizeBytes, "new_max_file_size_bytes": after.MaxFileSizeBytes,
+				"old_default_ttl_days": before.DefaultTTLDays, "new_default_ttl_days": after.DefaultTTLDays,
+			},
+		})
+	}
+}
+
+func teamMemberEvent(r *http.Request, action model.AuditAction) repository.AuditEvent[repository.GroupMemberChange] {
+	return func(change repository.GroupMemberChange) *model.AuditLog {
+		return teamAuditLog(r, service.AuditEntry{
+			Action:       action,
+			ResourceType: "member",
+			ResourceID:   change.UserID,
+			Metadata: model.JSONB{
+				"name": change.Name, "email": change.Email,
+				"team": change.GroupName, "team_id": change.GroupID, "project_roles": change.ProjectRoles,
+			},
+		})
+	}
+}
+
+func teamAccessEvent(r *http.Request) repository.AuditEvent[repository.TeamAccessChange] {
+	return func(change repository.TeamAccessChange) *model.AuditLog {
+		action, metadata := model.AuditTeamAccessUpdate, model.JSONB{"name": change.Group.Name}
+		if change.Old != nil {
+			metadata["old_role"], metadata["old_role_id"] = change.Old.Slug, change.Old.ID
+		} else {
+			action = model.AuditTeamAccessGrant
+		}
+		if change.New != nil {
+			metadata["new_role"], metadata["new_role_id"] = change.New.Slug, change.New.ID
+		} else {
+			action = model.AuditTeamAccessRevoke
+		}
+		return teamAuditLog(r, service.AuditEntry{
+			Action:       action,
+			ResourceType: "team",
+			ResourceID:   change.Group.ID,
+			ProjectID:    change.ProjectID,
+			Metadata:     metadata,
+		})
+	}
 }

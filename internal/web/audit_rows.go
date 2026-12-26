@@ -87,7 +87,7 @@ func makeAuditTable(entries []*model.AuditLog, canSeeUsers, canBrowse bool, rowH
 			if unchangedAuditField(entry.Metadata, key) {
 				continue
 			}
-			row.Fields = appendAuditField(row.Fields, auditFieldLabel(key), entry.Metadata[key], key == "size_bytes")
+			row.Fields = appendAuditField(row.Fields, auditFieldLabel(key), entry.Metadata[key], strings.HasSuffix(key, "_bytes"))
 		}
 		rows = append(rows, row)
 	}
