@@ -17,6 +17,8 @@ type projectMutation struct {
 	projectID    uuid.UUID
 	quota        int64
 	versionLimit int
+	// trashed holds the events of entries this change replaced or used up.
+	trashed []sqlc.CreateFileEventParams
 }
 
 // LockProjectMutation takes the project's tree lock for the life of tx.

@@ -111,7 +111,7 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 	patRepo := repository.NewPersonalAccessTokenRepository(db)
 	projectRepo := repository.NewProjectRepository(db)
 	memberRepo := repository.NewMemberRepository(db)
-	tree := repository.NewTreeStore(db)
+	tree := repository.NewTreeStore(db, cfg.Webhooks.Enabled)
 	objectDeletionRepo := repository.NewObjectDeletionRepository(db)
 	uploadRepo := repository.NewIncompleteUploadRepository(db)
 	auditRepo := repository.NewAuditRepository(db)
@@ -221,6 +221,16 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 	if err := mailService.RotatePassword(ctx); err != nil {
 		return nil, fmt.Errorf("rotate smtp password: %w", err)
 	}
+
+	webhookRepo := repository.NewWebhookRepository(db)
+	webhooks, err := service.NewWebhookService(webhookRepo, keyring, cfg.Webhooks, logger)
+	if err != nil {
+		return nil, err
+	}
+	if err := webhooks.Prepare(ctx); err != nil {
+		return nil, fmt.Errorf("prepare webhooks: %w", err)
+	}
+	webhookHandler := handler.NewWebhookHandler(webhookRepo, webhooks)
 
 	projectHandler := handler.NewProjectHandler(projectRepo, userRepo, groupRepo, storageMgr, limitsService)
 	memberHandler := handler.NewMemberHandler(memberRepo, userRepo, authorizationRepo, authorizer, mailService)
@@ -602,6 +612,11 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 						r.Use(projectMW.RequireAction(authorization.ActionAuditRead))
 						auditHandler.RegisterRoutes(r)
 					})
+
+					r.Route("/webhooks", func(r chi.Router) {
+						r.Use(projectMW.RequireAction(authorization.ActionWebhookManage))
+						webhookHandler.RegisterRoutes(r)
+					})
 				})
 			})
 		})
@@ -616,7 +631,7 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 
 	r.With(bodyLimit).Mount("/", webServer.Routes())
 
-	for _, job := range []jobs.Job{
+	backgroundJobs := []jobs.Job{
 		{
 			ID:          "upload_cleanup",
 			Description: "Removes unfinished uploads",
@@ -638,7 +653,12 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 		jobs.NewTokenCleanupJob(tokenRepo, logger),
 		jobs.NewJobRunCleanupJob(jobRepo, logger),
 		jobs.NewReconcilerJob(jobRepo, storageMgr, logger),
-	} {
+		jobs.NewWebhookCleanupJob(webhooks),
+	}
+	if webhooks.Enabled() {
+		backgroundJobs = append(backgroundJobs, jobs.NewWebhookDeliveryJob(webhooks))
+	}
+	for _, job := range backgroundJobs {
 		if err := jobRunner.Register(job); err != nil {
 			return nil, fmt.Errorf("failed to register background job %s: %w", job.ID, err)
 		}

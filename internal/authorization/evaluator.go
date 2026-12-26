@@ -134,7 +134,7 @@ func suppressPersonalProjectPermissions(access EffectiveAccess) EffectiveAccess 
 	if access.Personal {
 		access.PermissionCodes = slices.DeleteFunc(slices.Clone(access.PermissionCodes), func(code string) bool {
 			switch Action(code) {
-			case ActionProjectUpdate, ActionProjectDelete, ActionMemberManage:
+			case ActionProjectUpdate, ActionProjectDelete, ActionMemberManage, ActionWebhookManage:
 				return true
 			}
 			return false

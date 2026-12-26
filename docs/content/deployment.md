@@ -156,9 +156,9 @@ FileMonk records a local location either way.
 ## The encryption key
 
 `settings.encryption_key` encrypts the storage credentials and the mail password
-that an administrator enters in the web interface. Credentials from the
-configuration or from an instance role do not use it. Generate it with
-`openssl rand -base64 32`.
+that an administrator enters in the web interface, and the signing secrets of
+webhooks. Credentials from the configuration or from an instance role do not use
+it. Generate it with `openssl rand -base64 32`.
 
 - Back it up apart from the database. Someone who has both can read the stored
   credentials.

@@ -29,6 +29,7 @@ type Capabilities struct {
 	CanViewTrash           bool
 	CanRestoreTrash        bool
 	CanPurgeTrash          bool
+	CanManageWebhooks      bool
 }
 
 func FromPermissionCodes(codes []string) Capabilities {

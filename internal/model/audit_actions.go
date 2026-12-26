@@ -85,6 +85,12 @@ const (
 	AuditUserPasswordResetCompleted AuditAction = "user.password.reset_completed"
 	AuditUserPasswordResetRequested AuditAction = "user.password.reset_requested"
 	AuditUserRegister               AuditAction = "user.register"
+	AuditWebhookCreate              AuditAction = "webhook.create"
+	AuditWebhookDelete              AuditAction = "webhook.delete"
+	AuditWebhookResume              AuditAction = "webhook.resume"
+	AuditWebhookRetry               AuditAction = "webhook.retry"
+	AuditWebhookSecretReplace       AuditAction = "webhook.secret.replace"
+	AuditWebhookUpdate              AuditAction = "webhook.update"
 )
 
 // AuditMetadata records public link properties without retaining its token or password hash.
@@ -202,6 +208,12 @@ var auditLabels = map[AuditAction]string{
 	AuditUserPasswordResetCompleted: "Reset password",
 	AuditUserPasswordResetRequested: "Requested password reset",
 	AuditUserRegister:               "Signed up",
+	AuditWebhookCreate:              "Added webhook",
+	AuditWebhookDelete:              "Deleted webhook",
+	AuditWebhookResume:              "Resumed webhook",
+	AuditWebhookRetry:               "Retried webhook delivery",
+	AuditWebhookSecretReplace:       "Replaced webhook secret",
+	AuditWebhookUpdate:              "Updated webhook",
 }
 
 func (action AuditAction) Label() string {

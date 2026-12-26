@@ -116,7 +116,7 @@ func (r *TreeStore) createFileWithinQuota(ctx context.Context, projectID uuid.UU
 				return fmt.Errorf("removing completed upload: %w", err)
 			}
 		}
-		return audit.record(ctx, m.q, &FileWithPath{File: file, FolderPath: folderPath})
+		return recordChange(ctx, r, m, audit, &FileWithPath{File: file, FolderPath: folderPath})
 	})
 }
 
@@ -140,13 +140,14 @@ func (r *TreeStore) replaceFileContentWithinQuota(ctx context.Context, projectID
 	return r.db.mutateProject(ctx, projectID, true, func(m *projectMutation) error {
 		queries := m.q
 		var removeEntry *uuid.UUID
+		var moved *FileWithPath
 		if source != nil {
 			// A MOVE deletes the source. Its original folder can also move out of the
 			// caller's reach while the bytes are being copied.
-			if _, err := m.lockFileInProject(ctx, source.ID, sourceCheck, ErrRevisionConflict); err != nil {
+			var err error
+			if moved, err = m.lockFileInProject(ctx, source.ID, sourceCheck, ErrRevisionConflict); err != nil {
 				return err
 			}
-
 			removeEntry = &source.ID
 		}
 		folderPath, err := m.replaceContent(ctx, fileID, expected, next, versionLimit, removeEntry, target, facts, uploadReservation{objectKey: &next.StorageKey})
@@ -161,11 +162,12 @@ func (r *TreeStore) replaceFileContentWithinQuota(ctx context.Context, projectID
 			if rows != 1 {
 				return ErrRevisionConflict
 			}
+			m.trashedFile(moved.File, moved.FolderPath)
 		}
 		if err := claimObjectForPublication(ctx, queries, projectID, next.StorageKey); err != nil {
 			return err
 		}
-		return audit.record(ctx, m.q, &FileWithPath{File: next, FolderPath: folderPath})
+		return recordChange(ctx, r, m, audit, &FileWithPath{File: next, FolderPath: folderPath})
 	})
 }
 
@@ -293,7 +295,7 @@ func (r *TreeStore) CreateFolder(ctx context.Context, folder *model.Folder, chec
 			return sqlc.Folder{}, fmt.Errorf("failed to create folder: %w", err)
 		}
 
-		return result, audit.record(ctx, m.q, folder)
+		return result, recordChange(ctx, r, m, audit, folder)
 	})
 	if err != nil {
 		return err

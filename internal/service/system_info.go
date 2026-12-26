@@ -74,7 +74,7 @@ func DescribeSystem(c *config.Config) SystemInfo {
 		},
 		{
 			Title: "Credential encryption",
-			Note:  "Encrypts storage credentials and the SMTP password. Keep it separate from database backups.",
+			Note:  "Encrypts storage credentials, the SMTP password and webhook secrets. Keep it separate from database backups.",
 			Items: []SystemItem{
 				{Key: "settings.encryption_key", Label: "Encryption key", Value: configuredOrNot(c.Settings.EncryptionKey), Secret: true, Source: c.Origin("settings.encryption_key")},
 				{Key: "settings.previous_encryption_key", Label: "Previous key (accepted for decryption)", Value: configuredOrNot(c.Settings.PreviousEncryptionKey), Secret: true, Source: c.Origin("settings.previous_encryption_key")},
@@ -125,6 +125,13 @@ func DescribeSystem(c *config.Config) SystemInfo {
 				{Key: "features.enable_metrics", Label: "Prometheus metrics", Value: yesNo(c.Features.EnableMetrics)},
 				{Key: "features.metrics_path", Label: "Metrics path", Value: c.Features.MetricsPath},
 				{Key: "features.metrics_addr", Label: "Metrics listener", Value: orNone(c.Features.MetricsAddr, "the public server")},
+			},
+		},
+		{
+			Title: "Webhooks",
+			Items: []SystemItem{
+				{Key: "webhooks.enabled", Label: "Webhooks", Value: yesNo(c.Webhooks.Enabled)},
+				{Key: "webhooks.allowed_ranges", Label: "Private ranges they may reach", Value: orNone(strings.Join(c.Webhooks.AllowedRanges, ", "), "none")},
 			},
 		},
 	}}
