@@ -67,7 +67,7 @@ func TestNewObjectWritesAreReapedAfterPublicationFails(t *testing.T) {
 		Token: "object-write-test", ResourceType: model.ResourceTypeFolder, ResourceID: inbox.ID,
 		AllowUpload: true, CreatedBy: owner.ID,
 	}
-	if err := env.ShareLinkRepo.Create(ctx, link); err != nil {
+	if err := env.ShareLinkRepo.Create(ctx, link, nil); err != nil {
 		t.Fatalf("failed to create drop link: %v", err)
 	}
 	_, pat, err := env.PATRepo.Create(ctx, owner.ID, "webdav", nil, model.PATScope{})

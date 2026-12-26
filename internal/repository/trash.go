@@ -83,7 +83,7 @@ func (r *TreeStore) TrashFile(ctx context.Context, projectID, fileID, userID uui
 		if tag == 0 {
 			return ErrTrashEntryNotFound
 		}
-		return audit.record(ctx, m, file)
+		return audit.record(ctx, m.q, file)
 	})
 }
 
@@ -149,7 +149,7 @@ func (r *TreeStore) TrashFolder(ctx context.Context, projectID, folderID, userID
 		if err := trashFolderSubtreeTx(ctx, m.q, folderID, userID); err != nil {
 			return err
 		}
-		return audit.record(ctx, m, folderToModel(row))
+		return audit.record(ctx, m.q, folderToModel(row))
 	})
 }
 
@@ -197,7 +197,7 @@ func (r *TreeStore) RestoreTrashEntry(ctx context.Context, projectID, id uuid.UU
 		if err != nil {
 			return RestoredEntry{}, err
 		}
-		return restored, audit.record(ctx, m, restored)
+		return restored, audit.record(ctx, m.q, restored)
 	})
 	if errors.Is(err, ErrProjectNotFound) {
 		return RestoredEntry{}, ErrTrashEntryNotFound
@@ -340,7 +340,7 @@ func (r *TreeStore) Purge(ctx context.Context, projectID, id uuid.UUID, kind mod
 		if err != nil {
 			return err
 		}
-		return audit.record(ctx, m, keys)
+		return audit.record(ctx, m.q, keys)
 	})
 }
 

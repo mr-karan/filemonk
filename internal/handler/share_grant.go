@@ -19,14 +19,13 @@ import (
 
 // ShareGrantHandler manages authenticated grants to users and groups.
 type ShareGrantHandler struct {
-	mail         *service.MailService
-	shareRepo    *repository.ShareGrantRepository
-	tree         *repository.TreeStore
-	userRepo     *repository.UserRepository
-	groupRepo    *repository.GroupRepository
-	auditService *service.AuditService
-	roles        *repository.AuthorizationRepository
-	authorizer   *authorization.Evaluator
+	mail       *service.MailService
+	shareRepo  *repository.ShareGrantRepository
+	tree       *repository.TreeStore
+	userRepo   *repository.UserRepository
+	groupRepo  *repository.GroupRepository
+	roles      *repository.AuthorizationRepository
+	authorizer *authorization.Evaluator
 }
 
 func NewShareGrantHandler(
@@ -34,20 +33,18 @@ func NewShareGrantHandler(
 	tree *repository.TreeStore,
 	userRepo *repository.UserRepository,
 	groupRepo *repository.GroupRepository,
-	auditService *service.AuditService,
 	roles *repository.AuthorizationRepository,
 	authorizer *authorization.Evaluator,
 	mail *service.MailService,
 ) *ShareGrantHandler {
 	return &ShareGrantHandler{
-		mail:         mail,
-		shareRepo:    shareRepo,
-		tree:         tree,
-		userRepo:     userRepo,
-		groupRepo:    groupRepo,
-		auditService: auditService,
-		roles:        roles,
-		authorizer:   authorizer,
+		mail:       mail,
+		shareRepo:  shareRepo,
+		tree:       tree,
+		userRepo:   userRepo,
+		groupRepo:  groupRepo,
+		roles:      roles,
+		authorizer: authorizer,
 	}
 }
 
@@ -178,33 +175,37 @@ func (h *ShareGrantHandler) Create(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	if err := h.shareRepo.CreateBatch(r.Context(), grants); err != nil {
+	metadata["role"], metadata["role_id"] = role.Slug, role.ID
+	facts := middleware.RequestFacts(r.Context())
+	if err := h.shareRepo.CreateBatch(r.Context(), grants, func(grants []*model.ShareGrant) *model.AuditLog {
+		recipients := make([]map[string]string, 0, len(grants))
+		for _, grant := range grants {
+			recipients = append(recipients, map[string]string{
+				"type": string(grant.SubjectType), "id": grant.SubjectID.String(),
+				"name":     recipientLabels[ShareGrantSubject{Type: grant.SubjectType, ID: grant.SubjectID}],
+				"grant_id": grant.ID.String(),
+			})
+		}
+		metadata["recipients"] = recipients
+		return service.NewAuditLog(facts, service.AuditEntry{
+			UserID:       &user.ID,
+			Action:       model.AuditShareGrant,
+			ResourceType: string(req.ResourceType),
+			ResourceID:   req.ResourceID,
+			ProjectID:    project.ID,
+			Metadata:     metadata,
+		})
+	}); err != nil {
 		InternalError(w, "failed to create share grants")
 		return
 	}
 
-	recipients := make([]map[string]string, 0, len(grants))
 	for i, grant := range grants {
 		// An upsert keeps the old ID when it only changes an existing role.
 		if grant.ID == newIDs[i] && grant.SubjectType == model.ShareSubjectUser && grant.SubjectID != user.ID {
 			h.mail.SendShared(user.Name, grant.ID)
 		}
-		recipients = append(recipients, map[string]string{
-			"type": string(grant.SubjectType), "id": grant.SubjectID.String(),
-			"name":     recipientLabels[ShareGrantSubject{Type: grant.SubjectType, ID: grant.SubjectID}],
-			"grant_id": grant.ID.String(),
-		})
 	}
-	metadata["role"], metadata["role_id"] = role.Slug, role.ID
-	metadata["recipients"] = recipients
-	h.auditService.Log(middleware.RequestFacts(r.Context()), service.AuditEntry{
-		UserID:       &user.ID,
-		Action:       model.AuditShareGrant,
-		ResourceType: string(req.ResourceType),
-		ResourceID:   req.ResourceID,
-		ProjectID:    project.ID,
-		Metadata:     metadata,
-	})
 
 	Created(w, grants)
 }
@@ -378,19 +379,20 @@ func (h *ShareGrantHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	}
 	maps.Copy(metadata, resource)
 
-	if err := h.shareRepo.Delete(r.Context(), id); err != nil {
+	facts := middleware.RequestFacts(r.Context())
+	if err := h.shareRepo.Delete(r.Context(), id, func(uuid.UUID) *model.AuditLog {
+		return service.NewAuditLog(facts, service.AuditEntry{
+			UserID:       &user.ID,
+			Action:       model.AuditShareRevoke,
+			ResourceType: string(grant.ResourceType),
+			ResourceID:   grant.ResourceID,
+			ProjectID:    project.ID,
+			Metadata:     metadata,
+		})
+	}); err != nil {
 		InternalError(w, "failed to delete share grant")
 		return
 	}
-
-	h.auditService.Log(middleware.RequestFacts(r.Context()), service.AuditEntry{
-		UserID:       &user.ID,
-		Action:       model.AuditShareRevoke,
-		ResourceType: string(grant.ResourceType),
-		ResourceID:   grant.ResourceID,
-		ProjectID:    project.ID,
-		Metadata:     metadata,
-	})
 
 	NoContent(w)
 }

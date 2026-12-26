@@ -285,7 +285,7 @@ func TestUploadReplacementRechecksPermissionAtPublication(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("publication never started assembling")
 	}
-	if err := env.MemberRepo.Remove(t.Context(), project.ID, editor.ID); err != nil {
+	if err := env.MemberRepo.Remove(t.Context(), project.ID, editor.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 	release()

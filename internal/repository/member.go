@@ -57,38 +57,47 @@ func (r *MemberRepository) Get(ctx context.Context, projectID, userID uuid.UUID)
 	return &model.ProjectMember{ProjectID: row.ProjectID, UserID: row.UserID, RoleID: row.RoleID, Role: model.Role(row.RoleSlug), RoleName: row.RoleName, CreatedAt: row.CreatedAt.Time}, nil
 }
 
-func (r *MemberRepository) AddWithRoleID(ctx context.Context, member *model.ProjectMember, roleID uuid.UUID) error {
-	row, err := r.db.Queries.AddProjectMemberWithRoleID(ctx, sqlc.AddProjectMemberWithRoleIDParams{
-		ProjectID: member.ProjectID,
-		UserID:    member.UserID,
-		RoleID:    roleID,
+func (r *MemberRepository) AddWithRoleID(ctx context.Context, member *model.ProjectMember, roleID uuid.UUID, audit AuditEvent[*model.ProjectMember]) error {
+	_, err := changeWithEvent(ctx, r.db, audit, func(queries *sqlc.Queries) (*model.ProjectMember, error) {
+		row, err := queries.AddProjectMemberWithRoleID(ctx, sqlc.AddProjectMemberWithRoleIDParams{
+			ProjectID: member.ProjectID,
+			UserID:    member.UserID,
+			RoleID:    roleID,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("failed to add project member: %w", err)
+		}
+		member.RoleID = row.RoleID
+		member.CreatedAt = row.CreatedAt.Time
+		return member, nil
 	})
-	if err != nil {
-		return fmt.Errorf("failed to add project member: %w", err)
-	}
-	member.RoleID = row.RoleID
-	member.CreatedAt = row.CreatedAt.Time
-	return nil
+	return err
 }
 
-func (r *MemberRepository) UpdateRoleID(ctx context.Context, projectID, userID, roleID uuid.UUID) error {
-	_, err := r.db.Queries.UpdateProjectMemberRoleID(ctx, sqlc.UpdateProjectMemberRoleIDParams{
-		ProjectID: projectID,
-		UserID:    userID,
-		RoleID:    roleID,
+func (r *MemberRepository) UpdateRoleID(ctx context.Context, projectID, userID, roleID uuid.UUID, audit AuditEvent[uuid.UUID]) error {
+	_, err := changeWithEvent(ctx, r.db, audit, func(queries *sqlc.Queries) (uuid.UUID, error) {
+		_, err := queries.UpdateProjectMemberRoleID(ctx, sqlc.UpdateProjectMemberRoleIDParams{
+			ProjectID: projectID,
+			UserID:    userID,
+			RoleID:    roleID,
+		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return uuid.Nil, ErrRoleNotFound
+		}
+		if err != nil {
+			return uuid.Nil, fmt.Errorf("failed to update project member role: %w", err)
+		}
+		return userID, nil
 	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return ErrRoleNotFound
-	}
-	if err != nil {
-		return fmt.Errorf("failed to update project member role: %w", err)
-	}
-	return nil
+	return err
 }
 
-func (r *MemberRepository) Remove(ctx context.Context, projectID, userID uuid.UUID) error {
-	if err := r.db.Queries.RemoveProjectMember(ctx, sqlc.RemoveProjectMemberParams{ProjectID: projectID, UserID: userID}); err != nil {
-		return fmt.Errorf("failed to remove project member: %w", err)
-	}
-	return nil
+func (r *MemberRepository) Remove(ctx context.Context, projectID, userID uuid.UUID, audit AuditEvent[uuid.UUID]) error {
+	_, err := changeWithEvent(ctx, r.db, audit, func(queries *sqlc.Queries) (uuid.UUID, error) {
+		if err := queries.RemoveProjectMember(ctx, sqlc.RemoveProjectMemberParams{ProjectID: projectID, UserID: userID}); err != nil {
+			return uuid.Nil, fmt.Errorf("failed to remove project member: %w", err)
+		}
+		return userID, nil
+	})
+	return err
 }

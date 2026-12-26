@@ -37,7 +37,7 @@ func NewProjectRepository(db *DB) *ProjectRepository {
 // CreateWithOwnerSetup creates the project, its owner membership, and its root
 // folder as one invariant. Callers never observe a project that cannot be
 // opened, and a failed setup does not leave its slug permanently occupied.
-func (r *ProjectRepository) CreateWithOwnerSetup(ctx context.Context, project *model.Project) error {
+func (r *ProjectRepository) CreateWithOwnerSetup(ctx context.Context, project *model.Project, audit AuditEvent[*model.Project]) error {
 	tx, queries, err := r.db.BeginTx(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to begin project creation: %w", err)
@@ -64,6 +64,9 @@ func (r *ProjectRepository) CreateWithOwnerSetup(ctx context.Context, project *m
 	}
 
 	if _, err := createRootFolder(ctx, queries, project.ID, project.OwnerID); err != nil {
+		return err
+	}
+	if err := audit.record(ctx, queries, project); err != nil {
 		return err
 	}
 
@@ -126,30 +129,33 @@ func (r *ProjectRepository) GetBySlug(ctx context.Context, slug string) (*model.
 }
 
 func (r *ProjectRepository) Update(ctx context.Context, project *model.Project) error {
-	return r.UpdateSettings(ctx, project, false)
+	return r.UpdateSettings(ctx, project, false, nil)
 }
 
-func (r *ProjectRepository) UpdateSettings(ctx context.Context, project *model.Project, setDefaultTTL bool) error {
-	result, err := r.db.Queries.UpdateProject(ctx, sqlc.UpdateProjectParams{
-		ID:                project.ID,
-		Name:              project.Name,
-		Description:       project.Description,
-		StorageBackend:    sqlc.StorageBackend(project.StorageBackend),
-		StorageQuotaBytes: project.StorageQuotaBytes,
-		SetDefaultTtl:     setDefaultTTL,
-		DefaultTtlDays:    IntPtrToInt32(project.DefaultTTLDays),
-		OwnerGroupID:      UUIDToNullable(project.OwnerGroupID),
-	})
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrProjectNotFound
+func (r *ProjectRepository) UpdateSettings(ctx context.Context, project *model.Project, setDefaultTTL bool, audit AuditEvent[*model.Project]) error {
+	_, err := changeWithEvent(ctx, r.db, audit, func(queries *sqlc.Queries) (*model.Project, error) {
+		result, err := queries.UpdateProject(ctx, sqlc.UpdateProjectParams{
+			ID:                project.ID,
+			Name:              project.Name,
+			Description:       project.Description,
+			StorageBackend:    sqlc.StorageBackend(project.StorageBackend),
+			StorageQuotaBytes: project.StorageQuotaBytes,
+			SetDefaultTtl:     setDefaultTTL,
+			DefaultTtlDays:    IntPtrToInt32(project.DefaultTTLDays),
+			OwnerGroupID:      UUIDToNullable(project.OwnerGroupID),
+		})
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil, ErrProjectNotFound
+			}
+			return nil, fmt.Errorf("failed to update project: %w", err)
 		}
-		return fmt.Errorf("failed to update project: %w", err)
-	}
 
-	project.UpdatedAt = TimestamptzToTime(result.UpdatedAt)
-	project.DefaultTTLDays = Int32PtrToInt(result.DefaultTtlDays)
-	return nil
+		project.UpdatedAt = TimestamptzToTime(result.UpdatedAt)
+		project.DefaultTTLDays = Int32PtrToInt(result.DefaultTtlDays)
+		return project, nil
+	})
+	return err
 }
 
 // DeleteWithCleanup keeps the storage references that the database cascade
@@ -157,7 +163,7 @@ func (r *ProjectRepository) UpdateSettings(ctx context.Context, project *model.P
 // Foreign keys force concurrent file or upload inserts to become visible to
 // this transaction or fail after it commits. Staged upload blocks and retained
 // versions queue their own objects by trigger as the cascade removes them.
-func (r *ProjectRepository) DeleteWithCleanup(ctx context.Context, id uuid.UUID) error {
+func (r *ProjectRepository) DeleteWithCleanup(ctx context.Context, id uuid.UUID, audit AuditEvent[uuid.UUID]) error {
 	return r.db.mutateProject(ctx, id, false, func(m *projectMutation) error {
 		queries := m.q
 		backend, err := queries.LockProjectStorageBackend(ctx, id)
@@ -184,7 +190,7 @@ func (r *ProjectRepository) DeleteWithCleanup(ctx context.Context, id uuid.UUID)
 			return ErrProjectNotFound
 		}
 
-		return nil
+		return audit.record(ctx, queries, id)
 	})
 }
 

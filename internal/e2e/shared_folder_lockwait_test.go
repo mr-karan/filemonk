@@ -546,7 +546,7 @@ func TestSharedFolderMutationsWaitThenRecheck(t *testing.T) {
 			IsActive:     true,
 			CreatedBy:    owner.ID,
 		}
-		if err := env.ShareLinkRepo.Create(ctx, link); err != nil {
+		if err := env.ShareLinkRepo.Create(ctx, link, nil); err != nil {
 			t.Fatalf("failed to create the upload link: %v", err)
 		}
 

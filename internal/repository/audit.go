@@ -48,16 +48,37 @@ type AuditEvent[T any] func(change T) *model.AuditLog
 
 // record writes the event with the change, so neither exists without the other.
 // A nil event records nothing.
-func (event AuditEvent[T]) record(ctx context.Context, m *projectMutation, change T) error {
+func (event AuditEvent[T]) record(ctx context.Context, queries *sqlc.Queries, change T) error {
 	if event == nil {
 		return nil
 	}
-	if err := createAuditBatch(ctx, m.q, []*model.AuditLog{event(change)}); err != nil {
+	if err := createAuditBatch(ctx, queries, []*model.AuditLog{event(change)}); err != nil {
 		metrics.AuditLogWriteErrors.Inc()
 		return err
 	}
 	metrics.AuditLogsTotal.Inc()
 	return nil
+}
+
+// changeWithEvent commits a change together with its event.
+func changeWithEvent[T any](ctx context.Context, db *DB, audit AuditEvent[T], change func(*sqlc.Queries) (T, error)) (T, error) {
+	var zero T
+	tx, queries, err := db.BeginTx(ctx)
+	if err != nil {
+		return zero, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	result, err := change(queries)
+	if err != nil {
+		return zero, err
+	}
+	if err := audit.record(ctx, queries, result); err != nil {
+		return zero, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return zero, fmt.Errorf("failed to commit change: %w", err)
+	}
+	return result, nil
 }
 
 func createAuditBatch(ctx context.Context, queries *sqlc.Queries, entries []*model.AuditLog) error {

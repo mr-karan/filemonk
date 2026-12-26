@@ -34,7 +34,6 @@ type ShareHandler struct {
 	tree            *repository.TreeStore
 	projectRepo     *repository.ProjectRepository
 	operations      *files.Operations
-	auditService    *service.AuditService
 	settings        *service.SettingsService
 	logger          *slog.Logger
 	passwordLimiter *ratelimit.Limiter
@@ -48,7 +47,6 @@ func NewShareHandler(
 	shareRepo *repository.ShareRepository,
 	tree *repository.TreeStore,
 	projectRepo *repository.ProjectRepository,
-	auditService *service.AuditService,
 	settings *service.SettingsService,
 	dropLimiter, passwordLimiter *ratelimit.Limiter,
 	renderContents PublicContentsRenderer,
@@ -62,7 +60,6 @@ func NewShareHandler(
 		tree:            tree,
 		projectRepo:     projectRepo,
 		operations:      operations,
-		auditService:    auditService,
 		settings:        settings,
 		logger:          logger.With("component", "share_handler"),
 		passwordLimiter: passwordLimiter,
@@ -215,20 +212,21 @@ func (h *ShareHandler) Create(w http.ResponseWriter, r *http.Request) {
 		share.PasswordHash = &hashStr
 	}
 
-	if err := h.shareRepo.Create(r.Context(), share); err != nil {
+	facts := middleware.RequestFacts(r.Context())
+	if err := h.shareRepo.Create(r.Context(), share, func(share *model.ShareLink) *model.AuditLog {
+		maps.Copy(metadata, share.AuditMetadata())
+		return service.NewAuditLog(facts, service.AuditEntry{
+			UserID:       &user.ID,
+			Action:       model.AuditShareCreate,
+			ResourceType: string(req.ResourceType),
+			ResourceID:   req.ResourceID,
+			ProjectID:    project.ID,
+			Metadata:     metadata,
+		})
+	}); err != nil {
 		InternalError(w, "failed to create share link")
 		return
 	}
-
-	maps.Copy(metadata, share.AuditMetadata())
-	h.auditService.Log(middleware.RequestFacts(r.Context()), service.AuditEntry{
-		UserID:       &user.ID,
-		Action:       model.AuditShareCreate,
-		ResourceType: string(req.ResourceType),
-		ResourceID:   req.ResourceID,
-		ProjectID:    project.ID,
-		Metadata:     metadata,
-	})
 
 	share.HasPassword = share.PasswordHash != nil
 	Created(w, share)
@@ -284,19 +282,20 @@ func (h *ShareHandler) Revoke(w http.ResponseWriter, r *http.Request) {
 		slog.WarnContext(r.Context(), "failed to get revoked link resource", "error", err)
 	}
 	maps.Copy(metadata, resource)
-	if err := h.shareRepo.Revoke(r.Context(), share.ID); err != nil {
+	facts := middleware.RequestFacts(r.Context())
+	if err := h.shareRepo.Revoke(r.Context(), share.ID, func(uuid.UUID) *model.AuditLog {
+		return service.NewAuditLog(facts, service.AuditEntry{
+			UserID:       &user.ID,
+			Action:       model.AuditShareRevoke,
+			ResourceType: string(share.ResourceType),
+			ResourceID:   share.ResourceID,
+			ProjectID:    project.ID,
+			Metadata:     metadata,
+		})
+	}); err != nil {
 		InternalError(w, "failed to revoke share link")
 		return
 	}
-
-	h.auditService.Log(middleware.RequestFacts(r.Context()), service.AuditEntry{
-		UserID:       &user.ID,
-		Action:       model.AuditShareRevoke,
-		ResourceType: string(share.ResourceType),
-		ResourceID:   share.ResourceID,
-		ProjectID:    project.ID,
-		Metadata:     metadata,
-	})
 
 	NoContent(w)
 }

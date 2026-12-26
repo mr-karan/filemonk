@@ -30,7 +30,7 @@ func TestShareListingsAndEffectiveAccessUseNormalizedRoles(t *testing.T) {
 
 	custom, err := env.AuthorizationRepo.CreateRole(ctx, repository.RoleDefinition{
 		Scope: "share", Slug: "a-renamer", DisplayName: "A Renamer", Permissions: []string{"file.rename"},
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -156,9 +156,9 @@ func TestDatabaseFailureIsNotReportedAsMissing(t *testing.T) {
 	})
 	router := chi.NewRouter()
 	handler.NewShareHandler(operations, env.ShareLinkRepo, tree, env.ProjectRepo,
-		nil, env.Settings, nil, nil, nil, handler.ShareUnlock{}, slog.New(slog.DiscardHandler), nil).
+		env.Settings, nil, nil, nil, handler.ShareUnlock{}, slog.New(slog.DiscardHandler), nil).
 		RegisterPublicRoutes(router, router, nil)
-	grants := handler.NewShareGrantHandler(env.ShareGrantRepo, tree, env.UserRepo, env.GroupRepo, nil, nil, nil, nil)
+	grants := handler.NewShareGrantHandler(env.ShareGrantRepo, tree, env.UserRepo, env.GroupRepo, nil, nil, nil)
 	router.Get("/grants", func(w http.ResponseWriter, r *http.Request) {
 		grants.List(w, r.WithContext(middleware.WithProject(r.Context(), project)))
 	})

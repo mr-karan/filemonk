@@ -38,12 +38,12 @@ func addDAVMoveRole(t *testing.T, env *testutil.TestEnv, project *model.Project,
 	ctx := context.Background()
 	role, err := env.AuthorizationRepo.CreateRole(ctx, repository.RoleDefinition{
 		Slug: slug, Scope: "project", DisplayName: slug, Permissions: append([]string{"project.read"}, permissions...),
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	env.AddMember(project.ID, user.ID, model.RoleViewer)
-	if err := env.MemberRepo.UpdateRoleID(ctx, project.ID, user.ID, role.ID); err != nil {
+	if err := env.MemberRepo.UpdateRoleID(ctx, project.ID, user.ID, role.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 }

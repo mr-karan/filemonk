@@ -59,7 +59,7 @@ func TestShareGrantsAreProjectScoped(t *testing.T) {
 		if err := env.CreateShareGrant(ctx, grant); err != nil {
 			t.Fatalf("failed to create grant: %v", err)
 		}
-		t.Cleanup(func() { _ = env.ShareGrantRepo.Delete(ctx, grant.ID) })
+		t.Cleanup(func() { _ = env.ShareGrantRepo.Delete(ctx, grant.ID, nil) })
 
 		// The project it was granted in: allowed.
 		if _, err := env.Authorizer.ReadSharedFolder(ctx, principal, authorization.FolderResource(projectA.ID, reportsA.ID)); err != nil {
@@ -85,7 +85,7 @@ func TestShareGrantsAreProjectScoped(t *testing.T) {
 		if err := env.CreateShareGrant(ctx, grant); err != nil {
 			t.Fatalf("failed to create grant: %v", err)
 		}
-		t.Cleanup(func() { _ = env.ShareGrantRepo.Delete(ctx, grant.ID) })
+		t.Cleanup(func() { _ = env.ShareGrantRepo.Delete(ctx, grant.ID, nil) })
 
 		// A root grant covers everything within its own project.
 		if _, err := env.Authorizer.ReadSharedFolder(ctx, principal, authorization.FolderResource(projectA.ID, reportsA.ID)); err != nil {
@@ -117,7 +117,7 @@ func TestShareGrantsAreProjectScoped(t *testing.T) {
 		if err := env.CreateShareGrant(ctx, grant); err != nil {
 			t.Fatalf("failed to create grant: %v", err)
 		}
-		t.Cleanup(func() { _ = env.ShareGrantRepo.Delete(ctx, grant.ID) })
+		t.Cleanup(func() { _ = env.ShareGrantRepo.Delete(ctx, grant.ID, nil) })
 
 		if _, err := env.Authorizer.ReadSharedFolder(ctx, principal, authorization.FolderResource(projectA.ID, child.ID)); !authorization.IsDenied(err) {
 			t.Errorf("a grant on %q must not authorise %q", wild.Path, child.Path)
@@ -139,7 +139,7 @@ func TestShareGrantsAreProjectScoped(t *testing.T) {
 		if err := env.CreateShareGrant(ctx, grant); err != nil {
 			t.Fatalf("failed to create grant: %v", err)
 		}
-		t.Cleanup(func() { _ = env.ShareGrantRepo.Delete(ctx, grant.ID) })
+		t.Cleanup(func() { _ = env.ShareGrantRepo.Delete(ctx, grant.ID, nil) })
 
 		if _, err := env.Authorizer.RequireShared(ctx, principal, authorization.FileResource(projectA.ID, fileA.ID), authorization.ActionFileRead); err != nil {
 			t.Error("grant should authorise the file in its own project")
