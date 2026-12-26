@@ -29,7 +29,8 @@ Check these before you upgrade:
 - The storage check lists the whole storage once a week and reports objects that
   the database does not know, for example after you restore an older backup. It
   never deletes them. Two servers that share a bucket report each other's
-  objects.
+  objects. The alert rules in `deploy/prometheus/alerts.yml` have a new rule for
+  this, `FilemonkUnknownObjects`.
 - The audit log records who created, changed or deleted a team, who added or
   removed its members, and who changed its access to projects.
 - The server logs a warning for each unknown key in the config file.
