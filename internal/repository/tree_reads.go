@@ -68,7 +68,16 @@ func (r *TreeStore) GetFileWithProject(ctx context.Context, fileID uuid.UUID) (*
 }
 
 func (r *TreeStore) ListByFolder(ctx context.Context, folderID uuid.UUID) ([]*model.File, error) {
-	results, err := r.db.Queries.ListFilesByFolder(ctx, folderID)
+	return r.ListByFolderPage(ctx, folderID, nil, 0)
+}
+
+// ListByFolderPage reads every file after offset when limit is nil.
+func (r *TreeStore) ListByFolderPage(ctx context.Context, folderID uuid.UUID, limit *int, offset int) ([]*model.File, error) {
+	results, err := r.db.Queries.ListFilesByFolder(ctx, sqlc.ListFilesByFolderParams{
+		FolderID: folderID,
+		MaxRows:  IntPtrToInt32(limit),
+		SkipRows: int32(offset),
+	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to list files: %w", err)
 	}
@@ -200,15 +209,30 @@ func (r *TreeStore) ListByParent(ctx context.Context, projectID uuid.UUID, paren
 		}
 		return foldersToModels(results), nil
 	}
+	return r.ListByParentPage(ctx, projectID, *parentID, nil, 0)
+}
 
+// ListByParentPage reads every folder after offset when limit is nil.
+func (r *TreeStore) ListByParentPage(ctx context.Context, projectID, parentID uuid.UUID, limit *int, offset int) ([]*model.Folder, error) {
 	results, err := r.db.Queries.ListFoldersByParent(ctx, sqlc.ListFoldersByParentParams{
 		ProjectID: projectID,
-		ParentID:  UUIDToNullable(parentID),
+		ParentID:  UUIDToNullable(&parentID),
+		MaxRows:   IntPtrToInt32(limit),
+		SkipRows:  int32(offset),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to list folders: %w", err)
 	}
 	return foldersToModels(results), nil
+}
+
+// CountEntries counts what ListByParent and ListByFolder would return.
+func (r *TreeStore) CountEntries(ctx context.Context, projectID, folderID uuid.UUID) (folders, files int, err error) {
+	row, err := r.db.Queries.CountFolderEntries(ctx, sqlc.CountFolderEntriesParams{ProjectID: projectID, FolderID: folderID})
+	if err != nil {
+		return 0, 0, fmt.Errorf("failed to count folder entries: %w", err)
+	}
+	return int(row.Folders), int(row.Files), nil
 }
 
 func (r *TreeStore) ListFoldersByPath(ctx context.Context, projectID uuid.UUID, rootPath string, maxRows int32) ([]*model.Folder, error) {
@@ -248,6 +272,10 @@ func (r *TreeStore) GetInheritedTTL(ctx context.Context, folderID uuid.UUID) (*i
 	return Int32PtrToInt(result), nil
 }
 
+const maxTreeFolders = 10_000
+
+var ErrFolderTreeTooLarge = errors.New("the folder tree has more than 10,000 folders")
+
 type FolderTreeNode struct {
 	*model.Folder
 	Children []*FolderTreeNode `json:"children,omitempty"`
@@ -258,9 +286,12 @@ func (r *TreeStore) GetFolderTree(ctx context.Context, projectID uuid.UUID, root
 		return nil, nil
 	}
 
-	results, err := r.db.Queries.GetFolderTree(ctx, sqlc.GetFolderTreeParams{RootID: UUIDToNullable(rootID), ProjectID: projectID, MaxDepth: int32(maxDepth)})
+	results, err := r.db.Queries.GetFolderTree(ctx, sqlc.GetFolderTreeParams{RootID: UUIDToNullable(rootID), ProjectID: projectID, MaxDepth: int32(maxDepth), MaxRows: maxTreeFolders + 1})
 	if err != nil {
 		return nil, fmt.Errorf("failed to get folder tree: %w", err)
+	}
+	if len(results) > maxTreeFolders {
+		return nil, ErrFolderTreeTooLarge
 	}
 
 	foldersByID := make(map[uuid.UUID]*FolderTreeNode)

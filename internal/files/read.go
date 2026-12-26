@@ -15,6 +15,8 @@ import (
 type FolderRead struct {
 	listing.Contents
 	Shared authorization.SharedFolderAccess
+	// Total counts the whole folder. Only ReadFolderPage sets it.
+	Total int
 }
 
 func (o *Operations) ReadFolder(ctx context.Context, actor Actor, project *model.Project, folder *model.Folder, includeContents bool) (FolderRead, error) {
@@ -39,6 +41,16 @@ func (o *Operations) ReadFolder(ctx context.Context, actor Actor, project *model
 	if includeContents {
 		read.Contents, err = listing.Read(ctx, o.deps.Tree, folder)
 	}
+	return read, err
+}
+
+// ReadFolderPage reads a folder for an API answer. See listing.ReadPage.
+func (o *Operations) ReadFolderPage(ctx context.Context, actor Actor, project *model.Project, folder *model.Folder, page *listing.Page) (FolderRead, error) {
+	read, err := o.ReadFolder(ctx, actor, project, folder, false)
+	if err != nil {
+		return FolderRead{}, err
+	}
+	read.Contents, read.Total, err = listing.ReadPage(ctx, o.deps.Tree, folder, page)
 	return read, err
 }
 
