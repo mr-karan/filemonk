@@ -243,7 +243,6 @@ func storageLocationChanges(t *testing.T, env *testutil.TestEnv) []auditedChange
 
 func TestAccountEventsHoldNoSecret(t *testing.T) {
 	env := testutil.NewTestEnv(t, func(cfg *config.Config) { cfg.Settings.EncryptionKey = auditedEncryptionKey })
-	defer env.Close()
 	changes := accountChanges(t, env)
 	application := env.Router
 	storageChanges := storageLocationChanges(t, env)
