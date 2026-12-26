@@ -360,7 +360,9 @@ curl -H "Authorization: Bearer $FILEMONK_TOKEN" \
 ```
 
 `limit` is 1 to 1,000, and `offset` needs a `limit`. Other values return `400`.
-Folders come first, then files, each by name, and both arrays share the limit.
+Folders come first, then files, and both arrays share the limit. Names sort as the
+database sorts them, so `scan-10` comes before `scan-2`. The project page sorts
+numbers by value.
 `total` counts the whole folder. Add `limit` to `offset` until it reaches `total`.
 Entries added or removed between two requests can shift the pages.
 
@@ -408,8 +410,8 @@ clear link, and **Clear all** returns to the current folder. The uploader filter
 lists up to 100 people with live files in this project.
 Search results use the server's order. A folder with more than 200 entries is
 shown 200 at a time and sorted by the server, with `sort` (`name`, `size`, or
-`modified`), `dir`, and `page` in the page URL. The folder endpoints of the API
-return the whole folder.
+`modified`), `dir`, and `page` in the page URL. The API pages differently, see
+[large folders](#large-folders).
 
 ### Single-request upload
 
