@@ -398,6 +398,10 @@ func purgeFolderTx(ctx context.Context, q *sqlc.Queries, projectID, folderID uui
 }
 
 func purgeTx(ctx context.Context, q *sqlc.Queries, projectID, id uuid.UUID, kind model.ResourceType) ([]string, error) {
+	// Shares name their item without a foreign key, so nothing else removes them.
+	if err := q.DeletePurgedEntryShares(ctx, id); err != nil {
+		return nil, fmt.Errorf("failed to remove shares of purged entry: %w", err)
+	}
 	if kind == model.ResourceTypeFolder {
 		return purgeFolderTx(ctx, q, projectID, id)
 	}

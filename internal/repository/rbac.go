@@ -238,14 +238,22 @@ func (r *AuthorizationRepository) DeleteRole(ctx context.Context, id uuid.UUID) 
 	if role.BuiltIn {
 		return ErrRoleBuiltIn
 	}
-	bindings, err := r.db.Queries.CountRBACRoleBindings(ctx, id)
+	tx, queries, err := r.db.BeginTx(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := queries.DeleteLeftoverShareGrantsForRole(ctx, id); err != nil {
+		return fmt.Errorf("failed to remove leftover share grants: %w", err)
+	}
+	bindings, err := queries.CountRBACRoleBindings(ctx, id)
 	if err != nil {
 		return fmt.Errorf("failed to count role assignments: %w", err)
 	}
 	if bindings > 0 {
 		return ErrRoleInUse
 	}
-	deleted, err := r.db.Queries.DeleteRBACRole(ctx, id)
+	deleted, err := queries.DeleteRBACRole(ctx, id)
 	if err != nil {
 		if matchesPostgresError(err, pgForeignKeyViolation, "") {
 			return ErrRoleInUse
@@ -254,6 +262,9 @@ func (r *AuthorizationRepository) DeleteRole(ctx context.Context, id uuid.UUID) 
 	}
 	if deleted == 0 {
 		return ErrRoleNotFound
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("failed to commit role deletion: %w", err)
 	}
 	return nil
 }

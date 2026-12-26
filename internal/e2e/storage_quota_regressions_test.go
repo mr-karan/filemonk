@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
 	"github.com/mr-karan/filemonk/internal/testutil"
 )
@@ -187,4 +189,103 @@ func TestTrashRestoreChargesEachVersionUploader(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestResumableUploadReservesProjectQuota(t *testing.T) {
+	env := testutil.NewTestEnv(t)
+	owner := env.CreateUser("owner@example.test", "Owner", true)
+	editor := env.CreateUser("editor@example.test", "Editor", false)
+	token, editorToken := env.GetToken(owner), env.GetToken(editor)
+	project := env.CreateProject(owner, "Project", "project")
+	env.AddMember(project.ID, editor.ID, model.RoleEditor)
+	base := "/api/v1/projects/" + project.Slug
+	env.AssertStatus(env.Request(http.MethodPatch, base, map[string]int{"storage_quota_bytes": 10}, token), http.StatusOK)
+
+	start := sendStorageRequest(env, limitTUSStart(base, token, map[string]string{"filename": "first.txt"}))
+	env.AssertStatus(start, http.StatusCreated)
+	for _, other := range []*http.Request{
+		limitTUSStart(base, editorToken, map[string]string{"filename": "second.txt"}),
+		fileTTLMultipart(t, base+"/files", editorToken, "third.txt", "", nil),
+	} {
+		assertStorageLimitError(t, sendStorageRequest(env, other), http.StatusInsufficientStorage, repository.ErrQuotaExceeded.Error())
+	}
+	env.AssertStatus(sendStorageRequest(env, limitTUSPatch(start.Header().Get("Location"), token, 0, "content")), http.StatusNoContent)
+}
+
+func TestWebDAVPutReservesProjectQuota(t *testing.T) {
+	env := testutil.NewTestEnv(t)
+	owner := env.CreateUser("owner@example.test", "Owner", true)
+	token := env.GetToken(owner)
+	project := env.CreateProject(owner, "Project", "project")
+	base := "/api/v1/projects/" + project.Slug
+	env.AssertStatus(env.Request(http.MethodPatch, base, map[string]int{"storage_quota_bytes": 10}, token), http.StatusOK)
+
+	body, client := io.Pipe()
+	put := httptest.NewRequest(http.MethodPut, "/dav/"+project.Slug+"/first.txt", body)
+	put.ContentLength = int64(len("content"))
+	put.SetBasicAuth(owner.Email, workspacePAT(t, env, owner, false))
+	done := make(chan *httptest.ResponseRecorder)
+	go func() {
+		res := sendStorageRequest(env, put)
+		_ = body.Close()
+		done <- res
+	}()
+	// The write returns once the server reads the body, after it reserved the space.
+	_, writeErr := io.WriteString(client, "c")
+	during := sendStorageRequest(env, limitTUSStart(base, token, map[string]string{"filename": "second.txt"}))
+	_, _ = io.WriteString(client, "ontent")
+	_ = client.Close()
+	env.AssertStatus(<-done, http.StatusCreated)
+	if writeErr != nil {
+		t.Fatal(writeErr)
+	}
+	assertStorageLimitError(t, during, http.StatusInsufficientStorage, repository.ErrQuotaExceeded.Error())
+}
+
+func TestExpiredReservationReclaimsProjectQuota(t *testing.T) {
+	env := testutil.NewTestEnv(t)
+	owner := env.CreateUser("owner@example.test", "Owner", true)
+	token := env.GetToken(owner)
+	project := env.CreateProject(owner, "Project", "project")
+	base := "/api/v1/projects/" + project.Slug
+	env.AssertStatus(env.Request(http.MethodPatch, base, map[string]int{"storage_quota_bytes": 7}, token), http.StatusOK)
+	start := sendStorageRequest(env, limitTUSStart(base, token, map[string]string{"filename": "first.txt"}))
+	env.AssertStatus(start, http.StatusCreated)
+	location := start.Header().Get("Location")
+	if _, err := env.DB.Pool.Exec(t.Context(), "UPDATE incomplete_uploads SET updated_at = now() - interval '61 minutes' WHERE id = $1", uuid.MustParse(path.Base(location))); err != nil {
+		t.Fatal(err)
+	}
+
+	env.AssertStatus(sendStorageRequest(env, fileTTLMultipart(t, base+"/files", token, "second.txt", "", nil)), http.StatusCreated)
+	assertStorageLimitError(t, sendStorageRequest(env, limitTUSPatch(location, token, 0, "c")),
+		http.StatusInsufficientStorage, repository.ErrQuotaExceeded.Error())
+	file := storageTestFile(t, env, env.GetRootFolder(project).ID, "second.txt")
+	env.AssertStatus(env.Request(http.MethodDelete, base+"/files/"+file.ID.String(), nil, token), http.StatusNoContent)
+	env.AssertStatus(sendStorageRequest(env, limitTUSPatch(location, token, 0, "content")), http.StatusNoContent)
+}
+
+func TestReplacementReservesOnlyWhatTheProjectGrows(t *testing.T) {
+	env := testutil.NewTestEnv(t)
+	owner := env.CreateUser("owner@example.test", "Owner", true)
+	editor := env.CreateUser("editor@example.test", "Editor", false)
+	token, editorToken := env.GetToken(owner), env.GetToken(editor)
+	project := env.CreateProject(owner, "Project", "project")
+	env.AddMember(project.ID, editor.ID, model.RoleEditor)
+	base := "/api/v1/projects/" + project.Slug
+	saveWorkspaceSettings(t, env, token, map[string]any{"file_version_limit": 1})
+	env.AssertStatus(env.Request(http.MethodPatch, base, map[string]int{"storage_quota_bytes": 14}, token), http.StatusOK)
+	file := env.CreateFile(env.GetRootFolder(project), owner, "replaced.txt", []byte("content"))
+
+	start := sendStorageRequest(env, limitTUSStart(base, editorToken, map[string]string{
+		"filename": file.Name, "conflict_policy": "replace",
+		"replace_file_id": file.ID.String(), "expected_revision_id": file.RevisionID.String(),
+	}))
+	env.AssertStatus(start, http.StatusCreated)
+	env.AssertStatus(sendStorageRequest(env, fileTTLMultipart(t, base+"/files", token, "fits.txt", "", nil)), http.StatusCreated)
+
+	location := start.Header().Get("Location")
+	if _, err := env.DB.Pool.Exec(t.Context(), "UPDATE incomplete_uploads SET updated_at = now() - interval '61 minutes' WHERE id = $1", uuid.MustParse(path.Base(location))); err != nil {
+		t.Fatal(err)
+	}
+	env.AssertStatus(sendStorageRequest(env, limitTUSPatch(location, editorToken, 0, "content")), http.StatusNoContent)
 }
