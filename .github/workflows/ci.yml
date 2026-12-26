@@ -55,6 +55,10 @@ jobs:
           cache-name: race
       - name: Run Go tests with the race detector
         run: go test -race -timeout 20m ./...
+      - name: Temporary proof that the tests catch mistakes and are stable
+        run: |
+          go test -race -count=5 -run '^Test(FailedWrites|ObjectTheReaper|ResentUpload|FailedPurge|DeletionWaits)' ./internal/e2e
+          python3 .github/mutate.py
 
   build:
     runs-on: ubuntu-latest
