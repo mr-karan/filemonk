@@ -220,7 +220,7 @@ func TestFailedWritesKeepRowsAndObjectsInStep(t *testing.T) {
 	before, _ := contentRows(t, env)
 	for _, write := range writes {
 		for _, fault := range faults {
-			t.Run(write.name+"/"+fault.name, func(t *testing.T) {
+			passed := t.Run(write.name+"/"+fault.name, func(t *testing.T) {
 				reached := false
 				after := fault.arm(t)
 				afterWrites(t, env, func(key string) error {
@@ -246,6 +246,9 @@ func TestFailedWritesKeepRowsAndObjectsInStep(t *testing.T) {
 				}
 				requireObjectsMatchRows(t, env)
 			})
+			if !passed {
+				return // the next cases need the files as they were
+			}
 		}
 	}
 }
@@ -343,7 +346,7 @@ func TestFailedPurgeKeepsRowsAndObjectsInStep(t *testing.T) {
 			{"the commit fails", refuseFileCommit},
 			{"the deletion cannot be queued", refuseQueueing},
 		} {
-			t.Run(purge.name+"/"+fault.name, func(t *testing.T) {
+			passed := t.Run(purge.name+"/"+fault.name, func(t *testing.T) {
 				allow := refuse(t, env, fault.trigger)
 				w := env.Request(http.MethodDelete, purge.path, nil, token)
 				allow()
@@ -355,6 +358,9 @@ func TestFailedPurgeKeepsRowsAndObjectsInStep(t *testing.T) {
 				}
 				requireObjectsMatchRows(t, env)
 			})
+			if !passed {
+				return // the next cases need the files as they were
+			}
 		}
 	}
 }
