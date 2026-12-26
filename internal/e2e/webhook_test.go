@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -1097,29 +1098,50 @@ func TestWebhookMigration(t *testing.T) {
 	}
 	defer func() { _ = conn.Close(context.Background()) }()
 
-	for _, step := range []struct {
-		version uint
-		present bool
-	}{{9, false}, {10, true}, {9, false}, {10, true}} {
-		if err := migrations.Migrate(step.version); err != nil {
-			t.Fatal(err)
-		}
-		var tables, permissions int
+	check := func(when string, present bool) {
+		t.Helper()
+		var version, tables, permissions int
 		var roles []string
-		if err := conn.QueryRow(t.Context(), `SELECT
+		if err := conn.QueryRow(t.Context(), `SELECT (SELECT version FROM schema_migrations),
 			(SELECT count(*) FROM information_schema.tables WHERE table_name IN ('file_events', 'webhook_endpoints', 'webhook_deliveries')),
 			(SELECT count(*) FROM rbac_permissions WHERE slug = 'webhook.manage'),
 			(SELECT COALESCE(array_agg(rr.scope || ':' || rr.slug), '{}') FROM rbac_roles rr
 			 JOIN rbac_role_permissions rrp ON rrp.role_id = rr.id JOIN rbac_permissions rp ON rp.id = rrp.permission_id
-			 WHERE rp.slug = 'webhook.manage')`).Scan(&tables, &permissions, &roles); err != nil {
+			 WHERE rp.slug = 'webhook.manage')`).Scan(&version, &tables, &permissions, &roles); err != nil {
 			t.Fatal(err)
 		}
-		wantTables, wantPermissions, wantRoles := 0, 0, []string{}
-		if step.present {
-			wantTables, wantPermissions, wantRoles = 3, 1, []string{"project:admin"}
+		wantVersion, wantTables, wantPermissions, wantRoles := 9, 0, 0, []string{}
+		if present {
+			wantVersion, wantTables, wantPermissions, wantRoles = 10, 3, 1, []string{"project:admin"}
 		}
-		if tables != wantTables || permissions != wantPermissions || !slices.Equal(roles, wantRoles) {
-			t.Errorf("at version %d: %d tables, %d permissions for roles %v", step.version, tables, permissions, roles)
+		if version != wantVersion || tables != wantTables || permissions != wantPermissions || !slices.Equal(roles, wantRoles) {
+			t.Errorf("%s: version %d, %d tables, %d permissions for roles %v", when, version, tables, permissions, roles)
 		}
 	}
+	upgrade := func() {
+		t.Helper()
+		if err := migrations.Migrate(10); err != nil {
+			t.Fatal(err)
+		}
+	}
+	upgrade()
+	check("after the upgrade", true)
+
+	// The server cannot migrate down, so an operator does it by hand.
+	down, err := os.ReadFile("../database/migrations/000010_webhooks.down.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pgx.BeginFunc(t.Context(), conn, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(t.Context(), string(down)); err != nil {
+			return err
+		}
+		_, err := tx.Exec(t.Context(), `UPDATE schema_migrations SET version = 9`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	check("after the rollback", false)
+	upgrade()
+	check("after upgrading again", true)
 }
