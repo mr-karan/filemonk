@@ -59,7 +59,8 @@ function projectFolderView({
   const folderSet = new Set(folderIDs);
 
   // Ask once per batch, and only when a name is taken. The listing is read
-  // again because someone else may have added a file since the page loaded.
+  // again because someone else may have added a file since the page loaded. A
+  // name that moves between two pages meanwhile is still refused by the server.
   // A folder upload creates its folders after the answer, so Cancel leaves
   // nothing behind.
   async function resolveConflicts(entries, createFolders) {
@@ -72,11 +73,18 @@ function projectFolderView({
       const listings = new Map();
       for (const destination of new Set(entries.map(entry => entry.folderID || (entry.newFolder ? null : folderID)))) {
         if (!destination) continue;
-        const listing = await api('uploadTargets', `${basePath}/folders/${destination}`, 'GET', null, { silent: true });
-        listings.set(destination, {
-          files: new Map((listing.files || []).map(file => [file.name, file])),
-          folders: new Set((listing.folders || []).map(folder => folder.name)),
-        });
+        const listing = { files: new Map(), folders: new Set() };
+        const limit = 1000;
+        let offset = 0;
+        let total;
+        do {
+          const page = await api('uploadTargets', `${basePath}/folders/${destination}?limit=${limit}&offset=${offset}`, 'GET', null, { silent: true });
+          for (const file of page.files) listing.files.set(file.name, file);
+          for (const folder of page.folders) listing.folders.add(folder.name);
+          total = page.total;
+          offset += limit;
+        } while (offset < total);
+        listings.set(destination, listing);
       }
       for (const key of unfinished()) queued.add(key);
       let checked = entries.map(entry => {

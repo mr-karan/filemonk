@@ -3,6 +3,7 @@ package listing
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -78,6 +79,45 @@ func Read(ctx context.Context, tree *repository.TreeStore, folder *model.Folder)
 		return Contents{}, fmt.Errorf("list folder files: %w", err)
 	}
 	return Contents{Folders: folders, Files: files}, nil
+}
+
+// maxWholeFolder is the largest folder that ReadPage returns in one answer.
+const maxWholeFolder = 10_000
+
+var ErrFolderTooLarge = errors.New("this folder has more than 10,000 entries; read it in pages with limit and offset")
+
+type Page struct {
+	Limit  int
+	Offset int
+}
+
+// ReadPage reads one page in the order of Read, and counts the whole folder.
+// Without a page it reads everything, and refuses a folder above the limit
+// rather than return a part of it.
+func ReadPage(ctx context.Context, tree *repository.TreeStore, folder *model.Folder, page *Page) (Contents, int, error) {
+	folderCount, fileCount, err := tree.CountEntries(ctx, folder.ProjectID, folder.ID)
+	if err != nil {
+		return Contents{}, 0, err
+	}
+	total := folderCount + fileCount
+	if page == nil {
+		if total > maxWholeFolder {
+			return Contents{}, 0, ErrFolderTooLarge
+		}
+		contents, err := Read(ctx, tree, folder)
+		return contents, total, err
+	}
+
+	folders, err := tree.ListByParentPage(ctx, folder.ProjectID, folder.ID, &page.Limit, page.Offset)
+	if err != nil {
+		return Contents{}, 0, fmt.Errorf("list child folders: %w", err)
+	}
+	left := page.Limit - len(folders)
+	files, err := tree.ListByFolderPage(ctx, folder.ID, &left, max(0, page.Offset-folderCount))
+	if err != nil {
+		return Contents{}, 0, fmt.Errorf("list folder files: %w", err)
+	}
+	return Contents{Folders: folders, Files: files}, total, nil
 }
 
 type Entry struct {

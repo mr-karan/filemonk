@@ -8,6 +8,7 @@ import (
 	"github.com/mr-karan/filemonk/internal/authorization"
 	"github.com/mr-karan/filemonk/internal/files"
 	"github.com/mr-karan/filemonk/internal/httpx"
+	"github.com/mr-karan/filemonk/internal/listing"
 	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
@@ -53,6 +54,7 @@ var (
 		{files.ErrInvalidFileTTL, operationError{http.StatusBadRequest, "", files.ErrInvalidFileTTL.Error()}},
 		{files.ErrConflictingFileExpiry, operationError{http.StatusBadRequest, "", files.ErrConflictingFileExpiry.Error()}},
 		{service.ErrFileTTLRange, operationError{http.StatusBadRequest, "", service.ErrFileTTLRange.Error()}},
+		{listing.ErrFolderTooLarge, operationError{http.StatusBadRequest, "", listing.ErrFolderTooLarge.Error()}},
 		{files.ErrFileTooLarge, operationError{http.StatusRequestEntityTooLarge, "", files.ErrFileTooLarge.Error()}},
 		{files.ErrZIPEntries, operationError{http.StatusUnprocessableEntity, "", files.ErrZIPEntries.Error()}},
 		{files.ErrZIPBytes, operationError{http.StatusUnprocessableEntity, "", files.ErrZIPBytes.Error()}},

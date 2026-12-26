@@ -2,12 +2,14 @@ package handler
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
 	"github.com/mr-karan/filemonk/internal/files"
+	"github.com/mr-karan/filemonk/internal/listing"
 	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
@@ -33,6 +35,16 @@ type FolderContents struct {
 	Folders     []*model.Folder `json:"folders"`
 	Files       []*model.File   `json:"files"`
 	AncestorIDs []uuid.UUID     `json:"ancestor_ids,omitempty"`
+	// Total counts the whole folder. Only a page has it.
+	Total *int `json:"total,omitempty"`
+}
+
+func folderContents(folder *model.Folder, read files.FolderRead, page *listing.Page) *FolderContents {
+	contents := &FolderContents{Folder: folder, Folders: read.Folders, Files: read.Files}
+	if page != nil {
+		contents.Total = &read.Total
+	}
+	return contents
 }
 
 // GetTree returns the first three levels of the project tree, or the direct children of a specified folder.
@@ -63,6 +75,14 @@ func (h *FolderHandler) GetTree(w http.ResponseWriter, r *http.Request) {
 	}
 
 	tree, err := h.tree.GetFolderTree(ctx, project.ID, &root.ID, depth)
+	if errors.Is(err, repository.ErrFolderTreeTooLarge) {
+		hint := "read one level at a time with parent_id"
+		if depth == 1 {
+			hint = "list this folder with limit and offset"
+		}
+		BadRequest(w, err.Error()+"; "+hint)
+		return
+	}
 	if err != nil {
 		InternalError(w, "failed to get folder tree")
 		return
@@ -76,25 +96,24 @@ func (h *FolderHandler) ListRoot(w http.ResponseWriter, r *http.Request) {
 
 	user := middleware.User(r.Context())
 
+	page, ok := folderPage(w, r)
+	if !ok {
+		return
+	}
+
 	root, err := h.tree.GetRootFolder(r.Context(), project.ID, user.ID)
 	if err != nil {
 		InternalError(w, "failed to get root folder")
 		return
 	}
 
-	contents, err := h.operations.ReadFolder(r.Context(), requestActor(r, files.ProjectAccess), project, root, true)
+	contents, err := h.operations.ReadFolderPage(r.Context(), requestActor(r, files.ProjectAccess), project, root, page)
 	if err != nil {
 		writeJSONFileError(w, err, "failed to list folder contents")
 		return
 	}
 
-	result := &FolderContents{
-		Folder:  root,
-		Folders: contents.Folders,
-		Files:   contents.Files,
-	}
-
-	Success(w, result)
+	Success(w, folderContents(root, contents, page))
 }
 
 type CreateFolderRequest struct {
@@ -122,12 +141,16 @@ func (h *FolderHandler) Create(w http.ResponseWriter, r *http.Request) {
 
 func (h *FolderHandler) Get(w http.ResponseWriter, r *http.Request) {
 	project := middleware.Project(r.Context())
+	page, ok := folderPage(w, r)
+	if !ok {
+		return
+	}
 	folder, ok := h.projectFolder(w, r, project)
 	if !ok {
 		return
 	}
 
-	contents, err := h.operations.ReadFolder(r.Context(), requestActor(r, files.ProjectAccess), project, folder, true)
+	contents, err := h.operations.ReadFolderPage(r.Context(), requestActor(r, files.ProjectAccess), project, folder, page)
 	if err != nil {
 		writeJSONFileError(w, err, "failed to list folder contents")
 		return
@@ -140,12 +163,8 @@ func (h *FolderHandler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	result := &FolderContents{
-		Folder:      folder,
-		Folders:     contents.Folders,
-		Files:       contents.Files,
-		AncestorIDs: ancestorIDs,
-	}
+	result := folderContents(folder, contents, page)
+	result.AncestorIDs = ancestorIDs
 
 	Success(w, result)
 }

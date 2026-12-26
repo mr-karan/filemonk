@@ -319,7 +319,7 @@ follow their share grants on `/api/v1/shared` routes.
 
 | Method | Path | Role | Notes |
 |---|---|---|---|
-| GET | `/projects/{slug}/folders` · `/folders/tree` · `/folders/{id}` | Member | Root contents, the tree (3 levels), or one folder with contents |
+| GET | `/projects/{slug}/folders` · `/folders/tree` · `/folders/{id}` | Member | Root contents, the tree (3 levels), or one folder with contents. See [large folders](#large-folders) |
 | POST | `/projects/{slug}/folders` | `folder.create` | `{"name", "parent_id"?, "default_ttl_days"?}` |
 | PATCH | `/projects/{slug}/folders/{id}/name` | `folder.rename` | Rename (`403` on project root) |
 | PATCH | `/projects/{slug}/folders/{id}/move` | `folder.move` | Move to another parent (`403` on project root, `409` on a cycle into its own subtree) |
@@ -346,6 +346,30 @@ up to 10,000 ZIP entries and 10 GiB of uncompressed file data. Preparation has
 a 10-second deadline. The server returns JSON with status `422` if any limit
 is exceeded. A selection that includes a folder and its descendants includes
 each entry once, under the selected ancestor.
+
+### Large folders
+
+`GET /projects/{slug}/folders`, `/projects/{slug}/folders/{id}`,
+`/shared/folders/{id}`, and `/s/{token}/contents` return the whole folder in one
+answer up to 10,000 entries, counting its direct subfolders and files. Above that
+they return `400`, never a partial list. Read a larger folder in pages:
+
+```bash
+curl -H "Authorization: Bearer $FILEMONK_TOKEN" \
+  'https://files.example.com/api/v1/projects/marketing/folders/FOLDER_ID?limit=1000&offset=0'
+```
+
+`limit` is 1 to 1,000, and `offset` needs a `limit`. Other values return `400`.
+Folders come first, then files, each by name, and both arrays share the limit.
+`total` counts the whole folder. Add `limit` to `offset` until it reaches `total`.
+Entries added or removed between two requests can shift the pages.
+
+`/projects/{slug}/folders/tree` returns `400` above 10,000 folders. Read one level
+at a time with `parent_id`, or list a folder with more subfolders than that in
+pages.
+
+The browser and WebDAV open larger folders. A ZIP download holds up to 10,000
+entries.
 
 ### Project search
 
