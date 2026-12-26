@@ -27,25 +27,28 @@ jobs:
           bun install --frozen-lockfile
           bun run build
       - name: Extract release notes
-        run: |
-          awk -v tag="$GITHUB_REF_NAME" '
-            /^## / {
-              if (found) exit
-              found = ($2 == tag)
-              next
-            }
-            found { print; if (NF) content = 1 }
-            END { if (!content) exit 1 }
-          ' CHANGELOG.md > "$RUNNER_TEMP/release-notes.md" || {
-            echo "No changelog notes for $GITHUB_REF_NAME" >&2
-            exit 1
-          }
+        run: scripts/release-notes.sh "$GITHUB_REF_NAME" > "$RUNNER_TEMP/release-notes.md"
       - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           version: v2.20.7
           args: release --clean --release-notes ${{ runner.temp }}/release-notes.md
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  notes:
+    needs: binaries
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Check that the release has notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json body --jq .body | grep -q '[^[:space:]]' || {
+            echo "::error::The release $GITHUB_REF_NAME has no notes"
+            exit 1
+          }
 
   image:
     needs: binaries

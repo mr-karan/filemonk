@@ -496,7 +496,7 @@ for files and folder contents.
 | GET/PUT/DELETE | `/admin/settings/smtp` | The mail relay configuration. Never returns the stored secret |
 | GET | `/admin/settings/smtp/recipients` | Preview who a test message would reach |
 | POST | `/admin/settings/smtp/test` | Send a test message through the configured relay |
-| GET | `/projects/{slug}/audit` | Project audit log (`admin` role, filters `action`, `user_id`, `from`, `to`) |
+| GET | `/projects/{slug}/audit` | Project audit log (`admin` role, filters `action`, `user_id`, `from`, `to`). `from` and `to` are RFC 3339 times. An invalid filter returns 400 |
 
 All instance-admin only except the last, which needs the project `audit.read`
 permission. The project **Audit** page at `/p/{slug}/audit` uses the same permission.
