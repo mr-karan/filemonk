@@ -56,7 +56,8 @@ every change.
 Instance administrators create roles under **Administration > Roles**. A role is
 for projects or for [shared files and folders](sharing.md#give-a-person-or-team-access),
 and you choose each permission. A role for sharing cannot include moving,
-lifetimes, the trash, or the audit log. The built-in roles cannot be changed.
+lifetimes, the trash, or the audit log. The built-in roles cannot be changed. You
+cannot delete a role that someone has, including on an item in the trash.
 
 ## Instance administrators
 

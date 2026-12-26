@@ -82,14 +82,45 @@ func (r *IncompleteUploadRepository) RegisterBlock(ctx context.Context, id, leas
 	return nil
 }
 
+var errReservationExpired = errors.New("upload reservation expired")
+
 func (r *IncompleteUploadRepository) CommitBlock(ctx context.Context, id, lease uuid.UUID, expected int64, block UploadBlock, checksum []byte) error {
-	tx, err := r.db.Pool.Begin(ctx)
+	err := r.commitBlock(ctx, id, lease, expected, block, checksum)
+	if !errors.Is(err, errReservationExpired) {
+		return err
+	}
+	// Reclaiming the capacity needs the project lock, which comes before any
+	// row lock, so the commit starts again. Blocks in time never wait for it.
+	upload, err := r.GetByID(ctx, id)
+	if err != nil {
+		return err
+	}
+	if upload == nil {
+		return ErrOffsetConflict
+	}
+	return r.db.mutateProject(ctx, upload.ProjectID, true, func(m *projectMutation) error {
+		return m.commitBlock(ctx, id, lease, expected, block, checksum)
+	})
+}
+
+func (r *IncompleteUploadRepository) commitBlock(ctx context.Context, id, lease uuid.UUID, expected int64, block UploadBlock, checksum []byte) error {
+	tx, queries, err := r.db.BeginTx(ctx)
 	if err != nil {
 		return fmt.Errorf("beginning block commit: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	queries := r.db.Queries.WithTx(tx)
-	token := UUIDToNullable(&lease)
+	m := projectMutation{q: queries}
+	if err := m.commitBlock(ctx, id, lease, expected, block, checksum); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("committing staged progress: %w", err)
+	}
+	return nil
+}
+
+func (m *projectMutation) commitBlock(ctx context.Context, id, lease uuid.UUID, expected int64, block UploadBlock, checksum []byte) error {
+	queries, token := m.q, UUIDToNullable(&lease)
 	hold, err := queries.LockUploadQuotaReservation(ctx, sqlc.LockUploadQuotaReservationParams{ID: id, LeaseToken: token})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrOffsetConflict
@@ -100,7 +131,6 @@ func (r *IncompleteUploadRepository) CommitBlock(ctx context.Context, id, lease 
 	if hold.QuotaReservedBytes > 0 {
 		// Serialize progress with competing quota checks. A session that
 		// resumes after its reservation expired must reclaim the capacity.
-		m := projectMutation{q: queries}
 		if err := m.lockQuotaOwners(ctx, []uuid.UUID{hold.UploadedBy}); err != nil {
 			return err
 		}
@@ -109,12 +139,17 @@ func (r *IncompleteUploadRepository) CommitBlock(ctx context.Context, id, lease 
 			return fmt.Errorf("checking upload reservation expiry: %w", err)
 		}
 		if expired {
-			left, limited, err := m.userQuotaRemaining(ctx, hold.UploadedBy, uploadReservation{uploadID: &id})
-			if err != nil {
-				return err
+			if m.projectID == uuid.Nil {
+				return errReservationExpired
 			}
-			if quotaShortfall(hold.QuotaReservedBytes, left, limited) > 0 {
-				return ErrUserQuotaExceeded
+			write := WriteQuotaReservation{}
+			if hold.ReplaceFileID.Valid {
+				write.Revision = &RevisionReservation{
+					FileID: hold.ReplaceFileID.Bytes, ExpectedRevisionID: hold.ExpectedRevisionID.Bytes, VersionLimit: m.versionLimit,
+				}
+			}
+			if _, err := m.checkWriteQuota(ctx, hold.UploadedBy, hold.SizeBytes, write, uploadReservation{uploadID: &id}); err != nil {
+				return err
 			}
 		}
 	}
@@ -136,9 +171,6 @@ func (r *IncompleteUploadRepository) CommitBlock(ctx context.Context, id, lease 
 	}
 	if n != 1 {
 		return ErrOffsetConflict
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("committing staged progress: %w", err)
 	}
 	return nil
 }

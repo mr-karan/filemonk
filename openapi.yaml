@@ -955,6 +955,9 @@ paths:
     get:
       operationId: getProjectsBySlugFolders
       summary: List the root folder contents
+      parameters:
+        - { name: limit, in: query, required: false, description: "Page size. Required for a folder with more than 10,000 entries.", schema: { type: integer, minimum: 1, maximum: 1000 } }
+        - { name: offset, in: query, required: false, description: "Entries to skip, folders first and then files. Needs `limit`.", schema: { type: integer, minimum: 0, maximum: 2147483647 } }
       responses:
         '200': { $ref: '#/components/responses/JSON' }
         'default': { $ref: '#/components/responses/Error' }
@@ -981,6 +984,9 @@ paths:
     get:
       operationId: getProjectsBySlugFoldersTree
       summary: Get the project folder tree
+      description: Returns 400 above 10,000 folders.
+      parameters:
+        - { name: parent_id, in: query, required: false, description: "Return only the direct children of this folder, instead of three levels from the root.", schema: { type: string, format: uuid } }
       responses:
         '200': { $ref: '#/components/responses/JSON' }
         'default': { $ref: '#/components/responses/Error' }
@@ -997,6 +1003,9 @@ paths:
     get:
       operationId: getProjectsBySlugFoldersById
       summary: Get a folder and list its contents
+      parameters:
+        - { name: limit, in: query, required: false, description: "Page size. Required for a folder with more than 10,000 entries.", schema: { type: integer, minimum: 1, maximum: 1000 } }
+        - { name: offset, in: query, required: false, description: "Entries to skip, folders first and then files. Needs `limit`.", schema: { type: integer, minimum: 0, maximum: 2147483647 } }
       responses:
         '200': { $ref: '#/components/responses/JSON' }
         'default': { $ref: '#/components/responses/Error' }
@@ -1388,6 +1397,8 @@ paths:
         - sharePassword: []
       parameters:
         - { name: folder_id, in: query, schema: { type: string, format: uuid } }
+        - { name: limit, in: query, required: false, description: "Page size. Required for a folder with more than 10,000 entries.", schema: { type: integer, minimum: 1, maximum: 1000 } }
+        - { name: offset, in: query, required: false, description: "Entries to skip, folders first and then files. Needs `limit`.", schema: { type: integer, minimum: 0, maximum: 2147483647 } }
       responses:
         '200': { $ref: '#/components/responses/JSON' }
         'default': { $ref: '#/components/responses/Error' }
@@ -1673,6 +1684,9 @@ paths:
     get:
       operationId: getSharedFoldersById
       summary: Get a shared folder and list its contents
+      parameters:
+        - { name: limit, in: query, required: false, description: "Page size. Required for a folder with more than 10,000 entries.", schema: { type: integer, minimum: 1, maximum: 1000 } }
+        - { name: offset, in: query, required: false, description: "Entries to skip, folders first and then files. Needs `limit`.", schema: { type: integer, minimum: 0, maximum: 2147483647 } }
       responses:
         '200': { $ref: '#/components/responses/JSON' }
         'default': { $ref: '#/components/responses/Error' }

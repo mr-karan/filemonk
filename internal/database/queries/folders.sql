@@ -15,7 +15,13 @@ SELECT * FROM folders WHERE id = $1 AND project_id = $2 AND deleted_at IS NULL;
 -- name: GetFolderByPath :one
 SELECT * FROM folders WHERE project_id = $1 AND path = $2 AND deleted_at IS NULL;
 -- name: ListFoldersByParent :many
-SELECT * FROM folders WHERE project_id = $1 AND parent_id = $2 AND deleted_at IS NULL ORDER BY name;
+SELECT * FROM folders WHERE project_id = sqlc.arg(project_id) AND parent_id = sqlc.arg(parent_id) AND deleted_at IS NULL
+ORDER BY name
+LIMIT sqlc.narg(max_rows)::integer OFFSET sqlc.arg(skip_rows)::integer;
+
+-- name: CountFolderEntries :one
+SELECT (SELECT COUNT(*) FROM folders fo WHERE fo.project_id = sqlc.arg(project_id) AND fo.parent_id = sqlc.arg(folder_id)::uuid AND fo.deleted_at IS NULL)::bigint AS folders,
+       (SELECT COUNT(*) FROM files f WHERE f.folder_id = sqlc.arg(folder_id)::uuid AND f.deleted_at IS NULL AND (f.expires_at IS NULL OR f.expires_at > NOW()))::bigint AS files;
 
 -- name: ListFoldersByPath :many
 SELECT * FROM folders
@@ -68,7 +74,8 @@ WITH RECURSIVE root_info AS (
       AND (CASE WHEN f.path = '/' THEN 1
                 ELSE length(f.path) - length(replace(f.path, '/', '')) + 1 END) - ri.base_depth <= sqlc.arg('max_depth')::int
 )
-SELECT f.* FROM folder_tree ft JOIN folders f ON f.id = ft.id;
+SELECT f.* FROM folder_tree ft JOIN folders f ON f.id = ft.id
+LIMIT sqlc.arg(max_rows)::integer;
 
 -- name: GetAncestorFolders :many
 SELECT id, path FROM folders

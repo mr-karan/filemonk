@@ -137,24 +137,22 @@ func (h *SharedHandler) List(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *SharedHandler) GetFolder(w http.ResponseWriter, r *http.Request) {
+	page, ok := listingPage(w, r)
+	if !ok {
+		return
+	}
 	folder, project, ok := h.sharedFolder(w, r)
 	if !ok {
 		return
 	}
 
-	contents, err := h.operations.ReadFolder(r.Context(), requestActor(r, files.SharedAccess), project, folder, true)
+	contents, err := h.operations.ReadFolderPage(r.Context(), requestActor(r, files.SharedAccess), project, folder, page)
 	if err != nil {
 		writeSharedReadError(w, err, "failed to list folder contents")
 		return
 	}
 
-	result := &FolderContents{
-		Folder:  folder,
-		Folders: contents.Folders,
-		Files:   contents.Files,
-	}
-
-	Success(w, result)
+	Success(w, folderContents(folder, contents, page))
 }
 
 func (h *SharedHandler) GetFile(w http.ResponseWriter, r *http.Request) {

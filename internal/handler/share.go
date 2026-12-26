@@ -26,7 +26,7 @@ import (
 	"github.com/mr-karan/filemonk/internal/service"
 )
 
-type PublicContentsRenderer func(http.ResponseWriter, *model.ShareLink, string, listing.Contents, *model.File) error
+type PublicContentsRenderer func(http.ResponseWriter, *http.Request, *model.ShareLink, string, listing.Contents, *model.File) error
 
 type ShareHandler struct {
 	mail            *service.MailService
@@ -422,7 +422,7 @@ func (h *ShareHandler) listContents(w http.ResponseWriter, r *http.Request, shar
 			return
 		}
 		w.Header().Set("Cache-Control", "private, no-store")
-		if err := h.renderContents(w, share, file.Name, listing.Contents{}, file); err != nil {
+		if err := h.renderContents(w, r, share, file.Name, listing.Contents{}, file); err != nil {
 			h.logger.Error("failed to render public file", "error", err)
 			InternalError(w, "could not load this file")
 		}
@@ -438,25 +438,31 @@ func (h *ShareHandler) listContents(w http.ResponseWriter, r *http.Request, shar
 	if !ok {
 		return
 	}
-	contents, err := h.operations.ReadFolder(r.Context(), linkActor(r, share), project, targetFolder, true)
+	var page *listing.Page
+	var contents files.FolderRead
+	var err error
+	if html {
+		contents, err = h.operations.ReadFolder(r.Context(), linkActor(r, share), project, targetFolder, true)
+	} else {
+		if page, ok = listingPage(w, r); !ok {
+			return
+		}
+		contents, err = h.operations.ReadFolderPage(r.Context(), linkActor(r, share), project, targetFolder, page)
+	}
 	if err != nil {
 		writeJSONFileError(w, err, "failed to list folder contents")
 		return
 	}
 	if html {
 		w.Header().Set("Cache-Control", "private, no-store")
-		if err := h.renderContents(w, share, targetFolder.Name, contents.Contents, nil); err != nil {
+		if err := h.renderContents(w, r, share, targetFolder.Name, contents.Contents, nil); err != nil {
 			h.logger.Error("failed to render public folder", "error", err)
 			InternalError(w, "could not load this folder")
 		}
 		return
 	}
 
-	Success(w, &FolderContents{
-		Folder:  targetFolder,
-		Folders: contents.Folders,
-		Files:   contents.Files,
-	})
+	Success(w, folderContents(targetFolder, contents, page))
 }
 
 func (h *ShareHandler) downloadFile(w http.ResponseWriter, r *http.Request, share *model.ShareLink) {
