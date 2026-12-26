@@ -96,7 +96,7 @@ func (h *FolderHandler) ListRoot(w http.ResponseWriter, r *http.Request) {
 
 	user := middleware.User(r.Context())
 
-	page, ok := folderPage(w, r)
+	page, ok := listingPage(w, r)
 	if !ok {
 		return
 	}
@@ -141,7 +141,7 @@ func (h *FolderHandler) Create(w http.ResponseWriter, r *http.Request) {
 
 func (h *FolderHandler) Get(w http.ResponseWriter, r *http.Request) {
 	project := middleware.Project(r.Context())
-	page, ok := folderPage(w, r)
+	page, ok := listingPage(w, r)
 	if !ok {
 		return
 	}

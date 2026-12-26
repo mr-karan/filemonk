@@ -137,7 +137,7 @@ func (h *SharedHandler) List(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *SharedHandler) GetFolder(w http.ResponseWriter, r *http.Request) {
-	page, ok := folderPage(w, r)
+	page, ok := listingPage(w, r)
 	if !ok {
 		return
 	}

@@ -445,7 +445,7 @@ func (h *ShareHandler) listContents(w http.ResponseWriter, r *http.Request, shar
 	if html {
 		contents, err = h.operations.ReadFolder(r.Context(), linkActor(r, share), project, targetFolder, true)
 	} else {
-		if page, ok = folderPage(w, r); !ok {
+		if page, ok = listingPage(w, r); !ok {
 			return
 		}
 		contents, err = h.operations.ReadFolderPage(r.Context(), linkActor(r, share), project, targetFolder, page)

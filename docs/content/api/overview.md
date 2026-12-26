@@ -360,11 +360,12 @@ curl -H "Authorization: Bearer $FILEMONK_TOKEN" \
 ```
 
 `limit` is 1 to 1,000, and `offset` needs a `limit`. Other values return `400`.
-Folders come first, then files, and both arrays share the limit. Names sort as the
-database sorts them, so `scan-10` comes before `scan-2`. The project page sorts
-numbers by value.
-`total` counts the whole folder. Add `limit` to `offset` until it reaches `total`.
-Entries added or removed between two requests can shift the pages.
+Folders come first, then files, and both arrays share the limit. `total` counts the
+whole folder. Add `limit` to `offset` until it reaches `total`. Entries added or
+removed between two requests can shift the pages.
+
+Names sort as the database sorts them, so `scan-10` comes before `scan-2`. The
+project page sorts numbers by value.
 
 `/projects/{slug}/folders/tree` returns `400` above 10,000 folders. Read one level
 at a time with `parent_id`, or list a folder with more subfolders than that in
