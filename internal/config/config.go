@@ -46,6 +46,8 @@ type Config struct {
 	// currently the key that the stored ones are encrypted under.
 	Settings SettingsConfig `koanf:"settings"`
 
+	Webhooks WebhooksConfig `koanf:"webhooks"`
+
 	// origins records where a tracked key's value came from, so the System
 	// section can say "environment" or "config file" about a secret whose
 	// value it must never show. Populated by Load; see Origin.
@@ -79,6 +81,15 @@ type SettingsConfig struct {
 	// encryption, so a key can be rotated without a flag day and a restored
 	// backup still opens.
 	PreviousEncryptionKey string `koanf:"previous_encryption_key"`
+}
+
+type WebhooksConfig struct {
+	// Enabled lets project admins send file and folder changes to other systems
+	// (default false).
+	Enabled bool `koanf:"enabled"`
+	// AllowedRanges is a list of private CIDR blocks webhooks may reach, also
+	// over plain HTTP. Private addresses are refused otherwise.
+	AllowedRanges []string `koanf:"allowed_ranges"`
 }
 
 type ServerConfig struct {
@@ -726,6 +737,7 @@ func defaultsProvider() koanf.Provider {
 		"features.enable_metrics":      true,
 		"features.metrics_path":        defaultMetricsPath,
 		"features.metrics_addr":        "",
+		"webhooks.enabled":             false,
 	}}
 }
 

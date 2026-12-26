@@ -33,6 +33,8 @@ var migrationHashes = map[string]string{
 	"000008_share_link_token_hash.up.sql":             "ba26a68d2b6b6e347b3675acb16196ff25c63d6a86d7894ba07b8b63bbef4e8b",
 	"000009_refresh_token_replaced_by_index.down.sql": "3ad8c3bda58d4e55c71d19c325fd549e15b7e80e7b4f74bce495a9255ace724c",
 	"000009_refresh_token_replaced_by_index.up.sql":   "289f44ffd9338634bf87f8c813f8b985de44990a328fd27c5a8e5ede9703eb52",
+	"000010_webhooks.down.sql":                        "fdd201bafa753bbbada2586549baa7111d569e2e366e651be83b0cfdf7a358f1",
+	"000010_webhooks.up.sql":                          "6fcf0c6d6c84f5f2ed26ae6094693eeaee4b97ce0f45970a07e7aa166d7e82a6",
 }
 
 func TestMigrationsArePairedNumberedAndPinned(t *testing.T) {

@@ -56,6 +56,7 @@ func (m EntryMove) replace(ctx context.Context, tx *projectMutation) error {
 		if err := tx.checkFolder(ctx, row, target.FolderCheck); err != nil {
 			return err
 		}
+		tx.trashedFolder(row.ID, row.Path)
 		return trashFolderSubtreeTx(ctx, q, target.ID, target.DeletedBy)
 	}
 
@@ -72,6 +73,11 @@ func (m EntryMove) replace(ctx context.Context, tx *projectMutation) error {
 	if _, err := q.TrashFile(ctx, sqlc.TrashFileParams{ID: target.ID, ProjectID: tx.projectID, DeletedBy: UUIDToNullable(&target.DeletedBy)}); err != nil {
 		return fmt.Errorf("failed to trash replacement file: %w", err)
 	}
+	file, err := fileToModel(row)
+	if err != nil {
+		return err
+	}
+	tx.trashedFile(file, m.ParentPath)
 	return nil
 }
 
@@ -163,7 +169,7 @@ func (r *TreeStore) updateFile(ctx context.Context, projectID, fileID uuid.UUID,
 			File: file, SourceName: current.Name,
 			SourcePath: entryPath(sourceParent.Path, current.Name), DestinationFolderPath: destinationPath,
 		}
-		return change, audit.record(ctx, m.q, change)
+		return change, recordChange(ctx, r, m, audit, change)
 	})
 }
 
@@ -249,7 +255,7 @@ func (r *TreeStore) updateFolder(ctx context.Context, projectID, folderID uuid.U
 		}
 
 		change := &FolderChangeResult{Folder: folderToModel(result), SourcePath: row.Path}
-		return change, audit.record(ctx, m.q, change)
+		return change, recordChange(ctx, r, m, audit, change)
 	})
 }
 

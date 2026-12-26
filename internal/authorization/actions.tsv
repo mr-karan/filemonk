@@ -23,4 +23,5 @@ ActionAuditRead	audit.read	View audit log	View the project audit log.	ScopeProje
 ActionTrashRead	trash.read	View trash	View deleted items that can be restored.	ScopeProject	CanViewTrash
 ActionTrashRestore	trash.restore	Restore from trash	Restore deleted items.	ScopeProject	CanRestoreTrash
 ActionTrashPurge	trash.purge	Delete from trash	Delete items in the trash for good.	ScopeProject	CanPurgeTrash
+ActionWebhookManage	webhook.manage	Manage webhooks	Send file and folder changes to other systems.	ScopeProject	CanManageWebhooks
 ActionTokenManageSelf	token.manage_self	Manage own tokens	Create and revoke the caller's personal access tokens.	ScopeInstance	-
