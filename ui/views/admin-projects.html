@@ -153,9 +153,7 @@
 						<input type="number" x-model="quotaValue" min="0" step="any"
 							:placeholder="target.quota === null ? 'None' : ''" data-cy="quota-value" />
 						<select x-model="quotaUnit" aria-label="Quota unit" data-cy="quota-unit">
-							<option value="MiB">MiB</option>
-							<option value="GiB">GiB</option>
-							<option value="TiB">TiB</option>
+							{{ template "quota-units" "GiB" }}
 						</select>
 					</div>
 					<small data-hint x-show="target.quota === null">

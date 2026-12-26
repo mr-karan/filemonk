@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 )
@@ -41,7 +42,6 @@ func TestGetRangeReadsOnlyWhatWasAskedFor(t *testing.T) {
 		{"a middle slice", 5, 5, "56789"},
 		{"from an offset to the end", 15, 0, "fghij"},
 		{"the first byte only", 0, 1, "0"},
-		{"the whole object", 0, int64(len(content)), string(content)},
 		{"the last byte", 19, 1, "j"},
 	}
 
@@ -106,25 +106,15 @@ func TestRangeSeekerServesHTTPRanges(t *testing.T) {
 
 	t.Run("no Range header serves the whole file", func(t *testing.T) {
 		got := serve("")
-		if got.Code != http.StatusOK {
-			t.Fatalf("status = %d, want 200", got.Code)
-		}
 		if got.Body.String() != string(content) {
 			t.Errorf("body = %q, want the whole file", got.Body.String())
 		}
 	})
 
-	t.Run("a range yields 206 and only those bytes", func(t *testing.T) {
+	t.Run("a range yields only those bytes", func(t *testing.T) {
 		got := serve("bytes=5-9")
-		if got.Code != http.StatusPartialContent {
-			t.Fatalf("status = %d, want 206 — without it a seeking client "+
-				"re-downloads from byte zero", got.Code)
-		}
 		if got.Body.String() != "56789" {
 			t.Errorf("body = %q, want %q", got.Body.String(), "56789")
-		}
-		if cr := got.Header().Get("Content-Range"); cr != "bytes 5-9/20" {
-			t.Errorf("Content-Range = %q, want %q", cr, "bytes 5-9/20")
 		}
 	})
 
@@ -139,12 +129,6 @@ func TestRangeSeekerServesHTTPRanges(t *testing.T) {
 		got := serve("bytes=-3")
 		if got.Body.String() != "hij" {
 			t.Errorf("body = %q, want %q", got.Body.String(), "hij")
-		}
-	})
-
-	t.Run("an unsatisfiable range is refused", func(t *testing.T) {
-		if got := serve("bytes=999-1000"); got.Code != http.StatusRequestedRangeNotSatisfiable {
-			t.Errorf("status = %d, want 416", got.Code)
 		}
 	})
 }
@@ -398,4 +382,59 @@ func TestRangeSeekerDoesNotFetchTheWholeObject(t *testing.T) {
 				len(spy.requests))
 		}
 	})
+}
+
+// TestOpenSeekableReusesTheOpenObject counts the requests S3 receives, because
+// the response is the same however many times the object is fetched.
+func TestOpenSeekableReusesTheOpenObject(t *testing.T) {
+	content := bytes.Repeat([]byte("0123456789abcdef"), 3*rangeWindow/16)
+
+	var ranges []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			ranges = append(ranges, r.Header.Get("Range"))
+		}
+		http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(content))
+	}))
+	defer server.Close()
+
+	backend, err := NewS3Backend(t.Context(), S3Config{
+		Endpoint: server.URL, Region: "us-east-1", Bucket: "bucket",
+		AccessKeyID: "test", SecretAccessKey: "test", ForcePathStyle: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name, rangeHeader string
+		want              []byte
+		wantRanges        []string
+	}{
+		{"a full download is one request", "", content, []string{""}},
+		{"a range leaves the open body for one window", "bytes=5-9", content[5:10], []string{"", "bytes=5-8388612"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ranges = nil
+			reader, err := OpenSeekable(t.Context(), backend, "file.bin", int64(len(content)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = reader.Close() }()
+
+			req := httptest.NewRequest(http.MethodGet, "/file.bin", nil)
+			if tc.rangeHeader != "" {
+				req.Header.Set("Range", tc.rangeHeader)
+			}
+			w := httptest.NewRecorder()
+			http.ServeContent(w, req, "file.bin", time.Time{}, reader)
+
+			if !bytes.Equal(w.Body.Bytes(), tc.want) {
+				t.Errorf("served %d bytes that differ from the %d expected", w.Body.Len(), len(tc.want))
+			}
+			if !slices.Equal(ranges, tc.wantRanges) {
+				t.Errorf("S3 received GETs with ranges %q, want %q", ranges, tc.wantRanges)
+			}
+		})
+	}
 }

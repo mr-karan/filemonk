@@ -54,7 +54,10 @@ func (h *FileHandler) Activity(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	limit, offset := pageParams(r, 20, 200)
+	limit, offset, ok := pageParams(w, r, 20, 200)
+	if !ok {
+		return
+	}
 
 	user := middleware.GetUserFromContext(r.Context())
 	filter := repository.AuditQuery{ProjectID: &project.ID,

@@ -75,7 +75,7 @@ func Logging(logger *slog.Logger) func(http.Handler) http.Handler {
 			logger.Log(ctx, logLevel, "http request",
 				"trace_id", traceID,
 				"method", r.Method,
-				"path", redactPath(r.URL.Path),
+				"path", RedactPath(r.URL.Path),
 				"status", status,
 				"size", size,
 				"duration_ms", duration.Milliseconds(),
@@ -144,7 +144,9 @@ func statusBucket(status int) string {
 	}
 }
 
-func redactPath(path string) string {
+// RedactPath hides share link tokens and other secrets in a URL path. Use it
+// for every path that is logged.
+func RedactPath(path string) string {
 	parts := strings.Split(path, "/")
 	for i, part := range parts {
 		lower := strings.ToLower(part)

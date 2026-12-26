@@ -140,7 +140,8 @@ Share grants and share links use similar names but mean different things:
   all matching role permissions, including inherited folder grants.
 - A share link (`share_links`) is a public, token-gated URL, optionally
   password-protected, expiring, download-capped, or (for folders) an
-  anonymous file drop.
+  anonymous file drop. The table holds a SHA-256 hash of the token, so a copy
+  of the database does not open any link.
 
 ### One operations layer and one listing reader
 
@@ -242,7 +243,8 @@ implement it.
 
 `RangeReader` is optional. `RangeSeeker` reads objects in 8 MiB windows so
 `http.ServeContent` can serve range requests without reading the rest of the
-object. WebDAV uses this when a client seeks within a file.
+object. WebDAV uses this when a client seeks within a file. Other full
+downloads that FileMonk serves from S3 use one request for the whole object.
 
 `Backend.PresignedURLsExpire` reports whether a presigned URL genuinely
 expires. S3 signs its expiry with SigV4 (two minutes for downloads, set in
@@ -296,7 +298,7 @@ Administration → Jobs.
 | `upload_cleanup` | `0 */5 * * * *` (every 5 min) | Removes expired TUS upload sessions and expired completion receipts. |
 | `ttl_reaper` | `0 */15 * * * *` (every 15 min) | Moves files past their TTL **to the trash**, then empties trash entries past `trash_retention_days`, queueing their objects for deletion. Batches of 100 within a one-minute pass budget, draining past failing entries. |
 | `object_reaper` | `0 */5 * * * *` (every 5 min) | Deletes queued objects whose 2-hour grace (`object_deletion_grace()`) has passed, in batches of 500 within a one-minute pass budget. **The only code in the system that removes bytes from storage.** A failure retries after 15 minutes and keeps the queue row, while the pass continues draining later entries. |
-| `token_cleanup` | `0 0 * * * *` (hourly) | Deletes expired refresh tokens. |
+| `token_cleanup` | `0 0 * * * *` (hourly) | Deletes refresh tokens in batches of 1,000: every token of a sign-in that has fully expired, and any token more than 7 days past its expiry. |
 | `job_run_cleanup` | `0 0 3 * * *` (daily 03:00) | Prunes job-run history older than 30 days. |
 | `storage_reconciler` | `0 */30 * * * *` (every 30 min) | Compares database and object store, see below. |
 
@@ -324,7 +326,9 @@ metrics until a clean full pass completes. It reports rather than repairs:
 - **Checksum verification**: 10 entries per pass (skipping anything over
   64 MiB) re-read and hashed against the SHA-256 recorded at upload. Walking
   in small batches bounds S3 egress per pass while covering every eligible file
-  across passes. A mismatch is reported and never repaired. The correct bytes
+  across passes. After a full pass that read every object, scheduled runs skip
+  this scan for 7 days and report the saved findings. A manual run always
+  scans. A mismatch is reported and never repaired. The correct bytes
   are not available to the job, and overwriting either side would destroy what
   a restore needs.
 

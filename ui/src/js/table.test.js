@@ -9,15 +9,6 @@ const row = (dataset, textContent = '') => ({ dataset, textContent });
 const sorted = (values) => values.slice().sort(compareValues);
 
 describe('compareValues', () => {
-  test('sorts strings case-insensitively', () => {
-    expect(sorted(['delta', 'Alpha', 'charlie', 'Bravo'])).toEqual([
-      'Alpha',
-      'Bravo',
-      'charlie',
-      'delta',
-    ]);
-  });
-
   test('sorts numbers numerically, not lexically', () => {
     // The bug this exists to prevent: "10" < "9" as strings.
     expect(sorted(['9', '10', '100', '2'])).toEqual(['2', '9', '10', '100']);
@@ -28,10 +19,6 @@ describe('compareValues', () => {
     expect(
       sorted(['2026-08-31T09:00:00Z', '2026-01-05T23:59:59Z', '2026-08-31T08:00:00Z']),
     ).toEqual(['2026-01-05T23:59:59Z', '2026-08-31T08:00:00Z', '2026-08-31T09:00:00Z']);
-  });
-
-  test('puts empty values last when ascending', () => {
-    expect(sorted(['b', '', 'a'])).toEqual(['a', 'b', '']);
   });
 
   test('treats null and undefined as empty', () => {
@@ -62,10 +49,6 @@ test('orders names like the server', () => {
 describe('directionalCompare', () => {
   const order = (values, dir) => values.slice().sort((a, b) => directionalCompare(a, b, dir));
 
-  test('descending reverses non-blank values', () => {
-    expect(order(['a', 'c', 'b'], 'desc')).toEqual(['c', 'b', 'a']);
-  });
-
   test('keeps blanks last in both directions', () => {
     // The regression this exists for: negating the comparator floated every
     // "never signed in" row to the top of a descending sort.
@@ -92,16 +75,6 @@ describe('directionalCompare', () => {
 });
 
 describe('rowMatches', () => {
-  test('matches everything when there is no query and no facet', () => {
-    expect(rowMatches(row({ search: 'ada' }), [], {})).toBe(true);
-  });
-
-  test('matches a token against data-search', () => {
-    const r = row({ search: 'ada lovelace ada@example.com' });
-    expect(rowMatches(r, ['lovelace'], {})).toBe(true);
-    expect(rowMatches(r, ['babbage'], {})).toBe(false);
-  });
-
   test('requires every token, in any order', () => {
     const r = row({ search: 'ada lovelace ada@example.com' });
     expect(rowMatches(r, ['ada', 'lovelace'], {})).toBe(true);

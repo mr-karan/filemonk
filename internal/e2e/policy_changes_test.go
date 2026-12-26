@@ -141,9 +141,6 @@ func TestRequirePasswordAppliesToExistingLinks(t *testing.T) {
 	// It asks for the password rather than vanishing: 401, not the 404 the
 	// policy hands a link it will not serve at all.
 	rr = env.Request(http.MethodGet, "/api/v1/s/"+protected, nil, "")
-	if rr.Code == http.StatusNotFound {
-		t.Errorf("a password-protected link was killed by the password policy: %d %s", rr.Code, rr.Body.String())
-	}
 	if rr.Code != http.StatusUnauthorized {
 		t.Errorf("protected link returned %d, want 401 asking for the password", rr.Code)
 	}

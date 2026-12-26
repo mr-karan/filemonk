@@ -31,6 +31,9 @@ func TestApplicationRoutes(t *testing.T) {
 			}
 		})
 	}
+
+	user := env.CreateUser("user@test.com", "User", false)
+	env.AssertStatus(env.Request(http.MethodGet, "/api/v1/admin/jobs", nil, env.GetToken(user)), http.StatusForbidden)
 }
 
 func TestProjectMiddlewareReturnsJSONErrors(t *testing.T) {

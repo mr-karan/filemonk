@@ -405,6 +405,8 @@ type trashEntry struct {
 type trashView struct {
 	ProjectView
 	Entries []trashEntry
+	// Truncated means the trash holds older entries than the ones listed.
+	Truncated bool
 	// RetentionDays is how long an entry stays restorable. 0 means the trash
 	// is kept until someone empties it.
 	RetentionDays int
@@ -421,10 +423,15 @@ func (s *Server) TrashPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rows, err := s.deps.Tree.ListTrash(r.Context(), project.ID, repository.TrashListLimit)
+	// One more than the page shows tells whether there are others.
+	rows, err := s.deps.Tree.ListTrash(r.Context(), project.ID, repository.TrashListLimit+1)
 	if err != nil {
 		s.handleError(w, r, err)
 		return
+	}
+	truncated := len(rows) > repository.TrashListLimit
+	if truncated {
+		rows = rows[:repository.TrashListLimit]
 	}
 
 	entries := make([]trashEntry, 0, len(rows))
@@ -456,6 +463,7 @@ func (s *Server) TrashPage(w http.ResponseWriter, r *http.Request) {
 	data := trashView{
 		ProjectView:   s.projectPage(r, "Trash · "+project.Name, "project."+project.Slug+".trash", project, capabilities),
 		Entries:       entries,
+		Truncated:     truncated,
 		RetentionDays: s.deps.Settings.Get().TrashRetentionDays,
 	}
 

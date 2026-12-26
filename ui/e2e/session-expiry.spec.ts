@@ -30,7 +30,6 @@ test('renews an expired access cookie during an account API write', async ({ pag
   await renewed
   await page.keyboard.press('Escape')
   const token = page.locator(`[data-cy="token-row"][data-name="${name}"]`)
-  await expect(token).toContainText('Read only')
   await token.locator('[data-cy="btn-revoke"]').click()
   await page.locator('dialog[open] [data-confirm-ok]').click()
   await expect(token).toContainText('Revoked')

@@ -80,7 +80,7 @@ func (h *ShareHandler) linksEnabled() bool {
 func (h *ShareHandler) RegisterProjectRoutes(r chi.Router) {
 	r.Post("/", h.Create)
 	r.Get("/", h.List)
-	r.Delete("/{token}", h.Revoke)
+	r.Delete("/{id}", h.Revoke)
 }
 
 func (h *ShareHandler) RegisterPublicRoutes(r, uploads chi.Router, renderZIPError ZIPErrorRenderer) {
@@ -173,6 +173,11 @@ func (h *ShareHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if req.MaxDownloads != nil && *req.MaxDownloads <= 0 {
+		BadRequest(w, "max_downloads must be greater than zero; omit it for no limit")
+		return
+	}
+
 	metadata, err := h.tree.ResourceAuditMetadata(r.Context(), project.ID, req.ResourceType, req.ResourceID)
 	if err != nil {
 		InternalError(w, "failed to get resource")
@@ -232,7 +237,19 @@ func (h *ShareHandler) Create(w http.ResponseWriter, r *http.Request) {
 func (h *ShareHandler) List(w http.ResponseWriter, r *http.Request) {
 	project := middleware.Project(r.Context())
 
-	shares, err := h.shareRepo.ListByProject(r.Context(), project.ID)
+	var shares []*model.ShareLink
+	var err error
+	if query := r.URL.Query(); query.Has("resource_type") || query.Has("resource_id") {
+		resourceType := model.ResourceType(query.Get("resource_type"))
+		resourceID, parseErr := uuid.Parse(query.Get("resource_id"))
+		if parseErr != nil || !resourceType.IsValid() {
+			BadRequest(w, "resource_type and resource_id must name one file or folder")
+			return
+		}
+		shares, err = h.shareRepo.ListByResource(r.Context(), project.ID, resourceType, resourceID)
+	} else {
+		shares, err = h.shareRepo.ListByProject(r.Context(), project.ID)
+	}
 	if err != nil {
 		InternalError(w, "failed to list share links")
 		return
@@ -245,14 +262,18 @@ func (h *ShareHandler) Revoke(w http.ResponseWriter, r *http.Request) {
 	project := middleware.Project(r.Context())
 
 	user := middleware.User(r.Context())
-	token := chi.URLParam(r, "token")
+	id, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		BadRequest(w, "invalid share link id")
+		return
+	}
 
-	share, err := h.shareRepo.GetByToken(r.Context(), token)
+	share, err := h.shareRepo.GetInProject(r.Context(), id, project.ID)
 	if err != nil {
 		InternalError(w, "failed to get share link")
 		return
 	}
-	if share == nil || share.ProjectID != project.ID {
+	if share == nil {
 		NotFound(w, "share link not found")
 		return
 	}
@@ -263,7 +284,7 @@ func (h *ShareHandler) Revoke(w http.ResponseWriter, r *http.Request) {
 		slog.WarnContext(r.Context(), "failed to get revoked link resource", "error", err)
 	}
 	maps.Copy(metadata, resource)
-	if err := h.shareRepo.Revoke(r.Context(), token); err != nil {
+	if err := h.shareRepo.Revoke(r.Context(), share.ID); err != nil {
 		InternalError(w, "failed to revoke share link")
 		return
 	}
@@ -321,7 +342,11 @@ func (h *ShareHandler) accessLink(w http.ResponseWriter, r *http.Request, share 
 		response.MimeType = file.MimeType
 	case model.ResourceTypeFolder:
 		folder, err := h.tree.GetProjectFolder(r.Context(), share.ResourceID, share.ProjectID)
-		if err != nil || folder == nil {
+		if err != nil {
+			InternalError(w, "failed to get folder")
+			return
+		}
+		if folder == nil {
 			NotFound(w, "folder not found")
 			return
 		}
@@ -453,7 +478,11 @@ func (h *ShareHandler) downloadFile(w http.ResponseWriter, r *http.Request, shar
 	}
 
 	result, err := h.tree.GetFileWithProject(r.Context(), fileID)
-	if err != nil || result == nil {
+	if err != nil {
+		InternalError(w, "failed to get file")
+		return
+	}
+	if result == nil {
 		NotFound(w, "file not found")
 		return
 	}
@@ -462,7 +491,11 @@ func (h *ShareHandler) downloadFile(w http.ResponseWriter, r *http.Request, shar
 
 func (h *ShareHandler) readLinkedFile(w http.ResponseWriter, r *http.Request, share *model.ShareLink) (*model.File, bool) {
 	result, err := h.tree.GetFileWithProject(r.Context(), share.ResourceID)
-	if err != nil || result == nil {
+	if err != nil {
+		InternalError(w, "failed to get file")
+		return nil, false
+	}
+	if result == nil {
 		NotFound(w, "file not found")
 		return nil, false
 	}
@@ -525,7 +558,11 @@ func (h *ShareHandler) resolveSharedFolder(w http.ResponseWriter, r *http.Reques
 	}
 
 	folder, err := h.tree.GetFolder(r.Context(), folderID)
-	if err != nil || folder == nil {
+	if err != nil {
+		InternalError(w, "failed to get folder")
+		return nil, false
+	}
+	if folder == nil {
 		NotFound(w, "folder not found")
 		return nil, false
 	}

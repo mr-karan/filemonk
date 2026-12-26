@@ -23,7 +23,11 @@ func (h *ShareHandler) uploadToLink(w http.ResponseWriter, r *http.Request, shar
 	}
 
 	folder, err := h.tree.GetProjectFolder(r.Context(), share.ResourceID, share.ProjectID)
-	if err != nil || folder == nil {
+	if err != nil {
+		InternalError(w, "failed to get folder")
+		return
+	}
+	if folder == nil {
 		NotFound(w, "share link not found")
 		return
 	}
@@ -58,6 +62,10 @@ func (h *ShareHandler) uploadToLink(w http.ResponseWriter, r *http.Request, shar
 		FolderID: folder.ID, Name: name, Size: header.Size, MimeType: header.Header.Get("Content-Type"), Body: part,
 	})
 	if err != nil {
+		// A full quota is a 507, but not a fault in this instance.
+		if classifyFileError(err).status == 0 {
+			recordUploadFailure(r, "share_link", http.StatusInternalServerError)
+		}
 		writeJSONUploadError(w, err, "failed to upload file")
 		return
 	}

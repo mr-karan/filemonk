@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/mr-karan/filemonk/internal/httpx"
 	"github.com/mr-karan/filemonk/internal/service"
 	"github.com/mr-karan/filemonk/ui"
 )
@@ -182,9 +183,5 @@ func (r *Renderer) HTML(w http.ResponseWriter, status int, name string, data any
 		return err
 	}
 
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.WriteHeader(status)
-	_, err := buf.WriteTo(w)
-
-	return err
+	return httpx.WriteBody(w, status, "text/html; charset=utf-8", buf.Bytes())
 }

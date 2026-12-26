@@ -124,7 +124,7 @@ func TestShareDownloadRechecksLinkAtReservation(t *testing.T) {
 		{
 			name: "revoked limited link", limit: &limit,
 			end: func(ctx context.Context, link *model.ShareLink) error {
-				return env.ShareLinkRepo.Revoke(ctx, link.Token)
+				return env.ShareLinkRepo.Revoke(ctx, link.ID)
 			},
 		},
 		{

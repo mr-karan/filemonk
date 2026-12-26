@@ -259,19 +259,14 @@ func TestStorageCredentials_RoundTripAndNeverReturned(t *testing.T) {
 	}
 
 	// And no API response carries it either.
-	for _, path := range []string{
-		"/api/v1/admin/settings/storage",
-		"/api/v1/admin/settings/system",
-	} {
-		rr := f.request(t, "GET", path, nil)
-		if rr.Code != http.StatusOK {
-			t.Fatalf("GET %s: expected 200, got %d: %s", path, rr.Code, rr.Body.String())
-		}
-		assertNoSecrets(t, path, rr.Body.String())
+	rr := f.request(t, "GET", "/api/v1/admin/settings/storage", nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200 listing storage, got %d: %s", rr.Code, rr.Body.String())
 	}
+	assertNoSecrets(t, "the storage section", rr.Body.String())
 
 	// Including the response to the write that supplied it.
-	rr := f.request(t, "PUT", "/api/v1/admin/settings/storage/"+view.ID.String()+"/credentials", map[string]string{
+	rr = f.request(t, "PUT", "/api/v1/admin/settings/storage/"+view.ID.String()+"/credentials", map[string]string{
 		"credential_mode":   repository.CredentialModeStored,
 		"access_key_id":     probeAccessKey,
 		"secret_access_key": probeSecretKey,

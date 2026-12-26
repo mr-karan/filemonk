@@ -69,4 +69,30 @@ test.describe('Admin group membership', () => {
       if (groupID) await page.request.delete(`/api/v1/groups/${groupID}`)
     }
   })
+
+  test('saving limits keeps the sizes nobody edited', async ({ page }) => {
+    await login(page)
+    const created = await page.request.post('/api/v1/groups', { data: { name: `E2E Small Limits ${Date.now()}` } })
+    expect(created.ok(), await created.text()).toBeTruthy()
+    const groupID = (await created.json()).data.id
+
+    try {
+      const limits = { storage_quota_bytes: 1500 * 1024 ** 2, max_file_size_bytes: 5 * 1024 ** 2, default_ttl_days: null }
+      const stored = await page.request.put(`/api/v1/groups/${groupID}/limits`, { data: limits })
+      expect(stored.ok(), await stored.text()).toBeTruthy()
+
+      await page.goto(`/admin/groups/${groupID}`)
+      await page.locator('[data-cy="btn-edit-limits"]').click()
+      await expect(page.locator('[data-cy="limit-max-file"]')).toHaveValue('5')
+      await expect(page.locator('[data-cy="limit-max-file-unit"]')).toHaveValue('MiB')
+
+      const [request] = await Promise.all([
+        page.waitForRequest((r) => r.method() === 'PUT' && r.url().endsWith(`/groups/${groupID}/limits`)),
+        page.locator('[data-cy="btn-save-limits"]').click(),
+      ])
+      expect(request.postDataJSON()).toEqual(limits)
+    } finally {
+      await page.request.delete(`/api/v1/groups/${groupID}`)
+    }
+  })
 })

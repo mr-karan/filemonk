@@ -280,9 +280,20 @@ func (rt *RefreshToken) IsValid() bool {
 	return true
 }
 
+// refreshTokenCleanupBatch keeps each delete in a short transaction of its own.
+const refreshTokenCleanupBatch = 1000
+
 func (r *TokenRepository) CleanupExpired(ctx context.Context) error {
-	if err := r.db.Queries.CleanupExpiredRefreshTokens(ctx); err != nil {
-		return fmt.Errorf("cleaning up expired refresh tokens: %w", err)
+	if err := r.db.Queries.DeleteRevokedRefreshTokens(ctx); err != nil {
+		return fmt.Errorf("deleting revoked refresh tokens: %w", err)
 	}
-	return nil
+	for {
+		deleted, err := r.db.Queries.DeleteExpiredRefreshTokens(ctx, refreshTokenCleanupBatch)
+		if err != nil {
+			return fmt.Errorf("deleting expired refresh tokens: %w", err)
+		}
+		if deleted < refreshTokenCleanupBatch {
+			return nil
+		}
+	}
 }

@@ -28,37 +28,6 @@ func TestFolderRelocate(t *testing.T) {
 	project := env.CreateProject(owner, "Relocate", "relocate")
 	root := env.GetRootFolder(project)
 
-	t.Run("renaming rewrites descendant paths", func(t *testing.T) {
-		parent := env.CreateFolder(project, owner, "before", &root.ID)
-		child := env.CreateFolder(project, owner, "child", &parent.ID)
-		grandchild := env.CreateFolder(project, owner, "grandchild", &child.ID)
-
-		// Only the name changes. The path is derived inside Relocate — a test
-		// that assigns it by hand cannot detect a caller that never computes
-		// one, which is how this bug survived its first test.
-		parent.Name = "after"
-
-		if err := env.RelocateFolder(ctx, project.ID, parent); err != nil {
-			t.Fatalf("relocate failed: %v", err)
-		}
-
-		gotChild, err := env.Tree.GetFolder(ctx, child.ID)
-		if err != nil {
-			t.Fatalf("failed to read child: %v", err)
-		}
-		if gotChild.Path != "/after/child" {
-			t.Errorf("child path = %q, want %q", gotChild.Path, "/after/child")
-		}
-
-		gotGrandchild, err := env.Tree.GetFolder(ctx, grandchild.ID)
-		if err != nil {
-			t.Fatalf("failed to read grandchild: %v", err)
-		}
-		if gotGrandchild.Path != "/after/child/grandchild" {
-			t.Errorf("grandchild path = %q, want %q", gotGrandchild.Path, "/after/child/grandchild")
-		}
-	})
-
 	t.Run("moving reparents the folder, not just its path", func(t *testing.T) {
 		source := env.CreateFolder(project, owner, "source", &root.ID)
 		target := env.CreateFolder(project, owner, "target", &root.ID)

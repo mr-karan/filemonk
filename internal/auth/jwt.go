@@ -15,6 +15,10 @@ import (
 
 var ErrInvalidToken = errors.New("invalid token")
 
+// clockSkew backdates nbf, so a replica whose clock is behind accepts a token
+// another one just issued. jwt.WithLeeway would also extend exp.
+const clockSkew = 30 * time.Second
+
 type Claims struct {
 	UserID          uuid.UUID `json:"sub"`
 	Email           string    `json:"email"`
@@ -48,7 +52,7 @@ func (m *JWTManager) GenerateAccessToken(user *model.User) (string, error) {
 		RegisteredClaims: jwt.RegisteredClaims{
 			ExpiresAt: jwt.NewNumericDate(time.Now().Add(m.accessExpiry)),
 			IssuedAt:  jwt.NewNumericDate(time.Now()),
-			NotBefore: jwt.NewNumericDate(time.Now()),
+			NotBefore: jwt.NewNumericDate(time.Now().Add(-clockSkew)),
 			Issuer:    "filemonk",
 		},
 	}

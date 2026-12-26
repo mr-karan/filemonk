@@ -138,7 +138,9 @@ database stops accepting them, the buffer fills and entries are lost. The
 
 The first three should be zero. The last one should be small and steady. The checks
 cover [part of the storage on each run](../features/storage.md#integrity-checks),
-and a finding stays until a full pass finds nothing.
+and a finding stays until a full pass finds nothing. The next checksum pass can be
+7 days away. To start it now, run `storage_reconciler` under
+**Administration > Jobs**.
 
 | Metric | Labels |
 |---|---|
@@ -155,7 +157,7 @@ and a finding stays until a full pass finds nothing.
 |---|---|---|
 | `filemonk_http_requests_total` | `method`, `path`, `status` | `status` is a bucket: `2xx`, `4xx`, and so on |
 | `filemonk_http_request_duration_seconds` | `method`, `path` | Histogram |
-| `filemonk_http_response_size_bytes` | `method`, `path` | Histogram, spans an API reply to a streamed download |
+| `filemonk_http_response_size_bytes` | `method`, `path` | Histogram of bytes sent, after compression. Spans an API reply to a streamed download |
 
 In `path`, an ID becomes `:id`.
 

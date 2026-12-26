@@ -36,43 +36,6 @@ func TestHealthEndpoint(t *testing.T) {
 	}
 }
 
-func TestAuth_LoginWithPassword(t *testing.T) {
-	env := testutil.NewTestEnv(t)
-	defer env.Close()
-
-	user := env.CreateUser("test@example.com", "Test User", false)
-
-	rr := login(env, user.Email, "password123")
-	env.AssertStatus(rr, http.StatusOK)
-
-	data := env.ParseResponse(rr)["data"].(map[string]interface{})
-	access, _ := data["access_token"].(string)
-	refresh, _ := data["refresh_token"].(string)
-	if access == "" || refresh == "" {
-		t.Fatal("login did not issue an access and refresh token")
-	}
-
-	rr = env.Request(http.MethodGet, "/api/v1/users/me", nil, access)
-	env.AssertStatus(rr, http.StatusOK)
-	if got := env.ParseResponse(rr)["data"].(map[string]interface{})["email"]; got != user.Email {
-		t.Errorf("authenticated email = %v, want %q", got, user.Email)
-	}
-}
-
-func TestAuth_LoginWrongPassword(t *testing.T) {
-	env := testutil.NewTestEnv(t)
-	defer env.Close()
-
-	env.CreateUser("test@example.com", "Test User", false)
-
-	rr := env.Request("POST", "/api/v1/auth/login", map[string]string{
-		"email":    "test@example.com",
-		"password": "wrongpassword",
-	}, "")
-
-	env.AssertStatus(rr, http.StatusUnauthorized)
-}
-
 func TestAuth_UnauthorizedWithoutToken(t *testing.T) {
 	env := testutil.NewTestEnv(t)
 	defer env.Close()
@@ -143,24 +106,6 @@ func TestProjects_InstanceAdminListsProjectsWithoutMembership(t *testing.T) {
 	}
 	if slug := projects[0].(map[string]interface{})["slug"]; slug != "owner-project" {
 		t.Errorf("listed project slug = %v, want owner-project", slug)
-	}
-}
-
-func TestProjects_GetBySlug(t *testing.T) {
-	env := testutil.NewTestEnv(t)
-	defer env.Close()
-
-	user := env.CreateUser("test@example.com", "Test User", false)
-	project := env.CreateProject(user, "Test Project", "test-project")
-	token := env.GetToken(user)
-
-	rr := env.Request("GET", "/api/v1/projects/"+project.Slug, nil, token)
-	env.AssertStatus(rr, http.StatusOK)
-
-	resp := env.ParseResponse(rr)
-	data := resp["data"].(map[string]interface{})
-	if data["name"] != "Test Project" {
-		t.Errorf("Expected name 'Test Project', got %v", data["name"])
 	}
 }
 

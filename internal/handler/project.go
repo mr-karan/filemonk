@@ -60,7 +60,10 @@ func (h *ProjectHandler) List(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	limit, offset := pageParams(r, 50, 100)
+	limit, offset, ok := pageParams(w, r, 50, 100)
+	if !ok {
+		return
+	}
 
 	projects, total, err := authorization.ListAccessibleProjects(r.Context(), h.projectRepo, authorization.PrincipalFromUser(user), limit, offset)
 	if err != nil {
@@ -134,8 +137,7 @@ func (h *ProjectHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if req.Name == "" {
-		BadRequest(w, "name is required")
+	if !requireName(w, &req.Name) {
 		return
 	}
 
@@ -305,7 +307,10 @@ func (h *ProjectHandler) Update(w http.ResponseWriter, r *http.Request) {
 		project.DefaultTTLDays = req.DefaultTTLDays.value
 	}
 
-	if req.Name != nil {
+	if req.Name != nil && *req.Name != project.Name {
+		if !requireName(w, req.Name) {
+			return
+		}
 		project.Name = *req.Name
 	}
 	if req.Description != nil {
@@ -429,6 +434,18 @@ func (h *ProjectHandler) validProjectLifetime(w http.ResponseWriter, days *int) 
 	}
 	if days != nil && *days <= 0 {
 		BadRequest(w, "default file lifetime must be greater than zero")
+		return false
+	}
+	return true
+}
+
+// requireName trims name in place, so spaces alone do not count as a name.
+// An update calls it only for a changed name: older versions stored blank ones,
+// and a form that sends one back must still save.
+func requireName(w http.ResponseWriter, name *string) bool {
+	*name = strings.TrimSpace(*name)
+	if *name == "" {
+		BadRequest(w, "name is required")
 		return false
 	}
 	return true

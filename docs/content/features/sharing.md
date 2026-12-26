@@ -25,7 +25,9 @@ or `admin`, or a custom role that includes sharing.
 
 ![The Links tab of the share dialog, with an optional password, an expiry, a download limit, and two existing links](../screenshots/07-share-link.png){ width="1760" height="1180" }
 
-Open the **Links** tab, choose the options, and select **Create link**.
+Open the **Links** tab, choose the options, and select **Create link**. Copy the
+address before you close the dialog. FileMonk stores only a hash of it and cannot
+show it again. If you lose the address, create a new link and revoke the old one.
 
 - **Password.** Visitors see nothing about the file, not even its name, until they
   enter it.
@@ -152,6 +154,7 @@ Set `FILEMONK_TOKEN` to a [token](../api/overview.md) that can write.
 API=https://files.example.com/api/v1
 
 # Create a public link. Its address is https://files.example.com/s/ plus data.token.
+# Only this response has the token. Keep data.id to revoke the link.
 curl --fail-with-body -X POST "$API/projects/marketing/share-links" \
   -H "Authorization: Bearer $FILEMONK_TOKEN" \
   -H "Content-Type: application/json" \

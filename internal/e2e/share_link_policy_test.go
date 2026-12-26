@@ -7,6 +7,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -115,9 +116,17 @@ func TestShareLinkCanBeRevokedWhileFolderIsTrashed(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	otherPath := "/api/v1/projects/" + otherProject.Slug + "/share-links/" + link
+	res := env.Request(http.MethodGet, path, nil, token)
+	env.AssertStatus(res, http.StatusOK)
+	listed := env.ParseResponse(res)["data"].([]any)[0].(map[string]any)
+	if _, ok := listed["token"]; ok || strings.Contains(res.Body.String(), link) {
+		t.Errorf("listing returned the link token: %s", res.Body.String())
+	}
+	id := listed["id"].(string)
+
+	otherPath := "/api/v1/projects/" + otherProject.Slug + "/share-links/" + id
 	env.AssertStatus(env.Request(http.MethodDelete, otherPath, nil, token), http.StatusNotFound)
-	res := env.Request(http.MethodDelete, path+"/"+link, nil, token)
+	res = env.Request(http.MethodDelete, path+"/"+id, nil, token)
 	if res.Code != http.StatusNoContent {
 		t.Errorf("revoking trashed folder link returned %d, want 204", res.Code)
 	}
@@ -172,6 +181,52 @@ func TestDisabledDropLinkIsUnavailableOnEveryPublicRoute(t *testing.T) {
 		}
 	}
 	env.AssertStatus(env.Request(http.MethodGet, read+"/contents", nil, ""), http.StatusOK)
+}
+
+func TestShareLinkListFiltersByResource(t *testing.T) {
+	env := testutil.NewTestEnv(t)
+	defer env.Close()
+
+	owner := env.CreateUser("share-filter@test.com", "Owner", true)
+	project := env.CreateProject(owner, "Filter", "share-filter")
+	otherProject := env.CreateProject(owner, "Other", "share-filter-other")
+	root := env.GetRootFolder(project)
+	folder := env.CreateFolder(project, owner, "shared", &root.ID)
+	token := env.GetToken(owner)
+	path := "/api/v1/projects/" + project.Slug + "/share-links"
+	createFolderLink(t, env, path, token, root.ID, false)
+	createFolderLink(t, env, path, token, folder.ID, false)
+
+	filter := "?resource_type=folder&resource_id=" + folder.ID.String()
+	otherPath := "/api/v1/projects/" + otherProject.Slug + "/share-links"
+	for _, tc := range []struct {
+		name, path string
+		want       []uuid.UUID
+	}{
+		{"no filter", path, []uuid.UUID{folder.ID, root.ID}},
+		{"one folder", path + filter, []uuid.UUID{folder.ID}},
+		{"file with the folder's ID", path + strings.Replace(filter, "folder", "file", 1), []uuid.UUID{}},
+		{"other project", otherPath + filter, []uuid.UUID{}},
+	} {
+		res := env.Request(http.MethodGet, tc.path, nil, token)
+		env.AssertStatus(res, http.StatusOK)
+		got := []uuid.UUID{}
+		for _, link := range env.ParseResponse(res)["data"].([]any) {
+			got = append(got, uuid.MustParse(link.(map[string]any)["resource_id"].(string)))
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: listed links for %v, want %v", tc.name, got, tc.want)
+		}
+	}
+
+	for _, query := range []string{
+		"?resource_type=project&resource_id=" + folder.ID.String(),
+		"?resource_type=folder&resource_id=nope",
+		"?resource_type=folder",
+		"?resource_id=" + folder.ID.String(),
+	} {
+		env.AssertStatus(env.Request(http.MethodGet, path+query, nil, token), http.StatusBadRequest)
+	}
 }
 
 type shareLinkLookupCounter struct {

@@ -82,7 +82,10 @@ type SharedListResponse struct {
 func (h *SharedHandler) List(w http.ResponseWriter, r *http.Request) {
 	user := middleware.User(r.Context())
 
-	limit, offset := pageParams(r, 50, 100)
+	limit, offset, ok := pageParams(w, r, 50, 100)
+	if !ok {
+		return
+	}
 
 	sharedFiles, fileTotal, err := h.shareRepo.ListSharedFiles(r.Context(), user.ID, limit, offset)
 	if err != nil {

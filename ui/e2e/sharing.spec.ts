@@ -321,6 +321,14 @@ test.describe('Sharing with people', () => {
     const url = await page.locator('[data-cy="share-url"]').first().inputValue()
     const token = url.split('/s/')[1]
 
+    // The address is shown once. Reopening the dialog lists the link without it.
+    await page.keyboard.press('Escape')
+    await page.locator('tr[data-name="linked.txt"] .row-actions > ot-dropdown > button').click()
+    await page.locator('tr[data-name="linked.txt"] [data-cy="btn-share"]').click()
+    await page.click('[data-cy="tab-links"]')
+    await expect(page.locator('[data-cy="btn-revoke-link"]')).toHaveCount(1, { timeout: 15_000 })
+    await expect(page.locator('[data-cy="share-url"]')).toHaveCount(0)
+
     // Prove it resolved first — otherwise "revoked" is indistinguishable
     // from "never worked".
     const before = await page.request.get(`/api/v1/s/${token}`)
@@ -328,7 +336,7 @@ test.describe('Sharing with people', () => {
 
     await page.click('[data-cy="btn-revoke-link"]')
     await page.locator('dialog[open] [data-confirm-ok]').click()
-    await expect(page.locator('[data-cy="share-url"]')).toHaveCount(0, { timeout: 15_000 })
+    await expect(page.locator('[data-cy="btn-revoke-link"]')).toHaveCount(0, { timeout: 15_000 })
 
     const resp = await page.request.get(`/api/v1/s/${token}`)
     expect(resp.ok()).toBeFalsy()

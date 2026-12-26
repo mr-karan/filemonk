@@ -1,6 +1,6 @@
 -- name: CreateShareLink :one
 INSERT INTO share_links (
-    id, token, resource_type, resource_id, password_hash, expires_at,
+    id, token_hash, resource_type, resource_id, password_hash, expires_at,
     max_downloads, created_by, allow_upload, project_id
 )
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, (
@@ -18,16 +18,21 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, (
 RETURNING *;
 
 -- name: GetShareLinkByToken :one
-SELECT sl.* FROM share_links sl WHERE token = $1
+SELECT sl.* FROM share_links sl WHERE token_hash = $1
   AND NOT EXISTS (SELECT 1 FROM personal_workspace_status s WHERE s.project_id = sl.project_id AND NOT s.available);
+
+-- name: GetShareLinkInProject :one
+SELECT * FROM share_links WHERE id = $1 AND project_id = $2;
 
 -- name: ListActiveShareLinksByProject :many
 SELECT * FROM share_links
-WHERE is_active = TRUE AND project_id = $1
+WHERE is_active = TRUE AND project_id = sqlc.arg('project_id')
+  AND (sqlc.narg('resource_type')::resource_type IS NULL OR resource_type = sqlc.narg('resource_type'))
+  AND (sqlc.narg('resource_id')::uuid IS NULL OR resource_id = sqlc.narg('resource_id'))
 ORDER BY created_at DESC;
 
 -- name: RevokeShareLink :one
-UPDATE share_links SET is_active = FALSE WHERE token = $1 RETURNING id;
+UPDATE share_links SET is_active = FALSE WHERE id = $1 RETURNING id;
 
 -- name: TryIncrementShareLinkDownloadCount :one
 UPDATE share_links

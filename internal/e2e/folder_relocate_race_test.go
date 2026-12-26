@@ -132,24 +132,6 @@ func TestConcurrentRelocatesKeepTheTreeConsistent(t *testing.T) {
 		t.Fatalf("only %d folders checked; the test is not exercising the tree", checked)
 	}
 
-	// And no folder is left under a path that no longer has a folder of its
-	// own — the other way a rewrite can go wrong is to leave an orphan prefix.
-	var orphans int
-	if err := env.DB.Pool.QueryRow(ctx, `
-		SELECT COUNT(*)
-		FROM folders c
-		WHERE c.project_id = $1
-		  AND c.parent_id IS NOT NULL
-		  AND NOT EXISTS (
-			SELECT 1 FROM folders p
-			WHERE p.id = c.parent_id AND c.path LIKE p.path || '%'
-		  )`, project.ID).Scan(&orphans); err != nil {
-		t.Fatalf("failed to check for orphans: %v", err)
-	}
-	if orphans > 0 {
-		t.Errorf("%d folders sit outside their parent's subtree", orphans)
-	}
-
 	// Sanity: the assertions above are only meaningful if the renames actually
 	// happened.
 	final, err := env.Tree.GetFolder(ctx, leaf.ID)

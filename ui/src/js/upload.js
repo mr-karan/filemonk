@@ -21,7 +21,7 @@ const CONFLICT_MESSAGES = {
 
 // Chunk size is a browser transfer preference, independent of storage blocks.
 const FALLBACK_CHUNK_SIZE = 5 * 1024 * 1024;
-function chunkSize() {
+export function chunkSize() {
   const configured = config.limits?.chunkSize;
   return typeof configured === 'number' && configured > 0 ? configured : FALLBACK_CHUNK_SIZE;
 }
@@ -113,7 +113,7 @@ function sendChunk(url, offset, blob, onProgress, signal, onName) {
 
     xhr.addEventListener('load', () => {
       if (xhr.status < 200 || xhr.status >= 300) {
-        const error = uploadError(xhr.responseText, xhr.status, 'Upload failed', xhr.getResponseHeader('Content-Type'));
+        const error = uploadError(xhr.responseText, xhr.status, 'Upload failed', xhr.getResponseHeader('Content-Type') || '');
         error.terminal = xhr.getResponseHeader('Upload-Failed') === 'true';
         error.sessionExpired = xhr.status === 401 && xhr.getResponseHeader('X-FileMonk-Session') === 'expired';
         reject(error);

@@ -14,7 +14,7 @@ function component({ group, members, projects, grantRole }) {
     grantProjectID: '',
     grantRoleValue: grantRole,
 
-    limits: { quotaGiB: '', maxFileGiB: '', ttlDays: '' },
+    limits: { quota: u.storageQuotaInput(null), maxFile: u.storageQuotaInput(null), ttlDays: '' },
 
     get addableUsers() {
       const inTeam = new Set(this.members.map((m) => m.id));
@@ -27,8 +27,8 @@ function component({ group, members, projects, grantRole }) {
 
     openLimits() {
       this.limits = {
-        quotaGiB: u.bytesToUnit(this.group.storage_quota_bytes),
-        maxFileGiB: u.bytesToUnit(this.group.max_file_size_bytes),
+        quota: u.storageQuotaInput(this.group.storage_quota_bytes, 'GiB'),
+        maxFile: u.storageQuotaInput(this.group.max_file_size_bytes, 'GiB'),
         ttlDays: this.group.default_ttl_days ? String(this.group.default_ttl_days) : '',
       };
       this.$refs.limitsDialog.showModal();
@@ -38,8 +38,8 @@ function component({ group, members, projects, grantRole }) {
       const days = Number(this.limits.ttlDays);
 
       await api('team', `/groups/${this.group.id}/limits`, 'PUT', {
-        storage_quota_bytes: u.bytesFromUnit(this.limits.quotaGiB),
-        max_file_size_bytes: u.bytesFromUnit(this.limits.maxFileGiB),
+        storage_quota_bytes: u.bytesFromUnit(this.limits.quota.value, this.limits.quota.unit),
+        max_file_size_bytes: u.bytesFromUnit(this.limits.maxFile.value, this.limits.maxFile.unit),
         default_ttl_days: this.limits.ttlDays === '' || days <= 0 ? null : Math.round(days),
       });
 

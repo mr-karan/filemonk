@@ -6,8 +6,10 @@ import (
 	"mime"
 	"net/http"
 	"path"
-	"strconv"
 	"strings"
+
+	"github.com/mr-karan/filemonk/internal/httpx"
+	"github.com/mr-karan/filemonk/internal/middleware"
 )
 
 var (
@@ -54,7 +56,7 @@ func (s *Server) handleError(w http.ResponseWriter, r *http.Request, err error) 
 		s.errorPage(w, r, http.StatusForbidden, "Not allowed",
 			"You do not have permission to view this.")
 	default:
-		s.deps.Logger.Error("page failed", "path", r.URL.Path, "error", err)
+		s.deps.Logger.Error("page failed", "path", middleware.RedactPath(r.URL.Path), "error", err)
 		s.errorPage(w, r, http.StatusInternalServerError, "Something went wrong",
 			"The page could not be loaded. Try again in a moment.")
 	}
@@ -99,7 +101,7 @@ func staticHandler(root fs.FS, embedded bool, version string) http.Handler {
 		if embedded {
 			w.Header().Set("Vary", "Accept-Encoding")
 		}
-		if embedded && acceptsGzip(r.Header.Get("Accept-Encoding")) && r.Header.Get("Range") == "" {
+		if embedded && httpx.AcceptsGzip(r.Header.Get("Accept-Encoding")) && r.Header.Get("Range") == "" {
 			compressedPath := strings.TrimPrefix(r.URL.Path, "/") + ".gz"
 			if _, err := fs.Stat(dist, compressedPath); err == nil {
 				clone := r.Clone(r.Context())
@@ -117,37 +119,4 @@ func staticHandler(root fs.FS, embedded bool, version string) http.Handler {
 
 		files.ServeHTTP(w, r)
 	})
-}
-
-func acceptsGzip(header string) bool {
-	var wildcard *bool
-	for _, value := range strings.Split(header, ",") {
-		parts := strings.Split(strings.TrimSpace(value), ";")
-		encoding := strings.ToLower(strings.TrimSpace(parts[0]))
-		if encoding != "gzip" && encoding != "*" {
-			continue
-		}
-		quality := 1.0
-		for _, parameter := range parts[1:] {
-			name, raw, found := strings.Cut(strings.TrimSpace(parameter), "=")
-			if !found || !strings.EqualFold(strings.TrimSpace(name), "q") {
-				continue
-			}
-			parsed, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
-			if err != nil || parsed < 0 || parsed > 1 {
-				quality = 0
-			} else {
-				quality = parsed
-			}
-			break
-		}
-		allowed := quality > 0
-		if encoding == "gzip" {
-			// An explicit gzip preference overrides a wildcard, regardless of
-			// their order in the header.
-			return allowed
-		}
-		wildcard = &allowed
-	}
-	return wildcard != nil && *wildcard
 }

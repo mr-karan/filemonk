@@ -115,18 +115,6 @@ test.describe('File preview and download', () => {
     expect(await preview.text()).toBe('Same-origin preview bytes')
   })
 
-  test('previewing an image shows the image', async ({ page }) => {
-    const jpeg = fs.readFileSync(path.join(fixtures, 'wallpaper-1.jpg'))
-    await uploadFile(page, 'photo.jpg', jpeg, 'image/jpeg')
-
-    await page.locator('tr[data-name="photo.jpg"] a[data-cy="file-link"]').click()
-
-    const img = page.locator('dialog[data-cy="preview-dialog"] .preview-body img')
-    await expect(img).toBeVisible()
-    // Visible is not decoded; naturalWidth proves real pixels arrived.
-    await expect.poll(() => img.evaluate((el: HTMLImageElement) => el.naturalWidth)).toBeGreaterThan(0)
-  })
-
   test('an image preview renews an expired access cookie', async ({ page, context }) => {
     const jpeg = fs.readFileSync(path.join(fixtures, 'wallpaper-1.jpg'))
     await uploadFile(page, 'expired-session.jpg', jpeg, 'image/jpeg')
