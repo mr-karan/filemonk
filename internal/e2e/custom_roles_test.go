@@ -222,6 +222,80 @@ func TestPurgedItemsDoNotKeepARoleInUse(t *testing.T) {
 	})
 }
 
+// Only a purge removes shares. An item that is live, or in the trash and later
+// restored, keeps them, also while something else is purged.
+func TestSharesSurviveTheTrash(t *testing.T) {
+	env := testutil.NewTestEnv(t)
+	owner := env.CreateUser("kept-owner@test.com", "Owner", true)
+	reader := env.CreateUser("kept-reader@test.com", "Reader", false)
+	token, readerToken := env.GetToken(owner), env.GetToken(reader)
+	project := env.CreateProject(owner, "Kept shares", "kept-shares")
+	root := env.GetRootFolder(project)
+	base := "/api/v1/projects/" + project.Slug
+
+	folder := env.CreateFolder(project, owner, "folder", &root.ID)
+	child := env.CreateFolder(project, owner, "child", &folder.ID)
+	inside := env.CreateFile(child, owner, "inside.txt", []byte("inside"))
+	file := env.CreateFile(root, owner, "file.txt", []byte("file"))
+	live := env.CreateFile(root, owner, "live.txt", []byte("live"))
+	purged := env.CreateFile(root, owner, "purged.txt", []byte("purged"))
+
+	type item struct {
+		id   uuid.UUID
+		kind model.ResourceType
+	}
+	kept := []item{
+		{folder.ID, model.ResourceTypeFolder}, {child.ID, model.ResourceTypeFolder}, {inside.ID, model.ResourceTypeFile},
+		{file.ID, model.ResourceTypeFile}, {live.ID, model.ResourceTypeFile},
+	}
+	for _, shared := range append(kept, item{purged.ID, model.ResourceTypeFile}) {
+		if err := env.CreateShareGrant(t.Context(), &model.ShareGrant{
+			ProjectID: project.ID, ResourceType: shared.kind, ResourceID: shared.id,
+			SubjectType: model.ShareSubjectUser, SubjectID: reader.ID, Role: model.RoleViewer, CreatedBy: owner.ID,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := env.ShareLinkRepo.Create(t.Context(), &model.ShareLink{
+			Token: shared.id.String(), ResourceType: shared.kind, ResourceID: shared.id, CreatedBy: owner.ID,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	shares := func(id uuid.UUID) (grants, links int) {
+		t.Helper()
+		if err := env.DB.Pool.QueryRow(t.Context(), `SELECT
+			(SELECT COUNT(*) FROM share_grants WHERE resource_id = $1),
+			(SELECT COUNT(*) FROM share_links WHERE resource_id = $1)`, id).Scan(&grants, &links); err != nil {
+			t.Fatal(err)
+		}
+		return grants, links
+	}
+
+	for _, path := range []string{"/files/" + file.ID.String(), "/files/" + purged.ID.String(), "/folders/" + folder.ID.String()} {
+		env.AssertStatus(env.Request(http.MethodDelete, base+path, nil, token), http.StatusNoContent)
+	}
+	env.AssertStatus(env.Request(http.MethodDelete, base+"/trash/"+purged.ID.String(), nil, token), http.StatusNoContent)
+	if grants, links := shares(purged.ID); grants != 0 || links != 0 {
+		t.Errorf("the purged file keeps %d grants and %d links", grants, links)
+	}
+	// A purge of an item that is not in the trash is refused as a whole.
+	env.AssertStatus(env.Request(http.MethodDelete, base+"/trash/"+live.ID.String(), nil, token), http.StatusNotFound)
+
+	for _, id := range []uuid.UUID{file.ID, folder.ID} {
+		if res := env.Request(http.MethodPost, base+"/trash/"+id.String()+"/restore", nil, token); res.Code != http.StatusOK {
+			t.Fatalf("restore returned %d: %s", res.Code, res.Body.String())
+		}
+	}
+	for _, shared := range kept {
+		if grants, links := shares(shared.id); grants != 1 || links != 1 {
+			t.Errorf("%s %s has %d grants and %d links after the restore, want 1 and 1", shared.kind, shared.id, grants, links)
+		}
+		if shared.kind == model.ResourceTypeFile {
+			env.AssertStatus(env.Request(http.MethodGet, "/api/v1/shared/files/"+shared.id.String()+"/download", nil, readerToken), http.StatusOK)
+		}
+	}
+}
+
 func createRole(t *testing.T, env *testutil.TestEnv, token string, body map[string]any) repository.RoleDefinition {
 	t.Helper()
 	rr := env.Request(http.MethodPost, "/api/v1/admin/roles", body, token)
