@@ -67,7 +67,7 @@ a {
   text-decoration: none;
 }
 
-a:hover,
+a:hover:not(:where([data-sort])),
 .source-info a {
   text-decoration: underline;
 }
