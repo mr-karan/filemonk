@@ -48,6 +48,11 @@ func s3ServerURL(t *testing.T) string {
 		}
 		t.Skip("set TEST_S3_ENDPOINT to test the S3 backend against a real server")
 	}
+	// Go reuses the result of a passing test until a file that the test looked
+	// at changes. This file sets the version of the server.
+	if _, err := os.Stat("../../docker-compose.yml"); err != nil {
+		t.Fatal(err)
+	}
 	return endpoint
 }
 
