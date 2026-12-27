@@ -4,7 +4,7 @@ import { createProject, deleteProject, login } from './helpers'
 test('issue, list and revoke a scoped service account token', async ({ page }) => {
   await login(page)
   const slug = await createProject(page, 'Release reports')
-  const name = 'a'.repeat(250)
+  const name = `${Date.now()}-`.padEnd(250, 'a')
   await page.goto('/admin/service-accounts')
   await page.locator('[data-cy="btn-new-service-account"]').click()
   await page.locator('[data-cy="sa-name"]').fill(name)

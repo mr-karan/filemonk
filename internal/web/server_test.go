@@ -3,7 +3,6 @@ package web_test
 import (
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -16,9 +15,7 @@ import (
 
 func webTestEnv(t *testing.T) *testutil.TestEnv {
 	t.Helper()
-	if os.Getenv("TEST_DATABASE_URL") == "" {
-		t.Skip("set TEST_DATABASE_URL to run database-backed page tests")
-	}
+	testutil.RequireDatabase(t)
 	return testutil.NewTestEnv(t)
 }
 

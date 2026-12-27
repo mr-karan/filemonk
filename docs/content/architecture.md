@@ -301,7 +301,13 @@ Administration → Jobs.
 | `object_reaper` | `0 */5 * * * *` (every 5 min) | Deletes queued objects whose 2-hour grace (`object_deletion_grace()`) has passed, in batches of 500 within a one-minute pass budget. **The only code in the system that removes bytes from storage.** A failure retries after 15 minutes and keeps the queue row, while the pass continues draining later entries. |
 | `token_cleanup` | `0 0 * * * *` (hourly) | Deletes refresh tokens in batches of 1,000: every token of a sign-in that has fully expired, and any token more than 7 days past its expiry. |
 | `job_run_cleanup` | `0 0 3 * * *` (daily 03:00) | Prunes job-run history older than 30 days. |
+| `file_ttl_backfill` | On request | Applies the maximum lifetime to existing files, after an administrator selects **Apply to existing files**. |
+| `file_drop_mail` | `0 */1 * * * *` (every minute) | Emails people when files arrive in their file drop. Like the next two jobs, it records the notice before it sends, so a crash in between can lose an email but not repeat one. |
+| `token_expiry_mail` | `0 */5 * * * *` (every 5 min) | Warns people whose access token expires within 7 days. |
+| `storage_warning_mail` | `0 */10 * * * *` (every 10 min) | Warns project administrators when storage is 90% full. |
 | `folder_watch_mail` | `0 */1 * * * *` (every minute) | Emails people about new files in folders they watch. It finds them in `files` by `content_created_at` and checks access just before it sends. It sends first and records after, so a crash in between can repeat an email but not lose one. |
+| `webhook_delivery` | `0 */1 * * * *` (every minute) | Sends file and folder changes to webhooks. Registered only while `webhooks.enabled` is on. |
+| `webhook_cleanup` | `0 0 3 * * *` (daily 03:00) | Removes webhook history older than 30 days. |
 | `storage_reconciler` | `0 */30 * * * *` (every 30 min) | Compares database and object store, see below. |
 
 The 2-hour deletion grace (defined once in the `object_deletion_grace()` SQL

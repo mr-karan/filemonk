@@ -1,7 +1,6 @@
 package authorization_test
 
 import (
-	"os"
 	"slices"
 	"testing"
 
@@ -12,9 +11,7 @@ import (
 )
 
 func TestMigratedDatabaseHasEveryCataloguePermission(t *testing.T) {
-	if os.Getenv("TEST_DATABASE_URL") == "" {
-		t.Skip("set TEST_DATABASE_URL to run database-backed authorization tests")
-	}
+	testutil.RequireDatabase(t)
 	env := testutil.NewTestEnv(t)
 	rows, err := env.DB.Pool.Query(t.Context(), "SELECT slug FROM rbac_permissions ORDER BY slug")
 	if err != nil {

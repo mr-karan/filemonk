@@ -1,7 +1,6 @@
 package repository_test
 
 import (
-	"os"
 	"slices"
 	"testing"
 
@@ -14,9 +13,7 @@ import (
 )
 
 func TestShareListingsAndEffectiveAccessUseNormalizedRoles(t *testing.T) {
-	if os.Getenv("TEST_DATABASE_URL") == "" {
-		t.Skip("set TEST_DATABASE_URL to run database-backed repository tests")
-	}
+	testutil.RequireDatabase(t)
 	env := testutil.NewTestEnv(t)
 	ctx := t.Context()
 	owner := env.CreateUser("share-owner@example.com", "Owner", false)

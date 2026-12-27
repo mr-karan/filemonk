@@ -2,15 +2,15 @@
 title: REST API
 description: >-
   Use the FileMonk JSON API: sign in or use a token, read responses and errors, and
-  find every endpoint, with curl examples.
+  find the main endpoints, with curl examples.
 ---
 
 # REST API
 
 FileMonk serves a JSON API, WebDAV and the web UI from one binary. This page
 documents the JSON API: how to authenticate, what responses look like, and
-every route under `/api/v1`. The [OpenAPI 3.1 document](https://github.com/mr-karan/filemonk/blob/main/openapi.yaml)
-can be imported into API tools. Details that matter, such as which role may call
+the main routes under `/api/v1`. The [OpenAPI 3.1 document](https://github.com/mr-karan/filemonk/blob/main/openapi.yaml)
+lists every route and can be imported into API tools. Details that matter, such as which role may call
 what and which status a failure returns, come from the route table in
 `internal/app/app.go`. WebDAV is documented separately in
 [WebDAV](webdav.md), and the upload protocol for large files in
@@ -669,8 +669,9 @@ limits apply by default.
   per 15 minutes. Throttled requests return the same `202` as accepted requests.
 - Share-link passwords: 5 failed attempts per token per minute, then
   `429` until the window passes.
-- Anonymous file drops: 30 uploads per link per client IP per 10 minutes,
-  then `429`. Drops through a password-protected link also pass the password
+- Anonymous file drops: 30 uploads per link and 30 per client IP, each per 10
+  minutes, then `429`. The first limit counts everyone who uses the link, and the
+  second counts one address across all links. Drops through a password-protected link also pass the password
   check.
 
 No endpoint takes an idempotency key. Retrying a create can produce a

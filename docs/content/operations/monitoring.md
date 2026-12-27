@@ -99,7 +99,7 @@ you know otherwise.
 Import
 [`deploy/grafana/filemonk-dashboard.json`](https://github.com/mr-karan/filemonk/blob/main/deploy/grafana/filemonk-dashboard.json)
 and choose your Prometheus data source. It shows traffic, errors, latency, storage,
-and jobs. It has no panels for the four silent problems above, so rely on the
+and jobs. It has no panels for the silent problems above, so rely on the
 alerts for those.
 
 ## The audit log
@@ -194,6 +194,13 @@ In `path`, an ID becomes `:id`.
 | `object_reaper` | every 5 min | Deletes objects whose 2-hour grace period has passed |
 | `token_cleanup` | hourly | Removes expired refresh tokens |
 | `job_run_cleanup` | daily 03:00 | Prunes job-run history (30 days) |
+| `file_ttl_backfill` | on request | Applies the maximum lifetime to existing files |
+| `file_drop_mail` | every minute | Emails people when files arrive in their file drop |
+| `folder_watch_mail` | every minute | Emails people about new files in folders they watch |
+| `token_expiry_mail` | every 5 min | Warns people whose access token expires within 7 days |
+| `storage_warning_mail` | every 10 min | Warns project administrators when storage is 90% full |
+| `webhook_delivery` | every minute | Sends file and folder changes to webhooks, if they are enabled |
+| `webhook_cleanup` | daily 03:00 | Removes webhook history older than 30 days |
 | `storage_reconciler` | every 30 min | The [integrity check](../features/storage.md#integrity-checks) |
 
 ### Audit log
