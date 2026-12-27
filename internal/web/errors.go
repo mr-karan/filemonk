@@ -30,9 +30,9 @@ func (s *Server) errorPage(w http.ResponseWriter, r *http.Request, status int, h
 	s.renderErrorPage(w, r, errorView{Status: status, Heading: heading, Detail: detail})
 }
 
-func (s *Server) ZIPErrorPage(w http.ResponseWriter, r *http.Request, message, backURL string) {
+func (s *Server) ZIPErrorPage(w http.ResponseWriter, r *http.Request, status int, message, backURL string) {
 	s.renderErrorPage(w, r, errorView{
-		Status: http.StatusUnprocessableEntity, Heading: "ZIP download unavailable",
+		Status: status, Heading: "ZIP download unavailable",
 		Detail: message, BackURL: backURL,
 	})
 }

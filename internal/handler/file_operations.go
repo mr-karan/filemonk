@@ -59,6 +59,7 @@ var (
 		{files.ErrZIPEntries, operationError{http.StatusUnprocessableEntity, "", files.ErrZIPEntries.Error()}},
 		{files.ErrZIPBytes, operationError{http.StatusUnprocessableEntity, "", files.ErrZIPBytes.Error()}},
 		{errZIPPreparationTimeout, operationError{http.StatusUnprocessableEntity, "", errZIPPreparationTimeout.Error()}},
+		{errZIPDownloads, operationError{http.StatusTooManyRequests, "", errZIPDownloads.Error()}},
 		{files.ErrShareLinkNoLongerUsable, operationError{http.StatusNotFound, "", "share link not found"}},
 		{files.ErrReplacementForbidden, operationError{http.StatusForbidden, "", files.ErrReplacementForbidden.Error()}},
 		{files.ErrOutsideLink, operationError{http.StatusForbidden, "", files.ErrOutsideLink.Error()}},
