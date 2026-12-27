@@ -3,6 +3,67 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 FileMonk uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
+## v0.6.0 - 2026-12-27
+
+This release changes the database (migrations 10 and 11). They only add tables
+and one permission, and no setting has to change. Take a backup before you
+upgrade.
+
+To go back to v0.5.0 without losing data, start the old version on the same
+database without migrating:
+
+1. Remove any `FILEMONK_WEBHOOKS__*` environment variables. v0.5.0 does not start
+   with one.
+2. Leave `database.auto_migrate` off, which is the default, and do not run
+   `-migrate`. v0.5.0 stops with an error if it tries to migrate this database.
+3. Start v0.5.0. With the release Compose file, set the old image tag and run
+   `docker compose up -d --no-deps api`, which skips its `migrate` service.
+
+Webhooks and watched folders stay in the database and work again after the next
+upgrade.
+
+Check these before you upgrade:
+
+- If the audit log cannot be written, these account changes now fail, and nothing
+  is changed: finishing a password reset, changing a password, accepting an
+  invitation, creating or revoking a token, deleting a person or service account,
+  giving or taking away administrator rights, unlinking single sign-on, and saving
+  the settings, the mail relay or a storage location. The first single sign-on
+  that creates or links an account fails too. Other sign-ins, signing out and
+  asking for a reset link keep working.
+- A custom role that holds every project permission can no longer give someone the
+  built-in **Admin** role until you add **Manage webhooks** to it.
+
+### Added
+
+- People can watch a folder, with or without its subfolders, and get an email when
+  others add files. It goes out after ten quiet minutes, at most once an hour for
+  each project, and never about their own uploads. The account page lists watched
+  folders. This needs a mail relay.
+- Signed webhooks tell another system when files and folders in a project change.
+  They are off unless you set `webhooks.enabled`. Project admins add them on a new
+  **Webhooks** page, which shows the deliveries of the last 30 days and can retry
+  the failed ones. There is a guide in the docs.
+- The audit log records deleted people, changes to administrator rights, and
+  sign-outs. When a project gets another owning team, the entry names both.
+- The docs explain how to stop a server that you start from a copy of the database
+  from sending mail and webhooks.
+
+### Changed
+
+- Changes to people, passwords, tokens, service accounts, single sign-on links and
+  settings are saved together with their audit entry. Either both are saved or
+  neither is.
+
+### Fixed
+
+- Audit entries for the account changes above could be lost in a crash or under
+  heavy load.
+- A click beside the dialog that shows a new access token or invitation link closed
+  it, and the token was lost.
+- An error about a conflict was always titled "Already exists". It now shows the
+  reason, for example that a folder no longer exists.
+
 ## v0.5.0 - 2026-12-26
 
 This release does not change the database, and no setting has to change. To go
