@@ -137,6 +137,10 @@ test.describe('User invitations', () => {
     expect(await tokenField.inputValue()).toMatch(/\/invite#fm_inv_/)
     await expect(page.locator('[data-cy="btn-copy-link"]')).toBeVisible()
 
+    await page.mouse.click(5, 5)
+    await expect(tokenField).toHaveValue(/\/invite#fm_inv_/)
+    await expect(tokenField).toBeVisible()
+
     // Escape must clear the one-time token and refresh exactly like Done.
     await Promise.all([
       page.waitForNavigation({ waitUntil: 'load' }),

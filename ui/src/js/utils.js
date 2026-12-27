@@ -63,7 +63,6 @@ const ERROR_TITLES = {
   403: 'Not allowed',
   404: 'Not found',
   408: 'Timed out',
-  409: 'Already exists',
   413: 'Too large',
   415: 'File type not allowed',
   429: 'Too many requests',
