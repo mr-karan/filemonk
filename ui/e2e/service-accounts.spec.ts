@@ -24,7 +24,9 @@ test('issue, list and revoke a scoped service account token', async ({ page }) =
     await page.locator('[data-cy="token-name"]').fill('Weekly report')
     await project.fill(slug)
     await page.locator('[data-cy="btn-create-token"]').click()
-    await expect(page.locator('[data-cy="token-project-error"]')).toContainText('not a member of a project')
+    // The text is always in the page. Wait until it shows, or the request may
+    // see the membership below.
+    await expect(page.locator('[data-cy="token-project-error"]')).toBeVisible()
 
     const membership = await page.request.post(`/api/v1/projects/${slug}/members`, {
       data: { email: await address.textContent(), role: 'viewer' },

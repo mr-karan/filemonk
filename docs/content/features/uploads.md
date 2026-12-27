@@ -53,6 +53,23 @@ whose name is taken. The other files upload as usual.
 **Cancel** uploads nothing. A file and a folder cannot share a name in the same
 folder either.
 
+## Watch a folder
+
+To get an email when other people add files to a folder, open its menu and select
+**Watch folder**. Choose whether to include its subfolders. A bell marks the folders
+you watch. This works in projects and in folders shared with you, but only if the
+server [can send email](../deployment.md#email-notifications).
+
+New versions, restored versions and copies count as new files. Your own uploads do
+not, and neither do files that are only moved, renamed, or restored from the trash.
+You get at most one email an hour for each project.
+
+Files that arrive through your own file-drop link count as your uploads. You get the
+[file-drop email](../deployment.md#optional-emails) about them, not this one.
+
+To stop, select **Stop watching** in the same menu or on the **Account** page, which
+lists every folder you watch. You can watch up to 100 folders.
+
 ## Limits
 
 An administrator sets these under **Administration > Settings > Files**.

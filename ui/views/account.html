@@ -1,7 +1,7 @@
 {{ define "page-account" }}
 {{ template "header" . }}
 
-<section x-data="accountView">
+<section x-data="accountView({ emails: {{ .User.EmailNotifications }} })">
 	<header class="page-header">
 		<div>
 			<h1 class="page-title">Account</h1>
@@ -25,8 +25,32 @@
 			<input type="checkbox" role="switch" data-cy="email-notifications" {{ if .User.EmailNotifications }}checked{{ end }}
 				@change="saveNotifications($event.target)" :disabled="isLoading('notifications')" aria-describedby="notifications-help" />
 			Email me about projects, shares and storage
-			<small data-hint id="notifications-help">Includes file drops and expiring access tokens. Account and security emails stay on.</small>
+			<small data-hint id="notifications-help">Includes watched folders, file drops and expiring access tokens. Account and security emails stay on.</small>
 		</label>
+	</article>
+	{{ end }}
+
+	{{ if .WatchedFolders }}
+	<article class="card settings-section">
+		<header><h2 class="card-title">Watched folders</h2></header>
+		<p role="status" :hidden="emails" {{ if .User.EmailNotifications }}hidden{{ end }} data-cy="watch-emails-off">Your emails are off, so you get none about these folders. Turn them on above.</p>
+		<ul class="unstyled share-list" data-cy="watched-folders">
+			{{ range .WatchedFolders }}
+			<li data-cy="watched-folder" data-name="{{ .DisplayName }}">
+				<div>
+					{{ if .Page }}
+						<a class="entry-wrap" href="{{ .Page }}">{{ .Location }}</a>
+						<div class="entry-meta">{{ .ProjectName }} · {{ if .IncludeSubfolders }}With subfolders{{ else }}This folder only{{ end }}</div>
+					{{ else }}
+						<span class="text-light">A folder you can no longer open</span>
+						<div class="entry-meta">{{ if .IncludeSubfolders }}With subfolders{{ else }}This folder only{{ end }}</div>
+					{{ end }}
+				</div>
+				<button type="button" class="outline small" @click="stopWatching({{ ToJSON .ID }}, {{ ToJSON .DisplayName }})" :disabled="isLoading('watch')"
+					aria-label="Stop watching {{ Default "this folder" .DisplayName }}" data-cy="btn-stop-watching">Stop watching</button>
+			</li>
+			{{ end }}
+		</ul>
 	</article>
 	{{ end }}
 

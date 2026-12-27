@@ -1838,6 +1838,13 @@ a:hover:not(:where([data-sort])),
     border-radius: var(--radius-medium);
   }
 
+  /* A list on a page scrolls with it, and its text lines up with the section. */
+  .settings-section > .share-list {
+    max-height: none;
+    margin-inline: calc(-1 * var(--space-2));
+    overflow: visible;
+  }
+
   .share-list li:hover {
     background-color: var(--accent);
   }

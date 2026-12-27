@@ -13,10 +13,17 @@ import (
 
 type fact struct{ Label, Value string }
 
+type section struct {
+	Heading   string
+	Facts     []fact
+	Link, URL string
+}
+
 type message struct {
 	Subject, Preheader, Heading string
 	Paragraphs                  []string
 	Facts                       []fact
+	Sections                    []section
 	Button, URL, Reason         string
 	TokenLink                   bool
 	Preferences                 string
@@ -151,14 +158,10 @@ func (s *MailService) shared(actor, project, kind, item, id string) message {
 }
 
 func (s *MailService) dropped(project, slug, folder, id string, count int64, files []string) message {
-	label := fmt.Sprintf("%d files", count)
-	if count == 1 {
-		label = "1 file"
-	}
 	if folder == "" {
 		folder = project
 	}
-	heading := label + " arrived in " + mailName(folder)
+	heading := countFiles(count, "file") + " arrived in " + mailName(folder)
 	facts := []fact{{"Project", mailName(project)}, {"Folder", mailName(folder)}}
 	for _, f := range files {
 		facts = append(facts, fact{"File", mailName(f)})
@@ -173,6 +176,70 @@ func (s *MailService) dropped(project, slug, folder, id string, count int64, fil
 		Reason:      "You created the file-drop link for this folder.",
 		Preferences: s.baseURL + "/account",
 	}
+}
+
+func countFiles(count int64, one string) string {
+	if count == 1 {
+		return "1 " + one
+	}
+	return fmt.Sprintf("%d %ss", count, one)
+}
+
+// newFiles is what one watched folder adds to an email. Names can hold fewer
+// files than Count.
+type newFiles struct {
+	Folder, Page string
+	Count        int64
+	Names        []string
+}
+
+func (f newFiles) facts() []fact {
+	facts := make([]fact, 0, len(f.Names)+1)
+	for _, name := range f.Names {
+		facts = append(facts, fact{"File", mailName(name)})
+	}
+	if more := f.Count - int64(len(f.Names)); more > 0 {
+		facts = append(facts, fact{"Not listed", countFiles(more, "more file")})
+	}
+	return facts
+}
+
+// watched has no projectPage for a person who only has folders shared with them.
+func (s *MailService) watched(project, projectPage string, folders []newFiles) message {
+	m := message{
+		Preheader:   "People added files to a folder you watch.",
+		Reason:      "You watch this folder.",
+		Preferences: s.baseURL + "/account",
+	}
+	for i := range folders {
+		if folders[i].Folder == "" {
+			folders[i].Folder = project
+		}
+	}
+	if len(folders) == 1 {
+		folder := folders[0]
+		m.Heading = countFiles(folder.Count, "new file") + " in " + mailName(folder.Folder)
+		m.Facts = append([]fact{{"Project", mailName(project)}}, folder.facts()...)
+		m.Button, m.URL = "Open folder", s.baseURL+folder.Page
+	} else {
+		var total int64
+		for _, folder := range folders {
+			total += folder.Count
+			m.Sections = append(m.Sections, section{
+				Heading: countFiles(folder.Count, "new file") + " in " + mailName(folder.Folder),
+				Facts:   folder.facts(), Link: "Open folder", URL: s.baseURL + folder.Page,
+			})
+		}
+		m.Heading = countFiles(total, "new file") + " in " + mailName(project)
+		m.Preheader = "People added files to folders you watch."
+		m.Reason = "You watch these folders."
+		m.Button, m.URL = "View shared files", s.baseURL+"/shared"
+		if projectPage != "" {
+			m.Button, m.URL = "Open project", s.baseURL+projectPage
+		}
+	}
+	m.Subject = m.Heading
+	return m
 }
 
 func (s *MailService) tokenExpiry(token, account, serviceID string, expiry time.Time) message {
@@ -230,17 +297,26 @@ var mailHTML = template.Must(template.New("mail").Funcs(template.FuncMap{
 	"outlookEnd": func() template.HTML { return `<!--[if mso]></td></tr></table><![endif]-->` },
 }).Parse(mailLayout))
 
+func writeFacts(plain *strings.Builder, facts []fact) {
+	for _, row := range facts {
+		fmt.Fprintf(plain, "%s: %s\n", row.Label, row.Value)
+	}
+	if len(facts) > 0 {
+		plain.WriteString("\n")
+	}
+}
+
 func (m message) render(host string) (string, string, error) {
 	var plain strings.Builder
 	fmt.Fprintf(&plain, "%s\n\n", m.Heading)
 	for _, p := range m.Paragraphs {
 		fmt.Fprintf(&plain, "%s\n\n", p)
 	}
-	for _, row := range m.Facts {
-		fmt.Fprintf(&plain, "%s: %s\n", row.Label, row.Value)
-	}
-	if len(m.Facts) > 0 {
-		plain.WriteString("\n")
+	writeFacts(&plain, m.Facts)
+	for _, part := range m.Sections {
+		fmt.Fprintf(&plain, "%s\n\n", part.Heading)
+		writeFacts(&plain, part.Facts)
+		fmt.Fprintf(&plain, "%s\n%s\n\n", part.Link, part.URL)
 	}
 	fmt.Fprintf(&plain, "%s\n%s\n\nFileMonk at %s\n%s\n", m.Button, m.URL, host, m.Reason)
 	if m.Preferences != "" {

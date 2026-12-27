@@ -203,13 +203,15 @@ These emails stay on while the relay is configured.
 
 These start on. To turn them off, open **Account** and clear **Email me
 about projects, shares and storage**. The link at the bottom of each optional
-email takes you there.
+email takes you there. The same page lists the folders you watch, each with **Stop
+watching**.
 
 | When | Who gets the email |
 | --- | --- |
 | Someone adds a person to a project | The new member sees who added them and their role. |
 | Someone shares a file or folder directly with a person | That person gets a link to the shared item or their shared files. |
 | Files arrive through a file drop | The link creator gets a count and up to ten file names after ten quiet minutes, at most once per hour per link. |
+| Files arrive in a [watched folder](features/uploads.md#watch-a-folder) | Each person who watches it, and can still open it, gets a count and up to ten file names per folder. The email waits for ten quiet minutes, or an hour if files keep coming, and goes out at most once per hour per project. |
 | An access token has seven days or less left | The owner gets one reminder per token. For service accounts, active instance administrators get the reminder. Tokens made to last two weeks or less send none. |
 | A project reaches 90% of its storage limit | Project administrators get one warning. Another warning can follow once usage drops below 80% and reaches 90% again. |
 

@@ -473,6 +473,19 @@ type Folder struct {
 	DeletedBy pgtype.UUID        `db:"deleted_by" json:"deleted_by"`
 }
 
+type FolderWatch struct {
+	ID                uuid.UUID          `db:"id" json:"id"`
+	UserID            uuid.UUID          `db:"user_id" json:"user_id"`
+	ProjectID         uuid.UUID          `db:"project_id" json:"project_id"`
+	FolderID          pgtype.UUID        `db:"folder_id" json:"folder_id"`
+	IncludeSubfolders bool               `db:"include_subfolders" json:"include_subfolders"`
+	SeenUntil         time.Time          `db:"seen_until" json:"seen_until"`
+	NotifiedAt        pgtype.Timestamptz `db:"notified_at" json:"notified_at"`
+	Attempts          int32              `db:"attempts" json:"attempts"`
+	NextAttemptAt     pgtype.Timestamptz `db:"next_attempt_at" json:"next_attempt_at"`
+	CreatedAt         time.Time          `db:"created_at" json:"created_at"`
+}
+
 type Group struct {
 	ID                uuid.UUID          `db:"id" json:"id"`
 	Name              string             `db:"name" json:"name"`

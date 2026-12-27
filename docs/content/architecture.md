@@ -21,7 +21,7 @@ the production routes and middleware. It serves:
 - server-rendered pages at `/` (`internal/web`, Go `html/template` plus Alpine.js, no SPA, no frontend dev server)
 - WebDAV under `/dav/{slug}`
 - TUS resumable uploads under `/api/v1/projects/{slug}/upload`
-- six background jobs, scheduled in-process
+- background jobs, scheduled in-process
 
 On shutdown, `cmd/server/main.go` drains HTTP requests first, then
 `Application.Close` waits for in-flight upload publications, stops scheduled
@@ -222,6 +222,7 @@ recorded on the file row. That digest is the reconciler's reference ([Background
 | Auditing | `audit_logs` | Written durably. Labels are captured at write time ([The audit pipeline](#the-audit-pipeline)). |
 | Uploads | `incomplete_uploads`, `upload_blocks`, `upload_receipts` | `incomplete_uploads` is the TUS session: offset, size, lease. `upload_blocks` is the staged bytes behind it, one row per block. `upload_receipts` lets a finished session keep answering `HEAD` and `PATCH` for a week after publication. |
 | Jobs | `background_jobs`, `job_runs`, `reconciliation_cursors` | Schedules, lease state, per-run history, and saved reconciler scan positions and findings. |
+| Folder watches | `folder_watches` | Who gets an email about new files in which folder, and up to which moment they have seen them. |
 | Storage config | `storage_locations`, `storage_credentials` | One active location per backend type after first boot ([Storage: one interface, two backends, one authoritative table](#storage-one-interface-two-backends-one-authoritative-table)). |
 | Policy | `settings` | Singleton row: upload limits, share policy, retention, the admin-UI-editable tier. |
 
@@ -300,6 +301,7 @@ Administration → Jobs.
 | `object_reaper` | `0 */5 * * * *` (every 5 min) | Deletes queued objects whose 2-hour grace (`object_deletion_grace()`) has passed, in batches of 500 within a one-minute pass budget. **The only code in the system that removes bytes from storage.** A failure retries after 15 minutes and keeps the queue row, while the pass continues draining later entries. |
 | `token_cleanup` | `0 0 * * * *` (hourly) | Deletes refresh tokens in batches of 1,000: every token of a sign-in that has fully expired, and any token more than 7 days past its expiry. |
 | `job_run_cleanup` | `0 0 3 * * *` (daily 03:00) | Prunes job-run history older than 30 days. |
+| `folder_watch_mail` | `0 */1 * * * *` (every minute) | Emails people about new files in folders they watch. It finds them in `files` by `content_created_at` and checks access just before it sends. It sends first and records after, so a crash in between can repeat an email but not lose one. |
 | `storage_reconciler` | `0 */30 * * * *` (every 30 min) | Compares database and object store, see below. |
 
 The 2-hour deletion grace (defined once in the `object_deletion_grace()` SQL

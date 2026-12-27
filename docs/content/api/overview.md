@@ -289,6 +289,9 @@ follow their share grants on `/api/v1/shared` routes.
 | GET | `/users/me` | Any user | The authenticated user |
 | PUT | `/users/me/email-notifications` | Browser session or JWT | Set `enabled` to `true` or `false` for [optional emails](../deployment.md#optional-emails). Returns `204` |
 | PUT | `/users/me/password` | User signed in with a local password | Changes the local password. Returns `204` |
+| GET | `/users/me/folder-watches` | Any person | The folders you [watch](../features/uploads.md#watch-a-folder). One you can no longer open has `can_open: false` and no name |
+| PUT | `/users/me/folder-watches/{folder_id}` | Any person who can open the folder | `{"include_subfolders": true}` → `204`. `409` without a mail relay, or if you already watch 100 folders |
+| DELETE | `/users/me/folder-watches/{folder_id}` | Any person | Stops watching. Returns `204` |
 | GET | `/users/search?q=` | Any user | By name or email, for pickers |
 | GET/POST | `/users` · GET/PATCH/DELETE `/users/{id}` | Instance admin | POST also issues an invite token. Demoting or deleting the last active instance admin returns `409` |
 | POST | `/users/{id}/invite` | Instance admin | Returns `201` with an invitation link for pending accounts, or `200` after emailing a reset link to a joined account. Returns `409` for deactivated accounts or when a joined account needs SMTP |

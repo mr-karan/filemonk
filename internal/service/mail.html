@@ -28,12 +28,10 @@
 </tr></table>
 <h1 style="margin:24px 0 14px;font:bold 24px/1.3 Arial,sans-serif">{{unlinked .Heading}}</h1>
 {{range .Paragraphs}}<p style="margin:0 0 14px">{{unlinked .}}</p>{{end}}
-{{if .Facts}}<table width="100%" cellspacing="0" cellpadding="0" style="table-layout:fixed;text-align:left">
-{{range .Facts}}<tr>
-<th class="muted" scope="row" width="32%" style="vertical-align:top;padding:8px 8px 8px 0;color:#5b5b64;font-weight:normal;border-bottom:1px solid #e4e4e7">{{.Label}}</th>
-<td style="padding:8px 0;border-bottom:1px solid #e4e4e7;overflow-wrap:anywhere">{{unlinked .Value}}</td>
-</tr>{{end}}
-</table>{{end}}
+{{template "facts" .Facts}}
+{{range .Sections}}<h2 style="margin:24px 0 6px;font:bold 18px/1.35 Arial,sans-serif">{{unlinked .Heading}}</h2>
+{{template "facts" .Facts}}
+<p style="margin:10px 0 0"><a class="link" href="{{.URL}}" style="color:#2563eb">{{.Link}}</a></p>{{end}}
 <table role="presentation" cellspacing="0" cellpadding="0" style="margin-top:24px"><tr>
 <td bgcolor="#2563eb" style="border-radius:7px;mso-padding-alt:13px 20px">
 <a href="{{.URL}}" style="display:inline-block;padding:13px 20px;background-color:#2563eb;border-radius:7px;color:#ffffff;text-decoration:none;font:bold 16px Arial,sans-serif">{{.Button}}</a>
@@ -49,3 +47,9 @@
 {{outlookEnd}}
 </td></tr></table>
 </body></html>
+{{define "facts"}}{{if .}}<table width="100%" cellspacing="0" cellpadding="0" style="table-layout:fixed;text-align:left">
+{{range .}}<tr>
+<th class="muted" scope="row" width="32%" style="vertical-align:top;padding:8px 8px 8px 0;color:#5b5b64;font-weight:normal;border-bottom:1px solid #e4e4e7">{{.Label}}</th>
+<td style="padding:8px 0;border-bottom:1px solid #e4e4e7;overflow-wrap:anywhere">{{unlinked .Value}}</td>
+</tr>{{end}}
+</table>{{end}}{{end}}

@@ -235,5 +235,9 @@ that.
 | `filemonk_mail_dropped_total` | `kind`, `reason` | Never reached a relay at all. The one to alert on |
 | `filemonk_mail_delivery_duration_seconds` | `kind` | Histogram |
 
+An email about [watched folders](../features/uploads.md#watch-a-folder) is tried 5
+times over about 3 hours. The `folder_watch_mail` job fails each time. After the
+last try, `filemonk_mail_dropped_total` counts it with the reason `attempts_used`.
+
 A delivery that the mail server accepted can still fail later, and FileMonk does not
 see that.

@@ -55,7 +55,7 @@ func (s *Server) SharedFolderPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	access := contents.Shared
-	viewer := listing.Viewer{Surface: listing.Shared, Capabilities: access.Capabilities}
+	viewer := listing.Viewer{Surface: listing.Shared, Capabilities: access.Capabilities, Watched: s.watchedFolders(r, middleware.User(r.Context()))}
 
 	data := folderView{
 		Viewer:      viewer,
