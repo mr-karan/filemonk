@@ -104,7 +104,7 @@ test.describe('Shared-with-me access', () => {
       mimeType: 'text/plain',
       buffer: Buffer.from('replacement bytes'),
     })
-    await expect(uploader.getByRole('heading', { name: 'Already exists' })).toBeVisible({ timeout: 15_000 })
+    await expect(uploader.locator('.toast-container output')).toContainText('A file or folder with that name already exists', { timeout: 15_000 })
     await expect(uploader.locator('tr[data-name="append-only.txt"]')).toHaveCount(1)
 
     await uploader.goto(`/p/${slug}`)
