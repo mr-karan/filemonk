@@ -33,7 +33,12 @@ type Viewer struct {
 	Slug         string
 	Token        string
 	Capabilities authorization.Capabilities
+	// Watched holds the folders the person watches. It is nil where nobody can
+	// watch: on a public link and without a mail relay.
+	Watched map[uuid.UUID]bool
 }
+
+func (v Viewer) CanWatch() bool { return v.Watched != nil && v.Surface != Public }
 
 func (v Viewer) APIPath() string {
 	switch v.Surface {
@@ -144,12 +149,15 @@ type Entry struct {
 	CanEditTTL  bool
 	CanShare    bool
 	CanDownload bool
+	CanWatch    bool
+	Watched     bool
 }
 
 func (v Viewer) Folder(f *model.Folder) Entry {
 	entry := Entry{
 		ID: f.ID, Name: f.Name, IsFolder: true, Kind: "folder", URL: v.FolderURL(f.ID),
 		Modified: f.UpdatedAt, CanRename: v.Capabilities.CanRenameFolders, CanMove: v.Capabilities.CanMoveFolders, CanDelete: v.Capabilities.CanDeleteFolders,
+		CanWatch: v.CanWatch(), Watched: v.Watched[f.ID],
 	}
 	if v.Surface != Public && v.Capabilities.CanDownload {
 		entry.ZIPURL = v.FolderZIPURL(f.ID)

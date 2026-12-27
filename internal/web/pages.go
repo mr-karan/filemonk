@@ -1,6 +1,7 @@
 package web
 
 import (
+	"cmp"
 	"context"
 	"net/http"
 	"net/url"
@@ -163,6 +164,13 @@ func (v folderView) FolderIDs() []uuid.UUID {
 	return ids
 }
 
+// Watch is the open folder in the shape of a row, for its own menu.
+func (v folderView) Watch() listing.Entry {
+	entry := v.Viewer.Folder(v.Folder)
+	entry.Name = cmp.Or(entry.Name, v.Project.Name, v.ProjectName)
+	return entry
+}
+
 func (v folderView) CurrentURL() string {
 	if v.Viewer.Surface == listing.Project && v.Folder.ParentID == nil {
 		return "/p/" + v.Project.Slug
@@ -267,7 +275,7 @@ func (s *Server) BrowserPage(w http.ResponseWriter, r *http.Request) {
 		contents = read.Contents
 	}
 
-	viewer := listing.Viewer{Surface: listing.Project, Slug: project.Slug, Capabilities: capabilities}
+	viewer := listing.Viewer{Surface: listing.Project, Slug: project.Slug, Capabilities: capabilities, Watched: s.watchedFolders(r, user)}
 
 	crumbs, rootID, err := s.breadcrumbs(r, viewer, project, folder)
 	if err != nil {
@@ -324,6 +332,16 @@ func (s *Server) BrowserPage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.render(w, r, "page-folder", data)
+}
+
+// watchedFolders is nil if watching is not available, which hides it.
+func (s *Server) watchedFolders(r *http.Request, user *model.User) map[uuid.UUID]bool {
+	watched, err := s.deps.FolderWatches.Watched(r.Context(), user.ID)
+	if err != nil {
+		s.deps.Logger.Warn("failed to list watched folders", "error", err)
+		return nil
+	}
+	return watched
 }
 
 func (s *Server) resolveFolder(r *http.Request, projectID, userID uuid.UUID) (*model.Folder, error) {
@@ -477,8 +495,9 @@ type sharedEntry struct {
 
 type sharedView struct {
 	View
-	Entries []sharedEntry
-	Page    pageNav
+	Entries  []sharedEntry
+	Page     pageNav
+	CanWatch bool
 }
 
 // SharedPage lists files and folders shared with the viewer from projects
@@ -502,6 +521,7 @@ func (s *Server) SharedPage(w http.ResponseWriter, r *http.Request) {
 	entries := make([]sharedEntry, 0, len(files)+len(folders))
 	principal := authorization.PrincipalFromUser(user)
 	viewer := listing.Viewer{Surface: listing.Shared}
+	watched := s.watchedFolders(r, user)
 	for _, sf := range folders {
 		resource := authorization.FolderResource(sf.ProjectID, sf.Folder.ID)
 		access, err := s.deps.Authorizer.ReadSharedFolder(r.Context(), principal, resource)
@@ -510,6 +530,10 @@ func (s *Server) SharedPage(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		viewer.Capabilities.CanDownload = access.Capabilities.CanDownload
+		viewer.Watched = nil
+		if err == nil {
+			viewer.Watched = watched
+		}
 		entries = append(entries, sharedEntry{
 			Entry: viewer.Folder(sf.Folder), RoleName: sf.RoleName,
 			ProjectName: sf.ProjectName, FolderPath: sf.Folder.Path,
@@ -531,9 +555,10 @@ func (s *Server) SharedPage(w http.ResponseWriter, r *http.Request) {
 	slices.SortStableFunc(entries, func(a, b sharedEntry) int { return listing.Compare(a.Entry, b.Entry) })
 
 	data := sharedView{
-		View:    s.page(r, "Shared with me", "shared"),
-		Page:    makePageNav(r, page, folderCount+fileCount, pageSize),
-		Entries: entries,
+		View:     s.page(r, "Shared with me", "shared"),
+		Page:     makePageNav(r, page, folderCount+fileCount, pageSize),
+		Entries:  entries,
+		CanWatch: watched != nil,
 	}
 
 	s.render(w, r, "page-shared", data)

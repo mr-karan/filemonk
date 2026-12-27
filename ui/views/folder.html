@@ -56,6 +56,7 @@
 				{{ else }}
 					Shared with you{{ with .ProjectName }} from {{ . }}{{ end }} · {{ Title (printf "%s" .Role) }}
 				{{ end }}
+				{{ if .Watch.Watched }}<span data-cy="folder-watching">· {{ Icon "bell" }} Watching</span>{{ end }}
 			</p>
 		</div>
 
@@ -95,7 +96,13 @@
 						{{ if $perms.CanViewTrash }}
 							<a href="/p/{{ $p.Slug }}/trash" class="button ghost" role="menuitem" data-cy="btn-trash">{{ Icon "trash-2" }} Trash</a>
 						{{ end }}
+						{{ if .Viewer.CanWatch }}{{ template "watch-item" .Watch }}{{ end }}
 					</menu>
+				</ot-dropdown>
+			{{ else if .Viewer.CanWatch }}
+				<ot-dropdown>
+					<button type="button" class="outline icon-only" popovertarget="folder-menu" aria-haspopup="menu" aria-expanded="false" aria-label="Folder menu" data-cy="btn-folder-menu">{{ Icon "more-vertical" }}</button>
+					<menu id="folder-menu" popover role="menu" aria-label="Folder menu">{{ template "watch-item" .Watch }}</menu>
 				</ot-dropdown>
 			{{ end }}
 			{{ if $canUpload }}
@@ -412,6 +419,7 @@
 	{{ end }}
 
 	{{ template "preview-dialog" dict "CanDownload" $perms.CanDownload }}
+	{{ if .Viewer.CanWatch }}{{ template "watch-dialog" dict "Emails" .User.EmailNotifications }}{{ end }}
 
 	{{ if or $perms.CanMoveFiles $perms.CanMoveFolders }}
 	<dialog x-ref="moveDialog" data-cy="move-dialog" @cancel.prevent="if (!moving && !isLoading('moveFolders')) $refs.moveDialog.close()">

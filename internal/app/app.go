@@ -285,6 +285,8 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 	authHandler := handler.NewAuthHandler(oidcMgr, oidcLogin, jwtMgr, userRepo, tokenRepo, auditService, baseURLs, passwordLogin, resetAttempts, resetCooldown, mailService, logger)
 	cleanup.auth = authHandler
 	userHandler := handler.NewUserHandler(userRepo, mailService)
+	folderWatches := service.NewFolderWatchService(repository.NewFolderWatchRepository(db), tree, authorizer, mailService)
+	folderWatchHandler := handler.NewFolderWatchHandler(folderWatches)
 	groupHandler := handler.NewGroupHandler(groupRepo, userRepo, teamRepo, projectRepo, authorizationRepo, limitsService)
 	roleHandler := handler.NewRoleHandler(authorizationRepo)
 	patHandler := handler.NewPersonalAccessTokenHandler(patRepo, projectRepo, authorizer)
@@ -320,6 +322,7 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 	webServer, err := web.NewServer(web.Deps{
 		PersonalWorkspace:   personalWorkspace,
 		PasswordLogin:       passwordLogin,
+		FolderWatches:       folderWatches,
 		Mail:                mailService,
 		Logger:              logger,
 		BaseURL:             cfg.Server.BaseURL,
@@ -421,6 +424,7 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 				r.Get("/me", userHandler.GetMe)
 				r.With(middleware.RequireAccountAuth).Put("/me/email-notifications", authHandler.SetEmailNotifications)
 				r.With(middleware.RequireAccountAuth).Put("/me/password", authHandler.ChangePassword)
+				r.Route("/me/folder-watches", folderWatchHandler.RegisterRoutes)
 				r.Get("/search", userHandler.Search)
 				r.Group(func(r chi.Router) {
 					r.Use(requireAdmin)
@@ -647,6 +651,7 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 			Run:         fileTTLBackfill.Run,
 		},
 		jobs.NewFileDropJob(smtpRepo, mailService),
+		jobs.NewFolderWatchJob(folderWatches),
 		jobs.NewTokenExpiryJob(smtpRepo, mailService),
 		jobs.NewStorageWarningJob(smtpRepo, mailService),
 		jobs.NewTTLReaperJob(tree, settingsService.TrashRetentionDays, logger),

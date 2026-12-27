@@ -42,6 +42,7 @@
 
 	{{ template "pager" .Page }}
 	{{ template "preview-dialog" dict "CanDownload" true }}
+	{{ if .CanWatch }}{{ template "watch-dialog" dict "Emails" .User.EmailNotifications }}{{ end }}
 </section>
 
 <script type="module" src="/static/js/views/shared.js?v={{ AssetVersion }}" defer></script>

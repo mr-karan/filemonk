@@ -10,9 +10,10 @@ import { chunkSize, preflightUpload, terminateUpload, uploadFile, uploadStatusTe
 import { forgetUpload, savedUploads, uploadEndpoint } from '../upload-recovery.js';
 import { multipartUpload, uploadQueue } from '../upload-queue.js';
 import * as u from '../utils.js';
+import { watchMixin } from '../watch.js';
 
 function folderActions({ basePath, createFolder, rename, recovery, removed }) {
-  return mixin(previewMixin(), entrySelection(basePath), {
+  return mixin(previewMixin(), entrySelection(basePath), watchMixin(), {
     folderName: '',
     renameTarget: { id: null, name: '', isFolder: false },
 

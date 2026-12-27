@@ -28,9 +28,14 @@ func examples() map[string]message {
 		"share-folder":     s.shared("Sam", "Finance", "folder", "Contracts", "d3a34995-e714-4282-9736-260667974e9a"),
 		"share-file":       s.shared("Sam", "Finance", "file", "Invoice.pdf", ""),
 		"file-drop":        s.dropped("Finance", "finance", "Invoices", "d3a34995-e714-4282-9736-260667974e9a", 3, []string{"January.pdf", "February.pdf", "March.pdf"}),
-		"personal-token":   s.tokenExpiry("Desktop backup", "", "", at),
-		"service-token":    s.tokenExpiry("Reports", "Accounting", "32598f2f-f807-4470-a2f1-47f953f4455c", at),
-		"storage":          s.storageWarning("Finance", "finance"),
+		"watched-folder":   s.watched("Finance", "/p/finance/", []newFiles{{"Reports", "/p/finance/folders/d3a34995-e714-4282-9736-260667974e9a", 12, []string{"January.pdf", "February.pdf"}}}),
+		"watched-folders": s.watched("Finance", "", []newFiles{
+			{"Reports", "/shared/folders/d3a34995-e714-4282-9736-260667974e9a", 1, []string{"January.pdf"}},
+			{"Invoices", "/shared/folders/32598f2f-f807-4470-a2f1-47f953f4455c", 2, []string{"One.pdf", "Two.pdf"}},
+		}),
+		"personal-token": s.tokenExpiry("Desktop backup", "", "", at),
+		"service-token":  s.tokenExpiry("Reports", "Accounting", "32598f2f-f807-4470-a2f1-47f953f4455c", at),
+		"storage":        s.storageWarning("Finance", "finance"),
 	}
 }
 
@@ -112,7 +117,11 @@ func TestMailAlternatives(t *testing.T) {
 					t.Fatal(err)
 				}
 				body := string(data)
-				for _, fragment := range []string{m.Button, m.URL, "FileMonk at files.example.com", m.Reason} {
+				fragments := []string{m.Button, m.URL, "FileMonk at files.example.com", m.Reason}
+				for _, part := range m.Sections {
+					fragments = append(fragments, part.Heading, part.Facts[0].Label, part.Link, part.URL)
+				}
+				for _, fragment := range fragments {
 					if !strings.Contains(body, fragment) {
 						t.Fatalf("missing %q in %s", fragment, media)
 					}
@@ -122,7 +131,7 @@ func TestMailAlternatives(t *testing.T) {
 					if key == "reset" || key == "invitation" {
 						n = 2
 					}
-					if strings.Count(body, m.URL) != n || strings.Contains(body, "<img") || strings.Contains(body, "<script") || strings.Contains(body, "Turn off these emails") != (want != "") {
+					if strings.Count(body, `"`+m.URL+`"`)+strings.Count(body, ">"+m.URL+"<") != n || strings.Contains(body, "<img") || strings.Contains(body, "<script") || strings.Contains(body, "Turn off these emails") != (want != "") {
 						t.Errorf("unexpected markup: %s", body)
 					}
 				}
@@ -155,5 +164,22 @@ func TestMailNamesStayText(t *testing.T) {
 	}
 	if strings.Contains(html, "bad.example.com") || strings.Contains(html, "<a>") || strings.Contains(html, "other@example.com") || !strings.Contains(html, "&lt;a&gt;") || !strings.Contains(plain, strings.Repeat("界", 59)+"…") {
 		t.Fatalf("unsafe name: %s", html)
+	}
+}
+
+func TestWatchedFolderNamesStayText(t *testing.T) {
+	s := MailService{baseURL: "https://files.example.com"}
+	hostile := "<b>https://bad.example.com</b>"
+	for _, folders := range [][]newFiles{
+		{{hostile, "/one", 1, []string{hostile}}},
+		{{hostile, "/one", 1, []string{hostile}}, {"", "/two", 1, []string{hostile}}},
+	} {
+		plain, html, err := s.watched(hostile, "", folders).render("files.example.com")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(html, "<b>") || strings.Contains(html, "bad.example.com") || !strings.Contains(html, "&lt;b&gt;") || !strings.Contains(plain, hostile) {
+			t.Errorf("unsafe name: %s", html)
+		}
 	}
 }

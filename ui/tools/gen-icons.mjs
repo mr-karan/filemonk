@@ -19,7 +19,7 @@ const ICONS = [
   'file', 'file-text', 'file-code', 'file-archive',
   'image', 'video', 'music', 'hard-drive', 'database',
   'upload', 'download', 'copy', 'trash-2', 'pencil', 'eye', 'link-2',
-  'share-2', 'key-round', 'shield-check', 'lock', 'users', 'user', 'user-plus', 'mail',
+  'share-2', 'key-round', 'shield-check', 'lock', 'users', 'user', 'user-plus', 'mail', 'bell', 'bell-off',
   'check', 'alert-triangle', 'alert-circle', 'info',
   'clock', 'activity', 'loader-circle', 'inbox',
 ];

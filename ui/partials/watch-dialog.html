@@ -1,0 +1,24 @@
+{{ define "watch-dialog" }}
+<dialog x-ref="watchDialog" closedby="any" data-cy="watch-dialog">
+	<form @submit.prevent="submitWatch">
+		<header><h3 x-text="`Watch “${watchTarget.name}”`"></h3></header>
+		<div class="vstack gap-2">
+			<p>You get an email when other people add files, at most one an hour for each project.</p>
+			<label><input type="checkbox" x-model="watchSubfolders" data-cy="watch-subfolders" /> Include subfolders</label>
+			{{ if not .Emails }}<p class="text-light" data-cy="watch-emails-off">Your emails are off. Turn them on in <a href="/account">Account</a> to get this one.</p>{{ end }}
+		</div>
+		<footer class="hstack justify-end gap-2">
+			<button type="button" class="outline" @click="$refs.watchDialog.close()">Cancel</button>
+			<button type="submit" data-spinner="small" :aria-busy="isLoading('watch')" :disabled="isLoading('watch')" data-cy="btn-confirm-watch">Watch</button>
+		</footer>
+	</form>
+</dialog>
+{{ end }}
+
+{{ define "watch-item" }}
+{{ if .Watched }}
+<button type="button" role="menuitem" class="ghost" @click="stopWatching({{ ToJSON .ID }}, {{ ToJSON .Name }})" data-cy="btn-stop-watching">{{ Icon "bell-off" }} Stop watching</button>
+{{ else }}
+<button type="button" role="menuitem" class="ghost" @click="openWatch({{ ToJSON .ID }}, {{ ToJSON .Name }})" data-cy="btn-watch">{{ Icon "bell" }} Watch folder</button>
+{{ end }}
+{{ end }}

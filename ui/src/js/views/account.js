@@ -1,8 +1,11 @@
 import { api } from '../main.js';
+import { mixin } from '../lib.js';
 import { reload, toast } from '../utils.js';
+import { watchMixin } from '../watch.js';
 
-function component() {
-  return {
+function component({ emails }) {
+  return mixin(watchMixin(), {
+    emails,
     current: '',
     next: '',
     confirmation: '',
@@ -11,6 +14,7 @@ function component() {
       const enabled = input.checked;
       try {
         await api('notifications', '/users/me/email-notifications', 'PUT', { enabled });
+        this.emails = enabled;
         toast('Email preference saved.');
       } catch {
         input.checked = !enabled;
@@ -28,7 +32,7 @@ function component() {
       });
       reload('Password changed.');
     },
-  };
+  });
 }
 
 document.addEventListener('alpine:init', () => {

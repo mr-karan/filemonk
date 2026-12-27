@@ -39,6 +39,15 @@ func NewFileDropJob(repo *repository.SMTPRepository, mail *service.MailService) 
 	}
 }
 
+func NewFolderWatchJob(watches *service.FolderWatchService) Job {
+	return Job{
+		ID:          "folder_watch_mail",
+		Description: "Emails people about new files in folders they watch",
+		Schedule:    "0 */1 * * * *",
+		Run:         watches.SendDue,
+	}
+}
+
 func NewTokenExpiryJob(repo *repository.SMTPRepository, mail *service.MailService) Job {
 	return Job{
 		ID:          "token_expiry_mail",

@@ -52,6 +52,7 @@ type Deps struct {
 	JobRunner           *jobs.Runner
 	Settings            *service.SettingsService
 	PersonalWorkspace   *service.PersonalWorkspaceService
+	FolderWatches       *service.FolderWatchService
 	FileTTLBackfill     *repository.FileTTLBackfill
 	Limits              *service.LimitsService
 	StorageConfig       *service.StorageConfigService

@@ -1947,6 +1947,48 @@ paths:
       responses:
         '204': { description: Email preference saved }
         'default': { $ref: '#/components/responses/Error' }
+  /api/v1/users/me/folder-watches:
+    get:
+      operationId: listFolderWatches
+      summary: List the folders you watch
+      description: A folder you can no longer open has can_open false and no names. Service accounts get 403.
+      responses:
+        '200':
+          description: Watched folders
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { type: array, items: { $ref: '#/components/schemas/FolderWatch' } }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/users/me/folder-watches/{folder_id}:
+    parameters:
+      - { name: folder_id, in: path, required: true, schema: { type: string, format: uuid } }
+    put:
+      operationId: watchFolder
+      summary: Get an email about new files in a folder
+      description: >-
+        Also changes include_subfolders of a folder you already watch. Returns 404 for a folder you
+        cannot open, and 409 without a mail relay or if you already watch 100 folders.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [include_subfolders]
+              properties:
+                include_subfolders: { type: boolean }
+      responses:
+        '204': { description: You watch the folder }
+        'default': { $ref: '#/components/responses/Error' }
+    delete:
+      operationId: stopWatchingFolder
+      summary: Stop watching a folder
+      responses:
+        '204': { description: You no longer watch the folder }
+        'default': { $ref: '#/components/responses/Error' }
   /api/v1/users/me/password:
     put:
       operationId: changeCurrentUserPassword
@@ -2321,6 +2363,22 @@ components:
     WebhookEventType:
       type: string
       enum: [file.uploaded, file.version_created, file.renamed, file.moved, file.copied, file.trashed, file.restored, file.purged, folder.created, folder.renamed, folder.moved, folder.trashed, folder.restored, folder.purged]
+    FolderWatch:
+      type: object
+      required: [folder_id, include_subfolders, created_at, can_open]
+      properties:
+        folder_id: { type: string, format: uuid }
+        include_subfolders: { type: boolean }
+        created_at: { type: string, format: date-time }
+        can_open: { type: boolean, description: The fields below are only present if this is true. }
+        folder_name: { type: string, description: Absent for the top folder of a project. }
+        folder_path: { type: string }
+        project:
+          type: object
+          properties:
+            id: { type: string, format: uuid }
+            name: { type: string }
+            slug: { type: string }
     UserWithStorage:
       type: object
       required: [id, email, name, storage_used, effective_storage_quota_bytes, storage_quota_bytes, personal_quota_bytes]

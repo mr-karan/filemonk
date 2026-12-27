@@ -3,7 +3,7 @@
 {{- $project := eq .Surface "project" -}}
 {{- $public := eq .Surface "public" -}}
 {{- $index := .SharedIndex -}}
-{{- $menu := or $project $e.CanRename $e.CanDelete -}}
+{{- $menu := or $project $e.CanRename $e.CanDelete $e.CanWatch -}}
 <tr data-cy="{{ if $index }}shared-row{{ else }}entry-row{{ end }}"
 	data-name="{{ $e.Name }}"
 	{{ if $project }}
@@ -52,6 +52,7 @@
 						{{ Icon "clock" }} {{ Pluralize . "day" "days" }} lifetime
 					</div>
 				{{ end }}
+				{{ if $e.Watched }}<div class="entry-meta" data-cy="watching">{{ Icon "bell" }} Watching</div>{{ end }}
 			</div>
 		</div>
 	</td>
@@ -140,9 +141,10 @@
 							@click="openShare({{ ToJSON $e.ID }}, {{ ToJSON $e.Name }}, {{ ToJSON $e.IsFolder }})"
 							data-cy="btn-share">{{ Icon "share-2" }} Share</button>
 					{{ end }}
+					{{ if $e.CanWatch }}{{ template "watch-item" $e }}{{ end }}
 
 					{{ if $e.CanDelete }}
-						{{ if or $project (not $e.IsFolder) $e.CanRename }}<hr />{{ end }}
+						{{ if or $project (not $e.IsFolder) $e.CanRename $e.CanWatch }}<hr />{{ end }}
 						<button type="button" role="menuitem" class="ghost" data-variant="danger"
 							@click="remove({{ ToJSON $e.ID }}, {{ ToJSON $e.Name }}, {{ ToJSON $e.IsFolder }})"
 							data-cy="{{ if and $e.IsFolder (not $project) }}btn-delete-folder{{ else }}btn-delete{{ end }}">
