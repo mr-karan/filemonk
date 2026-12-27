@@ -81,6 +81,22 @@ test.describe('Server error feedback', () => {
     await expect(toast).toContainText('project storage quota exceeded')
   })
 
+  test('a conflict shows its own reason', async ({ page }) => {
+    await page.route('**/api/v1/projects/*/folders', (route) => route.fulfill({
+      status: 409,
+      contentType: 'application/json',
+      body: JSON.stringify({ error: 'the destination folder no longer exists' }),
+    }))
+
+    await page.click('[data-cy="btn-new-folder"]')
+    await page.fill('[data-cy="folder-name"]', 'Reports')
+    await page.click('[data-cy="btn-create-folder"]')
+
+    const toast = page.locator('.toast-container output')
+    await expect(toast).toContainText('Request refused')
+    await expect(toast).toContainText('the destination folder no longer exists')
+  })
+
   test('a 403 on folder creation names the permission problem', async ({ page }) => {
     await page.route('**/api/v1/projects/*/folders', (route) => route.fulfill({
       status: 403,

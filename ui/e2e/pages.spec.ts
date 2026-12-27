@@ -70,6 +70,10 @@ test.describe('Access tokens', () => {
     await expect(value).toBeVisible({ timeout: 15_000 })
     expect(await value.inputValue()).toMatch(/^fm_pat_/)
 
+    await page.mouse.click(5, 5)
+    await expect(value).toHaveValue(/^fm_pat_/)
+    await expect(value).toBeVisible()
+
     // Escape takes the same cleanup path as Done and must not leave the
     // plaintext value behind or skip the refresh.
     await page.keyboard.press('Escape')

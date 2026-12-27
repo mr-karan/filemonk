@@ -182,8 +182,8 @@
 	</dialog>
 
 	{{/* Shown once, immediately after creation — the only time the plaintext
-	     token is available. */}}
-	<dialog x-ref="revealDialog" closedby="any" @close="finishReveal">
+	     token is available, so a click beside the dialog must not close it. */}}
+	<dialog x-ref="revealDialog" closedby="closerequest" @close="finishReveal">
 		<header><h3>Copy your token</h3></header>
 		<div>
 			<div role="alert" data-variant="warning" class="mb-4">

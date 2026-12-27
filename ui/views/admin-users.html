@@ -323,8 +323,9 @@
 	</dialog>
 
 	{{/* One-time token reveal. The token is a credential: the server stores
-	     only its hash, so this dialog is the only place it ever exists. */}}
-	<dialog x-ref="tokenDialog" closedby="any" @close="finishToken">
+	     only its hash, so this dialog is the only place it ever exists, and
+	     a click beside it must not close it. */}}
+	<dialog x-ref="tokenDialog" closedby="closerequest" @close="finishToken">
 		<header><h3>Invitation for <span x-text="tokenFor"></span></h3></header>
 		<div>
 			<p x-show="issuedEmailed" x-cloak data-cy="invite-emailed">The email is on its way. If it does not arrive, send this link instead:</p>
