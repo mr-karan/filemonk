@@ -70,6 +70,16 @@ func (q *Queries) LockSettings(ctx context.Context) ([]LockSettingsRow, error) {
 	return items, nil
 }
 
+const lockSettingsChanges = `-- name: LockSettingsChanges :exec
+SELECT pg_advisory_xact_lock(4274, 0)
+`
+
+// LockSettings finds no rows to lock before the first save.
+func (q *Queries) LockSettingsChanges(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, lockSettingsChanges)
+	return err
+}
+
 const upsertSetting = `-- name: UpsertSetting :exec
 INSERT INTO settings (key, value, updated_by, updated_at)
 VALUES ($1, $2, $3, NOW())

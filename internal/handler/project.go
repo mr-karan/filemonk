@@ -302,33 +302,24 @@ func (h *ProjectHandler) Update(w http.ResponseWriter, r *http.Request) {
 		if !h.validProjectLifetime(w, req.DefaultTTLDays.value) {
 			return
 		}
-		project.DefaultTTLDays = req.DefaultTTLDays.value
 	}
 
 	if req.Name != nil && *req.Name != project.Name {
 		if !requireName(w, req.Name) {
 			return
 		}
-		project.Name = *req.Name
 	}
-	if req.Description != nil {
-		project.Description = *req.Description
+	if !validPositiveLimit(req.StorageQuotaBytes) {
+		BadRequest(w, "storage quota must be greater than zero; omit it to leave the project without one")
+		return
 	}
-	if req.StorageQuotaBytes != nil {
-		if !validPositiveLimit(req.StorageQuotaBytes) {
-			BadRequest(w, "storage quota must be greater than zero; omit it to leave the project without one")
-			return
-		}
-		project.StorageQuotaBytes = req.StorageQuotaBytes
-	}
+	var ownerGroupID *uuid.UUID
 	if req.OwnerGroupID != nil {
 		// The zero UUID is how a caller says "no team": JSON null is
 		// indistinguishable from the field being absent, and leaving a project
 		// with the wrong owner because the request could not express "none"
 		// would be worse than a slightly odd sentinel.
-		if *req.OwnerGroupID == uuid.Nil {
-			project.OwnerGroupID = nil
-		} else {
+		if *req.OwnerGroupID != uuid.Nil {
 			group, err := h.groupRepo.GetByID(r.Context(), *req.OwnerGroupID)
 			if err != nil {
 				InternalError(w, "failed to get team")
@@ -338,12 +329,17 @@ func (h *ProjectHandler) Update(w http.ResponseWriter, r *http.Request) {
 				BadRequest(w, "unknown team")
 				return
 			}
-			project.OwnerGroupID = req.OwnerGroupID
+			ownerGroupID = req.OwnerGroupID
 		}
 	}
 
 	facts := middleware.RequestFacts(r.Context())
-	if err := h.projectRepo.UpdateSettings(r.Context(), project, req.DefaultTTLDays.provided, func(update repository.ProjectUpdate) *model.AuditLog {
+	project, err := h.projectRepo.UpdateSettings(r.Context(), project.ID, repository.ProjectChanges{
+		Name: req.Name, Description: req.Description,
+		SetStorageQuota: req.StorageQuotaBytes != nil, StorageQuotaBytes: req.StorageQuotaBytes,
+		SetOwnerGroup: req.OwnerGroupID != nil, OwnerGroupID: ownerGroupID,
+		SetDefaultTTL: req.DefaultTTLDays.provided, DefaultTTLDays: req.DefaultTTLDays.value,
+	}, func(update repository.ProjectUpdate) *model.AuditLog {
 		project := update.Project
 		metadata := model.JSONB{"name": project.Name, "slug": project.Slug}
 		if update.OldTeam != nil || update.NewTeam != nil {
@@ -359,7 +355,8 @@ func (h *ProjectHandler) Update(w http.ResponseWriter, r *http.Request) {
 			ProjectLabel: project.Name,
 			Metadata:     metadata,
 		})
-	}); err != nil {
+	})
+	if err != nil {
 		InternalError(w, "failed to update project")
 		return
 	}

@@ -1,6 +1,10 @@
 -- name: ListSettings :many
 SELECT key, value FROM settings;
 
+-- name: LockSettingsChanges :exec
+-- LockSettings finds no rows to lock before the first save.
+SELECT pg_advisory_xact_lock(4274, 0);
+
 -- name: LockSettings :many
 SELECT key, value FROM settings ORDER BY key FOR UPDATE;
 

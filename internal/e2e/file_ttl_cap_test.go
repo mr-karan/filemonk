@@ -44,7 +44,7 @@ func TestStoredPersonalDefaultLifetimeClamp(t *testing.T) {
 	assertStorageLimitError(t, env.Request(http.MethodPut, fileTTLSettings, fields, token),
 		http.StatusBadRequest, "default personal file lifetime cannot exceed the effective maximum of 30 days")
 	repo := repository.NewSettingsRepository(env.DB)
-	if err := repo.SetMany(t.Context(), fields, admin.ID, nil); err != nil {
+	if err := repo.SetMany(t.Context(), func(map[string]json.RawMessage) (map[string]json.RawMessage, error) { return fields, nil }, admin.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 

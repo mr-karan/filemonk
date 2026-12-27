@@ -158,21 +158,6 @@ func (r *UserRepository) MailableAdmins(ctx context.Context) ([]*model.User, err
 	return admins, nil
 }
 
-// SetPassword changes the password independently of profile updates.
-func (r *UserRepository) SetPassword(ctx context.Context, userID uuid.UUID, hash string) error {
-	updated, err := r.db.Queries.UpdateUserPassword(ctx, sqlc.UpdateUserPasswordParams{
-		ID:           userID,
-		PasswordHash: hash,
-	})
-	if err != nil {
-		return fmt.Errorf("failed to update password: %w", err)
-	}
-	if updated == 0 {
-		return ErrUserNotFound
-	}
-	return nil
-}
-
 // ChangePassword checks the verified hash and retires other sign-ins in one
 // transaction, under the same user lock used by sign-in and refresh.
 func (r *UserRepository) ChangePassword(ctx context.Context, id uuid.UUID, verifiedHash, newHash, currentRefreshToken string, audit AuditEvent[uuid.UUID]) error {
@@ -383,7 +368,11 @@ func (r *UserRepository) CreateServiceAccount(ctx context.Context, name, email s
 	return user, nil
 }
 
-type UserQuotaChanges struct {
+// UserChanges leaves a field without a value as it is stored.
+type UserChanges struct {
+	Name               *string
+	IsAdmin            *bool
+	PasswordHash       *string
 	SetStorageQuota    bool
 	StorageQuotaBytes  *int64
 	SetPersonalQuota   bool
@@ -395,56 +384,64 @@ type UserUpdate struct {
 }
 
 // Update records each of the events that apply to the update.
-func (r *UserRepository) Update(ctx context.Context, user *model.User, quotas UserQuotaChanges, audits ...AuditEvent[UserUpdate]) error {
+func (r *UserRepository) Update(ctx context.Context, id uuid.UUID, changes UserChanges, audits ...AuditEvent[UserUpdate]) (*model.User, error) {
 	tx, queries, err := r.db.BeginTx(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	if err := queries.LockInstanceAdminChanges(ctx); err != nil {
-		return fmt.Errorf("locking instance admin changes: %w", err)
+		return nil, fmt.Errorf("locking instance admin changes: %w", err)
 	}
-	if !user.IsAdmin {
-		if err := protectLastInstanceAdmin(ctx, queries, user.ID); err != nil {
-			return err
+	if changes.IsAdmin != nil && !*changes.IsAdmin {
+		if err := protectLastInstanceAdmin(ctx, queries, id); err != nil {
+			return nil, err
 		}
 	}
 
-	if quotas.SetStorageQuota {
-		if err := queries.LockUserStorageQuotas(ctx, []uuid.UUID{user.ID}); err != nil {
-			return fmt.Errorf("locking user storage quota: %w", err)
+	if changes.SetStorageQuota {
+		if err := queries.LockUserStorageQuotas(ctx, []uuid.UUID{id}); err != nil {
+			return nil, fmt.Errorf("locking user storage quota: %w", err)
 		}
 	}
-	before, err := queries.GetActiveUserByID(ctx, user.ID)
+	before, err := queries.GetActiveUserByID(ctx, id)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrUserNotFound
+			return nil, ErrUserNotFound
 		}
-		return fmt.Errorf("failed to read user before the update: %w", err)
+		return nil, fmt.Errorf("failed to read user before the update: %w", err)
+	}
+	if changes.PasswordHash != nil {
+		updated, err := queries.UpdateUserPassword(ctx, sqlc.UpdateUserPasswordParams{ID: id, PasswordHash: *changes.PasswordHash})
+		if err != nil {
+			return nil, fmt.Errorf("failed to update password: %w", err)
+		}
+		if updated == 0 {
+			return nil, ErrUserNotFound
+		}
 	}
 	row, err := queries.UpdateUser(ctx, sqlc.UpdateUserParams{
-		ID: user.ID, Name: user.Name, AvatarUrl: user.AvatarURL, IsAdmin: user.IsAdmin,
-		SetStorageQuota: quotas.SetStorageQuota, StorageQuotaBytes: quotas.StorageQuotaBytes,
-		SetPersonalQuota: quotas.SetPersonalQuota, PersonalQuotaBytes: quotas.PersonalQuotaBytes,
+		ID: id, Name: changes.Name, IsAdmin: changes.IsAdmin,
+		SetStorageQuota: changes.SetStorageQuota, StorageQuotaBytes: changes.StorageQuotaBytes,
+		SetPersonalQuota: changes.SetPersonalQuota, PersonalQuotaBytes: changes.PersonalQuotaBytes,
 	})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrUserNotFound
+			return nil, ErrUserNotFound
 		}
-		return fmt.Errorf("failed to update user: %w", err)
+		return nil, fmt.Errorf("failed to update user: %w", err)
 	}
 	updated := modelUser(row)
 	for _, audit := range audits {
 		if err := audit.record(ctx, queries, UserUpdate{Before: modelUser(before), After: updated}); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("failed to commit user update: %w", err)
+		return nil, fmt.Errorf("failed to commit user update: %w", err)
 	}
-	*user = *updated
-	return nil
+	return updated, nil
 }
 
 func protectLastInstanceAdmin(ctx context.Context, queries *sqlc.Queries, id uuid.UUID) error {

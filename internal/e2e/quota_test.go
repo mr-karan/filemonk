@@ -243,9 +243,9 @@ func TestStorageBackendIsGlobal(t *testing.T) {
 // TestAdminPasswordResetActuallyResets covers a command that reported success
 // and changed nothing.
 //
-// UserRepository.Update does not write password_hash — it is the profile path,
-// where a stray zero value would lock someone out. -create-admin used it to
-// "reset" a password, so an administrator recovering a locked-out account was
+// UserRepository.Update writes password_hash only when it is given one, because
+// a stray zero value would lock someone out. -create-admin once used it without
+// one to "reset" a password, so an administrator recovering a locked-out account was
 // told it had worked while the old password stayed live. Silent no-ops on a
 // recovery path are worse than errors: the operator moves on.
 func TestAdminPasswordResetActuallyResets(t *testing.T) {
@@ -259,15 +259,15 @@ func TestAdminPasswordResetActuallyResets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := env.UserRepo.SetPassword(t.Context(), user.ID, string(hash)); err != nil {
-		t.Fatalf("SetPassword failed: %v", err)
+	passwordHash := string(hash)
+	if _, err := env.UserRepo.Update(t.Context(), user.ID, repository.UserChanges{PasswordHash: &passwordHash}); err != nil {
+		t.Fatalf("password update failed: %v", err)
 	}
 	env.AssertStatus(login(env, user.Email, "password123"), http.StatusUnauthorized)
 	env.AssertStatus(login(env, user.Email, newPassword), http.StatusOK)
 
-	user.Name = "Renamed"
-	user.PasswordHash = ""
-	if err := env.UserRepo.Update(t.Context(), user, repository.UserQuotaChanges{}); err != nil {
+	name := "Renamed"
+	if _, err := env.UserRepo.Update(t.Context(), user.ID, repository.UserChanges{Name: &name}); err != nil {
 		t.Fatalf("Update failed: %v", err)
 	}
 	env.AssertStatus(login(env, user.Email, newPassword), http.StatusOK)

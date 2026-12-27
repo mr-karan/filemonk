@@ -71,14 +71,8 @@ func createAdmin(logger *slog.Logger, email, name string, isAdmin bool) error {
 	}
 
 	if existing != nil {
-		// UserRepository.Update is the profile path. It leaves password_hash
-		// alone so profile edits cannot lock a user out.
-		if err := users.SetPassword(ctx, existing.ID, string(hash)); err != nil {
-			return fmt.Errorf("failed to set password: %w", err)
-		}
-
-		existing.IsAdmin = isAdmin
-		if err := users.Update(ctx, existing, repository.UserQuotaChanges{}); err != nil {
+		passwordHash := string(hash)
+		if _, err := users.Update(ctx, existing.ID, repository.UserChanges{PasswordHash: &passwordHash, IsAdmin: &isAdmin}); err != nil {
 			return fmt.Errorf("failed to update user: %w", err)
 		}
 

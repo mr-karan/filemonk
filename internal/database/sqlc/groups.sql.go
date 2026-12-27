@@ -606,30 +606,34 @@ func (q *Queries) RevokeTeamProjectAccess(ctx context.Context, arg RevokeTeamPro
 
 const updateGroup = `-- name: UpdateGroup :one
 UPDATE groups
-SET name = $2, description = $3,
-    storage_quota_bytes = $4, max_file_size_bytes = $5, default_ttl_days = $6,
+SET name = COALESCE($1, name), description = COALESCE($2, description),
+    storage_quota_bytes = CASE WHEN $3::boolean THEN $4 ELSE storage_quota_bytes END,
+    max_file_size_bytes = CASE WHEN $3 THEN $5 ELSE max_file_size_bytes END,
+    default_ttl_days = CASE WHEN $3 THEN $6 ELSE default_ttl_days END,
     updated_at = NOW()
-WHERE id = $1
+WHERE id = $7
 RETURNING id, name, description, created_by, created_at, updated_at, storage_quota_bytes, max_file_size_bytes, default_ttl_days
 `
 
 type UpdateGroupParams struct {
-	ID                uuid.UUID `db:"id" json:"id"`
-	Name              string    `db:"name" json:"name"`
+	Name              *string   `db:"name" json:"name"`
 	Description       *string   `db:"description" json:"description"`
+	SetLimits         bool      `db:"set_limits" json:"set_limits"`
 	StorageQuotaBytes *int64    `db:"storage_quota_bytes" json:"storage_quota_bytes"`
 	MaxFileSizeBytes  *int64    `db:"max_file_size_bytes" json:"max_file_size_bytes"`
 	DefaultTtlDays    *int32    `db:"default_ttl_days" json:"default_ttl_days"`
+	ID                uuid.UUID `db:"id" json:"id"`
 }
 
 func (q *Queries) UpdateGroup(ctx context.Context, arg UpdateGroupParams) (Group, error) {
 	row := q.db.QueryRow(ctx, updateGroup,
-		arg.ID,
 		arg.Name,
 		arg.Description,
+		arg.SetLimits,
 		arg.StorageQuotaBytes,
 		arg.MaxFileSizeBytes,
 		arg.DefaultTtlDays,
+		arg.ID,
 	)
 	var i Group
 	err := row.Scan(

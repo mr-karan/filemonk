@@ -85,27 +85,37 @@ type GroupUpdate struct {
 	Before, After *model.Group
 }
 
-func (r *GroupRepository) Update(ctx context.Context, group *model.Group, audit AuditEvent[GroupUpdate]) error {
-	_, err := changeWithEvent(ctx, r.db, audit, func(queries *sqlc.Queries) (GroupUpdate, error) {
-		before, err := lockGroup(ctx, queries, group.ID)
+// GroupChanges leaves a field without a value as it is stored. SetLimits
+// replaces all three limits.
+type GroupChanges struct {
+	Name, Description *string
+	SetLimits         bool
+	StorageQuotaBytes *int64
+	MaxFileSizeBytes  *int64
+	DefaultTTLDays    *int
+}
+
+func (r *GroupRepository) Update(ctx context.Context, id uuid.UUID, changes GroupChanges, audit AuditEvent[GroupUpdate]) (*model.Group, error) {
+	update, err := changeWithEvent(ctx, r.db, audit, func(queries *sqlc.Queries) (GroupUpdate, error) {
+		before, err := lockGroup(ctx, queries, id)
 		if err != nil {
 			return GroupUpdate{}, err
 		}
 		result, err := queries.UpdateGroup(ctx, sqlc.UpdateGroupParams{
-			ID:                group.ID,
-			Name:              group.Name,
-			Description:       nullableString(group.Description),
-			StorageQuotaBytes: group.StorageQuotaBytes,
-			MaxFileSizeBytes:  group.MaxFileSizeBytes,
-			DefaultTtlDays:    IntPtrToInt32(group.DefaultTTLDays),
+			ID:                id,
+			Name:              changes.Name,
+			Description:       changes.Description,
+			SetLimits:         changes.SetLimits,
+			StorageQuotaBytes: changes.StorageQuotaBytes,
+			MaxFileSizeBytes:  changes.MaxFileSizeBytes,
+			DefaultTtlDays:    IntPtrToInt32(changes.DefaultTTLDays),
 		})
 		if err != nil {
 			return GroupUpdate{}, fmt.Errorf("failed to update group: %w", err)
 		}
-		group.UpdatedAt = TimestamptzToTime(result.UpdatedAt)
 		return GroupUpdate{Before: before, After: groupToModel(result)}, nil
 	})
-	return err
+	return update.After, err
 }
 
 func lockGroup(ctx context.Context, queries *sqlc.Queries, id uuid.UUID) (*model.Group, error) {
@@ -128,8 +138,18 @@ type GroupDeletion struct {
 	ProjectRoles []string
 }
 
-// Delete refuses to remove a group that still supplies policy and accounting for projects.
-func (r *GroupRepository) Delete(ctx context.Context, id uuid.UUID, audit AuditEvent[GroupDeletion]) error {
+// RemovedGroupShare is a file or folder share that ended with its group. Name
+// and Path are empty if the entry no longer exists.
+type RemovedGroupShare struct {
+	Group *model.Group
+	Grant model.ShareGrant
+	Name  string
+	Path  string
+}
+
+// Delete refuses to remove a group that still supplies policy and accounting
+// for projects. No foreign key removes the group's shares with it.
+func (r *GroupRepository) Delete(ctx context.Context, id uuid.UUID, shareAudit AuditEvent[RemovedGroupShare], audit AuditEvent[GroupDeletion]) error {
 	_, err := changeWithEvent(ctx, r.db, audit, func(queries *sqlc.Queries) (GroupDeletion, error) {
 		group, err := lockGroup(ctx, queries, id)
 		if err != nil {
@@ -144,6 +164,21 @@ func (r *GroupRepository) Delete(ctx context.Context, id uuid.UUID, audit AuditE
 				return GroupDeletion{}, ErrGroupOwnsProjects
 			}
 			return GroupDeletion{}, fmt.Errorf("failed to delete group: %w", err)
+		}
+		shares, err := queries.DeleteShareGrantsForGroup(ctx, id)
+		if err != nil {
+			return GroupDeletion{}, fmt.Errorf("failed to remove the group's shares: %w", err)
+		}
+		for _, share := range shares {
+			if err := shareAudit.record(ctx, queries, RemovedGroupShare{
+				Group: group, Name: share.Name, Path: share.Path,
+				Grant: model.ShareGrant{
+					ID: share.ID, ProjectID: share.ProjectID, ResourceType: model.ResourceType(share.ResourceType), ResourceID: share.ResourceID,
+					SubjectType: model.ShareSubjectGroup, SubjectID: id, RoleID: share.RoleID, Role: model.Role(share.RoleSlug),
+				},
+			}); err != nil {
+				return GroupDeletion{}, err
+			}
 		}
 		return GroupDeletion{Group: group, ProjectRoles: roles}, nil
 	})

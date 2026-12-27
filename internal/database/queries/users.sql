@@ -35,10 +35,10 @@ SELECT (
 
 -- name: UpdateUser :one
 UPDATE users
-SET name = $2, avatar_url = $3, is_admin = $4, updated_at = NOW(),
+SET name = COALESCE(sqlc.narg(name), name), is_admin = COALESCE(sqlc.narg(is_admin), is_admin), updated_at = NOW(),
     storage_quota_bytes = CASE WHEN sqlc.arg(set_storage_quota)::boolean THEN sqlc.narg(storage_quota_bytes) ELSE storage_quota_bytes END,
     personal_quota_bytes = CASE WHEN sqlc.arg(set_personal_quota)::boolean THEN sqlc.narg(personal_quota_bytes) ELSE personal_quota_bytes END
-WHERE id = $1 AND deleted_at IS NULL
+WHERE id = sqlc.arg(id) AND deleted_at IS NULL
 RETURNING id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject,
           is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version, oidc_issuer, deactivated_at, storage_quota_bytes, personal_quota_bytes, approval_requested_at, email_notifications;
 

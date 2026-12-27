@@ -606,12 +606,8 @@ func TestDeletedAccountMutationsReturnNotFound(t *testing.T) {
 		t.Fatalf("failed to delete account: %v", err)
 	}
 
-	if err := env.UserRepo.SetPassword(ctx, user.ID, "replacement-hash"); !errors.Is(err, repository.ErrUserNotFound) {
-		t.Fatalf("SetPassword error = %v, want ErrUserNotFound", err)
-	}
-
-	user.Name = "Should Not Persist"
-	if err := env.UserRepo.Update(ctx, user, repository.UserQuotaChanges{}); !errors.Is(err, repository.ErrUserNotFound) {
+	hash, name := "replacement-hash", "Should Not Persist"
+	if _, err := env.UserRepo.Update(ctx, user.ID, repository.UserChanges{PasswordHash: &hash, Name: &name}); !errors.Is(err, repository.ErrUserNotFound) {
 		t.Fatalf("Update error = %v, want ErrUserNotFound", err)
 	}
 }

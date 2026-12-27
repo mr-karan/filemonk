@@ -78,43 +78,21 @@ func (h *SettingsHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// A partial body leaves omitted settings alone.
-	before := h.settings.Get()
-	in := before
-	in.AllowedFileExtensions = slices.Clone(before.AllowedFileExtensions)
-	in.AllowedEmailDomains = slices.Clone(before.AllowedEmailDomains)
-	in.RegistrationEmailDomains = slices.Clone(before.RegistrationEmailDomains)
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+	var body json.RawMessage
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		BadRequest(w, "invalid request body")
 		return
 	}
-
-	if before.PasswordLoginEnabled && !in.PasswordLoginEnabled {
-		if len(h.providers) == 0 {
-			BadRequest(w, "configure an identity provider before turning password sign-in off")
-			return
-		}
-		if !auth.UsableIdentity(user.OIDCIssuer, h.providers) {
-			BadRequest(w, "sign in through a configured identity provider once before turning password sign-in off")
-			return
-		}
+	// refused is why the request is wrong, as opposed to why the save failed.
+	var refused error
+	change := func(stored service.Settings) (service.Settings, error) {
+		var in service.Settings
+		in, refused = h.applySettings(stored, body, user)
+		return in, refused
 	}
 
-	// With passwords off, SSO is the only way in, and SSO checks the allowlist
-	// on every sign-in. An allowlist that excludes the administrator saving it
-	// would lock them out on their next sign-in.
-	if len(h.providers) > 0 && !in.PasswordLoginEnabled && len(in.AllowedEmailDomains) > 0 &&
-		!service.EmailDomainIn(user.Email, in.AllowedEmailDomains) {
-		BadRequest(w, "with password sign-in off, the email domain allowlist must include your own domain")
-		return
-	}
-
-	if err := in.Validate(); err != nil {
-		BadRequest(w, err.Error())
-		return
-	}
 	facts := middleware.RequestFacts(r.Context())
-	if err := h.settings.Save(r.Context(), in, user.ID, func(changed []string) *model.AuditLog {
+	if err := h.settings.Update(r.Context(), change, user.ID, func(changed []string) *model.AuditLog {
 		metadata := model.JSONB{"name": "Instance settings"}
 		if changed != nil {
 			metadata["changed_settings"] = changed
@@ -127,12 +105,46 @@ func (h *SettingsHandler) Update(w http.ResponseWriter, r *http.Request) {
 			Metadata:     metadata,
 		})
 	}); err != nil {
+		if refused != nil {
+			BadRequest(w, refused.Error())
+			return
+		}
 		slog.ErrorContext(r.Context(), "failed to save settings", "error", err)
 		InternalError(w, "failed to save settings")
 		return
 	}
 
 	Success(w, h.settings.Get())
+}
+
+// applySettings changes only the settings that body names.
+func (h *SettingsHandler) applySettings(stored service.Settings, body json.RawMessage, user *model.User) (service.Settings, error) {
+	in := stored
+	in.AllowedFileExtensions = slices.Clone(stored.AllowedFileExtensions)
+	in.AllowedEmailDomains = slices.Clone(stored.AllowedEmailDomains)
+	in.RegistrationEmailDomains = slices.Clone(stored.RegistrationEmailDomains)
+	if err := json.Unmarshal(body, &in); err != nil {
+		return in, errors.New("invalid request body")
+	}
+
+	if stored.PasswordLoginEnabled && !in.PasswordLoginEnabled {
+		if len(h.providers) == 0 {
+			return in, errors.New("configure an identity provider before turning password sign-in off")
+		}
+		if !auth.UsableIdentity(user.OIDCIssuer, h.providers) {
+			return in, errors.New("sign in through a configured identity provider once before turning password sign-in off")
+		}
+	}
+
+	// With passwords off, SSO is the only way in, and SSO checks the allowlist
+	// on every sign-in. An allowlist that excludes the administrator saving it
+	// would lock them out on their next sign-in.
+	if len(h.providers) > 0 && !in.PasswordLoginEnabled && len(in.AllowedEmailDomains) > 0 &&
+		!service.EmailDomainIn(user.Email, in.AllowedEmailDomains) {
+		return in, errors.New("with password sign-in off, the email domain allowlist must include your own domain")
+	}
+
+	return in, in.Validate()
 }
 
 func (h *SettingsHandler) PreviewFileTTL(w http.ResponseWriter, r *http.Request) {

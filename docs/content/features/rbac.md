@@ -99,9 +99,17 @@ instance.
 
 ### The Everyone team
 
-Every instance has a team called **Everyone** that holds all the people. Service
-accounts are not in it. It gives no access until you use it, for example to let
-everyone view a handbook project or a shared folder.
+When `-create-admin` creates an account, it also creates a team called
+**Everyone** if there is none, and adds every person who has an account at that
+time. Service accounts are not in it.
+
+FileMonk adds nobody to it after that. A person who signs up with SSO, or whom an
+administrator invites, is in the team only if an administrator adds them, under
+**Administration > Teams** or **Administration > Users**, or while approving the
+sign-up. Check the members before you use the team to give access.
+
+The team gives no access until you use it, for example to let its members view a
+handbook project or a shared folder.
 
 ### Team changes in the audit log
 
@@ -109,7 +117,7 @@ everyone view a handbook project or a shared folder.
 |---|---|---|
 | `team.create` | Created team | A team is created. Includes its name and `description`. |
 | `team.update` | Updated team | The name, description, or limits change. Includes the old and new values. |
-| `team.delete` | Deleted team | A team is deleted. Includes `project_roles`, the access that ended with it. |
+| `team.delete` | Deleted team | A team is deleted. Includes `project_roles`, the access that ended with it. Each file or folder share of the team ends with a `share.revoke` event. |
 | `team.member.add` | Added team member | A person joins a team. Includes their name and `email`, the `team`, and `project_roles`, the roles that they get. |
 | `team.member.remove` | Removed team member | A person leaves a team. Includes the same details. |
 | `team.access.grant` | Gave team access | A team gets a role in a project. Includes `new_role`. |

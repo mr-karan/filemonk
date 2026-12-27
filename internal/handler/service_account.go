@@ -134,9 +134,9 @@ func (h *ServiceAccountHandler) update(w http.ResponseWriter, r *http.Request, u
 		if !requireName(w, req.Name) {
 			return
 		}
-		user.Name = *req.Name
 	}
-	if err := h.userRepo.Update(r.Context(), user, repository.UserQuotaChanges{}, adminRightsEvent(r), serviceAccountRenameEvent(r)); err != nil {
+	user, err := h.userRepo.Update(r.Context(), user.ID, repository.UserChanges{Name: req.Name}, serviceAccountRenameEvent(r))
+	if err != nil {
 		if errors.Is(err, repository.ErrUserNotFound) {
 			NotFound(w, "service account not found")
 			return
