@@ -1,4 +1,5 @@
 import { api } from '../main.js';
+import { pages } from '../pages.js';
 import * as u from '../utils.js';
 
 const depth = path => path.split('/').length;
@@ -132,21 +133,27 @@ function component({ slug, paths }) {
       let failure;
       try {
         for (;;) {
+          // Read every page before deleting, because a deletion moves the rest up.
+          const paths = {};
           // eslint-disable-next-line no-await-in-loop
-          const entries = await api('trash', `/projects/${this.slug}/trash`) || [];
-          // Skipping what was tried ends the loop when an entry cannot be deleted.
-          const batch = entries.filter(({ id, deleted_at }) => !tried.has(id) && Date.parse(deleted_at) <= Date.parse(newest));
-          if (batch.length === 0) {
+          for await (const { data } of pages('trash', `/projects/${this.slug}/trash`)) {
+            for (const { id, original_path, deleted_at } of data) {
+              // Skipping what was tried ends the loop when an entry cannot be deleted.
+              if (!tried.has(id) && Date.parse(deleted_at) <= Date.parse(newest)) paths[id] = original_path;
+            }
+          }
+          const ids = Object.keys(paths);
+          if (ids.length === 0) {
             break;
           }
-          const paths = Object.fromEntries(batch.map(entry => [entry.id, entry.original_path]));
           // eslint-disable-next-line no-await-in-loop
-          const { done, error } = await this.purgeAll(Object.keys(paths), paths);
-          Object.keys(paths).forEach(id => tried.add(id));
+          const { done, error } = await this.purgeAll(ids, paths);
+          ids.forEach(id => tried.add(id));
           purged += done;
           failure ||= error;
         }
       } catch (error) {
+        u.toastError(error);
         failure ||= error;
       }
       this.bulkBusy = false;

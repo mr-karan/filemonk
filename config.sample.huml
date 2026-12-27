@@ -107,22 +107,23 @@ rate_limit::
   share_password_window: "1m"
 
 # Runtime settings an administrator edits in the UI are stored in the database.
-# The key below encrypts the secret ones — currently object-storage credentials
-# entered through the settings page.
+# The key below encrypts the secrets stored there: storage credentials and the
+# mail password entered in the UI, and webhook signing secrets.
 settings::
   # 32 random bytes, base64. Generate one with:
   #
   #     openssl rand -base64 32
   #
-  # Required only for webhooks, or if a credential is stored through the UI;
-  # storage configured here or through the environment needs nothing. It lives in this file rather
-  # than the database for the obvious reason — a key kept beside the thing it
-  # encrypts protects nothing. Keep its backups separate from the database's,
-  # or the pair restores together and the encryption was decorative.
+  # Required only for webhooks, or if a storage credential or mail password is
+  # stored through the UI; storage configured here or through the environment
+  # needs nothing. It lives in this file rather than the database for the
+  # obvious reason — a key kept beside the thing it encrypts protects nothing.
+  # Keep its backups separate from the database's, or the pair restores
+  # together and the encryption was decorative.
   #
-  # Losing it means stored credentials cannot be decrypted and must be
-  # re-entered. Rotating means moving the old value to previous_encryption_key
-  # so existing credentials still open while they are re-sealed.
+  # Losing it means the stored secrets cannot be decrypted and must be
+  # replaced. Rotating means moving the old value to previous_encryption_key
+  # so existing secrets still open while they are re-sealed.
   encryption_key: ""
   previous_encryption_key: ""
 

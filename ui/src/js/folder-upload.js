@@ -1,4 +1,5 @@
 import { api } from './main.js';
+import { subfolders } from './pages.js';
 import * as u from './utils.js';
 
 async function readEntry(entry, parents, batch) {
@@ -65,8 +66,8 @@ export function folderUpload({ basePath, folderID, canCreateFolders, enabled }) 
         await collect(batch);
         const children = new Map();
         const listChildren = async parent => {
-          const folders = await api('folderUpload', `${basePath}/folders/tree?parent_id=${parent}`, 'GET', null, { silent: true });
-          return new Map((folders || []).map(folder => [folder.name, folder.id]));
+          const folders = await subfolders('folderUpload', basePath, parent);
+          return new Map(folders.map(folder => [folder.name, folder.id]));
         };
         const ensurePath = async names => {
           let parent = folderID;

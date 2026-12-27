@@ -5,11 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"runtime"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/mr-karan/filemonk/internal/database/sqlc"
 	"github.com/mr-karan/filemonk/internal/model"
@@ -310,6 +314,181 @@ func TestRefreshTokenRotationCannotOutracePasswordReset(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("refresh stayed blocked after password reset committed")
+	}
+}
+
+// A test cannot move the clock of the server, so this one moves the clock that
+// the queries read in the other direction.
+func TestRefreshReplayIsJudgedByTheDatabaseClock(t *testing.T) {
+	t.Parallel()
+	for name, databaseOffset := range map[string]string{
+		"replica ahead":  "-1 minute",
+		"replica behind": "1 minute",
+	} {
+		t.Run(name, func(t *testing.T) {
+			env := testutil.NewTestEnv(t)
+			ctx := t.Context()
+			if _, err := env.DB.Pool.Exec(ctx, fmt.Sprintf(`
+				CREATE SCHEMA shifted;
+				CREATE FUNCTION shifted.now() RETURNS timestamptz LANGUAGE sql STABLE
+					AS $$ SELECT pg_catalog.now() + INTERVAL '%[1]s' $$;
+				CREATE FUNCTION shifted.statement_timestamp() RETURNS timestamptz LANGUAGE sql STABLE
+					AS $$ SELECT pg_catalog.statement_timestamp() + INTERVAL '%[1]s' $$`, databaseOffset)); err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				if _, err := env.DB.Pool.Exec(context.Background(), `DROP SCHEMA shifted CASCADE`); err != nil {
+					t.Error(err)
+				}
+			}()
+			address, err := url.Parse(env.DatabaseURL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			query := address.Query()
+			query.Set("search_path", "shifted,public,pg_catalog")
+			address.RawQuery = query.Encode()
+			db, err := repository.NewDB(ctx, address.String(), 2)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			tokens := repository.NewTokenRepository(db)
+
+			user := env.CreateUser("replica-clock@test.com", "Replica clock", false)
+			first := newSession(t, env, user)
+			rotation, err := tokens.RotateOrJoin(ctx, first, env.JWTManager.GenerateRefreshToken)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			repeat, err := tokens.RotateOrJoin(ctx, first, env.JWTManager.GenerateRefreshToken)
+			if repeat != nil || !errors.Is(err, repository.ErrRefreshTokenRotating) {
+				t.Errorf("immediate repeat = (%v, %v), want no token and a retryable conflict", repeat, err)
+			}
+			if !sessionLives(t, env, rotation.Token) {
+				t.Error("an immediate repeat ended the session")
+			}
+
+			if _, err := env.DB.Pool.Exec(ctx, `UPDATE refresh_tokens SET revoked_at = revoked_at - INTERVAL '10 seconds' WHERE token_hash = $1`,
+				repository.HashToken(first)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tokens.RotateOrJoin(ctx, first, env.JWTManager.GenerateRefreshToken); !errors.Is(err, repository.ErrRefreshTokenReplay) {
+				t.Errorf("repeat after 10 seconds = %v, want a replay", err)
+			}
+			if sessionLives(t, env, rotation.Token) {
+				t.Error("the session survived a replay")
+			}
+		})
+	}
+}
+
+func newSession(t *testing.T, env *testutil.TestEnv, user *model.User) string {
+	t.Helper()
+	raw, expiresAt, err := env.JWTManager.GenerateRefreshToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.TokenRepo.Create(t.Context(), user.ID, raw, expiresAt, nil); err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+func sessionLives(t *testing.T, env *testutil.TestEnv, raw string) bool {
+	t.Helper()
+	stored, err := env.TokenRepo.GetByToken(t.Context(), raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return stored.IsValid()
+}
+
+func TestSigningOutWithASpentTokenEndsOnlyItsSession(t *testing.T) {
+	env := testutil.NewTestEnv(t)
+	user := env.CreateUser("spent-sign-out@test.com", "Signs out", false)
+	colleague := env.CreateUser("spent-sign-out-colleague@test.com", "Colleague", false)
+	replies := map[string]int{"API": http.StatusNoContent, "web": http.StatusSeeOther}
+
+	for name, request := range signOuts(t) {
+		t.Run(name, func(t *testing.T) {
+			signOutWith := func(raw string) {
+				t.Helper()
+				if res := sendAuditedChange(t, env, request(raw)); res.Code != replies[name] {
+					t.Errorf("sign out = %d, want %d", res.Code, replies[name])
+				}
+			}
+			spent, otherDevice, otherPerson := newSession(t, env, user), newSession(t, env, user), newSession(t, env, colleague)
+			rotation, err := env.TokenRepo.RotateOrJoin(t.Context(), spent, env.JWTManager.GenerateRefreshToken)
+			if err != nil {
+				t.Fatal(err)
+			}
+			expired := newSession(t, env, user)
+			if _, err := env.DB.Pool.Exec(t.Context(), `UPDATE refresh_tokens SET expires_at = NOW() - INTERVAL '1 day' WHERE token_hash = $1`,
+				repository.HashToken(expired)); err != nil {
+				t.Fatal(err)
+			}
+
+			signOutWith("unknown")
+			signOutWith(expired)
+			if !sessionLives(t, env, rotation.Token) {
+				t.Fatal("an unknown or expired token ended another session")
+			}
+
+			signOutWith(spent)
+			if sessionLives(t, env, rotation.Token) {
+				t.Error("signing out left the renewed session alive")
+			}
+			if !sessionLives(t, env, otherDevice) {
+				t.Error("signing out ended the session of another device")
+			}
+			if !sessionLives(t, env, otherPerson) {
+				t.Error("signing out ended the session of another person")
+			}
+		})
+	}
+}
+
+func TestSigningOutDuringARotationEndsTheSession(t *testing.T) {
+	env := testutil.NewTestEnv(t)
+	ctx := t.Context()
+	user := env.CreateUser("sign-out-race@test.com", "Sign-out race", false)
+	first := newSession(t, env, user)
+	second, expiresAt, err := env.JWTManager.GenerateRefreshToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Rotate by hand, to sign out while the new token is not committed yet.
+	rotate := func(tx pgx.Tx) {
+		queries := env.DB.Queries.WithTx(tx)
+		if _, err := queries.LockActiveUser(ctx, user.ID); err != nil {
+			t.Fatal(err)
+		}
+		parent, err := queries.GetRefreshTokenForUpdate(ctx, repository.HashToken(first))
+		if err != nil {
+			t.Fatal(err)
+		}
+		childID := repository.NewUUID()
+		if _, err := queries.CreateRefreshToken(ctx, sqlc.CreateRefreshTokenParams{
+			ID: childID, UserID: user.ID, TokenHash: repository.HashToken(second),
+			ExpiresAt: repository.TimeToTimestamptz(expiresAt), FamilyID: parent.FamilyID,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := queries.MarkRefreshTokenReplaced(ctx, sqlc.MarkRefreshTokenReplacedParams{
+			ID: parent.ID, ReplacedBy: repository.UUIDToNullable(&childID),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	signOut := func() *httptest.ResponseRecorder {
+		return env.Request(http.MethodPost, "/api/v1/auth/logout", map[string]any{"refresh_token": first}, "")
+	}
+	env.AssertStatus(requestDuringTransaction(t, env, rotate, signOut, func(pgx.Tx) {}), http.StatusNoContent)
+	if sessionLives(t, env, second) {
+		t.Error("the session outlived a sign-out during its rotation")
 	}
 }
 

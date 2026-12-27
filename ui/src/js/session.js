@@ -24,11 +24,12 @@ export async function retryAfterSessionExpiry(signal, send) {
     pendingRefresh ??= refresh().catch(() => 0).finally(() => { pendingRefresh = undefined; });
     const status = await pendingRefresh;
     if (signal?.aborted) throw error;
-    if (status === 0 || status >= 500) {
-      // The session may still be good, so the caller must not see a 401.
-      throw Object.assign(new Error('Could not renew your session. Try again in a moment.'), { status });
-    }
-    if (status !== 204) throw error;
-    return send();
+    if (status === 204) return send();
+    // Only a 401 says that the session ended.
+    if (status === 401) throw error;
+    // Callers read a 409 as a name conflict, so it must not reach them.
+    throw Object.assign(new Error('Could not renew your session. Try again in a moment.'), {
+      status: status > 0 && status < 500 ? 503 : status,
+    });
   }
 }

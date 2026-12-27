@@ -102,6 +102,9 @@ the database with `just db-up` first.
 The Go tests use the PostgreSQL server on `localhost:5432`. They create and keep
 the databases `filemonk_test_1`, `filemonk_test_2` and so on, one for each test
 that runs at the same time. Set `TEST_DATABASE_URL` to use another server or name.
+Without a database, the end-to-end tests fail and other database tests are skipped.
+`just test-backend` lists the skipped tests at the end. On CI, none are skipped for
+that reason.
 
 The tests of the S3 backend skip unless `TEST_S3_ENDPOINT` is set. CI always runs
 them. To run them against the SeaweedFS from `docker-compose.yml`:

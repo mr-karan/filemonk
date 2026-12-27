@@ -13,6 +13,32 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const countTrashRoots = `-- name: CountTrashRoots :one
+SELECT (
+    (SELECT COUNT(*) FROM folders fo
+     WHERE fo.project_id = $1 AND fo.deleted_at IS NOT NULL
+       AND NOT EXISTS (
+           SELECT 1 FROM folders p
+           WHERE p.id = fo.parent_id AND p.deleted_at = fo.deleted_at
+       ))
+  + (SELECT COUNT(*) FROM files f
+     JOIN folders fo ON fo.id = f.folder_id
+     WHERE fo.project_id = $1 AND f.deleted_at IS NOT NULL
+       AND NOT EXISTS (
+           SELECT 1 FROM folders p
+           WHERE p.id = f.folder_id AND p.deleted_at = f.deleted_at
+       ))
+)::bigint AS total
+`
+
+// trash-exempt: The trash view counts the entries that ListTrashRoots returns.
+func (q *Queries) CountTrashRoots(ctx context.Context, projectID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countTrashRoots, projectID)
+	var total int64
+	err := row.Scan(&total)
+	return total, err
+}
+
 const deletePurgedEntryShares = `-- name: DeletePurgedEntryShares :exec
 WITH RECURSIVE subtree AS (
     SELECT folders.id FROM folders WHERE folders.id = $1
@@ -307,13 +333,14 @@ WHERE fo.project_id = $1 AND f.deleted_at IS NOT NULL
       SELECT 1 FROM folders p
       WHERE p.id = f.folder_id AND p.deleted_at = f.deleted_at
   )
-ORDER BY deleted_at DESC
-LIMIT $2
+ORDER BY deleted_at DESC, id
+LIMIT $2 OFFSET $3
 `
 
 type ListTrashRootsParams struct {
 	ProjectID uuid.UUID `db:"project_id" json:"project_id"`
 	Limit     int32     `db:"limit" json:"limit"`
+	Offset    int32     `db:"offset" json:"offset"`
 }
 
 type ListTrashRootsRow struct {
@@ -330,7 +357,7 @@ type ListTrashRootsRow struct {
 // entries, because purging a folder handles its descendants as one operation.
 // trash-exempt: The trash view lists only deleted entries.
 func (q *Queries) ListTrashRoots(ctx context.Context, arg ListTrashRootsParams) ([]ListTrashRootsRow, error) {
-	rows, err := q.db.Query(ctx, listTrashRoots, arg.ProjectID, arg.Limit)
+	rows, err := q.db.Query(ctx, listTrashRoots, arg.ProjectID, arg.Limit, arg.Offset)
 	if err != nil {
 		return nil, err
 	}

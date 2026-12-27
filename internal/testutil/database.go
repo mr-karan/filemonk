@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -44,6 +45,40 @@ var databases struct {
 }
 
 func init() { databases.slots = make(chan struct{}, maxDatabases) }
+
+// RequireDatabase skips the test when nobody configured a database and none
+// answers at the default address. On CI the test goes on, and fails without one.
+func RequireDatabase(t *testing.T) {
+	t.Helper()
+	if os.Getenv("CI") != "" || os.Getenv("TEST_DATABASE_URL") != "" {
+		return
+	}
+	if err := defaultDatabaseError(); err != nil {
+		t.Skipf("no test database: run 'just db-up' or set TEST_DATABASE_URL (%v)", err)
+	}
+}
+
+var defaultDatabaseError = sync.OnceValue(func() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	base, err := url.Parse(defaultDatabaseURL)
+	if err != nil {
+		return err
+	}
+	conn, err := connectServer(ctx, base)
+	if err != nil {
+		return err
+	}
+	return conn.Close(ctx)
+})
+
+// connectServer connects to the server's own database, which exists even
+// after docker compose down -v removed the configured one.
+func connectServer(ctx context.Context, base *url.URL) (*pgx.Conn, error) {
+	server := *base
+	server.Path = "/postgres"
+	return pgx.Connect(ctx, server.String())
+}
 
 func baseDatabaseURL() string {
 	if connStr := os.Getenv("TEST_DATABASE_URL"); connStr != "" {
@@ -90,12 +125,8 @@ func claimDatabase(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("the test database URL has no database name")
 	}
 
-	// The locks are taken on the server's own database, which exists even
-	// after docker compose down -v removed the configured one.
 	if databases.locks == nil {
-		admin := *base
-		admin.Path = "/postgres"
-		if databases.locks, err = pgx.Connect(ctx, admin.String()); err != nil {
+		if databases.locks, err = connectServer(ctx, base); err != nil {
 			return "", err
 		}
 	}

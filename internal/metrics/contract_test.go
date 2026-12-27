@@ -1,13 +1,17 @@
 package metrics
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 // metricRef finds filemonk_* names in an alert file or dashboard, including the
@@ -56,6 +60,111 @@ func TestShippedRulesReferenceRealMetrics(t *testing.T) {
 	}
 }
 
+var (
+	selectorRef = regexp.MustCompile(`(filemonk_[a-z0-9_]+)\{([^}]*)\}`)
+	matcherRef  = regexp.MustCompile(`([a-z_]+)\s*(?:=~|!~|!=|=)`)
+	groupingRef = regexp.MustCompile(`by\s*\(([^)]*)\)`)
+)
+
+// A query that names a label its metric does not have still returns data, but
+// a filter matches nothing and a grouping merges every series.
+func TestShippedQueriesUseLabelsTheMetricsHave(t *testing.T) {
+	labels := registeredLabels(t)
+	queries := shippedQueries(t)
+	if len(queries) == 0 {
+		t.Fatal("no queries were found, so this test would pass vacuously")
+	}
+
+	for _, query := range queries {
+		for _, selector := range selectorRef.FindAllStringSubmatch(query, -1) {
+			for _, matcher := range matcherRef.FindAllStringSubmatch(selector[2], -1) {
+				if !slices.Contains(labels[base(selector[1])], matcher[1]) {
+					t.Errorf("%q filters %s by %q, which it does not have", query, selector[1], matcher[1])
+				}
+			}
+		}
+		for _, grouping := range groupingRef.FindAllStringSubmatch(query, -1) {
+			for label := range strings.SplitSeq(grouping[1], ",") {
+				label = strings.TrimSpace(label)
+				if label == "le" {
+					continue
+				}
+				for _, metric := range metricRef.FindAllString(query, -1) {
+					if !slices.Contains(labels[base(metric)], label) {
+						t.Errorf("%q groups %s by %q, which it does not have", query, metric, label)
+					}
+				}
+			}
+		}
+	}
+}
+
+// shippedQueries returns every query in the alert rules and the dashboard.
+func shippedQueries(t *testing.T) []string {
+	t.Helper()
+
+	var rules struct {
+		Groups []struct {
+			Rules []struct {
+				Expr string `yaml:"expr"`
+			} `yaml:"rules"`
+		} `yaml:"groups"`
+	}
+	body, err := os.ReadFile("../../deploy/prometheus/alerts.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := yaml.Unmarshal(body, &rules); err != nil {
+		t.Fatal(err)
+	}
+
+	var dashboard struct {
+		Panels []struct {
+			Targets []struct {
+				Expr string `json:"expr"`
+			} `json:"targets"`
+		} `json:"panels"`
+	}
+	if body, err = os.ReadFile("../../deploy/grafana/filemonk-dashboard.json"); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(body, &dashboard); err != nil {
+		t.Fatal(err)
+	}
+
+	var queries []string
+	for _, group := range rules.Groups {
+		for _, rule := range group.Rules {
+			queries = append(queries, rule.Expr)
+		}
+	}
+	for _, panel := range dashboard.Panels {
+		for _, target := range panel.Targets {
+			queries = append(queries, target.Expr)
+		}
+	}
+	return queries
+}
+
+// registeredLabels maps each metric to its labels. The connection pool metrics
+// are not declared, so theirs come from a scrape.
+func registeredLabels(t *testing.T) map[string][]string {
+	t.Helper()
+
+	labels := Declared()
+	rec := httptest.NewRecorder()
+	Handler(func() DBPoolStats { return DBPoolStats{} }).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	for _, series := range selectorRef.FindAllStringSubmatch(rec.Body.String(), -1) {
+		if _, declared := labels[base(series[1])]; declared {
+			continue
+		}
+		for _, matcher := range matcherRef.FindAllStringSubmatch(series[2], -1) {
+			labels[series[1]] = append(labels[series[1]], matcher[1])
+		}
+	}
+	return labels
+}
+
 func TestMetricsExportResultLabelsUsedByAlerts(t *testing.T) {
 	AuthAttempts.WithLabelValues("password", "failure").Inc()
 	JobExecutions.WithLabelValues("contract_test", "failure").Inc()
@@ -82,7 +191,7 @@ func registeredNames(t *testing.T) map[string]bool {
 	t.Helper()
 
 	names := map[string]bool{}
-	for _, name := range Declared() {
+	for name := range Declared() {
 		names[base(name)] = true
 	}
 

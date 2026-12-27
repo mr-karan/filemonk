@@ -85,6 +85,9 @@ export function uploadQueue({ canUpload, waiting = 'Queued', working, prepare, c
         this.uploads.push(up);
         this.pendingUploads.push(up);
       }
+      // The server numbers a copy when it publishes it. The other files go first,
+      // or the copy could take the name of one that still waits.
+      this.pendingUploads.sort((a, b) => (a.conflictPolicy === 'keep_both') - (b.conflictPolicy === 'keep_both'));
       if (entries.length && !this.isUploading) this.drain();
     },
 

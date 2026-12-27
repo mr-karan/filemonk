@@ -26,7 +26,7 @@ test('a batch uploads three files at a time unless two could compete', async () 
     const active = new Set();
     const started = [];
     view.sendUpload = async up => {
-      started.push([...active].map(other => other.name));
+      started.push({ up, others: [...active].map(other => other.name) });
       active.add(up);
       await Bun.sleep(5);
       active.delete(up);
@@ -40,11 +40,15 @@ test('a batch uploads three files at a time unless two could compete', async () 
 
     expect(await settled).toBe('Uploaded 8, 1 failed');
     expect(view.uploads.map(up => up.state)).toEqual(names.map(name => (name === 'b.txt' ? 'error' : 'done')));
-    expect(started.slice(0, 3)).toEqual([[], ['a.txt'], ['a.txt', 'b.txt']]);
-    expect(Math.max(...started.map(others => others.length))).toBe(2);
-    expect(started[4]).not.toContain('same.txt');
-    expect(started[6]).not.toContain('Docs');
-    expect(started.slice(7)).toEqual([[], []]);
+    expect(started.slice(0, 3).map(({ others }) => others)).toEqual([[], ['a.txt'], ['a.txt', 'b.txt']]);
+    expect(Math.max(...started.map(({ others }) => others.length))).toBe(2);
+    // The numbered copies, the second same.txt and Docs, start last.
+    expect(started.map(({ up }) => view.uploads.indexOf(up))).toEqual([0, 1, 2, 3, 6, 7, 8, 4, 5]);
+    const beside = index => started.find(({ up }) => up === view.uploads[index]).others;
+    expect(beside(4)).not.toContain('same.txt');
+    expect(beside(5)).not.toContain('Docs (1)');
+    expect(beside(7)).toEqual([]);
+    expect(beside(8)).toEqual([]);
   } finally {
     for (const key of Object.keys(browser)) {
       if (savedGlobals[key]) Object.defineProperty(globalThis, key, savedGlobals[key]);

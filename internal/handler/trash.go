@@ -27,16 +27,42 @@ func NewTrashHandler(
 	}
 }
 
+// maxWholeTrash is the largest trash that List returns in one answer.
+const maxWholeTrash = 10_000
+
+// List returns the whole trash, or one page and the total. It refuses a trash
+// above the limit rather than return a part of it.
 func (h *TrashHandler) List(w http.ResponseWriter, r *http.Request) {
 	project := middleware.Project(r.Context())
+	page, ok := listingPage(w, r)
+	if !ok {
+		return
+	}
 
-	entries, err := h.tree.ListTrash(r.Context(), project.ID, repository.TrashListLimit)
+	total, err := h.tree.CountTrash(r.Context(), project.ID)
+	if err != nil {
+		InternalError(w, "failed to list trash")
+		return
+	}
+	if page == nil && total > maxWholeTrash {
+		BadRequest(w, "the trash has more than 10,000 entries; read it in pages with limit and offset")
+		return
+	}
+	limit, offset := maxWholeTrash, 0
+	if page != nil {
+		limit, offset = page.Limit, page.Offset
+	}
+	entries, err := h.tree.ListTrash(r.Context(), project.ID, limit, offset)
 	if err != nil {
 		InternalError(w, "failed to list trash")
 		return
 	}
 
-	Success(w, entries)
+	if page == nil {
+		Success(w, entries)
+		return
+	}
+	Paginated(w, entries, total, limit, offset)
 }
 
 // Restore puts one entry back where it came from, or as close to it as the

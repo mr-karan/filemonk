@@ -98,6 +98,82 @@ test('a name on a later page of the folder is still taken', async () => {
   expect(asked).toEqual(['scan-0.pdf', 'scan-2499.pdf']);
 });
 
+test('a folder uploads beside too many folders for one answer', async () => {
+  const names = Array.from({ length: 2500 }, (_, i) => `set-${i}`);
+  const requests = [];
+  server = async (url, { method }) => {
+    const { pathname, searchParams } = new URL(url, 'http://localhost');
+    requests.push(`${method} ${pathname}`);
+    if (pathname.endsWith('/tree')) {
+      return searchParams.get('parent_id') === 'root'
+        ? Response.json({ error: 'too many folders' }, { status: 400 })
+        : Response.json({ data: [] });
+    }
+    const offset = Number(searchParams.get('offset'));
+    const inRoot = pathname.endsWith('/root') ? names : [];
+    const folders = inRoot.slice(offset, offset + Number(searchParams.get('limit'))).map(name => ({ id: name, name }));
+    return Response.json({ data: { files: [], folders, total: inRoot.length } });
+  };
+  const view = views.projectFolderView({ basePath: '/projects/p', folderIDs: [], folderID: 'root', canUpload: true, canCreateFolders: true });
+  const sent = [];
+  view.sendUpload = async up => {
+    sent.push(up.folderID);
+    return { state: 'done', statusText: 'Uploaded' };
+  };
+  await view.prepareFolders(batch => { batch.files = [{ file: new File(['x'], 'new.pdf'), parents: ['set-2400'] }]; });
+
+  expect(sent).toEqual(['set-2400']);
+  expect(await reloaded.promise).toBe('Uploaded 1 file');
+  expect(requests.filter(request => request.startsWith('POST'))).toEqual([]);
+});
+
+// Like the server, which picks the number when it publishes a copy.
+function publishInto(names) {
+  return async up => {
+    let name = up.fileName;
+    if (names.has(name)) {
+      if (up.conflictPolicy !== 'keep_both') throw Object.assign(new Error('upload filename already exists'), { status: 409 });
+      for (let i = 1; names.has(name); i++) name = up.fileName.replace('.txt', ` (${i}).txt`);
+    }
+    names.add(name);
+    return { state: 'done', statusText: `Uploaded as ${name}`, renamed: name !== up.fileName };
+  };
+}
+
+test('a numbered copy leaves the names of the other files alone', async () => {
+  const names = new Set(['report.txt']);
+  server = async () => Response.json({ data: { files: [{ id: 'file', name: 'report.txt' }], folders: [], total: 1 } });
+  const view = views.projectFolderView({ basePath: '/projects/p', folderIDs: [], folderID: 'root', canUpload: true });
+  view.askConflict = async () => 'keep_both';
+  view.sendUpload = publishInto(names);
+  await view.enqueue(['report.txt', 'report (1).txt'].map(name => new File(['x'], name)));
+  while (view.isUploading) await Bun.sleep(1);
+
+  expect(view.uploads.map(up => up.statusText)).toEqual(['Uploaded as report (2).txt', 'Uploaded as report (1).txt']);
+});
+
+test('a file added later leaves the name of a numbered copy alone', async () => {
+  const names = new Set(['report.txt']);
+  server = async () => Response.json({ data: { files: [{ id: 'file', name: 'report.txt' }], folders: [], total: 1 } });
+  const view = views.projectFolderView({ basePath: '/projects/p', folderIDs: [], folderID: 'root', canUpload: true });
+  view.askConflict = async () => 'keep_both';
+  const first = Promise.withResolvers();
+  const publish = publishInto(names);
+  view.sendUpload = async up => {
+    if (up.fileName === 'report.txt') {
+      up.destinationName = 'report (1).txt';
+      await first.promise;
+    }
+    return publish(up);
+  };
+  await view.enqueue([new File(['x'], 'report.txt')]);
+  await view.enqueue([new File(['y'], 'report (1).txt')]);
+  first.resolve();
+  while (view.isUploading) await Bun.sleep(1);
+
+  expect(view.uploads.map(up => up.statusText)).toEqual(['Uploaded as report (1).txt', 'Uploaded as report (1) (1).txt']);
+});
+
 test('deleting a selection sends one request at a time', async () => {
   const requests = [];
   let active = 0;

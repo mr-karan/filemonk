@@ -179,7 +179,7 @@
       "gridPos": { "h": 8, "w": 12, "x": 0, "y": 24 },
       "id": 31,
       "options": { "legend": { "calcs": [], "displayMode": "list", "placement": "bottom", "showLegend": true }, "tooltip": { "mode": "multi", "sort": "desc" } },
-      "targets": [{ "expr": "sum(rate(filemonk_job_executions_total[5m])) by (job, status)", "legendFormat": "{{job}} ({{status}})" }],
+      "targets": [{ "expr": "sum(rate(filemonk_job_executions_total[5m])) by (job, result)", "legendFormat": "{{job}} ({{result}})" }],
       "title": "Job Executions",
       "type": "timeseries"
     },

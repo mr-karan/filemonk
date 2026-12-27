@@ -28,9 +28,10 @@ const browser = {
     removeItem: key => storage.delete(key),
   },
   fetch: async (url, { method }) => {
-    const [, id, action] = url.match(/^\/api\/v1\/projects\/project\/trash(?:\/([^/]+))?(?:\/(restore))?$/);
+    const { pathname, searchParams } = new URL(url, 'http://localhost');
+    const [, id, action] = pathname.match(/^\/api\/v1\/projects\/project\/trash(?:\/([^/]+))?(?:\/(restore))?$/);
     requests.push(action ? `${action} ${id}` : `${method} ${id ?? 'list'}`);
-    return server(method, id, action);
+    return server(method, id, action, searchParams);
   },
 };
 
@@ -38,14 +39,21 @@ const json = (status, body) => new Response(JSON.stringify(body), {
   status, headers: { 'Content-Type': 'application/json' },
 });
 
+// The API returns up to 10,000 entries in one answer. A smaller number keeps the
+// tests quick.
+const maxWhole = 2000;
+
 // Like the API, purging a folder removes everything beneath it, and an id that
 // is no longer in the trash is a 404.
 function trash(entries, refused = {}) {
   const left = new Map(entries.map(entry => [entry.id, entry]));
-  server = (method, id, action) => {
+  server = (method, id, action, query) => {
     if (method === 'GET') {
-      const listed = [...left.values()].sort((a, b) => b.deleted_at.localeCompare(a.deleted_at)).slice(0, 500);
-      return json(200, { data: listed.length ? listed : null });
+      const listed = [...left.values()].sort((a, b) => b.deleted_at.localeCompare(a.deleted_at));
+      const limit = Number(query.get('limit'));
+      const offset = Number(query.get('offset'));
+      if (limit) return json(200, { data: { data: listed.slice(offset, offset + limit), total: listed.length, limit, offset } });
+      return listed.length > maxWhole ? json(400, { error: 'read it in pages' }) : json(200, { data: listed });
     }
     if (refused[id]) return json(refused[id].status, { error: refused[id].error });
     const entry = left.get(id);
@@ -137,6 +145,13 @@ test('emptying the trash goes past the listed entries but not past the newest co
   await view([]).emptyTrash(second(1200));
   expect([...left.keys()]).toEqual(['file-1201', 'file-1202']);
   expect(notice()).toEqual({ message: '1201 items deleted for good', variant: 'success' });
+});
+
+test('emptying a trash that is too large for one answer deletes everything', async () => {
+  const left = trash(loose(2500));
+  await view([]).emptyTrash(second(2499));
+  expect(left.size).toBe(0);
+  expect(notice()).toEqual({ message: '2500 items deleted for good', variant: 'success' });
 });
 
 test('emptying the trash tries an entry that cannot be deleted once', async () => {
