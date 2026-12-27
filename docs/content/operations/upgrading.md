@@ -12,7 +12,8 @@ version between yours and the new one. They name changes that need action.
 
 ## Upgrade a Compose install
 
-1. Take a [backup](backups.md). It is the only way back after a migration.
+1. Take a [backup](backups.md). After a migration it is the only way back, unless the
+   release notes describe another one.
 
 2. Note the running version, in case you need it again:
 
@@ -39,7 +40,7 @@ The Compose file uses the `latest` image unless you name one. To choose when you
 upgrade, set the image in `.env`:
 
 ```bash
-FILEMONK_IMAGE=ghcr.io/mr-karan/filemonk:v0.5.0
+FILEMONK_IMAGE=ghcr.io/mr-karan/filemonk:v0.6.0
 ```
 
 Change the tag to upgrade, then run step 3.
@@ -63,7 +64,8 @@ tested against a newer database.
 If the release notes say that the new version did not change the database, set the
 earlier image tag and run `docker compose up -d --wait`.
 
-If it did, restore the backup you took in step 1 and start the release that made
+If it did, look for another way back in the release notes. If they have none,
+restore the backup you took in step 1 and start the release that made
 it. Follow [restoring for real](backups.md#restore-a-backup). Files uploaded
 after the backup are lost.
 

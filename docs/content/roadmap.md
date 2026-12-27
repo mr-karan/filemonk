@@ -19,8 +19,6 @@ something or help with an item, [open an issue](https://github.com/mr-karan/file
 - **MFA and passkeys for local accounts.** Add WebAuthn passkeys and TOTP with
   single-use recovery codes and an instance policy to require MFA for
   administrators or all local accounts.
-- **Emails about watched folders.** Tell people by email when files arrive in a
-  folder they chose to watch.
 - **Email-authenticated external shares and finer share governance.** Support
   public links limited to named email recipients verified by one-time codes,
   plus team and project rules for allowed share scopes, expiry ceilings, and
