@@ -112,7 +112,7 @@ func TestWebDAVAcceptsDestinationOnTheSecondHost(t *testing.T) {
 	owner := env.CreateUser("dav@example.com", "Owner", true)
 	project := env.CreateProject(owner, "Hosts", "hosts")
 	env.CreateFile(env.GetRootFolder(project), owner, "old.txt", []byte("content"))
-	_, pat, err := env.PATRepo.Create(t.Context(), owner.ID, "webdav", nil, model.PATScope{})
+	_, pat, err := env.PATRepo.Create(t.Context(), owner.ID, "webdav", nil, model.PATScope{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -12,6 +12,11 @@ JOIN users u ON pm.user_id = u.id
 JOIN rbac_roles rr ON rr.id = pm.role_id
 WHERE pm.project_id = $1 AND pm.user_id = $2;
 
+-- name: LockProjectMember :one
+-- Reads no other column. After waiting for the lock, a join would still use the
+-- role from before the wait.
+SELECT role_id FROM project_members WHERE project_id = $1 AND user_id = $2 FOR UPDATE;
+
 -- name: UpdateProjectMemberRoleID :one
 UPDATE project_members SET role_id = $3 WHERE project_id = $1 AND user_id = $2
 RETURNING *;

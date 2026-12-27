@@ -19,11 +19,10 @@ import (
 type ServiceAccountHandler struct {
 	userRepo *repository.UserRepository
 	tokens   *PersonalAccessTokenHandler
-	audit    *service.AuditService
 }
 
-func NewServiceAccountHandler(userRepo *repository.UserRepository, tokens *PersonalAccessTokenHandler, audit *service.AuditService) *ServiceAccountHandler {
-	return &ServiceAccountHandler{userRepo: userRepo, tokens: tokens, audit: audit}
+func NewServiceAccountHandler(userRepo *repository.UserRepository, tokens *PersonalAccessTokenHandler) *ServiceAccountHandler {
+	return &ServiceAccountHandler{userRepo: userRepo, tokens: tokens}
 }
 
 func (h *ServiceAccountHandler) RegisterRoutes(r chi.Router) {
@@ -102,7 +101,10 @@ func (h *ServiceAccountHandler) Create(w http.ResponseWriter, r *http.Request) {
 	// bypass the human email allowlist.
 	email := uuid.NewString() + "@" + repository.ServiceAccountDomain
 
-	account, err := h.userRepo.CreateServiceAccount(r.Context(), req.Name, email)
+	facts := middleware.RequestFacts(r.Context())
+	account, err := h.userRepo.CreateServiceAccount(r.Context(), req.Name, email, func(account *model.User) *model.AuditLog {
+		return serviceAccountLog(facts, model.AuditServiceAccountCreate, account)
+	})
 	if err != nil {
 		if isDuplicateError(err) {
 			Conflict(w, "service account with this email already exists")
@@ -112,7 +114,6 @@ func (h *ServiceAccountHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	auditServiceAccount(h.audit, r, model.AuditServiceAccountCreate, account)
 	Created(w, account)
 }
 
@@ -129,14 +130,13 @@ func (h *ServiceAccountHandler) update(w http.ResponseWriter, r *http.Request, u
 		return
 	}
 
-	oldName := user.Name
 	if req.Name != nil && *req.Name != user.Name {
 		if !requireName(w, req.Name) {
 			return
 		}
 		user.Name = *req.Name
 	}
-	if err := h.userRepo.Update(r.Context(), user, repository.UserQuotaChanges{}); err != nil {
+	if err := h.userRepo.Update(r.Context(), user, repository.UserQuotaChanges{}, adminRightsEvent(r), serviceAccountRenameEvent(r)); err != nil {
 		if errors.Is(err, repository.ErrUserNotFound) {
 			NotFound(w, "service account not found")
 			return
@@ -149,14 +149,11 @@ func (h *ServiceAccountHandler) update(w http.ResponseWriter, r *http.Request, u
 		return
 	}
 
-	if user.Name != oldName {
-		auditServiceAccount(h.audit, r, model.AuditServiceAccountRename, user)
-	}
 	Success(w, user)
 }
 
 func (h *ServiceAccountHandler) delete(w http.ResponseWriter, r *http.Request, user *model.User) {
-	if err := h.userRepo.Delete(r.Context(), user.ID, middleware.RequestFacts(r.Context())); err != nil {
+	if err := h.userRepo.Delete(r.Context(), user.ID, middleware.RequestFacts(r.Context()), userDeletionEvent(r)); err != nil {
 		if errors.Is(err, repository.ErrLastInstanceAdmin) {
 			Conflict(w, err.Error())
 			return
@@ -169,12 +166,23 @@ func (h *ServiceAccountHandler) delete(w http.ResponseWriter, r *http.Request, u
 		return
 	}
 
-	auditServiceAccount(h.audit, r, model.AuditServiceAccountDelete, user)
 	NoContent(w)
 }
 
-func auditServiceAccount(audit *service.AuditService, r *http.Request, action model.AuditAction, account *model.User) {
-	audit.Log(middleware.RequestFacts(r.Context()), service.AuditEntry{
+// serviceAccountRenameEvent returns no event for an update that kept the name,
+// or for a person's account.
+func serviceAccountRenameEvent(r *http.Request) repository.AuditEvent[repository.UserUpdate] {
+	facts := middleware.RequestFacts(r.Context())
+	return func(update repository.UserUpdate) *model.AuditLog {
+		if !update.After.IsServiceAccount || update.Before.Name == update.After.Name {
+			return nil
+		}
+		return serviceAccountLog(facts, model.AuditServiceAccountRename, update.After)
+	}
+}
+
+func serviceAccountLog(facts model.RequestFacts, action model.AuditAction, account *model.User) *model.AuditLog {
+	return service.NewAuditLog(facts, service.AuditEntry{
 		Action: action, ResourceType: "service_account", ResourceID: account.ID,
 		Metadata: model.JSONB{"name": account.Name, "email": account.Email},
 	})

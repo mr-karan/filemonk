@@ -105,12 +105,13 @@ func (s OIDCLogin) Resolve(ctx context.Context, facts model.RequestFacts, provid
 		return user, nil
 	}
 
-	user, err = s.Users.ClaimLegacyOIDC(ctx, provider, id.Subject, id.Issuer)
+	user, err = s.Users.ClaimLegacyOIDC(ctx, provider, id.Subject, id.Issuer, func(user *model.User) *model.AuditLog {
+		return linkLog(facts, user, provider, id)
+	})
 	if err != nil {
 		return nil, err
 	}
 	if user != nil {
-		s.auditLink(facts, user, provider, id)
 		return user, nil
 	}
 
@@ -128,13 +129,14 @@ func (s OIDCLogin) Resolve(ctx context.Context, facts model.RequestFacts, provid
 		if existing.OIDCSubject != nil {
 			return deny(OIDCDenyIdentityConflict, existing.ID)
 		}
-		if err := s.Users.LinkOIDC(ctx, existing.ID, provider, id.Issuer, id.Subject); err != nil {
+		if err := s.Users.LinkOIDC(ctx, existing.ID, provider, id.Issuer, id.Subject, func(uuid.UUID) *model.AuditLog {
+			return linkLog(facts, existing, provider, id)
+		}); err != nil {
 			if errors.Is(err, repository.ErrIdentityLinked) {
 				return deny(OIDCDenyIdentityConflict, existing.ID)
 			}
 			return nil, err
 		}
-		s.auditLink(facts, existing, provider, id)
 		existing.OIDCProvider = &provider
 		existing.OIDCIssuer = &id.Issuer
 		existing.OIDCSubject = &id.Subject
@@ -174,15 +176,8 @@ func (s OIDCLogin) Resolve(ctx context.Context, facts model.RequestFacts, provid
 		now := time.Now()
 		created.DeactivatedAt, created.ApprovalRequestedAt = &now, &now
 	}
-	if err := s.Users.Create(ctx, created); err != nil {
-		if errors.Is(err, repository.ErrEmailNotAllowed) {
-			return deny(OIDCDenyDomainNotAllowed, uuid.Nil)
-		}
-		return nil, err
-	}
-
-	if s.Audit != nil {
-		s.Audit.Log(facts, AuditEntry{
+	if err := s.Users.Create(ctx, created, func(created *model.User) *model.AuditLog {
+		return NewAuditLog(facts, AuditEntry{
 			UserID:       &created.ID,
 			ActorLabel:   created.Email,
 			Action:       model.AuditUserRegister,
@@ -194,6 +189,11 @@ func (s OIDCLogin) Resolve(ctx context.Context, facts model.RequestFacts, provid
 				"pending_approval": pending,
 			},
 		})
+	}); err != nil {
+		if errors.Is(err, repository.ErrEmailNotAllowed) {
+			return deny(OIDCDenyDomainNotAllowed, uuid.Nil)
+		}
+		return nil, err
 	}
 
 	if pending {
@@ -205,11 +205,8 @@ func (s OIDCLogin) Resolve(ctx context.Context, facts model.RequestFacts, provid
 	return created, nil
 }
 
-func (s OIDCLogin) auditLink(facts model.RequestFacts, user *model.User, provider string, id auth.Identity) {
-	if s.Audit == nil {
-		return
-	}
-	s.Audit.Log(facts, AuditEntry{
+func linkLog(facts model.RequestFacts, user *model.User, provider string, id auth.Identity) *model.AuditLog {
+	return NewAuditLog(facts, AuditEntry{
 		UserID:       &user.ID,
 		ActorLabel:   user.Email,
 		Action:       model.AuditUserOIDCLink,

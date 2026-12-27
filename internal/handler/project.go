@@ -343,7 +343,13 @@ func (h *ProjectHandler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 
 	facts := middleware.RequestFacts(r.Context())
-	if err := h.projectRepo.UpdateSettings(r.Context(), project, req.DefaultTTLDays.provided, func(project *model.Project) *model.AuditLog {
+	if err := h.projectRepo.UpdateSettings(r.Context(), project, req.DefaultTTLDays.provided, func(update repository.ProjectUpdate) *model.AuditLog {
+		project := update.Project
+		metadata := model.JSONB{"name": project.Name, "slug": project.Slug}
+		if update.OldTeam != nil || update.NewTeam != nil {
+			metadata["old_team"], metadata["old_team_id"] = teamNameAndID(update.OldTeam)
+			metadata["new_team"], metadata["new_team_id"] = teamNameAndID(update.NewTeam)
+		}
 		return service.NewAuditLog(facts, service.AuditEntry{
 			UserID:       &user.ID,
 			Action:       model.AuditProjectUpdate,
@@ -351,7 +357,7 @@ func (h *ProjectHandler) Update(w http.ResponseWriter, r *http.Request) {
 			ResourceID:   project.ID,
 			ProjectID:    project.ID,
 			ProjectLabel: project.Name,
-			Metadata:     model.JSONB{"name": project.Name, "slug": project.Slug},
+			Metadata:     metadata,
 		})
 	}); err != nil {
 		InternalError(w, "failed to update project")
@@ -359,6 +365,14 @@ func (h *ProjectHandler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 
 	Success(w, project)
+}
+
+// teamNameAndID returns nil for both when there is no team.
+func teamNameAndID(team *model.Group) (name, id any) {
+	if team == nil {
+		return nil, nil
+	}
+	return team.Name, team.ID
 }
 
 func (h *ProjectHandler) Delete(w http.ResponseWriter, r *http.Request) {

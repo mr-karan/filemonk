@@ -58,7 +58,7 @@ func notificationRelay(t *testing.T, env *testutil.TestEnv) (*repository.SMTPRep
 	repo := repository.NewSMTPRepository(env.DB)
 	sender := service.NewMailService(repo, nil, "https://files.example.com", slog.New(slog.DiscardHandler))
 	t.Cleanup(sender.Close)
-	if err := sender.SaveRelay(t.Context(), &repository.SMTPConfig{Host: host, Port: port, FromAddress: "files@example.com", TLSMode: repository.TLSNone}); err != nil {
+	if err := sender.SaveRelay(t.Context(), &repository.SMTPConfig{Host: host, Port: port, FromAddress: "files@example.com", TLSMode: repository.TLSNone}, nil); err != nil {
 		t.Fatal(err)
 	}
 	return repo, sender, received
@@ -120,7 +120,7 @@ func TestSecurityMailIgnoresPreference(t *testing.T) {
 	token := env.GetToken(owner)
 	const path = "/api/v1/users/me/email-notifications"
 	env.AssertStatus(env.Request(http.MethodPut, path, map[string]bool{}, token), http.StatusBadRequest)
-	_, pat, err := env.PATRepo.Create(t.Context(), owner.ID, "Personal", nil, model.PATScope{})
+	_, pat, err := env.PATRepo.Create(t.Context(), owner.ID, "Personal", nil, model.PATScope{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +128,7 @@ func TestSecurityMailIgnoresPreference(t *testing.T) {
 	env.AssertStatus(env.Request(http.MethodPut, path, map[string]any{"enabled": false, "extra": "untrusted"}, token), http.StatusNoContent)
 	env.AssertStatus(env.Request(http.MethodPut, "/api/v1/users/me/password", map[string]string{"current_password": "password123", "new_password": "changed-password"}, token), http.StatusNoContent)
 	nextMail(t, received, owner.Email, "Your password changed", "UTC", "contact your administrator")
-	_, reset, err := env.UserRepo.CreateInvite(t.Context(), owner.ID, nil, time.Hour, repository.PurposePasswordReset)
+	_, reset, err := env.UserRepo.CreateInvite(t.Context(), owner.ID, nil, time.Hour, repository.PurposePasswordReset, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,7 +149,7 @@ func TestDirectAccessMail(t *testing.T) {
 	actor := env.CreateUser("owner@example.com", "Sam", true)
 	user := env.CreateUser("new@example.com", "Alex", false)
 	quiet := env.CreateUser("quiet@example.com", "Quiet", false)
-	if err := env.UserRepo.SetEmailNotifications(t.Context(), quiet.ID, false); err != nil {
+	if err := env.UserRepo.SetEmailNotifications(t.Context(), quiet.ID, false, nil); err != nil {
 		t.Fatal(err)
 	}
 	jwt := env.GetToken(actor)
@@ -248,7 +248,7 @@ func TestFileDropMail(t *testing.T) {
 	folder := env.CreateFolder(p, owner, "Inbox", &env.GetRootFolder(p).ID)
 	settings := env.Settings.Get()
 	settings.ShareAllowUploadLinks = true
-	if err := env.Settings.Save(t.Context(), settings, owner.ID); err != nil {
+	if err := env.Settings.Save(t.Context(), settings, owner.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 	link := createFolderLink(t, env, "/api/v1/projects/finance/share-links", env.GetToken(creator), folder.ID, true)
@@ -309,12 +309,12 @@ func TestTokenExpiryMail(t *testing.T) {
 		days int
 	}{{user, "Personal", 7}, {&bot, "Reports", 1}, {quiet, "Ignored", 1}, {user, "Later", 8}, {user, "Past", -1}, {user, "Revoked", 1}, {user, "Short-lived", 1}} {
 		at := time.Now().Add(time.Duration(tc.days) * 24 * time.Hour)
-		token, _, err := env.PATRepo.Create(t.Context(), tc.user.ID, tc.name, &at, model.PATScope{})
+		token, _, err := env.PATRepo.Create(t.Context(), tc.user.ID, tc.name, &at, model.PATScope{}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if tc.name == "Revoked" {
-			if _, err := env.PATRepo.Revoke(t.Context(), token.ID, user.ID); err != nil {
+			if err := env.PATRepo.Revoke(t.Context(), token.ID, user.ID, nil); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -375,11 +375,11 @@ func TestScheduledMailRequiresRelayAndCurrentAccess(t *testing.T) {
 	mailSQL(t, env, "UPDATE projects SET storage_quota_bytes=100 WHERE id=$1", project.ID)
 	bot := createAutomationAccount(t, env, env.GetToken(admin), "Reports")
 	expiry := time.Now().Add(time.Hour)
-	token, _, err := env.PATRepo.Create(t.Context(), bot.ID, "Reporting", &expiry, model.PATScope{})
+	token, _, err := env.PATRepo.Create(t.Context(), bot.ID, "Reporting", &expiry, model.PATScope{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := env.PATRepo.Create(t.Context(), bot.ID, "One-off", &expiry, model.PATScope{}); err != nil {
+	if _, _, err := env.PATRepo.Create(t.Context(), bot.ID, "One-off", &expiry, model.PATScope{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	mailSQL(t, env, "UPDATE personal_access_tokens SET created_at=now()-interval '30 days' WHERE id=$1", token.ID)
@@ -420,7 +420,7 @@ func TestNotificationRecipients(t *testing.T) {
 	mailSQL(t, env, "UPDATE projects SET storage_quota_bytes=100 WHERE id=$1", project.ID)
 	settings := env.Settings.Get()
 	settings.ShareAllowUploadLinks = true
-	if err := env.Settings.Save(t.Context(), settings, owner.ID); err != nil {
+	if err := env.Settings.Save(t.Context(), settings, owner.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 	link := createFolderLink(t, env, "/api/v1/projects/finance/share-links", env.GetToken(owner), root.ID, true)
@@ -430,7 +430,7 @@ func TestNotificationRecipients(t *testing.T) {
 	}
 	at := time.Now().Add(time.Hour)
 	bot := createAutomationAccount(t, env, env.GetToken(owner), "Reports")
-	token, _, err := env.PATRepo.Create(t.Context(), bot.ID, "Reports", &at, model.PATScope{})
+	token, _, err := env.PATRepo.Create(t.Context(), bot.ID, "Reports", &at, model.PATScope{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

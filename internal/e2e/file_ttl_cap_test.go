@@ -44,7 +44,7 @@ func TestStoredPersonalDefaultLifetimeClamp(t *testing.T) {
 	assertStorageLimitError(t, env.Request(http.MethodPut, fileTTLSettings, fields, token),
 		http.StatusBadRequest, "default personal file lifetime cannot exceed the effective maximum of 30 days")
 	repo := repository.NewSettingsRepository(env.DB)
-	if err := repo.SetMany(t.Context(), fields, admin.ID); err != nil {
+	if err := repo.SetMany(t.Context(), fields, admin.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -100,7 +100,7 @@ func TestFileTTLCapAcrossUploadSurfaces(t *testing.T) {
 	davBase := "/dav/" + project.Slug
 	env.AssertStatus(env.Request(http.MethodPut, fileTTLSettings,
 		map[string]any{"max_ttl_days": fileTTLCap, "share_allow_upload_links": true}, adminToken), http.StatusOK)
-	_, pat, err := env.PATRepo.Create(t.Context(), admin.ID, "dav", nil, model.PATScope{})
+	_, pat, err := env.PATRepo.Create(t.Context(), admin.ID, "dav", nil, model.PATScope{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

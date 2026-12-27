@@ -106,7 +106,7 @@ func TestRequirePasswordAppliesToExistingLinks(t *testing.T) {
 	// The administrator now requires passwords.
 	settings := env.Settings.Get()
 	settings.ShareRequirePassword = true
-	if err := env.Settings.Save(ctx, settings, owner.ID); err != nil {
+	if err := env.Settings.Save(ctx, settings, owner.ID, nil); err != nil {
 		t.Fatalf("failed to require passwords: %v", err)
 	}
 

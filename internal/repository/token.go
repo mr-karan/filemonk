@@ -258,13 +258,22 @@ func refreshTokenModel(result sqlc.RefreshToken) *RefreshToken {
 	}
 }
 
-func (r *TokenRepository) Revoke(ctx context.Context, token string) error {
-	tokenHash := HashToken(token)
-	err := r.db.Queries.RevokeRefreshToken(ctx, tokenHash)
-	if err != nil {
-		return fmt.Errorf("failed to revoke refresh token: %w", err)
+// EndedSession names the account that a revoked refresh token belonged to.
+type EndedSession struct {
+	UserID      uuid.UUID
+	Email, Name string
+}
+
+// Revoke returns nil without error if the token is unknown or already revoked.
+func (r *TokenRepository) Revoke(ctx context.Context, token string) (*EndedSession, error) {
+	row, err := r.db.Queries.RevokeRefreshToken(ctx, HashToken(token))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
 	}
-	return nil
+	if err != nil {
+		return nil, fmt.Errorf("failed to revoke refresh token: %w", err)
+	}
+	return &EndedSession{UserID: row.ID, Email: row.Email, Name: row.Name}, nil
 }
 
 func (rt *RefreshToken) IsValid() bool {

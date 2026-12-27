@@ -39,7 +39,7 @@ func TestAnonymousDropIsBounded(t *testing.T) {
 	// once an admin turns them on.
 	settings := env.Settings.Get()
 	settings.ShareAllowUploadLinks = true
-	if err := env.Settings.Save(context.Background(), settings, owner.ID); err != nil {
+	if err := env.Settings.Save(context.Background(), settings, owner.ID, nil); err != nil {
 		t.Fatalf("failed to enable drop links: %v", err)
 	}
 

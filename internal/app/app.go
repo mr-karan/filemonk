@@ -274,11 +274,11 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 	baseURLs := httpx.NewBaseURLs(cfg.Server.BaseURL, cfg.Server.AdditionalBaseURLs...)
 	authHandler := handler.NewAuthHandler(oidcMgr, oidcLogin, jwtMgr, userRepo, tokenRepo, auditService, baseURLs, passwordLogin, resetAttempts, resetCooldown, mailService, logger)
 	cleanup.auth = authHandler
-	userHandler := handler.NewUserHandler(userRepo, mailService, auditService)
+	userHandler := handler.NewUserHandler(userRepo, mailService)
 	groupHandler := handler.NewGroupHandler(groupRepo, userRepo, teamRepo, projectRepo, authorizationRepo, limitsService)
 	roleHandler := handler.NewRoleHandler(authorizationRepo)
-	patHandler := handler.NewPersonalAccessTokenHandler(patRepo, projectRepo, authorizer, auditService)
-	serviceAccountHandler := handler.NewServiceAccountHandler(userRepo, patHandler, auditService)
+	patHandler := handler.NewPersonalAccessTokenHandler(patRepo, projectRepo, authorizer)
+	serviceAccountHandler := handler.NewServiceAccountHandler(userRepo, patHandler)
 	auditHandler := handler.NewAuditHandler(auditRepo)
 	smtpHandler := handler.NewSMTPHandler(userRepo, mailService, auditService)
 	systemInfo := service.DescribeSystem(cfg)
@@ -293,7 +293,7 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 	jobRunner := jobs.NewRunner(jobRepo, logger, jobs.RunnerOptions{})
 	cleanup.JobRunner = jobRunner
 	jobHandler := handler.NewJobHandler(jobRunner, jobRepo)
-	settingsHandler := handler.NewSettingsHandler(settingsService, auditService, systemInfo, storageConfig, configuredProviders, fileTTLBackfill, jobRunner)
+	settingsHandler := handler.NewSettingsHandler(settingsService, systemInfo, storageConfig, configuredProviders, fileTTLBackfill, jobRunner)
 
 	projectMW := middleware.NewProjectMiddleware(projectRepo, authorizer)
 	authMW := middleware.NewAuthenticator(jwtMgr, userRepo, patRepo, tokenRepo, cfg.Server.BaseURL)
@@ -327,6 +327,7 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 		GroupRepo:           groupRepo,
 		TeamRepo:            teamRepo,
 		AuditRepo:           auditRepo,
+		Audit:               auditService,
 		AuthorizationRepo:   authorizationRepo,
 		Authorizer:          authorizer,
 		Authenticator:       authMW,

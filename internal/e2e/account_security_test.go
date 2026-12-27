@@ -43,7 +43,7 @@ func TestRedeemingATokenEndsExistingSessions(t *testing.T) {
 	env.AssertStatus(rr, http.StatusOK)
 
 	// The owner recovers the account.
-	_, token, err := env.UserRepo.CreateInvite(ctx, victim.ID, nil, time.Hour, repository.PurposeInvite)
+	_, token, err := env.UserRepo.CreateInvite(ctx, victim.ID, nil, time.Hour, repository.PurposeInvite, nil)
 	if err != nil {
 		t.Fatalf("could not issue a token: %v", err)
 	}
@@ -325,13 +325,13 @@ func TestResetDoesNotRetireAPendingInvite(t *testing.T) {
 	ctx := context.Background()
 	joiner := env.CreateUser("joiner@test.com", "Joiner", false)
 
-	_, invite, err := env.UserRepo.CreateInvite(ctx, joiner.ID, nil, time.Hour, repository.PurposeInvite)
+	_, invite, err := env.UserRepo.CreateInvite(ctx, joiner.ID, nil, time.Hour, repository.PurposeInvite, nil)
 	if err != nil {
 		t.Fatalf("could not issue the invitation: %v", err)
 	}
 
 	// A reset token for the same person.
-	if _, _, err := env.UserRepo.CreateInvite(ctx, joiner.ID, nil, 45*time.Minute, repository.PurposePasswordReset); err != nil {
+	if _, _, err := env.UserRepo.CreateInvite(ctx, joiner.ID, nil, 45*time.Minute, repository.PurposePasswordReset, nil); err != nil {
 		t.Fatalf("could not issue the reset: %v", err)
 	}
 
@@ -364,13 +364,13 @@ func TestRedemptionRetiresEveryOtherToken(t *testing.T) {
 	// An invitation for an account that already exists — the re-invite an
 	// administrator sends when somebody cannot get in and SMTP is not
 	// configured. This one goes to the wrong place.
-	_, stray, err := env.UserRepo.CreateInvite(ctx, owner.ID, nil, time.Hour, repository.PurposeInvite)
+	_, stray, err := env.UserRepo.CreateInvite(ctx, owner.ID, nil, time.Hour, repository.PurposeInvite, nil)
 	if err != nil {
 		t.Fatalf("could not issue the invitation: %v", err)
 	}
 
 	// The owner recovers the account through the reset flow.
-	_, reset, err := env.UserRepo.CreateInvite(ctx, owner.ID, nil, 45*time.Minute, repository.PurposePasswordReset)
+	_, reset, err := env.UserRepo.CreateInvite(ctx, owner.ID, nil, 45*time.Minute, repository.PurposePasswordReset, nil)
 	if err != nil {
 		t.Fatalf("could not issue the reset: %v", err)
 	}
@@ -477,7 +477,7 @@ func TestDisallowedDomainSaysWhy(t *testing.T) {
 
 	current := env.Settings.Get()
 	current.AllowedEmailDomains = []string{"allowed.test"}
-	if err := env.Settings.Save(context.Background(), current, admin.ID); err != nil {
+	if err := env.Settings.Save(context.Background(), current, admin.ID, nil); err != nil {
 		t.Fatalf("could not set the allowlist: %v", err)
 	}
 
@@ -566,6 +566,7 @@ func TestDeletingAndRedeemingInviteDoNotDeadlock(t *testing.T) {
 			nil,
 			time.Hour,
 			repository.PurposeInvite,
+			nil,
 		)
 		if err != nil {
 			t.Fatalf("iteration %d: failed to create invite: %v", i, err)
@@ -575,11 +576,11 @@ func TestDeletingAndRedeemingInviteDoNotDeadlock(t *testing.T) {
 		results := make(chan error, 2)
 		go func() {
 			<-start
-			results <- env.UserRepo.Delete(ctx, user.ID, model.RequestFacts{})
+			results <- env.UserRepo.Delete(ctx, user.ID, model.RequestFacts{}, nil)
 		}()
 		go func() {
 			<-start
-			_, _, err := env.UserRepo.RedeemInvite(ctx, token, "replacement-hash")
+			_, _, err := env.UserRepo.RedeemInvite(ctx, token, "replacement-hash", nil)
 			if errors.Is(err, repository.ErrInviteNotRedeemable) {
 				err = nil
 			}
@@ -601,7 +602,7 @@ func TestDeletedAccountMutationsReturnNotFound(t *testing.T) {
 
 	ctx := context.Background()
 	user := env.CreateUser("deleted-mutation@test.com", "Deleted Mutation", false)
-	if err := env.UserRepo.Delete(ctx, user.ID, model.RequestFacts{}); err != nil {
+	if err := env.UserRepo.Delete(ctx, user.ID, model.RequestFacts{}, nil); err != nil {
 		t.Fatalf("failed to delete account: %v", err)
 	}
 
@@ -628,14 +629,14 @@ func TestEmailAllowlistAppliesToEveryCreationPath(t *testing.T) {
 
 	settings := env.Settings.Get()
 	settings.AllowedEmailDomains = []string{"allowed.test"}
-	if err := env.Settings.Save(ctx, settings, env.CreateUser("root@allowed.test", "Root", true).ID); err != nil {
+	if err := env.Settings.Save(ctx, settings, env.CreateUser("root@allowed.test", "Root", true).ID, nil); err != nil {
 		t.Fatalf("could not set the allowlist: %v", err)
 	}
 
 	t.Run("the repository refuses an outside domain", func(t *testing.T) {
 		err := env.UserRepo.Create(ctx, &model.User{
 			Email: "outsider@elsewhere.test", Name: "Outsider",
-		})
+		}, nil)
 		if err == nil {
 			t.Fatal("an address outside the allowlist was accepted")
 		}
@@ -644,19 +645,19 @@ func TestEmailAllowlistAppliesToEveryCreationPath(t *testing.T) {
 	t.Run("it accepts one inside", func(t *testing.T) {
 		if err := env.UserRepo.Create(ctx, &model.User{
 			Email: "insider@allowed.test", Name: "Insider",
-		}); err != nil {
+		}, nil); err != nil {
 			t.Fatalf("an allowed address was refused: %v", err)
 		}
 	})
 
 	t.Run("service accounts are constrained, not exempt", func(t *testing.T) {
 		// Not on the human allowlist...
-		if _, err := env.UserRepo.CreateServiceAccount(ctx, "bot", "bot@allowed.test"); err == nil {
+		if _, err := env.UserRepo.CreateServiceAccount(ctx, "bot", "bot@allowed.test", nil); err == nil {
 			t.Error("a service account was allowed a real person's domain — that is a shadow account waiting for OIDC")
 		}
 		// ...but the synthetic domain is fine.
 		if _, err := env.UserRepo.CreateServiceAccount(ctx, "bot",
-			"bot-"+repository.NewUUID().String()+"@"+repository.ServiceAccountDomain); err != nil {
+			"bot-"+repository.NewUUID().String()+"@"+repository.ServiceAccountDomain, nil); err != nil {
 			t.Errorf("a synthetic service-account address was refused: %v", err)
 		}
 	})
@@ -765,7 +766,7 @@ func TestDeactivatedAccountCannotRedeemOrReissueTokens(t *testing.T) {
 	for _, purpose := range []repository.TokenPurpose{repository.PurposeInvite, repository.PurposePasswordReset} {
 		t.Run(string(purpose), func(t *testing.T) {
 			ctx := t.Context()
-			_, token, err := env.UserRepo.CreateInvite(ctx, user.ID, &admin.ID, time.Hour, purpose)
+			_, token, err := env.UserRepo.CreateInvite(ctx, user.ID, &admin.ID, time.Hour, purpose, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -778,7 +779,7 @@ func TestDeactivatedAccountCannotRedeemOrReissueTokens(t *testing.T) {
 			if cookies := res.Result().Cookies(); res.Code != http.StatusBadRequest || len(cookies) != 0 {
 				t.Errorf("redemption returned status %d and %d cookies, want 400 and no cookies", res.Code, len(cookies))
 			}
-			if _, _, err := env.UserRepo.RedeemInvite(ctx, token, user.PasswordHash); !errors.Is(err, repository.ErrInviteNotRedeemable) {
+			if _, _, err := env.UserRepo.RedeemInvite(ctx, token, user.PasswordHash, nil); !errors.Is(err, repository.ErrInviteNotRedeemable) {
 				t.Errorf("redeeming directly in the repository: got %v, want ErrInviteNotRedeemable", err)
 			}
 			var unchanged bool
