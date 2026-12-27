@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"strings"
 	"testing"
@@ -62,8 +63,11 @@ func TestTrashReaperDrainsBeyondFailedEntries(t *testing.T) {
 	logger := slog.New(slog.DiscardHandler)
 	reaper := jobs.NewTTLReaperJob(env.Tree, env.Settings.TrashRetentionDays, logger)
 	got, err := reaper.Run(ctx)
-	if want := jobs.TTLReaperBatchSize + 1; err != nil || got != want {
-		t.Errorf("purged %d healthy trash entries, want %d (err=%v)", got, want, err)
+	if want := jobs.TTLReaperBatchSize + 1; got != want {
+		t.Errorf("purged %d healthy trash entries, want %d", got, want)
+	}
+	if err == nil || !strings.Contains(err.Error(), "injected purge failure") {
+		t.Errorf("run that left entries behind returned %v, want the purge failure", err)
 	}
 	var remaining int
 	if err := env.DB.Pool.QueryRow(ctx, `SELECT count(*) FROM files WHERE folder_id = $1`, root.ID).Scan(&remaining); err != nil {
@@ -112,8 +116,11 @@ func TestObjectReaperDrainsBeyondFailedEntries(t *testing.T) {
 	reaper := jobs.NewObjectReaperJob(env.ObjectDeletionRepo, env.StorageManager, slog.New(slog.DiscardHandler))
 
 	got, err := reaper.Run(ctx)
-	if want := jobs.ObjectReaperBatchSize + 1; err != nil || got != want {
-		t.Errorf("cleared %d healthy deletion entries, want %d (err=%v)", got, want, err)
+	if want := jobs.ObjectReaperBatchSize + 1; got != want {
+		t.Errorf("cleared %d healthy deletion entries, want %d", got, want)
+	}
+	if !errors.Is(err, storagetest.ErrInjected) {
+		t.Errorf("run that left objects behind returned %v, want the storage failure", err)
 	}
 	remaining, err := env.ObjectDeletionRepo.Pending(ctx)
 	if err != nil {
