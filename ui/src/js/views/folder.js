@@ -3,6 +3,7 @@ import { entrySelection } from '../entry-selection.js';
 import { moveEntries } from '../move.js';
 import { folderUpload } from '../folder-upload.js';
 import { membersMixin } from '../members.js';
+import { pages } from '../pages.js';
 import { previewMixin } from '../preview.js';
 import { mixin } from '../lib.js';
 import { shareMixin } from '../share.js';
@@ -65,8 +66,9 @@ function projectFolderView({
   // A folder upload creates its folders after the answer, so Cancel leaves
   // nothing behind.
   async function resolveConflicts(entries, createFolders) {
+    // A numbered copy on its way will take a second name.
     const unfinished = () => this.uploads.filter(up => ['queued', 'uploading'].includes(up.state))
-      .map(up => `${up.folderID || folderID}/${up.fileName}`);
+      .flatMap(up => [up.fileName, up.destinationName || up.fileName].map(name => `${up.folderID || folderID}/${name}`));
     try {
       // An upload can finish after the server read the listing and before the
       // listing arrives, so the names are taken on both sides of the request.
@@ -75,16 +77,10 @@ function projectFolderView({
       for (const destination of new Set(entries.map(entry => entry.folderID || (entry.newFolder ? null : folderID)))) {
         if (!destination) continue;
         const listing = { files: new Map(), folders: new Set() };
-        const limit = 1000;
-        let offset = 0;
-        let total;
-        do {
-          const page = await api('uploadTargets', `${basePath}/folders/${destination}?limit=${limit}&offset=${offset}`, 'GET', null, { silent: true });
+        for await (const page of pages('uploadTargets', `${basePath}/folders/${destination}`)) {
           for (const file of page.files) listing.files.set(file.name, file);
           for (const folder of page.folders) listing.folders.add(folder.name);
-          total = page.total;
-          offset += limit;
-        } while (offset < total);
+        }
         listings.set(destination, listing);
       }
       for (const key of unfinished()) queued.add(key);

@@ -424,11 +424,12 @@ type trashEntry struct {
 	DeletedAt     time.Time
 }
 
+const trashPageSize = 500
+
 type trashView struct {
 	ProjectView
 	Entries []trashEntry
-	// Truncated means the trash holds older entries than the ones listed.
-	Truncated bool
+	Page    pageNav
 	// RetentionDays is how long an entry stays restorable. 0 means the trash
 	// is kept until someone empties it.
 	RetentionDays int
@@ -445,15 +446,17 @@ func (s *Server) TrashPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// One more than the page shows tells whether there are others.
-	rows, err := s.deps.Tree.ListTrash(r.Context(), project.ID, repository.TrashListLimit+1)
+	total, err := s.deps.Tree.CountTrash(r.Context(), project.ID)
 	if err != nil {
 		s.handleError(w, r, err)
 		return
 	}
-	truncated := len(rows) > repository.TrashListLimit
-	if truncated {
-		rows = rows[:repository.TrashListLimit]
+	// Deleting everything on the last page reloads a page that is gone.
+	page := min(pageNumber(r), max(1, (total+trashPageSize-1)/trashPageSize))
+	rows, err := s.deps.Tree.ListTrash(r.Context(), project.ID, trashPageSize, (page-1)*trashPageSize)
+	if err != nil {
+		s.handleError(w, r, err)
+		return
 	}
 
 	entries := make([]trashEntry, 0, len(rows))
@@ -485,7 +488,7 @@ func (s *Server) TrashPage(w http.ResponseWriter, r *http.Request) {
 	data := trashView{
 		ProjectView:   s.projectPage(r, "Trash · "+project.Name, "project."+project.Slug+".trash", project, capabilities),
 		Entries:       entries,
-		Truncated:     truncated,
+		Page:          makePageNav(r, page, total, trashPageSize),
 		RetentionDays: s.deps.Settings.Get().TrashRetentionDays,
 	}
 

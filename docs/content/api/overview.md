@@ -81,8 +81,9 @@ POST /api/v1/auth/refresh
 {"refresh_token": "..."}
 ```
 
-`POST /api/v1/auth/logout` with the current refresh token revokes it server-side and
-returns `204`. Its existing access token works until expiry. A password change
+`POST /api/v1/auth/logout` with a refresh token ends the session it belongs to and
+returns `204`. A token that was already replaced also works. Other sessions stay
+signed in, and the session's access token works until it expires. A password change
 or recovery invalidates access tokens immediately.
 
 ### Personal access tokens (PATs)
@@ -279,7 +280,7 @@ follow their share grants on `/api/v1/shared` routes.
 | POST | `/auth/invite/redeem` | Single-use invitation or password-reset token + new password → JWT pair |
 | POST | `/auth/refresh` | Exchanges the refresh token for a new access and refresh token |
 | POST | `/auth/session` | Renews browser cookies when needed. Returns `204` |
-| POST | `/auth/logout` | Revokes the refresh token, returns `204` |
+| POST | `/auth/logout` | Ends the session of the refresh token, returns `204` |
 | GET | `/auth/login/{provider}` · `/auth/callback/{provider}` | OIDC browser flow (optional `next` on login; callback always redirects `303`), exists only when OIDC is configured |
 
 ### Users, tokens, service accounts, teams
@@ -480,9 +481,13 @@ revision listing, historical downloads, restore, and the mechanics of a
 
 | Method | Path | Role | Notes |
 |---|---|---|---|
-| GET | `/projects/{slug}/trash` | Member | What was deleted and is still recoverable |
+| GET | `/projects/{slug}/trash` | Member | What was deleted and is still recoverable, newest first. A trash above 10,000 entries returns `400` without `limit` |
 | POST | `/projects/{slug}/trash/{id}/restore` | `editor`+ | Returns the name it came back under (it changes on collision) |
 | DELETE | `/projects/{slug}/trash/{id}` | `admin` | Purge now. Objects are removed after the grace period |
+
+Without `limit`, the list of trash entries is an array in `data`. With `limit` (1 to
+1,000) and `offset`, `data` is a page in the shape of [other lists](#4-response-envelope-and-errors),
+with `total`.
 
 ### Webhooks
 

@@ -33,16 +33,22 @@ type TrashEntry struct {
 	DeletedAt     time.Time `json:"deleted_at"`
 }
 
-// TrashListLimit is the shared cap for the trash API and page.
-const TrashListLimit = 500
+// CountTrash counts everything that ListTrash can return.
+func (r *TreeStore) CountTrash(ctx context.Context, projectID uuid.UUID) (int, error) {
+	total, err := r.db.Queries.CountTrashRoots(ctx, projectID)
+	if err != nil {
+		return 0, fmt.Errorf("failed to count trash: %w", err)
+	}
+	return int(total), nil
+}
 
-// List returns a project's trash newest first.
-func (r *TreeStore) ListTrash(ctx context.Context, projectID uuid.UUID, limit int) ([]*TrashEntry, error) {
-	rows, err := r.db.Queries.ListTrashRoots(ctx, sqlc.ListTrashRootsParams{ProjectID: projectID, Limit: int32(limit)})
+// ListTrash returns a part of a project's trash, newest first.
+func (r *TreeStore) ListTrash(ctx context.Context, projectID uuid.UUID, limit, offset int) ([]*TrashEntry, error) {
+	rows, err := r.db.Queries.ListTrashRoots(ctx, sqlc.ListTrashRootsParams{ProjectID: projectID, Limit: int32(limit), Offset: int32(offset)})
 	if err != nil {
 		return nil, fmt.Errorf("failed to list trash: %w", err)
 	}
-	var entries []*TrashEntry
+	entries := make([]*TrashEntry, 0, len(rows))
 	for _, row := range rows {
 		entries = append(entries, trashEntryToModel(sqlc.GetTrashEntryRow(row)))
 	}

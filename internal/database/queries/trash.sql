@@ -25,8 +25,26 @@ WHERE fo.project_id = $1 AND f.deleted_at IS NOT NULL
       SELECT 1 FROM folders p
       WHERE p.id = f.folder_id AND p.deleted_at = f.deleted_at
   )
-ORDER BY deleted_at DESC
-LIMIT $2;
+ORDER BY deleted_at DESC, id
+LIMIT $2 OFFSET $3;
+
+-- name: CountTrashRoots :one
+-- trash-exempt: The trash view counts the entries that ListTrashRoots returns.
+SELECT (
+    (SELECT COUNT(*) FROM folders fo
+     WHERE fo.project_id = $1 AND fo.deleted_at IS NOT NULL
+       AND NOT EXISTS (
+           SELECT 1 FROM folders p
+           WHERE p.id = fo.parent_id AND p.deleted_at = fo.deleted_at
+       ))
+  + (SELECT COUNT(*) FROM files f
+     JOIN folders fo ON fo.id = f.folder_id
+     WHERE fo.project_id = $1 AND f.deleted_at IS NOT NULL
+       AND NOT EXISTS (
+           SELECT 1 FROM folders p
+           WHERE p.id = f.folder_id AND p.deleted_at = f.deleted_at
+       ))
+)::bigint AS total;
 
 -- name: GetTrashEntry :one
 -- trash-exempt: Restore and purge look up an entry in the trash.
