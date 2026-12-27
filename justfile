@@ -1,7 +1,8 @@
-# Reset everything - removes database volumes and local data
+# A storage.local.root_dir other than the one in config.sample.huml is left alone.
+# Reset everything: remove the Docker volumes and the files in data/storage
 reset:
     docker compose down -v
-    rm -rf data/files/*
+    rm -rf data/storage
     @echo "Reset complete. Run 'just dev' or 'just dev-docker' to start again."
 
 # Templates reload per request. Only Go changes need a server restart.
@@ -47,9 +48,19 @@ build-prod:
 test-frontend-unit:
     cd ui && bun install && bun test src/js
 
+# A skipped test does not fail the run, so the skipped ones are listed at the end.
 # Run backend tests
 test-backend:
-    go test -v ./...
+    #!/usr/bin/env bash
+    set -uo pipefail
+    log="$(mktemp)"
+    trap 'rm -f "$log"' EXIT
+    go test -v ./... | tee "$log"
+    status=$?
+    if skipped="$(grep -e '--- SKIP' "$log")"; then
+      printf '\nThese tests were skipped:\n%s\n' "$skipped"
+    fi
+    exit "$status"
 
 # Run backend E2E tests (requires test database)
 test-e2e-backend:
@@ -66,11 +77,12 @@ test-e2e-frontend *args:
 test-e2e-frontend-ui: seed
     cd ui && bun install && bun run test:e2e:ui
 
-# Run all tests
-test: test-frontend-unit test-backend test-e2e-backend
+# test-backend already runs internal/e2e, so test-e2e-backend is not repeated in
+# the two recipes below.
+# Run every test but the browser suite
+test: test-frontend-unit test-backend
 
-# The Go tests need the database from `just db-up`. test-backend already runs
-# internal/e2e, so test-e2e-backend is not repeated here.
+# The Go tests need the database from `just db-up`.
 # The gate before a commit: lint, generated code and every test but the browser suite
 check: lint sqlc-check test-frontend-unit test-backend
 

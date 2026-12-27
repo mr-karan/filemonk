@@ -1,7 +1,6 @@
 package database_test
 
 import (
-	"os"
 	"testing"
 
 	"github.com/google/uuid"
@@ -11,9 +10,7 @@ import (
 )
 
 func TestTreeReadsHideTrashedEntries(t *testing.T) {
-	if os.Getenv("TEST_DATABASE_URL") == "" {
-		t.Skip("set TEST_DATABASE_URL to run database-backed tree tests")
-	}
+	testutil.RequireDatabase(t)
 	env := testutil.NewTestEnv(t)
 	ctx := t.Context()
 	owner := env.CreateUser("trash-owner@example.com", "Owner", false)

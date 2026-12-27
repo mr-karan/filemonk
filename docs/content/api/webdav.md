@@ -148,7 +148,7 @@ request the `urn:filemonk` property `sha256` with PROPFIND.
 
 PUT requires `Content-Length`. An unknown length returns `411`. A file path
 ending in a slash returns `400`. New names must be valid UTF-8 and contain
-only characters XML 1.0 can represent. Use the [TUS API](../features/uploads.md)
+only characters XML 1.0 can represent. Use the [TUS API](resumable-uploads.md)
 for resumable uploads.
 
 PUT, COPY, and MOVE return `201` for a new destination and `204` for a

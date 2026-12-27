@@ -2,7 +2,6 @@ package handler_test
 
 import (
 	"net/http"
-	"os"
 	"testing"
 	"time"
 
@@ -11,9 +10,7 @@ import (
 
 func handlerTestEnv(t *testing.T) *testutil.TestEnv {
 	t.Helper()
-	if os.Getenv("TEST_DATABASE_URL") == "" {
-		t.Skip("set TEST_DATABASE_URL to run database-backed handler tests")
-	}
+	testutil.RequireDatabase(t)
 	return testutil.NewTestEnv(t)
 }
 

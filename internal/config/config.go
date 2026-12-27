@@ -67,10 +67,9 @@ type UnknownKey struct {
 // SettingsConfig holds what the settings service needs before it can read the
 // database.
 type SettingsConfig struct {
-	// EncryptionKey is 32 bytes, base64-encoded, used to encrypt stored
-	// storage credentials (AES-256-GCM). Required only once a credential is
-	// stored — an instance whose storage credentials all come from the
-	// environment never needs one.
+	// EncryptionKey is 32 bytes, base64-encoded, used to encrypt the storage
+	// credentials, mail password and webhook signing secrets in the database
+	// (AES-256-GCM). An instance that stores none of them never needs one.
 	//
 	// It must live outside PostgreSQL and be backed up separately from the
 	// database, because that separation is the entire protection: it covers

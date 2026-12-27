@@ -9,7 +9,7 @@
 # For other deployments, replace the Docker Compose calls in the script.
 [Unit]
 Description=FileMonk backup
-Documentation=file:///opt/filemonk/docs/content/deployment.md
+Documentation=file:///opt/filemonk/docs/content/operations/backups.md
 After=docker.service
 Requires=docker.service
 
