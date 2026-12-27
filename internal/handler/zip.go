@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"mime"
@@ -17,12 +18,25 @@ import (
 	"github.com/mr-karan/filemonk/internal/files"
 	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/model"
+	"github.com/mr-karan/filemonk/internal/ratelimit"
 	"github.com/mr-karan/filemonk/internal/storage"
 )
 
-var errZIPPreparationTimeout = errors.New("preparing the ZIP took longer than 10 seconds")
+const (
+	maxZIPDownloads      = 3
+	zipRetryAfterSeconds = 10
+)
 
-type ZIPErrorRenderer func(w http.ResponseWriter, r *http.Request, message, backURL string)
+var (
+	errZIPPreparationTimeout = errors.New("preparing the ZIP took longer than 10 seconds")
+	errZIPDownloads          = fmt.Errorf("%d ZIP downloads are already running; try again when one finishes", maxZIPDownloads)
+
+	// One set for all routes, so a person cannot get more by mixing project and
+	// shared files.
+	zipDownloads = ratelimit.NewSlots(maxZIPDownloads)
+)
+
+type ZIPErrorRenderer func(w http.ResponseWriter, r *http.Request, status int, message, backURL string)
 
 func SelectionZIP(operations *files.Operations, access files.Access, renderError ZIPErrorRenderer) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -58,10 +72,10 @@ func serveSelectionZIP(w http.ResponseWriter, r *http.Request, operations *files
 			seen[item] = true
 		}
 	}
-	archive, err := prepareZIP(r.Context(), func(ctx context.Context) (files.ZIP, error) {
-		return operations.SelectionZIP(ctx, requestActor(r, access), project, selection)
-	})
-	if err != nil {
+	actor := requestActor(r, access)
+	if err := serveZIP(w, r, "user:"+actor.Principal.ID.String(), func(ctx context.Context) (files.ZIP, error) {
+		return operations.SelectionZIP(ctx, actor, project, selection)
+	}); err != nil {
 		if writeZIPErrorPage(w, r, err, renderError, backURL) {
 			return
 		}
@@ -70,21 +84,23 @@ func serveSelectionZIP(w http.ResponseWriter, r *http.Request, operations *files
 		} else {
 			writeJSONFileError(w, err, "failed to prepare ZIP")
 		}
-		return
 	}
-	serveZIP(w, r, archive)
 }
 
 func writeZIPErrorPage(w http.ResponseWriter, r *http.Request, err error, render ZIPErrorRenderer, backURL string) bool {
 	reply := classifyFileError(err)
-	if reply.status != http.StatusUnprocessableEntity {
+	switch reply.status {
+	case http.StatusTooManyRequests:
+		w.Header().Set("Retry-After", strconv.Itoa(zipRetryAfterSeconds))
+	case http.StatusUnprocessableEntity:
+	default:
 		return false
 	}
 	w.Header().Add("Vary", "Accept, Sec-Fetch-Mode")
 	if render == nil || (r.Header.Get("Sec-Fetch-Mode") != "navigate" && !prefersZIPErrorHTML(r.Header.Values("Accept"))) {
 		return false
 	}
-	render(w, r, reply.message, backURL)
+	render(w, r, reply.status, reply.message, backURL)
 	return true
 }
 
@@ -133,7 +149,21 @@ func prepareZIP(ctx context.Context, build func(context.Context) (files.ZIP, err
 	return archive, err
 }
 
-func serveZIP(w http.ResponseWriter, r *http.Request, archive files.ZIP) {
+// serveZIP returns an error only when it has not answered the request.
+func serveZIP(w http.ResponseWriter, r *http.Request, caller string, build func(context.Context) (files.ZIP, error)) error {
+	if !zipDownloads.Acquire(caller) {
+		return errZIPDownloads
+	}
+	defer zipDownloads.Release(caller)
+	archive, err := prepareZIP(r.Context(), build)
+	if err != nil {
+		return err
+	}
+	writeZIP(w, r, archive)
+	return nil
+}
+
+func writeZIP(w http.ResponseWriter, r *http.Request, archive files.ZIP) {
 	ctx := r.Context()
 	var writer *zip.Writer
 	start := func() bool {

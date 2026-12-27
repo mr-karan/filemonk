@@ -539,16 +539,12 @@ func (h *ShareHandler) downloadFolder(w http.ResponseWriter, r *http.Request, sh
 	if !ok {
 		return
 	}
-	archive, err := prepareZIP(r.Context(), func(ctx context.Context) (files.ZIP, error) {
+	caller := "link:" + share.ID.String() + ":" + middleware.ClientIPFromContext(r.Context())
+	if err := serveZIP(w, r, caller, func(ctx context.Context) (files.ZIP, error) {
 		return h.operations.LinkZIP(ctx, linkActor(r, share), project, targetFolder)
-	})
-	if err != nil {
-		if !writeZIPErrorPage(w, r, err, renderZIPError, "/s/"+share.Token) {
-			writeJSONFileError(w, err, "failed to list folder files")
-		}
-		return
+	}); err != nil && !writeZIPErrorPage(w, r, err, renderZIPError, "/s/"+share.Token) {
+		writeJSONFileError(w, err, "failed to list folder files")
 	}
-	serveZIP(w, r, archive)
 }
 
 func (h *ShareHandler) resolveSharedFolder(w http.ResponseWriter, r *http.Request, share *model.ShareLink) (*model.Folder, bool) {
