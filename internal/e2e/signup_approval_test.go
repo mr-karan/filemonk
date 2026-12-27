@@ -37,7 +37,7 @@ func saveSettings(t *testing.T, env *testutil.TestEnv, admin *model.User, change
 	t.Helper()
 	settings := env.Settings.Get()
 	change(&settings)
-	if err := env.Settings.Save(t.Context(), settings, admin.ID); err != nil {
+	if err := env.Settings.Save(t.Context(), settings, admin.ID, nil); err != nil {
 		t.Fatalf("save settings: %v", err)
 	}
 }

@@ -30,7 +30,7 @@ func TestLoginPageRendersCurrentUploadPolicy(t *testing.T) {
 	for _, ext := range []string{".pdf", ".txt"} {
 		settings := original
 		settings.AllowedFileExtensions = []string{ext}
-		if err := env.Settings.Save(t.Context(), settings, admin.ID); err != nil {
+		if err := env.Settings.Save(t.Context(), settings, admin.ID, nil); err != nil {
 			t.Fatal(err)
 		}
 

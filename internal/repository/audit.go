@@ -47,7 +47,7 @@ func (r *AuditRepository) CreateBatch(ctx context.Context, entries []*model.Audi
 type AuditEvent[T any] func(change T) *model.AuditLog
 
 // record writes the event with the change, so neither exists without the other.
-// A nil event records nothing.
+// A nil event records nothing, and neither does one that returns nil.
 func (event AuditEvent[T]) record(ctx context.Context, queries *sqlc.Queries, change T) error {
 	_, err := event.write(ctx, queries, change)
 	return err
@@ -59,6 +59,9 @@ func (event AuditEvent[T]) write(ctx context.Context, queries *sqlc.Queries, cha
 		return nil, nil
 	}
 	entry := event(change)
+	if entry == nil {
+		return nil, nil
+	}
 	if err := createAuditBatch(ctx, queries, []*model.AuditLog{entry}); err != nil {
 		metrics.AuditLogWriteErrors.Inc()
 		return nil, err

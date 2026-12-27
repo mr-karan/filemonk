@@ -7,8 +7,12 @@ RETURNING *;
 SELECT * FROM refresh_tokens
 WHERE token_hash = $1 AND revoked_at IS NULL AND expires_at > NOW();
 
--- name: RevokeRefreshToken :exec
-UPDATE refresh_tokens SET revoked_at = NOW() WHERE token_hash = $1;
+-- name: RevokeRefreshToken :one
+-- Returns the account whose session ended, or no row if it had already ended.
+UPDATE refresh_tokens t SET revoked_at = NOW()
+FROM users u
+WHERE t.token_hash = $1 AND t.revoked_at IS NULL AND u.id = t.user_id
+RETURNING u.id, u.email, u.name;
 
 -- name: DeleteRevokedRefreshTokens :exec
 DELETE FROM refresh_tokens

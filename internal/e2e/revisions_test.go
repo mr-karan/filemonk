@@ -29,7 +29,7 @@ func TestFileRevisions(t *testing.T) {
 	base := "/api/v1/projects/" + project.Slug
 	settings := env.Settings.Get()
 	settings.FileVersionLimit = 2
-	if err := env.Settings.Save(t.Context(), settings, user.ID); err != nil {
+	if err := env.Settings.Save(t.Context(), settings, user.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 	current := func() *model.File {
@@ -123,7 +123,7 @@ func TestFileRevisions(t *testing.T) {
 		t.Fatalf("pruned version cleanup: %d %v", queued, err)
 	}
 	settings.FileVersionLimit = 1
-	if err := env.Settings.Save(t.Context(), settings, user.ID); err != nil {
+	if err := env.Settings.Save(t.Context(), settings, user.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 	zero := create(current().RevisionID, 0)
@@ -197,7 +197,7 @@ func TestWebDAVFileReplacementMethods(t *testing.T) {
 			root := env.GetRootFolder(project)
 			source := env.CreateFile(root, user, "source.txt", []byte("new bytes"))
 			destination := env.CreateFile(root, user, "dest.txt", []byte("old bytes"))
-			_, pat, err := env.PATRepo.Create(t.Context(), user.ID, "dav", nil, model.PATScope{})
+			_, pat, err := env.PATRepo.Create(t.Context(), user.ID, "dav", nil, model.PATScope{}, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -236,7 +236,7 @@ func TestRevisionPermissionsQuotaAndPurge(t *testing.T) {
 	ownerToken, viewerToken := env.GetToken(user), env.GetToken(viewer)
 	base := "/api/v1/projects/" + project.Slug
 	env.AssertStatus(env.Request(http.MethodPost, base+"/members", map[string]string{"email": viewer.Email, "role": "viewer"}, ownerToken), http.StatusCreated)
-	_, pat, err := env.PATRepo.Create(t.Context(), user.ID, "dav", nil, model.PATScope{})
+	_, pat, err := env.PATRepo.Create(t.Context(), user.ID, "dav", nil, model.PATScope{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

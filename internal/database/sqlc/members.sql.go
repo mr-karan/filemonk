@@ -167,6 +167,24 @@ func (q *Queries) ListProjectMembers(ctx context.Context, projectID uuid.UUID) (
 	return items, nil
 }
 
+const lockProjectMember = `-- name: LockProjectMember :one
+SELECT role_id FROM project_members WHERE project_id = $1 AND user_id = $2 FOR UPDATE
+`
+
+type LockProjectMemberParams struct {
+	ProjectID uuid.UUID `db:"project_id" json:"project_id"`
+	UserID    uuid.UUID `db:"user_id" json:"user_id"`
+}
+
+// Reads no other column. After waiting for the lock, a join would still use the
+// role from before the wait.
+func (q *Queries) LockProjectMember(ctx context.Context, arg LockProjectMemberParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, lockProjectMember, arg.ProjectID, arg.UserID)
+	var role_id uuid.UUID
+	err := row.Scan(&role_id)
+	return role_id, err
+}
+
 const removeProjectMember = `-- name: RemoveProjectMember :exec
 DELETE FROM project_members WHERE project_id = $1 AND user_id = $2
 `

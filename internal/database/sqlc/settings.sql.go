@@ -41,6 +41,35 @@ func (q *Queries) ListSettings(ctx context.Context) ([]ListSettingsRow, error) {
 	return items, nil
 }
 
+const lockSettings = `-- name: LockSettings :many
+SELECT key, value FROM settings ORDER BY key FOR UPDATE
+`
+
+type LockSettingsRow struct {
+	Key   string          `db:"key" json:"key"`
+	Value json.RawMessage `db:"value" json:"value"`
+}
+
+func (q *Queries) LockSettings(ctx context.Context) ([]LockSettingsRow, error) {
+	rows, err := q.db.Query(ctx, lockSettings)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []LockSettingsRow{}
+	for rows.Next() {
+		var i LockSettingsRow
+		if err := rows.Scan(&i.Key, &i.Value); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const upsertSetting = `-- name: UpsertSetting :exec
 INSERT INTO settings (key, value, updated_by, updated_at)
 VALUES ($1, $2, $3, NOW())

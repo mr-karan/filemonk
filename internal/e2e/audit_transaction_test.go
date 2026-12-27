@@ -19,6 +19,9 @@ import (
 	"github.com/mr-karan/filemonk/internal/testutil"
 )
 
+// auditedEncryptionKey lets the changes store a password for the mail relay.
+const auditedEncryptionKey = "0000000000000000000000000000000000000000000="
+
 // auditedChange is one request that changes something and must leave its events.
 type auditedChange struct {
 	name   string
@@ -42,7 +45,7 @@ func auditedChanges(t *testing.T, env *testutil.TestEnv) []auditedChange {
 	}
 	settings := env.Settings.Get()
 	settings.ShareAllowUploadLinks = true
-	if err := env.Settings.Save(t.Context(), settings, owner.ID); err != nil {
+	if err := env.Settings.Save(t.Context(), settings, owner.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 	base := "/api/v1/projects/" + project.Slug
@@ -311,7 +314,10 @@ func TestFileChangesFailWithoutTheirEvent(t *testing.T) {
 // it holds a transaction waits for itself.
 func testChangesCommitTheirEvent(t *testing.T, changes func(*testing.T, *testutil.TestEnv) []auditedChange) {
 	t.Helper()
-	env := testutil.NewTestEnv(t, func(cfg *config.Config) { cfg.Database.MaxConns = 1 })
+	env := testutil.NewTestEnv(t, func(cfg *config.Config) {
+		cfg.Database.MaxConns = 1
+		cfg.Settings.EncryptionKey = auditedEncryptionKey
+	})
 	defer env.Close()
 	env.AuditService.Stop()
 
@@ -339,6 +345,11 @@ func changeableRows(t *testing.T, env *testutil.TestEnv) []string {
 		UNION ALL SELECT sl::text FROM share_links sl UNION ALL SELECT sg::text FROM share_grants sg
 		UNION ALL SELECT g::text FROM groups g UNION ALL SELECT gm::text FROM group_members gm
 		UNION ALL SELECT tpa::text FROM team_project_access tpa
+		UNION ALL SELECT u::text FROM users u UNION ALL SELECT ui::text FROM user_invites ui
+		UNION ALL SELECT rt::text FROM refresh_tokens rt
+		UNION ALL SELECT (to_jsonb(pat) - 'last_used_at')::text FROM personal_access_tokens pat
+		UNION ALL SELECT s::text FROM settings s UNION ALL SELECT sc::text FROM smtp_config sc
+		UNION ALL SELECT loc::text FROM storage_locations loc UNION ALL SELECT cred::text FROM storage_credentials cred
 		ORDER BY 1`)
 	if err != nil {
 		t.Fatal(err)
@@ -352,7 +363,7 @@ func changeableRows(t *testing.T, env *testutil.TestEnv) []string {
 
 func testChangesFailWithoutTheirEvent(t *testing.T, changes func(*testing.T, *testutil.TestEnv) []auditedChange) {
 	t.Helper()
-	env := testutil.NewTestEnv(t)
+	env := testutil.NewTestEnv(t, func(cfg *config.Config) { cfg.Settings.EncryptionKey = auditedEncryptionKey })
 	defer env.Close()
 	env.AuditService.Stop()
 	if _, err := env.DB.Pool.Exec(t.Context(), `

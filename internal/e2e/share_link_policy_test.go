@@ -51,7 +51,7 @@ func TestShareDropPageIsWriteOnly(t *testing.T) {
 
 	settings := env.Settings.Get()
 	settings.ShareAllowUploadLinks = true
-	if err := env.Settings.Save(ctx, settings, owner.ID); err != nil {
+	if err := env.Settings.Save(ctx, settings, owner.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 	path := "/api/v1/projects/" + project.Slug + "/share-links"
@@ -90,7 +90,7 @@ func TestShareDropPageIsWriteOnly(t *testing.T) {
 	}
 
 	settings.ShareAllowUploadLinks = false
-	if err := env.Settings.Save(ctx, settings, owner.ID); err != nil {
+	if err := env.Settings.Save(ctx, settings, owner.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 	if res := page(drop); res.Code != http.StatusNotFound {
@@ -152,7 +152,7 @@ func TestDisabledDropLinkIsUnavailableOnEveryPublicRoute(t *testing.T) {
 
 	settings := env.Settings.Get()
 	settings.ShareAllowUploadLinks = true
-	if err := env.Settings.Save(ctx, settings, owner.ID); err != nil {
+	if err := env.Settings.Save(ctx, settings, owner.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 	path := "/api/v1/projects/" + project.Slug + "/share-links"
@@ -164,7 +164,7 @@ func TestDisabledDropLinkIsUnavailableOnEveryPublicRoute(t *testing.T) {
 	env.AssertStatus(env.Request(http.MethodPost, drop+"/verify", nil, ""), http.StatusOK)
 
 	settings.ShareAllowUploadLinks = false
-	if err := env.Settings.Save(ctx, settings, owner.ID); err != nil {
+	if err := env.Settings.Save(ctx, settings, owner.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 	for _, route := range []struct{ method, suffix string }{
@@ -285,7 +285,7 @@ func TestDropLinkUploadRechecksInstancePolicy(t *testing.T) {
 	settings.ShareLinksEnabled = true
 	settings.ShareAllowUploadLinks = true
 	settings.ShareRequirePassword = false
-	if err := env.Settings.Save(ctx, settings, owner.ID); err != nil {
+	if err := env.Settings.Save(ctx, settings, owner.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 	token := createFolderLink(t, env, "/api/v1/projects/"+project.Slug+"/share-links", env.GetToken(owner), root.ID, true)
@@ -302,7 +302,7 @@ func TestDropLinkUploadRechecksInstancePolicy(t *testing.T) {
 			name := strings.ReplaceAll(tc.name, " ", "-") + ".txt"
 			req := multipartObjectWrite(t, "/api/v1/s/"+token+"/upload", name, []byte("submission"))
 			t.Cleanup(func() {
-				if err := env.Settings.Save(ctx, settings, owner.ID); err != nil {
+				if err := env.Settings.Save(ctx, settings, owner.ID, nil); err != nil {
 					t.Error(err)
 				}
 			})
@@ -313,7 +313,7 @@ func TestDropLinkUploadRechecksInstancePolicy(t *testing.T) {
 			}, func(pgx.Tx) {
 				changed := settings
 				tc.change(&changed)
-				if err := env.Settings.Save(ctx, changed, owner.ID); err != nil {
+				if err := env.Settings.Save(ctx, changed, owner.ID, nil); err != nil {
 					t.Fatal(err)
 				}
 			})
@@ -335,7 +335,7 @@ func TestShareUploadUnlockCookieRequiresOrigin(t *testing.T) {
 	root := env.GetRootFolder(project)
 	settings := env.Settings.Get()
 	settings.ShareAllowUploadLinks = true
-	if err := env.Settings.Save(t.Context(), settings, owner.ID); err != nil {
+	if err := env.Settings.Save(t.Context(), settings, owner.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 

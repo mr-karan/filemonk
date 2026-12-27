@@ -191,7 +191,7 @@ func TestPersonalWorkspaceUpgradeExpiresJoinedAccountInvites(t *testing.T) {
 	for _, tc := range cases {
 		token := tc.account + "-" + string(tc.purpose)
 		t.Run(token, func(t *testing.T) {
-			user, purpose, err := users.RedeemInvite(t.Context(), token, "replacement-hash")
+			user, purpose, err := users.RedeemInvite(t.Context(), token, "replacement-hash", nil)
 			if !errors.Is(err, tc.wantErr) {
 				t.Fatalf("redeeming token after upgrade returned %v, want %v", err, tc.wantErr)
 			}

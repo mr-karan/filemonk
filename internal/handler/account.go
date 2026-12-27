@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/google/uuid"
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/mr-karan/filemonk/internal/auth"
@@ -55,7 +56,13 @@ func (h *AuthHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	err = h.userRepo.ChangePassword(r.Context(), user.ID, user.PasswordHash, string(hash), refresh)
+	facts := middleware.RequestFacts(r.Context())
+	err = h.userRepo.ChangePassword(r.Context(), user.ID, user.PasswordHash, string(hash), refresh, func(id uuid.UUID) *model.AuditLog {
+		return service.NewAuditLog(facts, service.AuditEntry{
+			UserID: &user.ID, ActorLabel: user.Email,
+			Action: model.AuditUserPasswordChange, ResourceType: "user", ResourceID: id,
+		})
+	})
 	switch {
 	case errors.Is(err, repository.ErrPasswordChanged):
 		Conflict(w, "password changed during the request")
@@ -65,10 +72,6 @@ func (h *AuthHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.mail.SendPasswordChanged(user.ID)
-	h.auditService.Log(middleware.RequestFacts(r.Context()), service.AuditEntry{
-		UserID: &user.ID, ActorLabel: user.Email,
-		Action: model.AuditUserPasswordChange, ResourceType: "user", ResourceID: user.ID,
-	})
 	NoContent(w)
 }
 
@@ -81,14 +84,16 @@ func (h *AuthHandler) SetEmailNotifications(w http.ResponseWriter, r *http.Reque
 		BadRequest(w, "enabled must be true or false")
 		return
 	}
-	if err := h.userRepo.SetEmailNotifications(r.Context(), user.ID, *req.Enabled); err != nil {
+	facts := middleware.RequestFacts(r.Context())
+	if err := h.userRepo.SetEmailNotifications(r.Context(), user.ID, *req.Enabled, func(id uuid.UUID) *model.AuditLog {
+		return service.NewAuditLog(facts, service.AuditEntry{
+			UserID: &user.ID, ActorLabel: user.Email,
+			Action: model.AuditUserEmailNotifications, ResourceType: "user", ResourceID: id,
+			Metadata: model.JSONB{"enabled": *req.Enabled},
+		})
+	}); err != nil {
 		InternalError(w, "failed to save email preference")
 		return
 	}
-	h.auditService.Log(middleware.RequestFacts(r.Context()), service.AuditEntry{
-		UserID: &user.ID, ActorLabel: user.Email,
-		Action: model.AuditUserEmailNotifications, ResourceType: "user", ResourceID: user.ID,
-		Metadata: model.JSONB{"enabled": *req.Enabled},
-	})
 	NoContent(w)
 }

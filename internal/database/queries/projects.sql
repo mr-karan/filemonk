@@ -9,6 +9,10 @@ SELECT * FROM projects WHERE id = $1;
 -- name: GetProjectBySlug :one
 SELECT * FROM projects WHERE slug = $1;
 
+-- name: LockProject :one
+-- UpdateProject takes the same lock.
+SELECT * FROM projects WHERE id = $1 FOR NO KEY UPDATE;
+
 -- name: UpdateProject :one
 UPDATE projects
 SET name = $2, description = $3, storage_backend = $4, storage_quota_bytes = $5, owner_group_id = $6, updated_at = NOW(),

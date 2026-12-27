@@ -106,11 +106,18 @@ func (r *StorageLocationRepository) Count(ctx context.Context) (int, error) {
 	return int(n), nil
 }
 
-func (r *StorageLocationRepository) Create(ctx context.Context, loc *StorageLocation) error {
+func (r *StorageLocationRepository) Create(ctx context.Context, loc *StorageLocation, audit AuditEvent[*StorageLocation]) error {
 	if loc.ID == uuid.Nil {
 		loc.ID = NewUUID()
 	}
-	row, err := r.db.Queries.CreateStorageLocation(ctx, storageLocationParams(loc))
+	_, err := changeWithEvent(ctx, r.db, audit, func(queries *sqlc.Queries) (*StorageLocation, error) {
+		return loc, insertStorageLocation(ctx, queries, loc)
+	})
+	return err
+}
+
+func insertStorageLocation(ctx context.Context, queries *sqlc.Queries, loc *StorageLocation) error {
+	row, err := queries.CreateStorageLocation(ctx, storageLocationParams(loc))
 	if err != nil {
 		return fmt.Errorf("failed to create storage location: %w", err)
 	}
@@ -118,16 +125,19 @@ func (r *StorageLocationRepository) Create(ctx context.Context, loc *StorageLoca
 	return nil
 }
 
-func (r *StorageLocationRepository) Update(ctx context.Context, loc *StorageLocation) error {
-	row, err := r.db.Queries.UpdateStorageLocation(ctx, updateStorageLocationParams(loc))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return ErrStorageLocationNotFound
-	}
-	if err != nil {
-		return fmt.Errorf("failed to update storage location: %w", err)
-	}
-	*loc = storageLocationFromRow(row)
-	return nil
+func (r *StorageLocationRepository) Update(ctx context.Context, loc *StorageLocation, audit AuditEvent[*StorageLocation]) error {
+	_, err := changeWithEvent(ctx, r.db, audit, func(queries *sqlc.Queries) (*StorageLocation, error) {
+		row, err := queries.UpdateStorageLocation(ctx, updateStorageLocationParams(loc))
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrStorageLocationNotFound
+		}
+		if err != nil {
+			return nil, fmt.Errorf("failed to update storage location: %w", err)
+		}
+		*loc = storageLocationFromRow(row)
+		return loc, nil
+	})
+	return err
 }
 
 func (r *StorageLocationRepository) HoldsData(ctx context.Context, backend model.StorageBackend) (bool, error) {
@@ -175,15 +185,16 @@ type CredentialAudit struct {
 }
 
 // CreateWithCredential inserts the location, its first credential and the audit
-// entry in one transaction.
-func (r *StorageLocationRepository) CreateWithCredential(ctx context.Context, loc *StorageLocation, env *StorageCredentialEnvelope, audit CredentialAudit) error {
-	return r.withCredentialTx(ctx, audit, func(q *sqlc.Queries) error {
-		row, err := q.CreateStorageLocation(ctx, storageLocationParams(loc))
-		if err != nil {
-			return fmt.Errorf("failed to create storage location: %w", err)
+// entry for each in one transaction.
+func (r *StorageLocationRepository) CreateWithCredential(ctx context.Context, loc *StorageLocation, env *StorageCredentialEnvelope, credentialAudit CredentialAudit, audit AuditEvent[*StorageLocation]) error {
+	return r.withCredentialTx(ctx, credentialAudit, func(q *sqlc.Queries) error {
+		if err := insertStorageLocation(ctx, q, loc); err != nil {
+			return err
 		}
-		*loc = storageLocationFromRow(row)
-		return upsertCredential(ctx, q, env, audit.UserID)
+		if err := audit.record(ctx, q, loc); err != nil {
+			return err
+		}
+		return upsertCredential(ctx, q, env, credentialAudit.UserID)
 	})
 }
 

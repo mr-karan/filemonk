@@ -249,16 +249,16 @@ func (s *MailService) RotatePassword(ctx context.Context) error {
 	return nil
 }
 
-func (s *MailService) SaveRelay(ctx context.Context, cfg *repository.SMTPConfig) error {
-	if err := s.repo.Save(ctx, cfg); err != nil {
+func (s *MailService) SaveRelay(ctx context.Context, cfg *repository.SMTPConfig, audit repository.AuditEvent[*repository.SMTPConfig]) error {
+	if err := s.repo.Save(ctx, cfg, audit); err != nil {
 		return err
 	}
 	s.invalidateRelay()
 	return nil
 }
 
-func (s *MailService) DeleteRelay(ctx context.Context) error {
-	if err := s.repo.Delete(ctx); err != nil {
+func (s *MailService) DeleteRelay(ctx context.Context, audit repository.AuditEvent[struct{}]) error {
+	if err := s.repo.Delete(ctx, audit); err != nil {
 		return err
 	}
 	s.invalidateRelay()
