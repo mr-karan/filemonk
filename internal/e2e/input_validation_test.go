@@ -150,7 +150,7 @@ func TestDatabaseFailureIsNotReportedAsMissing(t *testing.T) {
 	tree := repository.NewTreeStore(&repository.DB{Pool: env.DB.Pool, Queries: sqlc.New(queryRowHook{
 		DBTX:     env.DB.Pool,
 		queryRow: func(context.Context, string, ...any) pgx.Row { return failedRow{} },
-	})})
+	})}, false)
 	operations := files.New(files.Dependencies{
 		Tree: tree, Projects: env.ProjectRepo, Settings: env.Settings, Storage: env.StorageManager, ShareLinks: env.ShareLinkRepo,
 	})

@@ -1372,6 +1372,101 @@ paths:
             X-File-Id: { schema: { type: string, format: uuid } }
         '507': { description: Project or user storage quota exceeded }
         default: { description: Upload request failed }
+  /api/v1/projects/{slug}/webhooks:
+    parameters:
+      - { name: slug, in: path, required: true, schema: { type: string } }
+    get:
+      operationId: getProjectsBySlugWebhooks
+      summary: List webhooks without their secrets
+      responses:
+        '200': { $ref: '#/components/responses/JSON' }
+        'default': { $ref: '#/components/responses/Error' }
+    post:
+      operationId: postProjectsBySlugWebhooks
+      summary: Create a webhook and return its signing secret once
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [url, event_types]
+              properties:
+                url: { type: string, format: uri }
+                event_types: { type: array, minItems: 1, items: { $ref: '#/components/schemas/WebhookEventType' } }
+      responses:
+        '201': { $ref: '#/components/responses/Created' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/projects/{slug}/webhooks/{id}:
+    parameters:
+      - { name: slug, in: path, required: true, schema: { type: string } }
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    delete:
+      operationId: deleteProjectsBySlugWebhooksById
+      summary: Delete a webhook and its delivery history
+      responses:
+        '204': { description: Request succeeded }
+        'default': { $ref: '#/components/responses/Error' }
+    patch:
+      operationId: patchProjectsBySlugWebhooksById
+      summary: Change a webhook or turn it on or off
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                url: { type: string, format: uri }
+                event_types: { type: array, minItems: 1, items: { $ref: '#/components/schemas/WebhookEventType' } }
+                enabled: { type: boolean }
+      responses:
+        '200': { $ref: '#/components/responses/JSON' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/projects/{slug}/webhooks/{id}/deliveries:
+    parameters:
+      - { name: slug, in: path, required: true, schema: { type: string } }
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      operationId: getProjectsBySlugWebhooksByIdDeliveries
+      summary: List a webhook's deliveries of the last 30 days
+      parameters:
+        - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 100, default: 50 } }
+        - { name: offset, in: query, required: false, schema: { type: integer, minimum: 0 } }
+      responses:
+        '200': { $ref: '#/components/responses/JSON' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/projects/{slug}/webhooks/{id}/deliveries/{delivery_id}/retry:
+    parameters:
+      - { name: slug, in: path, required: true, schema: { type: string } }
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: delivery_id, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: postProjectsBySlugWebhooksByIdDeliveriesByDeliveryIdRetry
+      summary: Queue a failed or unsent delivery again
+      responses:
+        '204': { description: Request succeeded }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/projects/{slug}/webhooks/{id}/resume:
+    parameters:
+      - { name: slug, in: path, required: true, schema: { type: string } }
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: postProjectsBySlugWebhooksByIdResume
+      summary: Resume a paused webhook
+      responses:
+        '200': { $ref: '#/components/responses/JSON' }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/projects/{slug}/webhooks/{id}/secret:
+    parameters:
+      - { name: slug, in: path, required: true, schema: { type: string } }
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: postProjectsBySlugWebhooksByIdSecret
+      summary: Replace the signing secret and return the new one once
+      responses:
+        '200': { $ref: '#/components/responses/JSON' }
+        'default': { $ref: '#/components/responses/Error' }
   /api/v1/s/{token}:
     parameters:
       - { name: token, in: path, required: true, schema: { type: string } }
@@ -2223,6 +2318,9 @@ components:
         '*/*':
           schema: { type: string, format: binary }
   schemas:
+    WebhookEventType:
+      type: string
+      enum: [file.uploaded, file.version_created, file.renamed, file.moved, file.copied, file.trashed, file.restored, file.purged, folder.created, folder.renamed, folder.moved, folder.trashed, folder.restored, folder.purged]
     UserWithStorage:
       type: object
       required: [id, email, name, storage_used, effective_storage_quota_bytes, storage_quota_bytes, personal_quota_bytes]

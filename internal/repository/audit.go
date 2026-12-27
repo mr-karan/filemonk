@@ -49,19 +49,25 @@ type AuditEvent[T any] func(change T) *model.AuditLog
 // record writes the event with the change, so neither exists without the other.
 // A nil event records nothing, and neither does one that returns nil.
 func (event AuditEvent[T]) record(ctx context.Context, queries *sqlc.Queries, change T) error {
+	_, err := event.write(ctx, queries, change)
+	return err
+}
+
+// write is record for a caller that also needs the entry.
+func (event AuditEvent[T]) write(ctx context.Context, queries *sqlc.Queries, change T) (*model.AuditLog, error) {
 	if event == nil {
-		return nil
+		return nil, nil
 	}
 	entry := event(change)
 	if entry == nil {
-		return nil
+		return nil, nil
 	}
 	if err := createAuditBatch(ctx, queries, []*model.AuditLog{entry}); err != nil {
 		metrics.AuditLogWriteErrors.Inc()
-		return err
+		return nil, err
 	}
 	metrics.AuditLogsTotal.Inc()
-	return nil
+	return entry, nil
 }
 
 // changeWithEvent commits a change together with its event.

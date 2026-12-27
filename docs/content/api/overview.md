@@ -252,7 +252,7 @@ via `RequireAction`. Instance routes check `is_admin`.
 | `viewer` | view, download |
 | `uploader` | view, download, upload, create folders (share scope only) |
 | `editor` | viewer actions, plus upload, rename, move (project scope), delete, edit metadata (project scope), share (project scope) |
-| `admin` | editor actions, plus manage members, purge trash, view audit, delete project |
+| `admin` | editor actions, plus manage members, manage webhooks, purge trash, view audit, delete project |
 
 Built-in project membership roles are `viewer`, `editor`, and `admin`.
 Built-in share grant roles are `viewer`, `uploader`, and `editor`. Instance
@@ -480,6 +480,27 @@ revision listing, historical downloads, restore, and the mechanics of a
 | GET | `/projects/{slug}/trash` | Member | What was deleted and is still recoverable |
 | POST | `/projects/{slug}/trash/{id}/restore` | `editor`+ | Returns the name it came back under (it changes on collision) |
 | DELETE | `/projects/{slug}/trash/{id}` | `admin` | Purge now. Objects are removed after the grace period |
+
+### Webhooks
+
+These routes need `webhook.manage` and return `404` while
+[`webhooks.enabled`](../configuration.md#webhooks) is off. Personal workspaces have no webhooks.
+
+| Method | Path | Notes |
+| --- | --- | --- |
+| GET | `/projects/{slug}/webhooks` | The project's webhooks, without their secrets |
+| POST | `/projects/{slug}/webhooks` | `{"url", "event_types"}` → `201`. Copy `data.secret` now. A project can have 5 |
+| PATCH | `/projects/{slug}/webhooks/{id}` | Any of `url`, `event_types` and `enabled`. Turning a webhook off cancels its waiting deliveries |
+| DELETE | `/projects/{slug}/webhooks/{id}` | Also deletes its delivery history |
+| POST | `/projects/{slug}/webhooks/{id}/secret` | Replaces the secret. Copy `data.secret` now. The old one also signs until `previous_secret_expires_at`, 24 hours later |
+| POST | `/projects/{slug}/webhooks/{id}/resume` | Resumes a webhook that was paused after 24 hours without a success |
+| GET | `/projects/{slug}/webhooks/{id}/deliveries` | The last 30 days, newest first. `status` is `waiting`, `delivered`, `failed` or `not_sent` |
+| POST | `/projects/{slug}/webhooks/{id}/deliveries/{delivery_id}/retry` | Queues a `failed` or `not_sent` delivery again. Returns `204` |
+
+Event types: `file.uploaded`, `file.version_created`, `file.renamed`, `file.moved`,
+`file.copied`, `file.trashed`, `file.restored`, `file.purged`, `folder.created`,
+`folder.renamed`, `folder.moved`, `folder.trashed`, `folder.restored`, and
+`folder.purged`.
 
 ### Sharing
 

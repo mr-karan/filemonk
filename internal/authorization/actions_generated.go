@@ -27,6 +27,7 @@ const (
 	ActionTrashRead           Action = "trash.read"
 	ActionTrashRestore        Action = "trash.restore"
 	ActionTrashPurge          Action = "trash.purge"
+	ActionWebhookManage       Action = "webhook.manage"
 	ActionTokenManageSelf     Action = "token.manage_self"
 )
 
@@ -55,5 +56,6 @@ var permissionCatalogue = []actionDefinition{
 	{PermissionDefinition{ActionTrashRead, "View trash", "View deleted items that can be restored.", []Scope{ScopeProject}}, func(c *Capabilities) *bool { return &c.CanViewTrash }},
 	{PermissionDefinition{ActionTrashRestore, "Restore from trash", "Restore deleted items.", []Scope{ScopeProject}}, func(c *Capabilities) *bool { return &c.CanRestoreTrash }},
 	{PermissionDefinition{ActionTrashPurge, "Delete from trash", "Delete items in the trash for good.", []Scope{ScopeProject}}, func(c *Capabilities) *bool { return &c.CanPurgeTrash }},
+	{PermissionDefinition{ActionWebhookManage, "Manage webhooks", "Send file and folder changes to other systems.", []Scope{ScopeProject}}, func(c *Capabilities) *bool { return &c.CanManageWebhooks }},
 	{PermissionDefinition{ActionTokenManageSelf, "Manage own tokens", "Create and revoke the caller's personal access tokens.", []Scope{ScopeInstance}}, nil},
 }

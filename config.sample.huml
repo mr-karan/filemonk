@@ -114,8 +114,8 @@ settings::
   #
   #     openssl rand -base64 32
   #
-  # Required only if a credential is stored through the UI; storage configured
-  # here or through the environment needs nothing. It lives in this file rather
+  # Required only for webhooks, or if a credential is stored through the UI;
+  # storage configured here or through the environment needs nothing. It lives in this file rather
   # than the database for the obvious reason — a key kept beside the thing it
   # encrypts protects nothing. Keep its backups separate from the database's,
   # or the pair restores together and the encryption was decorative.
@@ -167,3 +167,12 @@ features::
   # Serve metrics on their own listener instead of the public server, for
   # example "127.0.0.1:9100". Empty keeps them on the public server.
   metrics_addr: ""
+
+webhooks::
+  # Let project admins send file and folder changes to other systems. Needs
+  # settings.encryption_key for the signing secrets.
+  enabled: false
+  # Private ranges webhooks may reach, also over plain HTTP. Without this they
+  # reach only public addresses, over HTTPS.
+  # allowed_ranges::
+  #   - "10.0.0.0/8"

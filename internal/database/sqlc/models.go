@@ -415,6 +415,22 @@ type FileDropNotification struct {
 	NotifiedAt   pgtype.Timestamptz `db:"notified_at" json:"notified_at"`
 }
 
+type FileEvent struct {
+	ID             uuid.UUID          `db:"id" json:"id"`
+	ProjectID      uuid.UUID          `db:"project_id" json:"project_id"`
+	Type           string             `db:"type" json:"type"`
+	ResourceID     uuid.UUID          `db:"resource_id" json:"resource_id"`
+	Path           string             `db:"path" json:"path"`
+	FromPath       *string            `db:"from_path" json:"from_path"`
+	SizeBytes      *int64             `db:"size_bytes" json:"size_bytes"`
+	RevisionID     pgtype.UUID        `db:"revision_id" json:"revision_id"`
+	ExpiresAt      pgtype.Timestamptz `db:"expires_at" json:"expires_at"`
+	ActorID        pgtype.UUID        `db:"actor_id" json:"actor_id"`
+	ActorName      *string            `db:"actor_name" json:"actor_name"`
+	WebhooksQueued bool               `db:"webhooks_queued" json:"webhooks_queued"`
+	CreatedAt      time.Time          `db:"created_at" json:"created_at"`
+}
+
 type FileRevision struct {
 	ID             uuid.UUID `db:"id" json:"id"`
 	FileID         uuid.UUID `db:"file_id" json:"file_id"`
@@ -790,4 +806,39 @@ type UserProjectBinding struct {
 	UserID    uuid.UUID `db:"user_id" json:"user_id"`
 	ProjectID uuid.UUID `db:"project_id" json:"project_id"`
 	RoleID    uuid.UUID `db:"role_id" json:"role_id"`
+}
+
+type WebhookDelivery struct {
+	ID             uuid.UUID          `db:"id" json:"id"`
+	EndpointID     uuid.UUID          `db:"endpoint_id" json:"endpoint_id"`
+	EventID        pgtype.UUID        `db:"event_id" json:"event_id"`
+	Status         string             `db:"status" json:"status"`
+	Reason         *string            `db:"reason" json:"reason"`
+	ResponseStatus *int32             `db:"response_status" json:"response_status"`
+	Attempts       int32              `db:"attempts" json:"attempts"`
+	FirstDueAt     time.Time          `db:"first_due_at" json:"first_due_at"`
+	NextAttemptAt  pgtype.Timestamptz `db:"next_attempt_at" json:"next_attempt_at"`
+	LastAttemptAt  pgtype.Timestamptz `db:"last_attempt_at" json:"last_attempt_at"`
+	SkippedCount   int32              `db:"skipped_count" json:"skipped_count"`
+	SkippedOn      pgtype.Date        `db:"skipped_on" json:"skipped_on"`
+	CreatedAt      time.Time          `db:"created_at" json:"created_at"`
+}
+
+type WebhookEndpoint struct {
+	ID            uuid.UUID          `db:"id" json:"id"`
+	ProjectID     uuid.UUID          `db:"project_id" json:"project_id"`
+	Url           string             `db:"url" json:"url"`
+	EventTypes    []string           `db:"event_types" json:"event_types"`
+	Enabled       bool               `db:"enabled" json:"enabled"`
+	ActiveSince   time.Time          `db:"active_since" json:"active_since"`
+	PausedAt      pgtype.Timestamptz `db:"paused_at" json:"paused_at"`
+	Failures      int32              `db:"failures" json:"failures"`
+	FailingSince  pgtype.Timestamptz `db:"failing_since" json:"failing_since"`
+	RetryAt       pgtype.Timestamptz `db:"retry_at" json:"retry_at"`
+	FormatVersion int32              `db:"format_version" json:"format_version"`
+	KeyID         string             `db:"key_id" json:"key_id"`
+	Nonce         []byte             `db:"nonce" json:"nonce"`
+	Ciphertext    []byte             `db:"ciphertext" json:"ciphertext"`
+	CreatedAt     time.Time          `db:"created_at" json:"created_at"`
+	UpdatedAt     time.Time          `db:"updated_at" json:"updated_at"`
 }

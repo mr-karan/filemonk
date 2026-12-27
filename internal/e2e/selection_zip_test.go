@@ -160,7 +160,7 @@ func TestSelectionZIPPreparationBudget(t *testing.T) {
 	}
 	t.Cleanup(pool.Close)
 	db := &repository.DB{Pool: pool, Queries: sqlc.New(pool)}
-	ops := files.New(files.Dependencies{Tree: repository.NewTreeStore(db), Storage: env.StorageManager})
+	ops := files.New(files.Dependencies{Tree: repository.NewTreeStore(db, false), Storage: env.StorageManager})
 
 	// Loading a subtree and its inherited permissions takes a fixed number
 	// of queries, regardless of how many entries the archive contains.

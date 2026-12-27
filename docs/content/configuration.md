@@ -187,6 +187,7 @@ degraded state:
 | `server.additional_base_urls` entry that uses a different scheme from `server.base_url`, is listed twice, or is not written the way a browser sends it: lowercase, with no path or default port, and with an international name in its `xn--` form | Cookie names and `Secure` flags are chosen once from `server.base_url`. CSRF checks and SSO callbacks compare the exact text. |
 | `features.metrics_addr` not `host:port`, or on the public server's port and address | The metrics listener would fail to bind or shadow the public server. |
 | `settings.encryption_key` present but not base64 decoding to 32 bytes | Rejects malformed keys instead of padding or hashing a weak value. |
+| `webhooks.allowed_ranges` entry that is not a CIDR block | A typo would open the wrong range or none at all. |
 
 `filemonk-server -migrate` loads only `database` configuration (plus unknown
 `FILEMONK_*` validation), so it does not require `auth.jwt_secret` or
@@ -311,6 +312,15 @@ deployments that need a cluster-wide ceiling should enforce one at the proxy.
 | `metrics_path` | string | `"/metrics"` | HTTP path for Prometheus scraping. |
 | `metrics_addr` | string | `""` | `host:port` for a separate metrics listener, such as `127.0.0.1:9100`. When set, the public server no longer serves metrics. Empty serves them on the public server. |
 
+### `webhooks`
+
+| Key | Type | Default | Notes |
+|---|---|---|---|
+| `enabled` | bool | `false` | Lets project admins send file and folder changes to other systems. Needs `settings.encryption_key`. A server that starts with this off cancels every delivery that was still waiting. |
+| `allowed_ranges` | list of CIDRs | none | Private ranges webhooks may reach, over HTTPS or plain HTTP. Without it they reach only public addresses, over HTTPS. |
+
+Webhooks connect directly and ignore `HTTP_PROXY` and `HTTPS_PROXY`.
+
 ---
 
 ## 5. `server.trusted_proxies` and audit attribution
@@ -350,9 +360,10 @@ client IP.
 
 ## 6. `settings.encryption_key`
 
-This key encrypts storage credentials saved in the admin UI and the stored SMTP
-relay password using AES-256-GCM. Deployments that use external storage
-credentials and an unauthenticated SMTP relay can leave it empty.
+This key encrypts storage credentials saved in the admin UI, the stored SMTP
+relay password, and webhook signing secrets using AES-256-GCM. Deployments that
+use external storage credentials, an unauthenticated SMTP relay, and no webhooks
+can leave it empty.
 
 A storage credential is bound to the location's type, endpoint, bucket, root,
 and addressing. The SMTP password is bound to the relay host, port, username,
@@ -375,12 +386,15 @@ Recovery requires manual SQL: set that location's `credential_mode` to
 `external`, delete its `storage_credentials` row, and supply credentials
 externally.
 
+A webhook whose signing secret cannot be decrypted sends nothing. Its deliveries
+fail with "signing secret cannot be read" until you replace the secret.
+
 ### Rotating the key
 
 1. Move the old value to `settings.previous_encryption_key`.
 2. Put the new value in `settings.encryption_key`.
 3. Deploy. Startup accepts both keys for decryption and re-seals stored storage
-   credentials and the SMTP password under the current key.
+   credentials, the SMTP password, and webhook secrets under the current key.
 4. Remove `settings.previous_encryption_key` on the next deploy.
 
 Because the previous key decrypts existing ciphertext without writing new
