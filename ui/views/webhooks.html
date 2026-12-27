@@ -4,7 +4,7 @@
 <section x-data="webhooksView({{ ToJSON .Project.Slug }})">
 	<header class="page-header">
 		<nav class="breadcrumb" aria-label="Breadcrumb">
-			{{ template "webhooks-project" . }}
+			{{ template "webhooks-project" dict "Page" . "Class" "" }}
 			<span class="sep">{{ Icon "chevron-right" }}</span>
 			<h1 class="page-title" aria-current="page">Webhooks <span>({{ len .Webhooks }} of {{ .Limit }})</span></h1>
 		</nav>
@@ -47,12 +47,13 @@
 							</td>
 							<td class="actions">
 								<div class="row-actions" data-visible>
-									<a class="button outline small" href="/p/{{ $.Project.Slug }}/webhooks/{{ .ID }}" data-cy="btn-webhook-deliveries">Deliveries</a>
+									<a class="button outline small hide-sm" href="/p/{{ $.Project.Slug }}/webhooks/{{ .ID }}" data-cy="btn-webhook-deliveries">Deliveries</a>
 									<ot-dropdown>
 										<button popovertarget="webhook-menu-{{ .ID }}" type="button" class="ghost small" aria-label="Actions for {{ .URL }}" data-cy="btn-webhook-menu">
 											{{ Icon "more-vertical" }}
 										</button>
 										<menu popover id="webhook-menu-{{ .ID }}">
+											<a role="menuitem" class="button ghost only-sm" href="/p/{{ $.Project.Slug }}/webhooks/{{ .ID }}">{{ Icon "activity" }} Deliveries</a>
 											<button type="button" role="menuitem" class="ghost" @click="openEdit({{ ToJSON (dict "id" .ID "url" .URL "events" .EventTypes) }})" data-cy="btn-edit-webhook">{{ Icon "pencil" }} Edit</button>
 											<button type="button" role="menuitem" class="ghost" @click="setEnabled({{ ToJSON .ID }}, {{ not .Enabled }})" data-cy="btn-toggle-webhook">{{ Icon "refresh-cw" }} Turn {{ if .Enabled }}off{{ else }}on{{ end }}</button>
 											{{ if $.CanSign }}
@@ -135,10 +136,10 @@
 {{ end }}
 
 {{ define "webhooks-project" }}
-{{ if and .Perms.CanReadFolders .Perms.CanReadFiles }}
-	<a href="/p/{{ .Project.Slug }}">{{ .Project.Name }}</a>
+{{ if and .Page.Perms.CanReadFolders .Page.Perms.CanReadFiles }}
+	<a href="/p/{{ .Page.Project.Slug }}" class="{{ .Class }}">{{ .Page.Project.Name }}</a>
 {{ else }}
-	<span>{{ .Project.Name }}</span>
+	<span class="{{ .Class }}">{{ .Page.Project.Name }}</span>
 {{ end }}
 {{ end }}
 

@@ -5,8 +5,8 @@
 	<header class="page-header">
 		<div>
 			<nav class="breadcrumb" aria-label="Breadcrumb">
-				{{ template "webhooks-project" . }}
-				<span class="sep">{{ Icon "chevron-right" }}</span>
+				{{ template "webhooks-project" dict "Page" . "Class" "hide-sm" }}
+				<span class="sep hide-sm">{{ Icon "chevron-right" }}</span>
 				<a href="/p/{{ .Project.Slug }}/webhooks">Webhooks</a>
 				<span class="sep">{{ Icon "chevron-right" }}</span>
 				<h1 class="page-title" aria-current="page">Deliveries</h1>
