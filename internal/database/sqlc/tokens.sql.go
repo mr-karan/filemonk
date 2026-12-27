@@ -362,7 +362,9 @@ func (q *Queries) RevokePAT(ctx context.Context, arg RevokePATParams) (PersonalA
 const revokeRefreshToken = `-- name: RevokeRefreshToken :one
 UPDATE refresh_tokens t SET revoked_at = NOW()
 FROM users u
-WHERE t.token_hash = $1 AND t.revoked_at IS NULL AND u.id = t.user_id
+WHERE t.family_id = (
+    SELECT presented.family_id FROM refresh_tokens AS presented WHERE presented.token_hash = $1
+  ) AND t.revoked_at IS NULL AND u.id = t.user_id
 RETURNING u.id, u.email, u.name
 `
 
@@ -372,6 +374,7 @@ type RevokeRefreshTokenRow struct {
 	Name  string    `db:"name" json:"name"`
 }
 
+// Ends the session even if the token was already replaced.
 // Returns the account whose session ended, or no row if it had already ended.
 func (q *Queries) RevokeRefreshToken(ctx context.Context, tokenHash string) (RevokeRefreshTokenRow, error) {
 	row := q.db.QueryRow(ctx, revokeRefreshToken, tokenHash)

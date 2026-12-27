@@ -213,6 +213,11 @@ func (r *TokenRepository) rotate(ctx context.Context, token, replacement string,
 	now := time.Now()
 	if !TimestamptzToTime(current.ExpiresAt).After(now) || current.RevokedAt.Valid {
 		if current.ReplacedBy.Valid {
+			// The database set revoked_at, and the clock of this server can differ.
+			now, err := queries.StatementNow(ctx)
+			if err != nil {
+				return nil, fmt.Errorf("failed to read the database clock: %w", err)
+			}
 			revokedAt := TimestamptzToTime(current.RevokedAt)
 			if TimestamptzToTime(current.ExpiresAt).After(now) && now.Sub(revokedAt) <= refreshTokenReuseGrace {
 				return nil, ErrRefreshTokenRotating
@@ -264,14 +269,39 @@ type EndedSession struct {
 	Email, Name string
 }
 
-// Revoke returns nil without error if the token is unknown or already revoked.
+// Revoke ends the session that the token belongs to, even if the token was
+// already replaced. It returns nil without error if the token is unknown or
+// the session has already ended.
 func (r *TokenRepository) Revoke(ctx context.Context, token string) (*EndedSession, error) {
-	row, err := r.db.Queries.RevokeRefreshToken(ctx, HashToken(token))
+	tx, queries, err := r.db.BeginTx(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	tokenHash := HashToken(token)
+	userID, err := queries.GetRefreshTokenUser(ctx, tokenHash)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to identify refresh token account: %w", err)
+	}
+	// Lock the account first, as rotate does. Without it the update cannot see
+	// the successor that an uncommitted rotation created, which would stay live.
+	// An inactive account has no row to lock, and rotate refuses it.
+	if _, err := queries.LockActiveUser(ctx, userID); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("failed to lock refresh token account: %w", err)
+	}
+	row, err := queries.RevokeRefreshToken(ctx, tokenHash)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to revoke refresh token: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("failed to commit sign-out: %w", err)
 	}
 	return &EndedSession{UserID: row.ID, Email: row.Email, Name: row.Name}, nil
 }
