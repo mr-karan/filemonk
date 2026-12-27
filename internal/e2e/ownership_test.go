@@ -633,7 +633,9 @@ func setGroupLimits(t *testing.T, env *testutil.TestEnv, groupID uuid.UUID, quot
 		group.DefaultTTLDays = &ttlDays
 	}
 
-	if err := env.GroupRepo.Update(context.Background(), group, nil); err != nil {
+	if _, err := env.GroupRepo.Update(context.Background(), group.ID, repository.GroupChanges{
+		SetLimits: true, StorageQuotaBytes: group.StorageQuotaBytes, MaxFileSizeBytes: group.MaxFileSizeBytes, DefaultTTLDays: group.DefaultTTLDays,
+	}, nil); err != nil {
 		t.Fatalf("failed to set group limits: %v", err)
 	}
 }

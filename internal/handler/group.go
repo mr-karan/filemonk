@@ -161,13 +161,14 @@ func (h *GroupHandler) Update(w http.ResponseWriter, r *http.Request) {
 		if !requireName(w, req.Name) {
 			return
 		}
-		group.Name = *req.Name
-	}
-	if req.Description != nil {
-		group.Description = *req.Description
 	}
 
-	if err := h.groupRepo.Update(r.Context(), group, teamUpdateEvent(r)); err != nil {
+	group, err = h.groupRepo.Update(r.Context(), id, repository.GroupChanges{Name: req.Name, Description: req.Description}, teamUpdateEvent(r))
+	if err != nil {
+		if errors.Is(err, repository.ErrGroupNotFound) {
+			NotFound(w, "group not found")
+			return
+		}
 		if isDuplicateError(err) {
 			Conflict(w, "group with this name already exists")
 			return
@@ -187,7 +188,7 @@ func (h *GroupHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	err = h.groupRepo.Delete(r.Context(), id, func(deleted repository.GroupDeletion) *model.AuditLog {
+	err = h.groupRepo.Delete(r.Context(), id, teamShareEvent(r), func(deleted repository.GroupDeletion) *model.AuditLog {
 		return teamAuditLog(r, service.AuditEntry{
 			Action:       model.AuditTeamDelete,
 			ResourceType: "team",
@@ -245,21 +246,14 @@ func (h *GroupHandler) SetLimits(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	group, err := h.groupRepo.GetByID(r.Context(), id)
+	group, err := h.groupRepo.Update(r.Context(), id, repository.GroupChanges{
+		SetLimits: true, StorageQuotaBytes: req.StorageQuotaBytes, MaxFileSizeBytes: req.MaxFileSizeBytes, DefaultTTLDays: req.DefaultTTLDays,
+	}, teamUpdateEvent(r))
 	if err != nil {
-		InternalError(w, "failed to get group")
-		return
-	}
-	if group == nil {
-		NotFound(w, "group not found")
-		return
-	}
-
-	group.StorageQuotaBytes = req.StorageQuotaBytes
-	group.MaxFileSizeBytes = req.MaxFileSizeBytes
-	group.DefaultTTLDays = req.DefaultTTLDays
-
-	if err := h.groupRepo.Update(r.Context(), group, teamUpdateEvent(r)); err != nil {
+		if errors.Is(err, repository.ErrGroupNotFound) {
+			NotFound(w, "group not found")
+			return
+		}
 		InternalError(w, "failed to update team limits")
 		return
 	}
@@ -473,6 +467,27 @@ func teamUpdateEvent(r *http.Request) repository.AuditEvent[repository.GroupUpda
 				"old_max_file_size_bytes": before.MaxFileSizeBytes, "new_max_file_size_bytes": after.MaxFileSizeBytes,
 				"old_default_ttl_days": before.DefaultTTLDays, "new_default_ttl_days": after.DefaultTTLDays,
 			},
+		})
+	}
+}
+
+// teamShareEvent has the same details as a share that somebody revokes.
+func teamShareEvent(r *http.Request) repository.AuditEvent[repository.RemovedGroupShare] {
+	return func(share repository.RemovedGroupShare) *model.AuditLog {
+		grant := share.Grant
+		metadata := model.JSONB{
+			"grant_id": grant.ID, "subject_type": grant.SubjectType, "subject_id": grant.SubjectID,
+			"role": grant.Role, "role_id": grant.RoleID, "recipients": share.Group.Name,
+		}
+		if share.Name != "" {
+			metadata["name"], metadata["path"] = share.Name, share.Path
+		}
+		return teamAuditLog(r, service.AuditEntry{
+			Action:       model.AuditShareRevoke,
+			ResourceType: string(grant.ResourceType),
+			ResourceID:   grant.ResourceID,
+			ProjectID:    grant.ProjectID,
+			Metadata:     metadata,
 		})
 	}
 }

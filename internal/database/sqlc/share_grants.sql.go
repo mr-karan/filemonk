@@ -60,6 +60,63 @@ func (q *Queries) DeleteShareGrant(ctx context.Context, id uuid.UUID) (uuid.UUID
 	return id_2, err
 }
 
+const deleteShareGrantsForGroup = `-- name: DeleteShareGrantsForGroup :many
+WITH removed AS (
+    DELETE FROM share_grants WHERE subject_type = 'group' AND subject_id = $1
+    RETURNING id, project_id, resource_type, resource_id, role_id
+)
+SELECT removed.id, removed.project_id, removed.resource_type, removed.resource_id, removed.role_id, rr.slug AS role_slug,
+       COALESCE(f.name, fo.name, '')::text AS name,
+       COALESCE(rtrim(parent.path, '/') || '/' || f.name, fo.path, '')::text AS path
+FROM removed
+JOIN rbac_roles rr ON rr.id = removed.role_id
+LEFT JOIN files f ON removed.resource_type = 'file' AND f.id = removed.resource_id
+LEFT JOIN folders parent ON parent.id = f.folder_id
+LEFT JOIN folders fo ON removed.resource_type = 'folder' AND fo.id = removed.resource_id
+ORDER BY removed.id
+`
+
+type DeleteShareGrantsForGroupRow struct {
+	ID           uuid.UUID    `db:"id" json:"id"`
+	ProjectID    uuid.UUID    `db:"project_id" json:"project_id"`
+	ResourceType ResourceType `db:"resource_type" json:"resource_type"`
+	ResourceID   uuid.UUID    `db:"resource_id" json:"resource_id"`
+	RoleID       uuid.UUID    `db:"role_id" json:"role_id"`
+	RoleSlug     string       `db:"role_slug" json:"role_slug"`
+	Name         string       `db:"name" json:"name"`
+	Path         string       `db:"path" json:"path"`
+}
+
+// trash-exempt: A grant on an item in the trash still counts, because a restore brings it back.
+func (q *Queries) DeleteShareGrantsForGroup(ctx context.Context, subjectID uuid.UUID) ([]DeleteShareGrantsForGroupRow, error) {
+	rows, err := q.db.Query(ctx, deleteShareGrantsForGroup, subjectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []DeleteShareGrantsForGroupRow{}
+	for rows.Next() {
+		var i DeleteShareGrantsForGroupRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ProjectID,
+			&i.ResourceType,
+			&i.ResourceID,
+			&i.RoleID,
+			&i.RoleSlug,
+			&i.Name,
+			&i.Path,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getShareGrantByID = `-- name: GetShareGrantByID :one
 SELECT sg.id, sg.project_id, sg.resource_type, sg.resource_id, sg.subject_type, sg.subject_id, sg.created_by, sg.created_at, sg.role_id, rr.slug AS role_slug, rr.display_name AS role_name
 FROM share_grants sg JOIN rbac_roles rr ON rr.id = sg.role_id

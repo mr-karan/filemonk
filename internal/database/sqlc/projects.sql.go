@@ -549,33 +549,37 @@ func (q *Queries) ResolveProjectLimits(ctx context.Context, projectIds []uuid.UU
 
 const updateProject = `-- name: UpdateProject :one
 UPDATE projects
-SET name = $2, description = $3, storage_backend = $4, storage_quota_bytes = $5, owner_group_id = $6, updated_at = NOW(),
+SET name = COALESCE($1, name), description = COALESCE($2, description), updated_at = NOW(),
+    storage_quota_bytes = CASE WHEN $3::boolean THEN $4 ELSE storage_quota_bytes END,
+    owner_group_id = CASE WHEN $5::boolean THEN $6 ELSE owner_group_id END,
     default_ttl_days = CASE WHEN $7::boolean THEN $8 ELSE default_ttl_days END
-WHERE id = $1 AND personal_owner_id IS NULL
+WHERE id = $9 AND personal_owner_id IS NULL
 RETURNING id, name, slug, description, owner_id, storage_backend, storage_quota_bytes, created_at, updated_at, owner_group_id, created_by_user_id, personal_owner_id, personal_retired_at, default_ttl_days, storage_notified
 `
 
 type UpdateProjectParams struct {
-	ID                uuid.UUID      `db:"id" json:"id"`
-	Name              string         `db:"name" json:"name"`
-	Description       string         `db:"description" json:"description"`
-	StorageBackend    StorageBackend `db:"storage_backend" json:"storage_backend"`
-	StorageQuotaBytes *int64         `db:"storage_quota_bytes" json:"storage_quota_bytes"`
-	OwnerGroupID      pgtype.UUID    `db:"owner_group_id" json:"owner_group_id"`
-	SetDefaultTtl     bool           `db:"set_default_ttl" json:"set_default_ttl"`
-	DefaultTtlDays    *int32         `db:"default_ttl_days" json:"default_ttl_days"`
+	Name              *string     `db:"name" json:"name"`
+	Description       *string     `db:"description" json:"description"`
+	SetStorageQuota   bool        `db:"set_storage_quota" json:"set_storage_quota"`
+	StorageQuotaBytes *int64      `db:"storage_quota_bytes" json:"storage_quota_bytes"`
+	SetOwnerGroup     bool        `db:"set_owner_group" json:"set_owner_group"`
+	OwnerGroupID      pgtype.UUID `db:"owner_group_id" json:"owner_group_id"`
+	SetDefaultTtl     bool        `db:"set_default_ttl" json:"set_default_ttl"`
+	DefaultTtlDays    *int32      `db:"default_ttl_days" json:"default_ttl_days"`
+	ID                uuid.UUID   `db:"id" json:"id"`
 }
 
 func (q *Queries) UpdateProject(ctx context.Context, arg UpdateProjectParams) (Project, error) {
 	row := q.db.QueryRow(ctx, updateProject,
-		arg.ID,
 		arg.Name,
 		arg.Description,
-		arg.StorageBackend,
+		arg.SetStorageQuota,
 		arg.StorageQuotaBytes,
+		arg.SetOwnerGroup,
 		arg.OwnerGroupID,
 		arg.SetDefaultTtl,
 		arg.DefaultTtlDays,
+		arg.ID,
 	)
 	var i Project
 	err := row.Scan(

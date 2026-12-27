@@ -1007,35 +1007,33 @@ func (q *Queries) UnlinkUserOIDC(ctx context.Context, id uuid.UUID) (int64, erro
 
 const updateUser = `-- name: UpdateUser :one
 UPDATE users
-SET name = $2, avatar_url = $3, is_admin = $4, updated_at = NOW(),
-    storage_quota_bytes = CASE WHEN $5::boolean THEN $6 ELSE storage_quota_bytes END,
-    personal_quota_bytes = CASE WHEN $7::boolean THEN $8 ELSE personal_quota_bytes END
-WHERE id = $1 AND deleted_at IS NULL
+SET name = COALESCE($1, name), is_admin = COALESCE($2, is_admin), updated_at = NOW(),
+    storage_quota_bytes = CASE WHEN $3::boolean THEN $4 ELSE storage_quota_bytes END,
+    personal_quota_bytes = CASE WHEN $5::boolean THEN $6 ELSE personal_quota_bytes END
+WHERE id = $7 AND deleted_at IS NULL
 RETURNING id, email, name, avatar_url, password_hash, oidc_provider, oidc_subject,
           is_admin, is_service_account, created_at, updated_at, last_sign_in_at, deleted_at, password_version, oidc_issuer, deactivated_at, storage_quota_bytes, personal_quota_bytes, approval_requested_at, email_notifications
 `
 
 type UpdateUserParams struct {
-	ID                 uuid.UUID `db:"id" json:"id"`
-	Name               string    `db:"name" json:"name"`
-	AvatarUrl          *string   `db:"avatar_url" json:"avatar_url"`
-	IsAdmin            bool      `db:"is_admin" json:"is_admin"`
+	Name               *string   `db:"name" json:"name"`
+	IsAdmin            *bool     `db:"is_admin" json:"is_admin"`
 	SetStorageQuota    bool      `db:"set_storage_quota" json:"set_storage_quota"`
 	StorageQuotaBytes  *int64    `db:"storage_quota_bytes" json:"storage_quota_bytes"`
 	SetPersonalQuota   bool      `db:"set_personal_quota" json:"set_personal_quota"`
 	PersonalQuotaBytes *int64    `db:"personal_quota_bytes" json:"personal_quota_bytes"`
+	ID                 uuid.UUID `db:"id" json:"id"`
 }
 
 func (q *Queries) UpdateUser(ctx context.Context, arg UpdateUserParams) (User, error) {
 	row := q.db.QueryRow(ctx, updateUser,
-		arg.ID,
 		arg.Name,
-		arg.AvatarUrl,
 		arg.IsAdmin,
 		arg.SetStorageQuota,
 		arg.StorageQuotaBytes,
 		arg.SetPersonalQuota,
 		arg.PersonalQuotaBytes,
+		arg.ID,
 	)
 	var i User
 	err := row.Scan(

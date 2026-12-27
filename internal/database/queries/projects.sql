@@ -15,9 +15,11 @@ SELECT * FROM projects WHERE id = $1 FOR NO KEY UPDATE;
 
 -- name: UpdateProject :one
 UPDATE projects
-SET name = $2, description = $3, storage_backend = $4, storage_quota_bytes = $5, owner_group_id = $6, updated_at = NOW(),
+SET name = COALESCE(sqlc.narg(name), name), description = COALESCE(sqlc.narg(description), description), updated_at = NOW(),
+    storage_quota_bytes = CASE WHEN sqlc.arg(set_storage_quota)::boolean THEN sqlc.narg(storage_quota_bytes) ELSE storage_quota_bytes END,
+    owner_group_id = CASE WHEN sqlc.arg(set_owner_group)::boolean THEN sqlc.narg(owner_group_id) ELSE owner_group_id END,
     default_ttl_days = CASE WHEN sqlc.arg(set_default_ttl)::boolean THEN sqlc.narg(default_ttl_days) ELSE default_ttl_days END
-WHERE id = $1 AND personal_owner_id IS NULL
+WHERE id = sqlc.arg(id) AND personal_owner_id IS NULL
 RETURNING *;
 
 -- name: DeleteProject :execrows

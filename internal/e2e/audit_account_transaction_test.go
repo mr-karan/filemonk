@@ -490,6 +490,7 @@ func TestFailedSettingsChangeIsNotUsed(t *testing.T) {
 }
 
 // Another process may have saved settings that this one has not loaded yet.
+// The save does not change those.
 func TestSettingsEventNamesWhatTheSaveReplaced(t *testing.T) {
 	env := testutil.NewTestEnv(t)
 	defer env.Close()
@@ -504,7 +505,7 @@ func TestSettingsEventNamesWhatTheSaveReplaced(t *testing.T) {
 	env.AssertStatus(env.Request(http.MethodPut, "/api/v1/admin/settings", map[string]any{"share_require_password": !settings.ShareRequirePassword}, env.GetToken(admin)), http.StatusOK)
 
 	entries := listAuditByAction(t, env, model.AuditSettingsUpdate)
-	want := model.JSONB{"name": "Instance settings", "changed_settings": []any{"share_require_password", "trash_retention_days"}}
+	want := model.JSONB{"name": "Instance settings", "changed_settings": []any{"share_require_password"}}
 	if len(entries) != 1 || !reflect.DeepEqual(entries[0].Metadata["changed_settings"], want["changed_settings"]) || entries[0].Metadata["name"] != want["name"] {
 		t.Errorf("events = %+v, want one with %v", entries, want)
 	}

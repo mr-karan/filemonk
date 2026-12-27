@@ -415,20 +415,18 @@ func (h *UserHandler) Update(w http.ResponseWriter, r *http.Request) {
 		if !requireName(w, req.Name) {
 			return
 		}
-		user.Name = *req.Name
-	}
-	if req.IsAdmin != nil {
-		user.IsAdmin = *req.IsAdmin
 	}
 
 	if !validPositiveLimit(req.StorageQuotaBytes.value) || !validPositiveLimit(req.PersonalQuotaBytes.value) {
 		BadRequest(w, "storage quotas must be greater than zero or null to inherit")
 		return
 	}
-	if err := h.userRepo.Update(r.Context(), user, repository.UserQuotaChanges{
+	user, err = h.userRepo.Update(r.Context(), id, repository.UserChanges{
+		Name: req.Name, IsAdmin: req.IsAdmin,
 		SetStorageQuota: req.StorageQuotaBytes.provided, StorageQuotaBytes: req.StorageQuotaBytes.value,
 		SetPersonalQuota: req.PersonalQuotaBytes.provided, PersonalQuotaBytes: req.PersonalQuotaBytes.value,
-	}, adminRightsEvent(r), serviceAccountRenameEvent(r)); err != nil {
+	}, adminRightsEvent(r), serviceAccountRenameEvent(r))
+	if err != nil {
 		if errors.Is(err, repository.ErrLastInstanceAdmin) {
 			Conflict(w, err.Error())
 			return

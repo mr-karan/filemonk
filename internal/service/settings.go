@@ -382,14 +382,22 @@ func overlayStored(stored map[string]json.RawMessage) (Settings, error) {
 	return settings, nil
 }
 
+func storedSettings(stored map[string]json.RawMessage) (Settings, error) {
+	settings, err := overlayStored(stored)
+	if err != nil {
+		return Settings{}, err
+	}
+	if err := settings.validate(true); err != nil {
+		return Settings{}, err
+	}
+	return settings, nil
+}
+
 // changedSettings names the settings that a save gives another value. It never
 // returns the values.
 func changedSettings(stored, saved map[string]json.RawMessage) ([]string, error) {
-	before, err := overlayStored(stored)
+	before, err := storedSettings(stored)
 	if err != nil {
-		return nil, err
-	}
-	if err := before.validate(true); err != nil {
 		return nil, err
 	}
 	previous, err := before.Fields()
@@ -406,16 +414,35 @@ func changedSettings(stored, saved map[string]json.RawMessage) ([]string, error)
 	return changed, nil
 }
 
-// Save gives the event the names of the settings that changed, or nil if the
-// stored settings could not be compared.
+// Save replaces every setting. See Update.
 func (s *SettingsService) Save(ctx context.Context, in Settings, updatedBy uuid.UUID, audit repository.AuditEvent[[]string]) error {
-	if err := in.Validate(); err != nil {
-		return err
-	}
+	return s.Update(ctx, func(Settings) (Settings, error) { return in, nil }, updatedBy, audit)
+}
 
-	fields, err := in.Fields()
-	if err != nil {
-		return err
+// Update lets change edit the settings that are stored, which another process
+// may have saved since this one loaded them. change runs inside the
+// transaction, so it must not query the database.
+//
+// The event gets the names of the settings that changed, or nil if the stored
+// settings could not be compared.
+func (s *SettingsService) Update(ctx context.Context, change func(stored Settings) (Settings, error), updatedBy uuid.UUID, audit repository.AuditEvent[[]string]) error {
+	var fields map[string]json.RawMessage
+	save := func(stored map[string]json.RawMessage) (map[string]json.RawMessage, error) {
+		current, err := storedSettings(stored)
+		if err != nil {
+			// A save must be able to repair settings that cannot be read.
+			s.logger.WarnContext(ctx, "failed to read stored settings, saving over the loaded ones", "error", err)
+			current = s.Get()
+		}
+		in, err := change(current)
+		if err != nil {
+			return nil, err
+		}
+		if err := in.Validate(); err != nil {
+			return nil, err
+		}
+		fields, err = in.Fields()
+		return fields, err
 	}
 
 	var event repository.AuditEvent[map[string]json.RawMessage]
@@ -428,7 +455,7 @@ func (s *SettingsService) Save(ctx context.Context, in Settings, updatedBy uuid.
 			return audit(changed)
 		}
 	}
-	if err := s.repo.SetMany(ctx, fields, updatedBy, event); err != nil {
+	if err := s.repo.SetMany(ctx, save, updatedBy, event); err != nil {
 		return fmt.Errorf("failed to save settings: %w", err)
 	}
 

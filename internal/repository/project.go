@@ -128,8 +128,29 @@ func (r *ProjectRepository) GetBySlug(ctx context.Context, slug string) (*model.
 	return projectToModel(result), nil
 }
 
+// Update stores the name, description, quota and owning team of project.
 func (r *ProjectRepository) Update(ctx context.Context, project *model.Project) error {
-	return r.UpdateSettings(ctx, project, false, nil)
+	updated, err := r.UpdateSettings(ctx, project.ID, ProjectChanges{
+		Name: &project.Name, Description: &project.Description,
+		SetStorageQuota: true, StorageQuotaBytes: project.StorageQuotaBytes,
+		SetOwnerGroup: true, OwnerGroupID: project.OwnerGroupID,
+	}, nil)
+	if err != nil {
+		return err
+	}
+	*project = *updated
+	return nil
+}
+
+// ProjectChanges leaves a field without a value as it is stored.
+type ProjectChanges struct {
+	Name, Description *string
+	SetStorageQuota   bool
+	StorageQuotaBytes *int64
+	SetOwnerGroup     bool
+	OwnerGroupID      *uuid.UUID
+	SetDefaultTTL     bool
+	DefaultTTLDays    *int
 }
 
 type ProjectUpdate struct {
@@ -139,9 +160,9 @@ type ProjectUpdate struct {
 	OldTeam, NewTeam *model.Group
 }
 
-func (r *ProjectRepository) UpdateSettings(ctx context.Context, project *model.Project, setDefaultTTL bool, audit AuditEvent[ProjectUpdate]) error {
-	_, err := changeWithEvent(ctx, r.db, audit, func(queries *sqlc.Queries) (ProjectUpdate, error) {
-		before, err := queries.LockProject(ctx, project.ID)
+func (r *ProjectRepository) UpdateSettings(ctx context.Context, id uuid.UUID, changes ProjectChanges, audit AuditEvent[ProjectUpdate]) (*model.Project, error) {
+	update, err := changeWithEvent(ctx, r.db, audit, func(queries *sqlc.Queries) (ProjectUpdate, error) {
+		before, err := queries.LockProject(ctx, id)
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return ProjectUpdate{}, ErrProjectNotFound
@@ -149,14 +170,15 @@ func (r *ProjectRepository) UpdateSettings(ctx context.Context, project *model.P
 			return ProjectUpdate{}, fmt.Errorf("failed to lock project: %w", err)
 		}
 		result, err := queries.UpdateProject(ctx, sqlc.UpdateProjectParams{
-			ID:                project.ID,
-			Name:              project.Name,
-			Description:       project.Description,
-			StorageBackend:    sqlc.StorageBackend(project.StorageBackend),
-			StorageQuotaBytes: project.StorageQuotaBytes,
-			SetDefaultTtl:     setDefaultTTL,
-			DefaultTtlDays:    IntPtrToInt32(project.DefaultTTLDays),
-			OwnerGroupID:      UUIDToNullable(project.OwnerGroupID),
+			ID:                id,
+			Name:              changes.Name,
+			Description:       changes.Description,
+			SetStorageQuota:   changes.SetStorageQuota,
+			StorageQuotaBytes: changes.StorageQuotaBytes,
+			SetOwnerGroup:     changes.SetOwnerGroup,
+			OwnerGroupID:      UUIDToNullable(changes.OwnerGroupID),
+			SetDefaultTtl:     changes.SetDefaultTTL,
+			DefaultTtlDays:    IntPtrToInt32(changes.DefaultTTLDays),
 		})
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
@@ -165,9 +187,7 @@ func (r *ProjectRepository) UpdateSettings(ctx context.Context, project *model.P
 			return ProjectUpdate{}, fmt.Errorf("failed to update project: %w", err)
 		}
 
-		project.UpdatedAt = TimestamptzToTime(result.UpdatedAt)
-		project.DefaultTTLDays = Int32PtrToInt(result.DefaultTtlDays)
-		update := ProjectUpdate{Project: project}
+		update := ProjectUpdate{Project: projectToModel(result)}
 		if before.OwnerGroupID != result.OwnerGroupID {
 			if update.OldTeam, err = owningTeam(ctx, queries, before); err != nil {
 				return ProjectUpdate{}, err
@@ -178,7 +198,7 @@ func (r *ProjectRepository) UpdateSettings(ctx context.Context, project *model.P
 		}
 		return update, nil
 	})
-	return err
+	return update.Project, err
 }
 
 // owningTeam returns nil when no team owns the project.

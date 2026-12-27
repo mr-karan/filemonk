@@ -356,8 +356,9 @@ func TestLastInstanceAdminCannotBeRemoved(t *testing.T) {
 		for _, admin := range []*model.User{first, second} {
 			go func() {
 				<-start
-				admin.IsAdmin = false
-				done <- env.UserRepo.Update(t.Context(), admin, repository.UserQuotaChanges{})
+				isAdmin := false
+				_, err := env.UserRepo.Update(t.Context(), admin.ID, repository.UserChanges{IsAdmin: &isAdmin})
+				done <- err
 			}()
 		}
 		close(start)

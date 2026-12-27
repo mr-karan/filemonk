@@ -32,10 +32,12 @@ SELECT * FROM groups WHERE id = $1 FOR NO KEY UPDATE;
 
 -- name: UpdateGroup :one
 UPDATE groups
-SET name = $2, description = $3,
-    storage_quota_bytes = $4, max_file_size_bytes = $5, default_ttl_days = $6,
+SET name = COALESCE(sqlc.narg(name), name), description = COALESCE(sqlc.narg(description), description),
+    storage_quota_bytes = CASE WHEN sqlc.arg(set_limits)::boolean THEN sqlc.narg(storage_quota_bytes) ELSE storage_quota_bytes END,
+    max_file_size_bytes = CASE WHEN sqlc.arg(set_limits) THEN sqlc.narg(max_file_size_bytes) ELSE max_file_size_bytes END,
+    default_ttl_days = CASE WHEN sqlc.arg(set_limits) THEN sqlc.narg(default_ttl_days) ELSE default_ttl_days END,
     updated_at = NOW()
-WHERE id = $1
+WHERE id = sqlc.arg(id)
 RETURNING *;
 
 -- name: DeleteGroup :exec

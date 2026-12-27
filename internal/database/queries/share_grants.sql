@@ -20,6 +20,22 @@ ORDER BY sg.created_at DESC;
 -- name: DeleteShareGrant :one
 DELETE FROM share_grants WHERE id = $1 RETURNING id;
 
+-- name: DeleteShareGrantsForGroup :many
+-- trash-exempt: A grant on an item in the trash still counts, because a restore brings it back.
+WITH removed AS (
+    DELETE FROM share_grants WHERE subject_type = 'group' AND subject_id = $1
+    RETURNING id, project_id, resource_type, resource_id, role_id
+)
+SELECT removed.id, removed.project_id, removed.resource_type, removed.resource_id, removed.role_id, rr.slug AS role_slug,
+       COALESCE(f.name, fo.name, '')::text AS name,
+       COALESCE(rtrim(parent.path, '/') || '/' || f.name, fo.path, '')::text AS path
+FROM removed
+JOIN rbac_roles rr ON rr.id = removed.role_id
+LEFT JOIN files f ON removed.resource_type = 'file' AND f.id = removed.resource_id
+LEFT JOIN folders parent ON parent.id = f.folder_id
+LEFT JOIN folders fo ON removed.resource_type = 'folder' AND fo.id = removed.resource_id
+ORDER BY removed.id;
+
 -- name: SubtreeHasShareGrantRootForSubject :one
 -- A share grant gives no authority to remove its root. A grantee could
 -- otherwise remove a separately granted folder by deleting an ancestor.

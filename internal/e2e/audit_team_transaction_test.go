@@ -64,6 +64,16 @@ func teamChanges(t *testing.T, env *testutil.TestEnv) []auditedChange {
 			path, _, _ := newTeam()
 			return auditedRequest(t, token, http.MethodDelete, path, nil)
 		}},
+		{"delete a team with a share", []model.AuditAction{model.AuditShareRevoke, "team.delete"}, func(t *testing.T) *http.Request {
+			path, team, _ := newTeam()
+			if err := env.CreateShareGrant(t.Context(), &model.ShareGrant{
+				ProjectID: project.ID, ResourceType: model.ResourceTypeFolder, ResourceID: env.GetRootFolder(project).ID,
+				SubjectType: model.ShareSubjectGroup, SubjectID: team.ID, Role: model.RoleViewer, CreatedBy: admin.ID,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			return auditedRequest(t, token, http.MethodDelete, path, nil)
+		}},
 		{"add a team member", []model.AuditAction{"team.member.add"}, func(t *testing.T) *http.Request {
 			path, _, _ := newTeam()
 			return auditedRequest(t, token, http.MethodPost, path+"/members", map[string]any{"user_id": newUser().ID})
