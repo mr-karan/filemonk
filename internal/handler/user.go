@@ -23,17 +23,12 @@ import (
 const inviteTTL = 7 * 24 * time.Hour
 
 type UserHandler struct {
-	userRepo     *repository.UserRepository
-	auditService *service.AuditService
-	mail         *service.MailService
+	userRepo *repository.UserRepository
+	mail     *service.MailService
 }
 
-func NewUserHandler(userRepo *repository.UserRepository, mailService *service.MailService, auditService *service.AuditService) *UserHandler {
-	return &UserHandler{
-		userRepo:     userRepo,
-		auditService: auditService,
-		mail:         mailService,
-	}
+func NewUserHandler(userRepo *repository.UserRepository, mailService *service.MailService) *UserHandler {
+	return &UserHandler{userRepo: userRepo, mail: mailService}
 }
 
 func (h *UserHandler) RegisterRoutes(r chi.Router) {
@@ -174,7 +169,20 @@ func (h *UserHandler) Create(w http.ResponseWriter, r *http.Request) {
 		IsAdmin: req.IsAdmin,
 	}
 
-	if err := h.userRepo.Create(r.Context(), user); err != nil {
+	facts := middleware.RequestFacts(r.Context())
+	invite, token, err := h.userRepo.CreateInvited(r.Context(), user, inviteCreator(r), inviteTTL, func(invite *repository.Invite) *model.AuditLog {
+		return service.NewAuditLog(facts, service.AuditEntry{
+			Action:       model.AuditUserCreate,
+			ResourceType: "user",
+			ResourceID:   user.ID,
+			Metadata: model.JSONB{
+				"email":             user.Email,
+				"is_admin":          user.IsAdmin,
+				"invite_expires_at": invite.ExpiresAt,
+			},
+		})
+	})
+	if err != nil {
 		// The allowlist rejecting an address is the administrator mistyping a
 		// domain, not the server failing. Saying which domain was refused is
 		// safe — they can already read the list — and the alternative is a
@@ -186,27 +194,6 @@ func (h *UserHandler) Create(w http.ResponseWriter, r *http.Request) {
 		InternalError(w, "failed to create user")
 		return
 	}
-
-	invite, token, err := h.userRepo.CreatePendingInvite(r.Context(), user.ID, inviteCreator(r), inviteTTL)
-	if errors.Is(err, repository.ErrAccountAlreadyJoined) {
-		Conflict(w, "account has already joined")
-		return
-	}
-	if err != nil {
-		InternalError(w, "failed to create invitation")
-		return
-	}
-
-	h.auditService.Log(middleware.RequestFacts(r.Context()), service.AuditEntry{
-		Action:       model.AuditUserCreate,
-		ResourceType: "user",
-		ResourceID:   user.ID,
-		Metadata: model.JSONB{
-			"email":             user.Email,
-			"is_admin":          user.IsAdmin,
-			"invite_expires_at": invite.ExpiresAt,
-		},
-	})
 
 	queued := h.mail.SendInvite(r.Context(), user.Email, token, inviteTTL)
 
@@ -250,13 +237,25 @@ func (h *UserHandler) Invite(w http.ResponseWriter, r *http.Request) {
 
 	ctx := r.Context()
 	createdBy := inviteCreator(r)
+	facts := middleware.RequestFacts(ctx)
+	event := func(invite *repository.Invite) *model.AuditLog {
+		return service.NewAuditLog(facts, service.AuditEntry{
+			Action:       model.AuditUserInvite,
+			ResourceType: "user",
+			ResourceID:   user.ID,
+			Metadata: model.JSONB{
+				"email":             user.Email,
+				"invite_expires_at": invite.ExpiresAt,
+			},
+		})
+	}
 	var (
 		invite *repository.Invite
 		token  string
 		relay  *repository.SMTPConfig
 	)
 	if !user.HasJoined() {
-		invite, token, err = h.userRepo.CreatePendingInvite(ctx, user.ID, createdBy, inviteTTL)
+		invite, token, err = h.userRepo.CreatePendingInvite(ctx, user.ID, createdBy, inviteTTL, event)
 	}
 	if user.HasJoined() || errors.Is(err, repository.ErrAccountAlreadyJoined) {
 		relay, err = h.mail.Relay(ctx)
@@ -268,7 +267,7 @@ func (h *UserHandler) Invite(w http.ResponseWriter, r *http.Request) {
 			InternalError(w, "failed to load SMTP settings")
 			return
 		}
-		invite, token, err = h.userRepo.CreateInvite(ctx, user.ID, createdBy, inviteTTL, repository.PurposePasswordReset)
+		invite, token, err = h.userRepo.CreateInvite(ctx, user.ID, createdBy, inviteTTL, repository.PurposePasswordReset, event)
 	}
 	if errors.Is(err, repository.ErrUserNotFound) {
 		NotFound(w, "user not found")
@@ -278,16 +277,6 @@ func (h *UserHandler) Invite(w http.ResponseWriter, r *http.Request) {
 		InternalError(w, "failed to create invitation")
 		return
 	}
-
-	h.auditService.Log(middleware.RequestFacts(r.Context()), service.AuditEntry{
-		Action:       model.AuditUserInvite,
-		ResourceType: "user",
-		ResourceID:   user.ID,
-		Metadata: model.JSONB{
-			"email":             user.Email,
-			"invite_expires_at": invite.ExpiresAt,
-		},
-	})
 
 	if relay != nil {
 		if err := h.mail.DeliverPasswordReset(ctx, relay, user.Email, token, inviteTTL); err != nil {
@@ -321,7 +310,27 @@ func (h *UserHandler) UnlinkIdentity(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.userRepo.UnlinkOIDC(r.Context(), id); err != nil {
+	facts := middleware.RequestFacts(r.Context())
+	if err := h.userRepo.UnlinkOIDC(r.Context(), id, func(user *model.User) *model.AuditLog {
+		provider := ""
+		if user.OIDCProvider != nil {
+			provider = *user.OIDCProvider
+		}
+		issuer := ""
+		if user.OIDCIssuer != nil {
+			issuer = *user.OIDCIssuer
+		}
+		return service.NewAuditLog(facts, service.AuditEntry{
+			Action:       model.AuditUserOIDCUnlink,
+			ResourceType: "user",
+			ResourceID:   user.ID,
+			Metadata: model.JSONB{
+				"email":    user.Email,
+				"provider": provider,
+				"issuer":   issuer,
+			},
+		})
+	}); err != nil {
 		if errors.Is(err, repository.ErrUserNotFound) {
 			NotFound(w, "identity not found")
 			return
@@ -329,25 +338,6 @@ func (h *UserHandler) UnlinkIdentity(w http.ResponseWriter, r *http.Request) {
 		InternalError(w, "failed to unlink identity")
 		return
 	}
-
-	provider := ""
-	if user.OIDCProvider != nil {
-		provider = *user.OIDCProvider
-	}
-	issuer := ""
-	if user.OIDCIssuer != nil {
-		issuer = *user.OIDCIssuer
-	}
-	h.auditService.Log(middleware.RequestFacts(r.Context()), service.AuditEntry{
-		Action:       model.AuditUserOIDCUnlink,
-		ResourceType: "user",
-		ResourceID:   user.ID,
-		Metadata: model.JSONB{
-			"email":    user.Email,
-			"provider": provider,
-			"issuer":   issuer,
-		},
-	})
 
 	NoContent(w)
 }
@@ -421,7 +411,6 @@ func (h *UserHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	oldName := user.Name
 	if req.Name != nil && *req.Name != user.Name {
 		if !requireName(w, req.Name) {
 			return
@@ -439,7 +428,7 @@ func (h *UserHandler) Update(w http.ResponseWriter, r *http.Request) {
 	if err := h.userRepo.Update(r.Context(), user, repository.UserQuotaChanges{
 		SetStorageQuota: req.StorageQuotaBytes.provided, StorageQuotaBytes: req.StorageQuotaBytes.value,
 		SetPersonalQuota: req.PersonalQuotaBytes.provided, PersonalQuotaBytes: req.PersonalQuotaBytes.value,
-	}); err != nil {
+	}, adminRightsEvent(r), serviceAccountRenameEvent(r)); err != nil {
 		if errors.Is(err, repository.ErrLastInstanceAdmin) {
 			Conflict(w, err.Error())
 			return
@@ -452,10 +441,44 @@ func (h *UserHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if user.IsServiceAccount && oldName != user.Name {
-		auditServiceAccount(h.auditService, r, model.AuditServiceAccountRename, user)
-	}
 	h.respondWithStorage(w, r, user)
+}
+
+// adminRightsEvent records that someone became an administrator, or stopped
+// being one. Other updates return no event.
+func adminRightsEvent(r *http.Request) repository.AuditEvent[repository.UserUpdate] {
+	facts := middleware.RequestFacts(r.Context())
+	return func(update repository.UserUpdate) *model.AuditLog {
+		user := update.After
+		if update.Before.IsAdmin == user.IsAdmin {
+			return nil
+		}
+		action := model.AuditUserAdminRevoke
+		if user.IsAdmin {
+			action = model.AuditUserAdminGrant
+		}
+		return service.NewAuditLog(facts, service.AuditEntry{
+			Action:       action,
+			ResourceType: "user",
+			ResourceID:   user.ID,
+			Metadata:     model.JSONB{"name": user.Name, "email": user.Email},
+		})
+	}
+}
+
+func userDeletionEvent(r *http.Request) repository.AuditEvent[*model.User] {
+	facts := middleware.RequestFacts(r.Context())
+	return func(user *model.User) *model.AuditLog {
+		if user.IsServiceAccount {
+			return serviceAccountLog(facts, model.AuditServiceAccountDelete, user)
+		}
+		return service.NewAuditLog(facts, service.AuditEntry{
+			Action:       model.AuditUserDelete,
+			ResourceType: "user",
+			ResourceID:   user.ID,
+			Metadata:     model.JSONB{"name": user.Name, "email": user.Email},
+		})
+	}
 }
 
 type userWithStorage struct {
@@ -504,7 +527,7 @@ func (h *UserHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		NotFound(w, "user not found")
 		return
 	}
-	if err := h.userRepo.Delete(r.Context(), id, middleware.RequestFacts(r.Context())); err != nil {
+	if err := h.userRepo.Delete(r.Context(), id, middleware.RequestFacts(r.Context()), userDeletionEvent(r)); err != nil {
 		if errors.Is(err, repository.ErrLastInstanceAdmin) {
 			Conflict(w, err.Error())
 			return
@@ -517,9 +540,6 @@ func (h *UserHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if user.IsServiceAccount {
-		auditServiceAccount(h.auditService, r, model.AuditServiceAccountDelete, user)
-	}
 	NoContent(w)
 }
 

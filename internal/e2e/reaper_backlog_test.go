@@ -29,7 +29,7 @@ func TestTrashReaperDrainsBeyondFailedEntries(t *testing.T) {
 
 	settings := env.Settings.Get()
 	settings.TrashRetentionDays = 30
-	if err := env.Settings.Save(ctx, settings, owner.ID); err != nil {
+	if err := env.Settings.Save(ctx, settings, owner.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := env.DB.Pool.Exec(ctx, `

@@ -126,7 +126,7 @@ func TestSettingsAuditRecordsChangedFields(t *testing.T) {
 	admin := env.CreateUser("settings-admin@example.com", "Settings Admin", true)
 	settings := env.Settings.Get()
 	settings.AllowedFileExtensions = []string{"txt"}
-	if err := env.Settings.Save(t.Context(), settings, admin.ID); err != nil {
+	if err := env.Settings.Save(t.Context(), settings, admin.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 	response := env.Request(http.MethodPut, "/api/v1/admin/settings", map[string][]string{
@@ -196,7 +196,7 @@ func TestShareUploadAuditKeepsFileAndLinkExpiries(t *testing.T) {
 	settings := env.Settings.Get()
 	settings.ShareAllowUploadLinks = true
 	settings.DefaultTTLDays = 7
-	if err := env.Settings.Save(t.Context(), settings, owner.ID); err != nil {
+	if err := env.Settings.Save(t.Context(), settings, owner.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 	expiry := time.Now().UTC().Add(time.Hour).Truncate(time.Second)

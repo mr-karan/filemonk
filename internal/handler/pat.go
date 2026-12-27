@@ -23,11 +23,10 @@ type PersonalAccessTokenHandler struct {
 	patRepo    *repository.PersonalAccessTokenRepository
 	projects   *repository.ProjectRepository
 	authorizer *authorization.Evaluator
-	audit      *service.AuditService
 }
 
-func NewPersonalAccessTokenHandler(patRepo *repository.PersonalAccessTokenRepository, projects *repository.ProjectRepository, authorizer *authorization.Evaluator, audit *service.AuditService) *PersonalAccessTokenHandler {
-	return &PersonalAccessTokenHandler{patRepo: patRepo, projects: projects, authorizer: authorizer, audit: audit}
+func NewPersonalAccessTokenHandler(patRepo *repository.PersonalAccessTokenRepository, projects *repository.ProjectRepository, authorizer *authorization.Evaluator) *PersonalAccessTokenHandler {
+	return &PersonalAccessTokenHandler{patRepo: patRepo, projects: projects, authorizer: authorizer}
 }
 
 func (h *PersonalAccessTokenHandler) RegisterRoutes(r chi.Router) {
@@ -110,7 +109,7 @@ func (h *PersonalAccessTokenHandler) mint(w http.ResponseWriter, r *http.Request
 		}
 		scope.ProjectID = &project.ID
 	}
-	pat, token, err := h.patRepo.Create(r.Context(), user.ID, req.Name, expiresAtPtr, scope)
+	pat, token, err := h.patRepo.Create(r.Context(), user.ID, req.Name, expiresAtPtr, scope, tokenEvent(r, model.AuditTokenIssue, user))
 	if err != nil {
 		InternalError(w, "failed to create token")
 		return
@@ -119,7 +118,6 @@ func (h *PersonalAccessTokenHandler) mint(w http.ResponseWriter, r *http.Request
 	if scope.ProjectID != nil {
 		pat.ProjectSlug = &slug
 	}
-	h.auditToken(r, model.AuditTokenIssue, user, pat)
 	Created(w, CreatePATResponse{Token: token, PAT: pat})
 }
 
@@ -153,8 +151,7 @@ func (h *PersonalAccessTokenHandler) revoke(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	pat, err := h.patRepo.Revoke(r.Context(), id, user.ID)
-	if err != nil {
+	if err := h.patRepo.Revoke(r.Context(), id, user.ID, tokenEvent(r, model.AuditTokenRevoke, user)); err != nil {
 		if errors.Is(err, repository.ErrPersonalAccessTokenNotFound) {
 			NotFound(w, "token not found")
 			return
@@ -163,13 +160,15 @@ func (h *PersonalAccessTokenHandler) revoke(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	h.auditToken(r, model.AuditTokenRevoke, user, pat)
 	NoContent(w)
 }
 
-func (h *PersonalAccessTokenHandler) auditToken(r *http.Request, action model.AuditAction, owner *model.User, pat *model.PersonalAccessToken) {
-	h.audit.Log(middleware.RequestFacts(r.Context()), service.AuditEntry{
-		Action: action, ResourceType: "token", ResourceID: pat.ID,
-		Metadata: pat.AuditMetadata(owner.Name),
-	})
+func tokenEvent(r *http.Request, action model.AuditAction, owner *model.User) repository.AuditEvent[*model.PersonalAccessToken] {
+	facts := middleware.RequestFacts(r.Context())
+	return func(pat *model.PersonalAccessToken) *model.AuditLog {
+		return service.NewAuditLog(facts, service.AuditEntry{
+			Action: action, ResourceType: "token", ResourceID: pat.ID,
+			Metadata: pat.AuditMetadata(owner.Name),
+		})
+	}
 }

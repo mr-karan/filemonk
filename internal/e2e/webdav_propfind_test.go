@@ -22,7 +22,7 @@ func TestWebDAVPropfindEscapesHrefs(t *testing.T) {
 	env.CreateFolder(project, owner, "child #?% 文", &parent.ID)
 	file := env.CreateFile(parent, owner, "file #?% 文.txt", []byte("content"))
 
-	_, pat, err := env.PATRepo.Create(t.Context(), owner.ID, "webdav", nil, model.PATScope{})
+	_, pat, err := env.PATRepo.Create(t.Context(), owner.ID, "webdav", nil, model.PATScope{}, nil)
 	if err != nil {
 		t.Fatalf("create token: %v", err)
 	}

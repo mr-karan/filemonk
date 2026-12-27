@@ -37,11 +37,11 @@ func TestUploadLimitAppliesToEveryEntrance(t *testing.T) {
 	// multipart minimum.
 	settings := env.Settings.Get()
 	settings.MaxFileSizeBytes = 6 << 20
-	if err := env.Settings.Save(ctx, settings, owner.ID); err != nil {
+	if err := env.Settings.Save(ctx, settings, owner.ID, nil); err != nil {
 		t.Fatalf("failed to set the upload limit: %v", err)
 	}
 
-	_, pat, err := env.PATRepo.Create(ctx, owner.ID, "webdav", nil, model.PATScope{})
+	_, pat, err := env.PATRepo.Create(ctx, owner.ID, "webdav", nil, model.PATScope{}, nil)
 	if err != nil {
 		t.Fatalf("failed to create a token: %v", err)
 	}
@@ -111,7 +111,7 @@ func TestTeamFileSizeLimitIsEnforced(t *testing.T) {
 	// the one that must apply.
 	settings := env.Settings.Get()
 	settings.MaxFileSizeBytes = 100 << 20
-	if err := env.Settings.Save(ctx, settings, owner.ID); err != nil {
+	if err := env.Settings.Save(ctx, settings, owner.ID, nil); err != nil {
 		t.Fatalf("failed to set the instance limit: %v", err)
 	}
 
@@ -126,7 +126,7 @@ func TestTeamFileSizeLimitIsEnforced(t *testing.T) {
 		t.Fatalf("failed to set the owning team: %v", err)
 	}
 
-	_, pat, err := env.PATRepo.Create(ctx, owner.ID, "webdav", nil, model.PATScope{})
+	_, pat, err := env.PATRepo.Create(ctx, owner.ID, "webdav", nil, model.PATScope{}, nil)
 	if err != nil {
 		t.Fatalf("failed to create a token: %v", err)
 	}

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
 	"github.com/mr-karan/filemonk/internal/storage"
 )
@@ -330,28 +332,9 @@ func (s *SettingsService) Reload(ctx context.Context) error {
 		return fmt.Errorf("failed to load settings: %w", err)
 	}
 
-	settings := DefaultSettings()
-	if len(stored) > 0 {
-		merged := map[string]json.RawMessage{}
-		base, err := json.Marshal(settings)
-		if err != nil {
-			return fmt.Errorf("failed to encode default settings: %w", err)
-		}
-		if err := json.Unmarshal(base, &merged); err != nil {
-			return fmt.Errorf("failed to decode default settings: %w", err)
-		}
-
-		for k, v := range stored {
-			merged[k] = v
-		}
-
-		out, err := json.Marshal(merged)
-		if err != nil {
-			return fmt.Errorf("failed to encode merged settings: %w", err)
-		}
-		if err := json.Unmarshal(out, &settings); err != nil {
-			return fmt.Errorf("failed to decode merged settings: %w", err)
-		}
+	settings, err := overlayStored(stored)
+	if err != nil {
+		return err
 	}
 
 	storedPersonalDefault := settings.PersonalDefaultTTLDays
@@ -371,7 +354,61 @@ func (s *SettingsService) Reload(ctx context.Context) error {
 	return nil
 }
 
-func (s *SettingsService) Save(ctx context.Context, in Settings, updatedBy uuid.UUID) error {
+func overlayStored(stored map[string]json.RawMessage) (Settings, error) {
+	settings := DefaultSettings()
+	if len(stored) == 0 {
+		return settings, nil
+	}
+	merged := map[string]json.RawMessage{}
+	base, err := json.Marshal(settings)
+	if err != nil {
+		return Settings{}, fmt.Errorf("failed to encode default settings: %w", err)
+	}
+	if err := json.Unmarshal(base, &merged); err != nil {
+		return Settings{}, fmt.Errorf("failed to decode default settings: %w", err)
+	}
+
+	for k, v := range stored {
+		merged[k] = v
+	}
+
+	out, err := json.Marshal(merged)
+	if err != nil {
+		return Settings{}, fmt.Errorf("failed to encode merged settings: %w", err)
+	}
+	if err := json.Unmarshal(out, &settings); err != nil {
+		return Settings{}, fmt.Errorf("failed to decode merged settings: %w", err)
+	}
+	return settings, nil
+}
+
+// changedSettings names the settings that a save gives another value. It never
+// returns the values.
+func changedSettings(stored, saved map[string]json.RawMessage) ([]string, error) {
+	before, err := overlayStored(stored)
+	if err != nil {
+		return nil, err
+	}
+	if err := before.validate(true); err != nil {
+		return nil, err
+	}
+	previous, err := before.Fields()
+	if err != nil {
+		return nil, err
+	}
+	changed := make([]string, 0)
+	for key, value := range saved {
+		if !bytes.Equal(value, previous[key]) {
+			changed = append(changed, key)
+		}
+	}
+	slices.Sort(changed)
+	return changed, nil
+}
+
+// Save gives the event the names of the settings that changed, or nil if the
+// stored settings could not be compared.
+func (s *SettingsService) Save(ctx context.Context, in Settings, updatedBy uuid.UUID, audit repository.AuditEvent[[]string]) error {
 	if err := in.Validate(); err != nil {
 		return err
 	}
@@ -381,7 +418,17 @@ func (s *SettingsService) Save(ctx context.Context, in Settings, updatedBy uuid.
 		return err
 	}
 
-	if err := s.repo.SetMany(ctx, fields, updatedBy); err != nil {
+	var event repository.AuditEvent[map[string]json.RawMessage]
+	if audit != nil {
+		event = func(replaced map[string]json.RawMessage) *model.AuditLog {
+			changed, err := changedSettings(replaced, fields)
+			if err != nil {
+				s.logger.WarnContext(ctx, "failed to compare audit settings", "error", err)
+			}
+			return audit(changed)
+		}
+	}
+	if err := s.repo.SetMany(ctx, fields, updatedBy, event); err != nil {
 		return fmt.Errorf("failed to save settings: %w", err)
 	}
 

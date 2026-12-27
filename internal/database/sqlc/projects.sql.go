@@ -447,6 +447,34 @@ func (q *Queries) ListProjectsByName(ctx context.Context, arg ListProjectsByName
 	return items, nil
 }
 
+const lockProject = `-- name: LockProject :one
+SELECT id, name, slug, description, owner_id, storage_backend, storage_quota_bytes, created_at, updated_at, owner_group_id, created_by_user_id, personal_owner_id, personal_retired_at, default_ttl_days, storage_notified FROM projects WHERE id = $1 FOR NO KEY UPDATE
+`
+
+// UpdateProject takes the same lock.
+func (q *Queries) LockProject(ctx context.Context, id uuid.UUID) (Project, error) {
+	row := q.db.QueryRow(ctx, lockProject, id)
+	var i Project
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Slug,
+		&i.Description,
+		&i.OwnerID,
+		&i.StorageBackend,
+		&i.StorageQuotaBytes,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.OwnerGroupID,
+		&i.CreatedByUserID,
+		&i.PersonalOwnerID,
+		&i.PersonalRetiredAt,
+		&i.DefaultTtlDays,
+		&i.StorageNotified,
+	)
+	return i, err
+}
+
 const lockProjectStorageBackend = `-- name: LockProjectStorageBackend :one
 SELECT storage_backend FROM projects WHERE id = $1 FOR UPDATE
 `

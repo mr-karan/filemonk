@@ -138,7 +138,7 @@ func (e *TestEnv) CreateUser(email, name string, isAdmin bool) *model.User {
 		IsAdmin:      isAdmin,
 	}
 
-	err := e.UserRepo.Create(ctx, user)
+	err := e.UserRepo.Create(ctx, user, nil)
 	if err != nil {
 		e.T.Fatalf("Failed to create user: %v", err)
 	}

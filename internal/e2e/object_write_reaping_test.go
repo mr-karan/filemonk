@@ -60,7 +60,7 @@ func TestNewObjectWritesAreReapedAfterPublicationFails(t *testing.T) {
 	}
 	settings := env.Settings.Get()
 	settings.ShareAllowUploadLinks = true
-	if err := env.Settings.Save(ctx, settings, owner.ID); err != nil {
+	if err := env.Settings.Save(ctx, settings, owner.ID, nil); err != nil {
 		t.Fatalf("failed to enable drop links: %v", err)
 	}
 	link := &model.ShareLink{
@@ -70,7 +70,7 @@ func TestNewObjectWritesAreReapedAfterPublicationFails(t *testing.T) {
 	if err := env.ShareLinkRepo.Create(ctx, link, nil); err != nil {
 		t.Fatalf("failed to create drop link: %v", err)
 	}
-	_, pat, err := env.PATRepo.Create(ctx, owner.ID, "webdav", nil, model.PATScope{})
+	_, pat, err := env.PATRepo.Create(ctx, owner.ID, "webdav", nil, model.PATScope{}, nil)
 	if err != nil {
 		t.Fatalf("failed to create WebDAV token: %v", err)
 	}

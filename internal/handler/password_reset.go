@@ -129,7 +129,7 @@ func (h *AuthHandler) issuePasswordReset(ctx context.Context, job passwordResetJ
 		return
 	}
 
-	_, token, err := h.userRepo.CreateInvite(ctx, user.ID, nil, resetTTL, repository.PurposePasswordReset)
+	_, token, err := h.userRepo.CreateInvite(ctx, user.ID, nil, resetTTL, repository.PurposePasswordReset, nil)
 	if errors.Is(err, repository.ErrUserNotFound) {
 		return
 	}

@@ -155,34 +155,36 @@ func (h *SMTPHandler) Save(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.mail.SaveRelay(r.Context(), cfg); err != nil {
+	facts := middleware.RequestFacts(r.Context())
+	if err := h.mail.SaveRelay(r.Context(), cfg, func(cfg *repository.SMTPConfig) *model.AuditLog {
+		return service.NewAuditLog(facts, service.AuditEntry{
+			UserID:       actorID(actor),
+			Action:       model.AuditSettingsSMTPUpdate,
+			ResourceType: "smtp",
+			Metadata:     model.JSONB{"name": "SMTP settings", "host": cfg.Host, "port": cfg.Port, "from": cfg.FromAddress},
+		})
+	}); err != nil {
 		InternalError(w, "failed to save the mail configuration")
 		return
 	}
-
-	h.auditService.Log(middleware.RequestFacts(r.Context()), service.AuditEntry{
-		UserID:       actorID(actor),
-		Action:       model.AuditSettingsSMTPUpdate,
-		ResourceType: "smtp",
-		Metadata:     model.JSONB{"name": "SMTP settings", "host": cfg.Host, "port": cfg.Port, "from": cfg.FromAddress},
-	})
 
 	h.Get(w, r)
 }
 
 func (h *SMTPHandler) Delete(w http.ResponseWriter, r *http.Request) {
-	if err := h.mail.DeleteRelay(r.Context()); err != nil {
+	actor := middleware.GetUserFromContext(r.Context())
+	facts := middleware.RequestFacts(r.Context())
+	if err := h.mail.DeleteRelay(r.Context(), func(struct{}) *model.AuditLog {
+		return service.NewAuditLog(facts, service.AuditEntry{
+			UserID:       actorID(actor),
+			Action:       model.AuditSettingsSMTPDelete,
+			ResourceType: "smtp",
+			Metadata:     model.JSONB{"name": "SMTP settings"},
+		})
+	}); err != nil {
 		InternalError(w, "failed to remove the mail configuration")
 		return
 	}
-
-	actor := middleware.GetUserFromContext(r.Context())
-	h.auditService.Log(middleware.RequestFacts(r.Context()), service.AuditEntry{
-		UserID:       actorID(actor),
-		Action:       model.AuditSettingsSMTPDelete,
-		ResourceType: "smtp",
-		Metadata:     model.JSONB{"name": "SMTP settings"},
-	})
 
 	NoContent(w)
 }
