@@ -1,4 +1,5 @@
 import { api } from './main.js';
+import { subfolders } from './pages.js';
 import * as u from './utils.js';
 
 export function moveEntries(basePath, folderSet, rootID) {
@@ -20,11 +21,12 @@ export function moveEntries(basePath, folderSet, rootID) {
     async browseMove(trail) {
       const id = trail.at(-1).id;
       try {
-        const folders = await api('moveFolders', `${basePath}/folders/tree?parent_id=${id}`);
-        this.moveFolders = (folders || []).filter(folder => !this.moveIDs.includes(folder.id))
+        const folders = await subfolders('moveFolders', basePath, id);
+        this.moveFolders = folders.filter(folder => !this.moveIDs.includes(folder.id))
           .sort((a, b) => a.name.localeCompare(b.name));
         this.moveTrail = trail;
-      } catch {
+      } catch (err) {
+        u.toastError(err);
         // Keep the current destination available if another folder cannot be opened.
       }
     },

@@ -480,9 +480,13 @@ revision listing, historical downloads, restore, and the mechanics of a
 
 | Method | Path | Role | Notes |
 |---|---|---|---|
-| GET | `/projects/{slug}/trash` | Member | What was deleted and is still recoverable |
+| GET | `/projects/{slug}/trash` | Member | What was deleted and is still recoverable, newest first. A trash above 10,000 entries returns `400` without `limit` |
 | POST | `/projects/{slug}/trash/{id}/restore` | `editor`+ | Returns the name it came back under (it changes on collision) |
 | DELETE | `/projects/{slug}/trash/{id}` | `admin` | Purge now. Objects are removed after the grace period |
+
+Without `limit`, the list of trash entries is an array in `data`. With `limit` (1 to
+1,000) and `offset`, `data` is a page in the shape of [other lists](#4-response-envelope-and-errors),
+with `total`.
 
 ### Webhooks
 

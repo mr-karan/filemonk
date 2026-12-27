@@ -8,7 +8,7 @@
 		<div>
 			<h1 class="page-title">Trash</h1>
 			<p class="page-subtitle">
-				{{ if .Truncated }}Newest {{ end }}{{ Pluralize (len .Entries) "item" "items" }}
+				{{ Pluralize .Page.Total "item" "items" }}
 				{{ if .RetentionDays }}
 					· Deleted for good after {{ Pluralize .RetentionDays "day" "days" }}
 				{{ end }}
@@ -33,9 +33,9 @@
 							</button>
 						{{ end }}
 						{{ if $perms.CanPurgeTrash }}
-							<button type="button" class="small" data-variant="danger" @click="{{ if .Truncated }}numSelected === {{ len .Entries }} && !hasFilters ? emptyTrash({{ ToJSON (index .Entries 0).DeletedAt }}) : {{ end }}purgeSelected(selected)"
+							<button type="button" class="small" data-variant="danger" @click="{{ if and (eq .Page.Page 1) .Page.NextURL }}numSelected === {{ len .Entries }} && !hasFilters ? emptyTrash({{ ToJSON (index .Entries 0).DeletedAt }}) : {{ end }}purgeSelected(selected)"
 								:disabled="bulkBusy" data-cy="btn-empty-trash">
-								{{ Icon "trash-2" }} <span x-text="numSelected === {{ len .Entries }} && !hasFilters ? 'Empty trash' : 'Delete for good'"></span>
+								{{ Icon "trash-2" }} <span x-text="{{ if eq .Page.Page 1 }}numSelected === {{ len .Entries }} && !hasFilters ? 'Empty trash' : {{ end }}'Delete for good'"></span>
 							</button>
 						{{ end }}
 					</div>
@@ -128,6 +128,7 @@
 			</div>
 		{{ end }}
 	</div>
+	{{ template "pager" .Page }}
 </section>
 
 <script type="module" src="/static/js/views/trash.js?v={{ AssetVersion }}" defer></script>

@@ -78,7 +78,7 @@ func TestTreeReadsHideTrashedEntries(t *testing.T) {
 		t.Errorf("folder tree = %+v, %v, want only %s", tree, err, keptFolder.Name)
 	}
 
-	entries, err := env.Tree.ListTrash(ctx, project.ID, 10)
+	entries, err := env.Tree.ListTrash(ctx, project.ID, 10, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
