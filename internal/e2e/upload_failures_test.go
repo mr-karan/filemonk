@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/textproto"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -206,7 +207,7 @@ func TestStorageFailureCountsAsFailedUpload(t *testing.T) {
 			}
 		})
 	}
-	for _, tc := range []struct {
+	for i, tc := range []struct {
 		name, protocol string
 		send           func(name string) *httptest.ResponseRecorder
 	}{
@@ -226,7 +227,7 @@ func TestStorageFailureCountsAsFailedUpload(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			bytesBefore := metrics.UploadBytesTotal.Get()
 			if got := countDuring(tc.protocol, "completed", func() {
-				env.AssertStatus(tc.send(tc.name+".txt"), http.StatusCreated)
+				env.AssertStatus(tc.send("saved-"+tc.protocol+"-"+strconv.Itoa(i)), http.StatusCreated)
 			}); got != 1 {
 				t.Errorf("completed counter = +%d, want +1", got)
 			}
@@ -235,7 +236,7 @@ func TestStorageFailureCountsAsFailedUpload(t *testing.T) {
 			}
 			refuseWrite(t)
 			if got := failuresDuring(tc.protocol, func() {
-				env.AssertStatus(tc.send(tc.name+" failed.txt"), http.StatusInternalServerError)
+				env.AssertStatus(tc.send("failed-"+tc.protocol+"-"+strconv.Itoa(i)), http.StatusInternalServerError)
 			}); got != 1 {
 				t.Errorf("failure counter = +%d, want +1", got)
 			}
