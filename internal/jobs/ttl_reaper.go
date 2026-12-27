@@ -70,7 +70,7 @@ func (j *ttlReaper) run(ctx context.Context) (int, error) {
 	return totalDeleted, nil
 }
 
-func (j *ttlReaper) purgeExpiredTrash(ctx context.Context) (int, error) {
+func (j *ttlReaper) purgeExpiredTrash(ctx context.Context) (purged int, err error) {
 	days := j.retentionDays()
 	if days <= 0 {
 		// Retention off: the trash is kept indefinitely, deliberately.
@@ -81,7 +81,13 @@ func (j *ttlReaper) purgeExpiredTrash(ctx context.Context) (int, error) {
 	cutoff := now.AddDate(0, 0, -days)
 	deadline := now.Add(reaperRunBudget)
 
-	purged := 0
+	failed := 0
+	var lastErr error
+	defer func() {
+		if failed > 0 {
+			err = errors.Join(fmt.Errorf("%d trash entries could not be purged, the last one with: %w", failed, lastErr), err)
+		}
+	}()
 	var after *repository.ExpiredTrashEntry
 	for time.Now().Before(deadline) && ctx.Err() == nil {
 		entries, err := j.tree.ListExpired(ctx, cutoff, after, TTLReaperBatchSize)
@@ -107,6 +113,8 @@ func (j *ttlReaper) purgeExpiredTrash(ctx context.Context) (int, error) {
 					"project_id", entry.ProjectID,
 					"error", err,
 				)
+				failed++
+				lastErr = err
 				continue
 			}
 

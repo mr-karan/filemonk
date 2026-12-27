@@ -40,10 +40,15 @@ func multipartFile(w http.ResponseWriter, r *http.Request, limit int64) (multipa
 type countingReader struct {
 	io.Reader
 	read int64
+	// err is set when the client stopped sending or broke off.
+	err error
 }
 
 func (r *countingReader) Read(p []byte) (int, error) {
 	n, err := r.Reader.Read(p)
 	r.read += int64(n)
+	if err != nil && err != io.EOF {
+		r.err = err
+	}
 	return n, err
 }

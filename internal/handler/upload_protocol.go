@@ -2,6 +2,7 @@ package handler
 
 import (
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -82,7 +83,9 @@ func respondUploadPublicationError(w http.ResponseWriter, r *http.Request, err e
 		return
 	}
 	slog.ErrorContext(r.Context(), "failed to publish staged upload", "error", err)
-	recordUploadFailure(r, "tus", http.StatusServiceUnavailable)
+	if _, counted := errors.AsType[*files.PublicationError](err); !counted {
+		recordUploadFailure(r, "tus", http.StatusServiceUnavailable)
+	}
 	http.Error(w, "upload could not be published; resume to retry", http.StatusServiceUnavailable)
 }
 
@@ -148,6 +151,17 @@ func parseUploadMetadata(header string) (map[string]string, error) {
 	}
 
 	return metadata, nil
+}
+
+func countUpload(r *http.Request, protocol string, file *model.File, err error) {
+	switch {
+	case err == nil:
+		metrics.UploadOperations.WithLabelValues(protocol, "completed").Inc()
+		metrics.UploadBytesTotal.AddInt64(file.SizeBytes)
+	// A full quota is a 507, but not a fault in this instance.
+	case classifyFileError(err).status == 0:
+		recordUploadFailure(r, protocol, http.StatusInternalServerError)
+	}
 }
 
 // Only 5xx. A 4xx is the client being told something true — a duplicate name, a

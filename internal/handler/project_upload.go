@@ -63,6 +63,7 @@ func (h *FileHandler) UploadFile(w http.ResponseWriter, r *http.Request) {
 	record, err := h.operations.Upload(ctx, actor, project, files.Upload{
 		FolderID: folder.ID, Name: name, Size: header.Size, TTLDays: ttl, MimeType: header.Header.Get("Content-Type"), Body: part, ConflictPolicy: policy,
 	})
+	countUpload(r, "multipart", record, err)
 	if err != nil {
 		writeJSONUploadError(w, err, "failed to upload file")
 		return

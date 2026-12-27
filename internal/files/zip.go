@@ -99,16 +99,28 @@ func (o *Operations) LinkZIP(ctx context.Context, actor Actor, project *model.Pr
 	}
 	archive := zipPlan{ZIP: ZIP{Name: folderZIPName(folder)}}
 	backend := o.deps.Storage.GetBackendForProject(project)
+	paths := map[string]string{"": ""}
+	used := make(map[string]map[string]bool)
+	entryPath := func(dir, name string) string {
+		if used[dir] == nil {
+			used[dir] = make(map[string]bool)
+		}
+		return path.Join(dir, uniqueZIPName(name, used[dir]))
+	}
+	var folderPath func(dir string) string
+	folderPath = func(dir string) string {
+		if _, ok := paths[dir]; !ok {
+			parent, name := path.Split(dir)
+			paths[dir] = entryPath(folderPath(strings.TrimSuffix(parent, "/")), name)
+		}
+		return paths[dir]
+	}
 	for _, file := range files {
 		if err := ctx.Err(); err != nil {
 			return ZIP{}, err
 		}
 		dir := strings.Trim(strings.TrimPrefix(file.FolderPath, folder.Path), "/")
-		parts := append(strings.Split(dir, "/"), file.Name)
-		for i, part := range parts {
-			parts[i] = zipNameComponent(part)
-		}
-		entry := ZIPEntry{Path: path.Join(parts...), backend: backend, key: file.StorageKey}
+		entry := ZIPEntry{Path: entryPath(folderPath(dir), file.Name), backend: backend, key: file.StorageKey}
 		if err := archive.addFile(entry, file.SizeBytes); err != nil {
 			return ZIP{}, err
 		}

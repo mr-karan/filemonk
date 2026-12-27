@@ -210,6 +210,7 @@ func (h *SharedHandler) UploadFile(w http.ResponseWriter, r *http.Request) {
 	record, err := h.operations.Upload(r.Context(), actor, project, files.Upload{
 		FolderID: folder.ID, Name: name, Size: header.Size, MimeType: header.Header.Get("Content-Type"), Body: part,
 	})
+	countUpload(r, "multipart", record, err)
 	if err != nil {
 		writeJSONFileError(w, err, "failed to upload file")
 		return
