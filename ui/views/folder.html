@@ -80,7 +80,7 @@
 			{{ else if $canUpload }}
 				<button type="button" @click="$refs.fileInput.click()" data-cy="btn-upload">{{ Icon "upload" }} Upload</button>
 			{{ end }}
-			{{ if and $project (or $perms.CanUpdateProject $perms.CanViewAuditLogs $perms.CanManageMembers $perms.CanViewTrash) }}
+			{{ if and $project (or $perms.CanUpdateProject $perms.CanViewAuditLogs $perms.CanManageMembers $perms.CanManageWebhooks $perms.CanViewTrash) }}
 				<ot-dropdown>
 					<button type="button" class="outline icon-only" popovertarget="project-menu" aria-haspopup="menu" aria-expanded="false" aria-label="Project menu" data-cy="btn-project-menu">{{ Icon "more-vertical" }}</button>
 					<menu id="project-menu" popover role="menu" aria-label="Project menu">
@@ -89,6 +89,9 @@
 						{{ end }}
 						{{ if $perms.CanUpdateProject }}
 							<button type="button" class="ghost" role="menuitem" @click="$refs.projectSettings.showModal()" data-cy="btn-project-settings">{{ Icon "settings" }} Project settings</button>
+						{{ end }}
+						{{ if $perms.CanManageWebhooks }}
+							<a href="/p/{{ $p.Slug }}/webhooks" class="button ghost" role="menuitem" data-cy="btn-project-webhooks">{{ Icon "webhook" }} Webhooks</a>
 						{{ end }}
 						{{ if $perms.CanViewAuditLogs }}
 							<a href="/p/{{ $p.Slug }}/audit" class="button ghost" role="menuitem" data-cy="btn-project-audit">{{ Icon "activity" }} Audit log</a>

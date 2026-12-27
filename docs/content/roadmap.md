@@ -1,7 +1,7 @@
 ---
 title: Roadmap
 description: >-
-  Planned work on FileMonk: malware scanning, passkeys, notifications and webhooks,
+  Planned work on FileMonk: malware scanning, passkeys, folder emails,
   external shares by email, and audit forwarding.
 ---
 
@@ -19,15 +19,13 @@ something or help with an item, [open an issue](https://github.com/mr-karan/file
 - **MFA and passkeys for local accounts.** Add WebAuthn passkeys and TOTP with
   single-use recovery codes and an instance policy to require MFA for
   administrators or all local accounts.
-- **Notifications and signed webhooks.** Write event outbox rows in the same
-  database transaction as the file or share change, deliver HMAC-signed HTTP
-  webhooks with bounded retries, and restrict destinations by administrator
-  allowlists.
+- **Emails about watched folders.** Tell people by email when files arrive in a
+  folder they chose to watch.
 - **Email-authenticated external shares and finer share governance.** Support
   public links limited to named email recipients verified by one-time codes,
   plus team and project rules for allowed share scopes, expiry ceilings, and
   source CIDRs.
-- **External audit forwarding.** Forward audit entries through the same
+- **External audit forwarding.** Forward audit entries through a
   transactional outbox to an external collector or append-only audit bucket.
 - **Granular instance-administrator roles.** Split full instance
   administration into explicit operational capabilities while keeping a full

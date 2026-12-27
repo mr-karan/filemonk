@@ -1,0 +1,150 @@
+{{ define "page-webhooks" }}
+{{ template "header" . }}
+{{- $canAdd := and .CanSign (lt (len .Webhooks) .Limit) -}}
+<section x-data="webhooksView({{ ToJSON .Project.Slug }})">
+	<header class="page-header">
+		<nav class="breadcrumb" aria-label="Breadcrumb">
+			{{ template "webhooks-project" dict "Page" . "Class" "" }}
+			<span class="sep">{{ Icon "chevron-right" }}</span>
+			<h1 class="page-title" aria-current="page">Webhooks <span>({{ len .Webhooks }} of {{ .Limit }})</span></h1>
+		</nav>
+		{{ if and $canAdd .Webhooks }}
+			<div class="page-actions">
+				<button type="button" @click="openNew" data-cy="btn-new-webhook">{{ Icon "plus" }} New webhook</button>
+			</div>
+		{{ end }}
+	</header>
+
+	{{ if not .CanSign }}
+		<div role="alert" data-variant="warning" class="mb-4" data-cy="webhooks-no-key">
+			<p>Webhooks need <code>settings.encryption_key</code> in the server's configuration. Ask the person who runs the server to set it.</p>
+		</div>
+	{{ end }}
+
+	{{ if .Webhooks }}
+		<div class="card page-content has-table">
+			<table>
+				<thead>
+					<tr>
+						<th>Address</th>
+						<th>State</th>
+						<th class="actions"><span class="sr-only">Actions</span></th>
+					</tr>
+				</thead>
+				<tbody>
+					{{ range .Webhooks }}
+						<tr data-cy="webhook-row" data-name="{{ .URL }}">
+							<td>
+								<span class="entry-wrap" data-cy="webhook-address">{{ .URL }}</span>
+								<p class="section-hint" data-cy="webhook-events">{{ .Events }}</p>
+							</td>
+							<td>
+								{{ template "webhook-state" . }}
+								{{ if and .Enabled .PausedAt }}
+									<p class="section-hint">No delivery got through for 24 hours</p>
+									<button type="button" class="outline small mt-2" @click="resume({{ ToJSON .ID }})" data-cy="btn-resume-webhook">Resume</button>
+								{{ end }}
+							</td>
+							<td class="actions">
+								<div class="row-actions" data-visible>
+									<a class="button outline small hide-sm" href="/p/{{ $.Project.Slug }}/webhooks/{{ .ID }}" data-cy="btn-webhook-deliveries">Deliveries</a>
+									<ot-dropdown>
+										<button popovertarget="webhook-menu-{{ .ID }}" type="button" class="ghost small" aria-label="Actions for {{ .URL }}" data-cy="btn-webhook-menu">
+											{{ Icon "more-vertical" }}
+										</button>
+										<menu popover id="webhook-menu-{{ .ID }}">
+											<a role="menuitem" class="button ghost only-sm" href="/p/{{ $.Project.Slug }}/webhooks/{{ .ID }}">{{ Icon "activity" }} Deliveries</a>
+											<button type="button" role="menuitem" class="ghost" @click="openEdit({{ ToJSON (dict "id" .ID "url" .URL "events" .EventTypes) }})" data-cy="btn-edit-webhook">{{ Icon "pencil" }} Edit</button>
+											<button type="button" role="menuitem" class="ghost" @click="setEnabled({{ ToJSON .ID }}, {{ not .Enabled }})" data-cy="btn-toggle-webhook">{{ Icon "refresh-cw" }} Turn {{ if .Enabled }}off{{ else }}on{{ end }}</button>
+											{{ if $.CanSign }}
+												<button type="button" role="menuitem" class="ghost" @click="replaceSecret({{ ToJSON .ID }})" data-cy="btn-replace-secret">{{ Icon "key-round" }} Replace secret</button>
+											{{ end }}
+											<button type="button" role="menuitem" class="ghost" data-variant="danger" @click="remove({{ ToJSON .ID }}, {{ ToJSON .URL }})" data-cy="btn-delete-webhook">{{ Icon "trash-2" }} Delete</button>
+										</menu>
+									</ot-dropdown>
+								</div>
+							</td>
+						</tr>
+					{{ end }}
+				</tbody>
+			</table>
+		</div>
+	{{ else if .CanSign }}
+		<div class="card">
+			<div class="empty">
+				{{ Icon "webhook" }}
+				<h2>No webhooks</h2>
+				<p>A webhook tells another system when files and folders in this project change.</p>
+				<div class="page-actions">
+					<button type="button" @click="openNew" data-cy="btn-new-webhook">{{ Icon "plus" }} New webhook</button>
+				</div>
+			</div>
+		</div>
+	{{ end }}
+
+	<dialog x-ref="formDialog" closedby="any">
+		<form @submit.prevent="save">
+			<header><h3 x-text="form.id ? 'Edit webhook' : 'New webhook'"></h3></header>
+			<div>
+				<label data-field>
+					Address
+					<input type="url" x-model.trim="form.url" required maxlength="2048" autocomplete="off" placeholder="https://example.com/hook" data-cy="webhook-url" />
+					<small data-hint>File names, paths and the name of the person who made the change are sent here.</small>
+				</label>
+				{{ range .EventGroups }}
+					<fieldset class="mb-4" data-cy="webhook-group" data-name="{{ .Title }}">
+						<legend>{{ .Title }} <button type="button" class="ghost small" @click="addEvents({{ ToJSON .Types }})" aria-label="Select all {{ .Title }}">Select all</button></legend>
+						<div class="choice-list" data-columns>
+							{{ range .Events }}
+								<label><input type="checkbox" value="{{ .Value }}" x-model="form.events" /> {{ .Label }}</label>
+							{{ end }}
+						</div>
+					</fieldset>
+				{{ end }}
+				<div role="alert" data-variant="error" x-show="error" x-cloak x-text="error" data-cy="webhook-error"></div>
+			</div>
+			<footer class="hstack justify-end gap-2">
+				<button type="button" class="outline" @click="$refs.formDialog.close()">Cancel</button>
+				<button type="submit" data-spinner="small" :aria-busy="isLoading('webhooks')" :disabled="isLoading('webhooks')"
+					x-text="form.id ? 'Save' : 'Add webhook'" data-cy="btn-save-webhook"></button>
+			</footer>
+		</form>
+	</dialog>
+
+	{{/* A click beside this dialog must not close it: the secret is gone then. */}}
+	<dialog x-ref="secretDialog" closedby="closerequest" @close="finishSecret">
+		<header><h3>Copy the signing secret</h3></header>
+		<div>
+			<div role="alert" data-variant="warning" class="mb-4">
+				<p>You cannot see this secret again after you close this.<span x-show="oldSecretWorks" x-cloak data-cy="old-secret-works"> The old secret also works for 24 hours.</span></p>
+			</div>
+			<fieldset class="group copy-field">
+				<input type="text" class="mono" :value="secret" readonly autocomplete="off" aria-label="Signing secret"
+					@click="$event.target.select()" data-cy="webhook-secret" />
+				<button type="button" class="outline" @click="copyToClipboard(secret)" aria-label="Copy secret" data-cy="btn-copy-secret">{{ Icon "copy" }}</button>
+			</fieldset>
+		</div>
+		<footer class="hstack justify-end gap-2">
+			<button type="button" @click="$refs.secretDialog.close()" data-cy="btn-secret-done">Done</button>
+		</footer>
+	</dialog>
+</section>
+
+<script type="module" src="/static/js/views/webhooks.js?v={{ AssetVersion }}" defer></script>
+
+{{ template "footer" . }}
+{{ end }}
+
+{{ define "webhooks-project" }}
+{{ if and .Page.Perms.CanReadFolders .Page.Perms.CanReadFiles }}
+	<a href="/p/{{ .Page.Project.Slug }}" class="{{ .Class }}">{{ .Page.Project.Name }}</a>
+{{ else }}
+	<span class="{{ .Class }}">{{ .Page.Project.Name }}</span>
+{{ end }}
+{{ end }}
+
+{{ define "webhook-state" }}
+{{- if not .Enabled }}<span class="badge" data-variant="secondary" data-cy="webhook-state">Off</span>
+{{- else if .PausedAt }}<span class="badge" data-variant="warning" data-cy="webhook-state">Paused</span>
+{{- else }}<span class="badge" data-variant="success" data-cy="webhook-state">On</span>{{ end -}}
+{{ end }}

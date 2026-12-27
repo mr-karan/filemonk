@@ -488,6 +488,7 @@ revision listing, historical downloads, restore, and the mechanics of a
 
 These routes need `webhook.manage` and return `404` while
 [`webhooks.enabled`](../configuration.md#webhooks) is off. Personal workspaces have no webhooks.
+[Webhooks](../guides/webhooks.md) describes the request and its signature.
 
 | Method | Path | Notes |
 | --- | --- | --- |

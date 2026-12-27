@@ -1,0 +1,92 @@
+{{ define "page-webhook-deliveries" }}
+{{ template "header" . }}
+{{- $active := .Active -}}
+<section x-data="webhooksView({{ ToJSON .Project.Slug }})">
+	<header class="page-header">
+		<div>
+			<nav class="breadcrumb" aria-label="Breadcrumb">
+				{{ template "webhooks-project" dict "Page" . "Class" "hide-sm" }}
+				<span class="sep hide-sm">{{ Icon "chevron-right" }}</span>
+				<a href="/p/{{ .Project.Slug }}/webhooks">Webhooks</a>
+				<span class="sep">{{ Icon "chevron-right" }}</span>
+				<h1 class="page-title" aria-current="page">Deliveries</h1>
+			</nav>
+			<p class="page-subtitle entry-wrap">{{ template "webhook-state" .Webhook }} {{ .Webhook.URL }} · Last 30 days</p>
+		</div>
+	</header>
+
+	{{ if and .HasRetry (not $active) }}
+		<div role="alert" data-variant="warning" class="mb-4" data-cy="webhook-inactive">
+			<p>{{ if .Webhook.Enabled }}Resume{{ else }}Turn on{{ end }} the webhook to retry a delivery.</p>
+		</div>
+	{{ end }}
+
+	{{ if .Deliveries }}
+		<div class="card page-content has-table">
+			<table>
+				<thead>
+					<tr>
+						<th>Event</th>
+						<th class="hide-sm">Time</th>
+						<th class="hide-sm align-right">Attempts</th>
+						<th>Result</th>
+						<th class="actions"><span class="sr-only">Actions</span></th>
+					</tr>
+				</thead>
+				<tbody>
+					{{ range .Deliveries }}
+						{{ if .EventID }}
+							<tr data-cy="delivery-row" data-name="{{ .Path }}" data-status="{{ .Status }}">
+								<td>
+									<div class="entry">
+										<span class="entry-icon hide-sm">{{ if .IsFolder }}{{ Icon "folder" }}{{ else }}{{ Icon "file" }}{{ end }}</span>
+										<div>
+											<span title="{{ .EventType }}">{{ .Event }}</span>
+											<p class="section-hint entry-wrap">{{ .Path }}</p>
+											<p class="section-hint only-sm">{{ TimeAgo .CreatedAt }} · {{ Pluralize .AttemptCount "attempt" "attempts" }}</p>
+										</div>
+									</div>
+								</td>
+								<td class="hide-sm num" title="{{ NiceDateTime .CreatedAt }}">{{ TimeAgo .CreatedAt }}</td>
+								<td class="hide-sm align-right num">{{ .Attempts }}</td>
+								<td data-cy="delivery-result">
+									{{ if eq .Status "delivered" }}<span class="badge" data-variant="success">Delivered</span>
+									{{ else if eq .Status "failed" }}<span class="badge" data-variant="danger">Failed</span>
+									{{ else if eq .Status "not_sent" }}<span class="badge" data-variant="warning">Not sent</span>
+									{{ else }}<span class="badge" data-variant="secondary">Waiting</span>{{ end }}
+									{{ with .ReasonText }}<p class="section-hint">{{ . }}</p>{{ end }}
+								</td>
+								<td class="actions">
+									{{ if and $active .CanRetry }}
+										<div class="row-actions" data-visible>
+											<button type="button" class="outline small" @click="retry({{ ToJSON $.Webhook.ID }}, {{ ToJSON .ID }})"
+												aria-label="Retry {{ .Event }}: {{ .Path }}" data-cy="btn-retry-delivery">Retry</button>
+										</div>
+									{{ end }}
+								</td>
+							</tr>
+						{{ else }}
+							<tr data-cy="skipped-row">
+								<td colspan="5">{{ Pluralize .Skipped "event" "events" }} not sent: queue full <span class="num" title="{{ NiceDateTime .CreatedAt }}">· {{ TimeAgo .CreatedAt }}</span></td>
+							</tr>
+						{{ end }}
+					{{ end }}
+				</tbody>
+			</table>
+		</div>
+	{{ else }}
+		<div class="card">
+			<div class="empty">
+				{{ Icon "webhook" }}
+				<h2>No deliveries</h2>
+				<p>A change can take a minute to show up here.</p>
+			</div>
+		</div>
+	{{ end }}
+	{{ template "pager" .Page }}
+</section>
+
+<script type="module" src="/static/js/views/webhooks.js?v={{ AssetVersion }}" defer></script>
+
+{{ template "footer" . }}
+{{ end }}

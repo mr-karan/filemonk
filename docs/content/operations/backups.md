@@ -145,7 +145,9 @@ docker compose run --rm --no-deps -T s3-init
       --entrypoint rsync api -a --chown=1000:1000 /restore/ /var/lib/filemonk/files/
     ```
 
-6. Start FileMonk with the release that made the backup:
+6. If this is a copy and the live server still runs, first
+   [stop the copy from sending](#stop-a-copy-from-sending-mail-and-webhooks). Then
+   start FileMonk with the release that made the backup:
 
     ```bash
     docker compose run --rm --no-deps api -migrate
@@ -159,6 +161,24 @@ docker compose run --rm --no-deps -T s3-init
    a large instance needs several. If `filemonk_reconciler_unknown_objects` is not
    `0`, the storage is newer than the database. The server log names each object that
    the database does not know, and nothing deletes them.
+
+### Stop a copy from sending mail and webhooks
+
+The database holds the mail setup, the webhooks, and the webhook deliveries that
+still wait. A server started from a copy can therefore mail real people and send
+webhooks to real systems. Before you start it:
+
+1. Remove the mail setup from the copy. Check first that you are on the machine with
+   the copy:
+
+    ```bash
+    docker compose exec -T db psql -U filemonk -d filemonk -c 'DELETE FROM smtp_config'
+    ```
+
+2. Set `webhooks.enabled` to `false` in its configuration, or
+   `FILEMONK_WEBHOOKS__ENABLED=false`. The server then cancels every waiting delivery
+   when it starts. To test webhooks on the copy, first run
+   `DELETE FROM webhook_endpoints` in the same way.
 
 ## Test the backup with a drill
 

@@ -227,11 +227,17 @@ func (s *Server) BrowserPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !capabilities.CanReadFolders || !capabilities.CanReadFiles {
-		// Every project link points here. A role that grants the audit log
-		// but not the files lands on the one page it can open.
-		if capabilities.CanViewAuditLogs && chi.URLParam(r, "folderID") == "" {
-			http.Redirect(w, r, "/p/"+project.Slug+"/audit", http.StatusSeeOther)
-			return
+		// Every project link points here. A role that grants the audit log or
+		// webhooks but not the files lands on a page it can open.
+		if chi.URLParam(r, "folderID") == "" {
+			if capabilities.CanViewAuditLogs {
+				http.Redirect(w, r, "/p/"+project.Slug+"/audit", http.StatusSeeOther)
+				return
+			}
+			if capabilities.CanManageWebhooks {
+				http.Redirect(w, r, "/p/"+project.Slug+"/webhooks", http.StatusSeeOther)
+				return
+			}
 		}
 		s.handleError(w, r, errForbidden)
 		return

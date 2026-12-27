@@ -743,6 +743,10 @@ a:hover:not(:where([data-sort])),
     .hide-sm { display: none !important; }
   }
 
+  @media (min-width: 769px) {
+    .only-sm { display: none !important; }
+  }
+
   @media (max-width: 1024px) {
     .hide-md { display: none !important; }
   }
