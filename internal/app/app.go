@@ -272,6 +272,7 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 		Tokens:   tokenRepo,
 		JWT:      jwtMgr,
 		Attempts: loginAttempts,
+		Audit:    auditService,
 		Enabled:  func() bool { return oidcMgr == nil || settingsService.Get().PasswordLoginEnabled },
 	}
 	oidcLogin := service.OIDCLogin{

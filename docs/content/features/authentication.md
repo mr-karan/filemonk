@@ -102,7 +102,16 @@ fixed message. Text supplied by the identity provider is never displayed.
 | `user.admin.grant` | Gave administrator rights | An account becomes an administrator. Includes `name` and `email`. |
 | `user.admin.revoke` | Removed administrator rights | An account stops being an administrator. Includes `name` and `email`. |
 | `user.delete` | Deleted user | An administrator deletes a person's account. Includes `name` and `email`. |
+| `user.create` | Created user | An administrator or `-create-admin` creates an account. Includes `email` and `is_admin`. |
+| `user.update` | Updated user | An administrator changes a person's name, or the storage quota or personal workspace quota of an account. Includes the old and new values. |
+| `user.password.login` | Signed in with a password | A session is issued for an email address and password. A refused sign-in is only counted in `filemonk_auth_attempts_total{method="password"}`. |
+| `user.password.change` | Changed password | Someone changes their own password, or `-create-admin` sets the password of an existing account. |
 | `user.logout` | Signed out | Someone ends their session. |
+
+Entries from `-create-admin` name **Command line** instead of a person. An entry
+never holds a password or a token. If a request was made with an access token, the
+entry has its ID in `token_id`. An entry about a token has the ID of that token in
+`token_id`, and the ID of the token used for the request in `actor_token_id`.
 
 `user.oidc.link` and `user.register` are saved together with the account. If the
 entry cannot be written, that first sign-in fails with `failed` and can be tried

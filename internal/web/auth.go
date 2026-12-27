@@ -107,7 +107,7 @@ func (s *Server) LoginSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	session, err := s.deps.PasswordLogin.SignIn(r.Context(), ip, email, password)
+	session, err := s.deps.PasswordLogin.SignIn(r.Context(), middleware.RequestFacts(r.Context()), email, password)
 	switch {
 	case errors.Is(err, service.ErrPasswordLoginDisabled):
 		failStatus(http.StatusForbidden, err.Error())

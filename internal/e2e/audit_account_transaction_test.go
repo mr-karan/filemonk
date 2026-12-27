@@ -142,16 +142,16 @@ func accountChanges(t *testing.T, env *testutil.TestEnv) []auditedChange {
 		{"take away admin rights", []model.AuditAction{model.AuditUserAdminRevoke}, func(t *testing.T) *http.Request {
 			return api(t, http.MethodPatch, userPath(newUser(true)), map[string]any{"is_admin": false})
 		}},
-		{"rename a user", []model.AuditAction{"user.update"}, func(t *testing.T) *http.Request {
+		{"rename a user", []model.AuditAction{model.AuditUserUpdate}, func(t *testing.T) *http.Request {
 			return api(t, http.MethodPatch, userPath(newUser(false)), map[string]any{"name": name("renamed")})
 		}},
-		{"change the quota of a user", []model.AuditAction{"user.update"}, func(t *testing.T) *http.Request {
+		{"change the quota of a user", []model.AuditAction{model.AuditUserUpdate}, func(t *testing.T) *http.Request {
 			return api(t, http.MethodPatch, userPath(newUser(false)), map[string]any{"storage_quota_bytes": 4096})
 		}},
-		{"change the workspace quota of a user", []model.AuditAction{"user.update"}, func(t *testing.T) *http.Request {
+		{"change the workspace quota of a user", []model.AuditAction{model.AuditUserUpdate}, func(t *testing.T) *http.Request {
 			return api(t, http.MethodPatch, userPath(newUser(false)), map[string]any{"personal_quota_bytes": 4096})
 		}},
-		{"change the quota of a service account", []model.AuditAction{"user.update"}, func(t *testing.T) *http.Request {
+		{"change the quota of a service account", []model.AuditAction{model.AuditUserUpdate}, func(t *testing.T) *http.Request {
 			return api(t, http.MethodPatch, userPath(newServiceAccount(t)), map[string]any{"storage_quota_bytes": 4096})
 		}},
 		{"delete a user", []model.AuditAction{model.AuditUserDelete}, func(t *testing.T) *http.Request {
@@ -518,7 +518,7 @@ func TestPasswordSignInLeavesOneEvent(t *testing.T) {
 			env.AssertStatus(passwordSignIn(env, page, "nobody@test.com", "password123"), http.StatusUnauthorized)
 			env.AssertStatus(passwordSignIn(env, page, user.Email, "password123"), signedIn)
 
-			entries := listAuditByAction(t, env, "user.password.login")
+			entries := listAuditByAction(t, env, model.AuditUserPasswordLogin)
 			if len(entries) != 1 {
 				t.Fatalf("events = %+v, want one for the sign-in that worked", entries)
 			}
@@ -537,7 +537,7 @@ func TestPasswordSignInWorksWithoutTheAuditLog(t *testing.T) {
 	user := env.CreateUser("unaudited-sign-in@test.com", "User", false)
 	defer refuseEvents(t, env, refuseEventInsert)()
 	env.AssertStatus(passwordSignIn(env, false, user.Email, "password123"), http.StatusOK)
-	if entries := listAuditByAction(t, env, "user.password.login"); len(entries) != 0 {
+	if entries := listAuditByAction(t, env, model.AuditUserPasswordLogin); len(entries) != 0 {
 		t.Errorf("events = %+v, want none", entries)
 	}
 }
@@ -556,7 +556,7 @@ func TestUserUpdateEventNamesOldAndNewValues(t *testing.T) {
 		env.AssertStatus(env.Request(http.MethodPatch, path, body, token), http.StatusOK)
 	}
 
-	entries := listAuditByAction(t, env, "user.update")
+	entries := listAuditByAction(t, env, model.AuditUserUpdate)
 	if len(entries) != 1 {
 		t.Fatalf("events = %+v, want one for the only change of a name or a quota", entries)
 	}

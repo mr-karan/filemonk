@@ -26,6 +26,7 @@ type PasswordLogin struct {
 	Tokens   *repository.TokenRepository
 	JWT      *auth.JWTManager
 	Attempts *ratelimit.Limiter
+	Audit    *AuditService
 	// Enabled reports whether password sign-in is currently permitted.
 	// A nil callback means enabled.
 	Enabled func() bool
@@ -61,7 +62,7 @@ func (s PasswordLogin) Permitted(ip string) bool {
 	return false
 }
 
-func (s PasswordLogin) SignIn(ctx context.Context, ip, email, password string) (PasswordSession, error) {
+func (s PasswordLogin) SignIn(ctx context.Context, facts model.RequestFacts, email, password string) (PasswordSession, error) {
 	if !s.IsEnabled() {
 		return PasswordSession{}, ErrPasswordLoginDisabled
 	}
@@ -74,7 +75,7 @@ func (s PasswordLogin) SignIn(ctx context.Context, ip, email, password string) (
 		return PasswordSession{}, &LoginInternalError{"failed to get user", err}
 	}
 	fail := func() (PasswordSession, error) {
-		s.Attempts.Record(ip)
+		s.Attempts.Record(facts.IPAddress)
 		metrics.AuthAttempts.WithLabelValues("password", "failure").Inc()
 		return PasswordSession{}, ErrLoginCredentials
 	}
@@ -105,5 +106,12 @@ func (s PasswordLogin) SignIn(ctx context.Context, ip, email, password string) (
 		return PasswordSession{}, &LoginInternalError{"failed to store refresh token", err}
 	}
 	user.LastSignInAt = &token.CreatedAt
+	s.Audit.Log(facts, AuditEntry{
+		UserID:       &user.ID,
+		ActorLabel:   user.Email,
+		Action:       model.AuditUserPasswordLogin,
+		ResourceType: "user",
+		ResourceID:   user.ID,
+	})
 	return PasswordSession{User: user, Access: access, Refresh: refresh, ExpiresAt: expiry}, nil
 }

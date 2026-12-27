@@ -15,6 +15,7 @@ import (
 	"github.com/mr-karan/filemonk/internal/config"
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
+	"github.com/mr-karan/filemonk/internal/service"
 )
 
 // createAdmin creates or updates a password account, optionally an
@@ -72,7 +73,7 @@ func createAdmin(logger *slog.Logger, email, name string, isAdmin bool) error {
 
 	if existing != nil {
 		passwordHash := string(hash)
-		if _, err := users.Update(ctx, existing.ID, repository.UserChanges{PasswordHash: &passwordHash, IsAdmin: &isAdmin}); err != nil {
+		if _, err := users.Update(ctx, existing.ID, repository.UserChanges{PasswordHash: &passwordHash, IsAdmin: &isAdmin}, commandPasswordEvent, commandAdminRightsEvent); err != nil {
 			return fmt.Errorf("failed to update user: %w", err)
 		}
 
@@ -92,7 +93,7 @@ func createAdmin(logger *slog.Logger, email, name string, isAdmin bool) error {
 	// has the database.
 	logger.Info("creating account from the command line, bypassing the email domain allowlist",
 		"email", email)
-	if err := users.CreateBootstrap(ctx, user); err != nil {
+	if err := users.CreateBootstrap(ctx, user, commandCreateEvent); err != nil {
 		return fmt.Errorf("failed to create user: %w", err)
 	}
 
@@ -106,4 +107,31 @@ func createAdmin(logger *slog.Logger, email, name string, isAdmin bool) error {
 
 	logger.Info("created user", "email", email, "id", user.ID, "admin", isAdmin)
 	return nil
+}
+
+func commandCreateEvent(user *model.User) *model.AuditLog {
+	return commandEvent(model.AuditUserCreate, user, model.JSONB{"name": user.Name, "email": user.Email, "is_admin": user.IsAdmin})
+}
+
+func commandPasswordEvent(update repository.UserUpdate) *model.AuditLog {
+	return commandEvent(model.AuditUserPasswordChange, update.After, model.JSONB{"name": update.After.Name, "email": update.After.Email})
+}
+
+func commandAdminRightsEvent(update repository.UserUpdate) *model.AuditLog {
+	user := update.After
+	if update.Before.IsAdmin == user.IsAdmin {
+		return nil
+	}
+	action := model.AuditUserAdminRevoke
+	if user.IsAdmin {
+		action = model.AuditUserAdminGrant
+	}
+	return commandEvent(action, user, model.JSONB{"name": user.Name, "email": user.Email})
+}
+
+// commandEvent has no person to name, so it names the command line.
+func commandEvent(action model.AuditAction, user *model.User, metadata model.JSONB) *model.AuditLog {
+	return service.NewAuditLog(model.RequestFacts{ActorLabel: "Command line"}, service.AuditEntry{
+		Action: action, ResourceType: "user", ResourceID: user.ID, Metadata: metadata,
+	})
 }

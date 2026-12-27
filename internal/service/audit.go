@@ -184,7 +184,12 @@ func NewAuditLog(facts model.RequestFacts, entry AuditEntry) *model.AuditLog {
 			entry.Metadata = make(model.JSONB)
 		}
 		if facts.TokenID != uuid.Nil {
-			entry.Metadata["token_id"] = facts.TokenID
+			key := "token_id"
+			// The event is about a token, so the key already names that one.
+			if _, exists := entry.Metadata[key]; exists {
+				key = "actor_token_id"
+			}
+			entry.Metadata[key] = facts.TokenID
 		}
 		if _, exists := entry.Metadata["via"]; !exists && facts.Via != "" {
 			entry.Metadata["via"] = facts.Via
