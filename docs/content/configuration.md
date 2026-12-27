@@ -319,7 +319,8 @@ deployments that need a cluster-wide ceiling should enforce one at the proxy.
 | `enabled` | bool | `false` | Lets project admins send file and folder changes to other systems. Needs `settings.encryption_key`. A server that starts with this off cancels every delivery that was still waiting. |
 | `allowed_ranges` | list of CIDRs | none | Private ranges webhooks may reach, over HTTPS or plain HTTP. Without it they reach only public addresses, over HTTPS. |
 
-Webhooks connect directly and ignore `HTTP_PROXY` and `HTTPS_PROXY`.
+Webhooks connect directly and ignore `HTTP_PROXY` and `HTTPS_PROXY`. See
+[Webhooks](guides/webhooks.md) for how to add and receive them.
 
 ---
 

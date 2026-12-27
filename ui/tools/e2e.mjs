@@ -63,6 +63,8 @@ async function startServer(index) {
     FILEMONK_SERVER__PORT: String(port),
     FILEMONK_SERVER__BASE_URL: url,
     FILEMONK_AUTH__JWT_SECRET: crypto.randomUUID() + crypto.randomUUID(),
+    FILEMONK_SETTINGS__ENCRYPTION_KEY: Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64'),
+    FILEMONK_WEBHOOKS__ENABLED: 'true',
     FILEMONK_STORAGE__DEFAULT_BACKEND: 'local',
     FILEMONK_STORAGE__LOCAL__ROOT_DIR: join(work, `files-${index}`),
   }

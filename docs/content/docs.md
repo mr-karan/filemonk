@@ -47,6 +47,7 @@ file and ends with your first shared folder.
   large files.
 - [WebDAV](api/webdav.md) mounts a project in a file manager or rclone.
 - [Service accounts](guides/service-accounts.md) give CI jobs their own tokens.
+- [Webhooks](guides/webhooks.md) send file and folder changes to another system.
 
 ## Operate
 

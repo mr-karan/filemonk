@@ -102,6 +102,9 @@ func NewWebhookService(repo *repository.WebhookRepository, keys *EncryptionKeyri
 
 func (s *WebhookService) Enabled() bool { return s.enabled }
 
+// CanSign reports whether the server has a key to store signing secrets with.
+func (s *WebhookService) CanSign() bool { return s.keys.CanEncrypt() }
+
 // Prepare runs at startup. It re-seals secrets under a new encryption key and,
 // with webhooks off, cancels whatever was still waiting.
 func (s *WebhookService) Prepare(ctx context.Context) error {

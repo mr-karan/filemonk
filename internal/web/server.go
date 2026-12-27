@@ -63,6 +63,9 @@ type Deps struct {
 
 	// Mail decides whether the sign-in page offers a password reset.
 	Mail *service.MailService
+
+	Webhooks    *service.WebhookService
+	WebhookRepo *repository.WebhookRepository
 }
 
 func NewServer(d Deps) (*Server, error) {
@@ -115,6 +118,8 @@ func (s *Server) Routes() http.Handler {
 			r.Get("/folders/{folderID}", s.BrowserPage)
 			r.Get("/trash", s.TrashPage)
 			r.Get("/audit", s.ProjectAuditPage)
+			r.Get("/webhooks", s.WebhooksPage)
+			r.Get("/webhooks/{id}", s.WebhookDeliveriesPage)
 			r.Get("/files/{id}/versions", s.RevisionsPage)
 		})
 
@@ -253,5 +258,6 @@ func (s *Server) projectContext(r *http.Request) (*model.Project, authorization.
 	if err != nil {
 		return nil, authorization.Capabilities{}, err
 	}
+	capabilities.CanManageWebhooks = capabilities.CanManageWebhooks && s.deps.Webhooks.Enabled()
 	return project, capabilities, nil
 }

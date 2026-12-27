@@ -21,7 +21,7 @@ const ICONS = [
   'upload', 'download', 'copy', 'trash-2', 'pencil', 'eye', 'link-2',
   'share-2', 'key-round', 'shield-check', 'lock', 'users', 'user', 'user-plus', 'mail',
   'check', 'alert-triangle', 'alert-circle', 'info',
-  'clock', 'activity', 'loader-circle', 'inbox',
+  'clock', 'activity', 'loader-circle', 'inbox', 'webhook',
 ];
 
 const src = path.join(import.meta.dirname, '../node_modules/lucide-static/icons');
