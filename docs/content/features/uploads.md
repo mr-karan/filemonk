@@ -64,6 +64,9 @@ New versions, restored versions and copies count as new files. Your own uploads 
 not, and neither do files that are only moved, renamed, or restored from the trash.
 You get at most one email an hour for each project.
 
+Files that arrive through your own file-drop link count as your uploads. You get the
+[file-drop email](../deployment.md#optional-emails) about them, not this one.
+
 To stop, select **Stop watching** in the same menu or on the **Account** page, which
 lists every folder you watch. You can watch up to 100 folders.
 
