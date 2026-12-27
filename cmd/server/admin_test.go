@@ -1,10 +1,12 @@
 package main
 
 import (
+	"errors"
 	"log/slog"
 	"testing"
 
 	"github.com/mr-karan/filemonk/internal/config"
+	"github.com/mr-karan/filemonk/internal/repository"
 	"github.com/mr-karan/filemonk/internal/testutil"
 )
 
@@ -14,13 +16,14 @@ func TestFailedCreateAdminKeepsThePassword(t *testing.T) {
 	env := testutil.NewTestEnv(t)
 	t.Setenv("FILEMONK_DATABASE__URL", env.DatabaseURL)
 	t.Setenv("FILEMONK_DATABASE__AUTO_MIGRATE", "false")
+	t.Setenv("FILEMONK_SERVER__BASE_URL", "http://localhost:8080")
 	t.Setenv("FILEMONK_AUTH__JWT_SECRET", "a-secret-long-enough-to-pass-validation-32")
 	t.Setenv(config.AdminPasswordEnv, "a-replacement-password")
 	logger := slog.New(slog.DiscardHandler)
 
 	only := env.CreateUser("only-admin@test.com", "Only", true)
-	if err := createAdmin(logger, only.Email, "", false); err == nil {
-		t.Fatal("the command removed the rights of the only administrator")
+	if err := createAdmin(logger, only.Email, "", false); !errors.Is(err, repository.ErrLastInstanceAdmin) {
+		t.Fatalf("createAdmin() = %v, want %v", err, repository.ErrLastInstanceAdmin)
 	}
 	after, err := env.UserRepo.GetByID(t.Context(), only.ID)
 	if err != nil || after == nil {
