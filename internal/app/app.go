@@ -346,6 +346,8 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 		Limits:              limitsService,
 		StorageConfig:       storageConfig,
 		SystemInfo:          systemInfo,
+		Webhooks:            webhooks,
+		WebhookRepo:         webhookRepo,
 		RegistrationEnabled: cfg.Features.EnableRegistration,
 		OIDCProviders:       oidcProviders,
 	})

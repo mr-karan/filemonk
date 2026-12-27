@@ -739,8 +739,11 @@ a:hover:not(:where([data-sort])),
     color: var(--muted-foreground);
   }
 
+  .only-sm { display: none; }
+
   @media (max-width: 768px) {
     .hide-sm { display: none !important; }
+    .only-sm { display: block; }
   }
 
   @media (max-width: 1024px) {

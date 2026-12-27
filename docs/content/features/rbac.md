@@ -17,7 +17,7 @@ instead of a project, see [Sharing](sharing.md).
 |---|---|
 | `viewer` | View and download, and see the members and the trash |
 | `editor` | Also upload, create folders, rename, move, delete, restore from the trash, share, and change the project's name, description, and default lifetime |
-| `admin` | Also manage members, delete from the trash for good, read the project's audit log, and delete the project |
+| `admin` | Also manage members and [webhooks](../guides/webhooks.md), delete from the trash for good, read the project's audit log, and delete the project |
 
 The person who creates a project owns it and is always an `admin`. Nobody can
 remove the owner or change their role.
