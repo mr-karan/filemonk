@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
 	"strings"
 	"time"
 
@@ -425,7 +426,7 @@ func (h *UserHandler) Update(w http.ResponseWriter, r *http.Request) {
 		Name: req.Name, IsAdmin: req.IsAdmin,
 		SetStorageQuota: req.StorageQuotaBytes.provided, StorageQuotaBytes: req.StorageQuotaBytes.value,
 		SetPersonalQuota: req.PersonalQuotaBytes.provided, PersonalQuotaBytes: req.PersonalQuotaBytes.value,
-	}, adminRightsEvent(r), serviceAccountRenameEvent(r))
+	}, adminRightsEvent(r), serviceAccountRenameEvent(r), userUpdateEvent(r))
 	if err != nil {
 		if errors.Is(err, repository.ErrLastInstanceAdmin) {
 			Conflict(w, err.Error())
@@ -460,6 +461,30 @@ func adminRightsEvent(r *http.Request) repository.AuditEvent[repository.UserUpda
 			ResourceType: "user",
 			ResourceID:   user.ID,
 			Metadata:     model.JSONB{"name": user.Name, "email": user.Email},
+		})
+	}
+}
+
+// userUpdateEvent records a new name or quota. The rename of a service account
+// has its own event.
+func userUpdateEvent(r *http.Request) repository.AuditEvent[repository.UserUpdate] {
+	facts := middleware.RequestFacts(r.Context())
+	return func(update repository.UserUpdate) *model.AuditLog {
+		before, after := update.Before, update.After
+		renamed := before.Name != after.Name && !after.IsServiceAccount
+		if !renamed && reflect.DeepEqual(before.StorageQuotaBytes, after.StorageQuotaBytes) && reflect.DeepEqual(before.PersonalQuotaBytes, after.PersonalQuotaBytes) {
+			return nil
+		}
+		return service.NewAuditLog(facts, service.AuditEntry{
+			Action:       model.AuditUserUpdate,
+			ResourceType: "user",
+			ResourceID:   after.ID,
+			Metadata: model.JSONB{
+				"name": after.Name, "email": after.Email,
+				"old_name": before.Name, "new_name": after.Name,
+				"old_storage_quota_bytes": before.StorageQuotaBytes, "new_storage_quota_bytes": after.StorageQuotaBytes,
+				"old_personal_quota_bytes": before.PersonalQuotaBytes, "new_personal_quota_bytes": after.PersonalQuotaBytes,
+			},
 		})
 	}
 }

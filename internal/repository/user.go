@@ -44,8 +44,11 @@ var ErrNotPendingApproval = errors.New("account is no longer waiting for approva
 var ErrLastInstanceAdmin = errors.New("cannot remove the last active instance administrator")
 
 // CreateBootstrap bypasses the allowlist so -create-admin can recover an instance with a bad configuration.
-func (r *UserRepository) CreateBootstrap(ctx context.Context, user *model.User) error {
-	return insertUser(ctx, r.db.Queries, user)
+func (r *UserRepository) CreateBootstrap(ctx context.Context, user *model.User, audit AuditEvent[*model.User]) error {
+	_, err := changeWithEvent(ctx, r.db, audit, func(queries *sqlc.Queries) (*model.User, error) {
+		return user, insertUser(ctx, queries, user)
+	})
+	return err
 }
 
 // GetByID returns nil without error if there is no active account.

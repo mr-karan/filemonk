@@ -86,9 +86,11 @@ const (
 	AuditUserOIDCUnlink             AuditAction = "user.oidc.unlink"
 	AuditUserEmailNotifications     AuditAction = "user.email_notifications.update"
 	AuditUserPasswordChange         AuditAction = "user.password.change"
+	AuditUserPasswordLogin          AuditAction = "user.password.login"
 	AuditUserPasswordResetCompleted AuditAction = "user.password.reset_completed"
 	AuditUserPasswordResetRequested AuditAction = "user.password.reset_requested"
 	AuditUserRegister               AuditAction = "user.register"
+	AuditUserUpdate                 AuditAction = "user.update"
 	AuditWebhookCreate              AuditAction = "webhook.create"
 	AuditWebhookDelete              AuditAction = "webhook.delete"
 	AuditWebhookResume              AuditAction = "webhook.resume"
@@ -213,9 +215,11 @@ var auditLabels = map[AuditAction]string{
 	AuditUserOIDCUnlink:             "Unlinked SSO identity",
 	AuditUserEmailNotifications:     "Changed email notifications",
 	AuditUserPasswordChange:         "Changed password",
+	AuditUserPasswordLogin:          "Signed in with a password",
 	AuditUserPasswordResetCompleted: "Reset password",
 	AuditUserPasswordResetRequested: "Requested password reset",
 	AuditUserRegister:               "Signed up",
+	AuditUserUpdate:                 "Updated user",
 	AuditWebhookCreate:              "Added webhook",
 	AuditWebhookDelete:              "Deleted webhook",
 	AuditWebhookResume:              "Resumed webhook",

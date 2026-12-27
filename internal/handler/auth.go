@@ -196,7 +196,7 @@ func (h *AuthHandler) LoginWithPassword(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	session, err := h.passwordLogin.SignIn(r.Context(), ip, req.Email, req.Password)
+	session, err := h.passwordLogin.SignIn(r.Context(), middleware.RequestFacts(r.Context()), req.Email, req.Password)
 	switch {
 	case errors.Is(err, service.ErrPasswordLoginDisabled):
 		Forbidden(w, err.Error())

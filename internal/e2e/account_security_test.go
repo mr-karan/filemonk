@@ -840,7 +840,7 @@ func TestEmailAllowlistAppliesToEveryCreationPath(t *testing.T) {
 	t.Run("bootstrap bypasses it, so a bad setting cannot lock everyone out", func(t *testing.T) {
 		if err := env.UserRepo.CreateBootstrap(ctx, &model.User{
 			Email: "rescue@elsewhere.test", Name: "Rescue",
-		}); err != nil {
+		}, nil); err != nil {
 			t.Errorf("the command-line bootstrap was blocked by the allowlist: %v", err)
 		}
 	})
