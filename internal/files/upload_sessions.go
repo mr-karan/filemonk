@@ -65,8 +65,10 @@ type UploadSessions struct {
 	// Only sessions created in this process have incremented its active gauge.
 	active       sync.Map
 	publications sync.Map
-	background   sync.WaitGroup
-	publishWait  time.Duration
+	// The commit of a failed publication may have succeeded with its reply lost.
+	unconfirmed sync.Map
+	background  sync.WaitGroup
+	publishWait time.Duration
 }
 
 func NewUploadSessions(ops *Operations, repo *repository.IncompleteUploadRepository, ttl time.Duration, logger *slog.Logger) *UploadSessions {
@@ -94,6 +96,7 @@ func (s *UploadSessions) CleanupExpiredUploads(ctx context.Context) (int, error)
 }
 
 func (s *UploadSessions) finish(id uuid.UUID, result string) {
+	s.unconfirmed.Delete(id)
 	if _, loaded := s.active.LoadAndDelete(id); loaded {
 		metrics.ActiveUploads.Dec()
 	}
@@ -325,6 +328,12 @@ func (s *UploadSessions) receipt(ctx context.Context, actor Actor, projectID, id
 	receipt, err := s.repo.CompletedUpload(ctx, id, projectID, actor.Principal.ID)
 	if err != nil {
 		return nil, &UploadSessionError{Issue: UploadFailed, Message: "failed to check upload completion", Cause: err}
+	}
+	if receipt != nil {
+		if _, uncounted := s.unconfirmed.LoadAndDelete(id); uncounted {
+			s.finish(id, "completed")
+			metrics.UploadBytesTotal.AddInt64(receipt.SizeBytes)
+		}
 	}
 	return receipt, nil
 }

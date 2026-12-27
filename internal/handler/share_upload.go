@@ -4,7 +4,6 @@ import (
 	"net/http"
 
 	"github.com/mr-karan/filemonk/internal/files"
-	"github.com/mr-karan/filemonk/internal/metrics"
 	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/model"
 )
@@ -61,16 +60,11 @@ func (h *ShareHandler) uploadToLink(w http.ResponseWriter, r *http.Request, shar
 	record, err := h.operations.Upload(r.Context(), actor, project, files.Upload{
 		FolderID: folder.ID, Name: name, Size: header.Size, MimeType: header.Header.Get("Content-Type"), Body: part,
 	})
+	countUpload(r, "share_link", record, err)
 	if err != nil {
-		// A full quota is a 507, but not a fault in this instance.
-		if classifyFileError(err).status == 0 {
-			recordUploadFailure(r, "share_link", http.StatusInternalServerError)
-		}
 		writeJSONUploadError(w, err, "failed to upload file")
 		return
 	}
 	h.mail.RecordFileDrop(r.Context(), share.ID, record.ID)
-	metrics.UploadOperations.WithLabelValues("share_link", "completed").Inc()
-	metrics.UploadBytesTotal.AddInt64(record.SizeBytes)
 	Created(w, map[string]any{"name": record.Name, "size_bytes": record.SizeBytes})
 }

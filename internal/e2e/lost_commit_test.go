@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/mr-karan/filemonk/internal/config"
+	"github.com/mr-karan/filemonk/internal/metrics"
 	"github.com/mr-karan/filemonk/internal/testutil"
 )
 
@@ -86,6 +87,7 @@ func (r *commitRelay) serve(client net.Conn) {
 // The application must not clean up after a commit that it only believes to
 // have failed: the file is saved, and its object is the only copy.
 func TestLostCommitReplyKeepsRowsAndObjectsInStep(t *testing.T) {
+	testutil.Serial(t) // reads process-wide metrics
 	var relay *commitRelay
 	env := testutil.NewTestEnv(t, func(cfg *config.Config) {
 		relay, cfg.Database.URL = startCommitRelay(t, cfg.Database.URL)
@@ -139,6 +141,8 @@ func TestLostCommitReplyKeepsRowsAndObjectsInStep(t *testing.T) {
 		}
 	})
 	t.Run("resumable upload", func(t *testing.T) {
+		completed := metrics.UploadOperations.WithLabelValues("tus", "completed")
+		completedBefore, bytesBefore, activeBefore := completed.Get(), metrics.UploadBytesTotal.Get(), metrics.ActiveUploads.Get()
 		started := sendStorageRequest(env, limitTUSStart(base, token, map[string]string{"filename": "resumable.txt"}))
 		env.AssertStatus(started, http.StatusCreated)
 		session := started.Header().Get("Location")
@@ -154,6 +158,15 @@ func TestLostCommitReplyKeepsRowsAndObjectsInStep(t *testing.T) {
 		w := sendStorageRequest(env, again)
 		if w.Code != http.StatusOK || w.Header().Get("Upload-Offset") != "7" || w.Header().Get("X-File-Id") != fileID {
 			t.Errorf("asking again = %d %v, want the finished file %s", w.Code, w.Header(), fileID)
+		}
+		if got := completed.Get() - completedBefore; got != 1 {
+			t.Errorf("completed counter = +%d, want +1", got)
+		}
+		if got := metrics.UploadBytesTotal.Get() - bytesBefore; got != 7 {
+			t.Errorf("upload bytes = +%d, want +7", got)
+		}
+		if got := metrics.ActiveUploads.Get() - activeBefore; got != 0 {
+			t.Errorf("active upload gauge changed by %v, want no change", got)
 		}
 	})
 	t.Run("purge", func(t *testing.T) {

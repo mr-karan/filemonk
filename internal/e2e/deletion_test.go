@@ -2,12 +2,15 @@ package e2e
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"testing"
 
 	"github.com/google/uuid"
 
+	"github.com/mr-karan/filemonk/internal/jobs"
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/storage/storagetest"
 	"github.com/mr-karan/filemonk/internal/testutil"
@@ -264,7 +267,13 @@ func TestFailedObjectDeletionIsRetriedNotLost(t *testing.T) {
 	rr := env.Request("DELETE", "/api/v1/projects/"+project.Slug, nil, env.GetToken(owner))
 	env.AssertStatus(rr, http.StatusNoContent)
 
-	env.DrainObjectDeletions(t)
+	if _, err := env.DB.Pool.Exec(ctx, `UPDATE pending_object_deletions SET delete_after = NOW() - INTERVAL '1 minute'`); err != nil {
+		t.Fatal(err)
+	}
+	reaper := jobs.NewObjectReaperJob(env.ObjectDeletionRepo, env.StorageManager, slog.New(slog.DiscardHandler))
+	if _, err := reaper.Run(ctx); !errors.Is(err, storagetest.ErrInjected) {
+		t.Errorf("run that could not delete the object returned %v, want the storage failure", err)
+	}
 
 	// The object really did survive, or the rest proves nothing.
 	exists, err := inner.Exists(ctx, file.StorageKey)

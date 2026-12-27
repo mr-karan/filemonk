@@ -3,9 +3,11 @@ package e2e
 import (
 	"archive/zip"
 	"bytes"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -43,6 +45,61 @@ func TestSelectionZIPIncludesOverlappingEntriesOnce(t *testing.T) {
 	}
 	want := []string{"Parent/", "Parent/Child/", "Parent/Child/report.txt"}
 	if !reflect.DeepEqual(names, want) {
+		t.Errorf("ZIP entries = %q, want %q", names, want)
+	}
+}
+
+// Cleaning replaces a colon, so names that differ in FileMonk can become equal.
+func TestLinkZIPKeepsNamesThatCleaningMakesEqual(t *testing.T) {
+	env := testutil.NewTestEnv(t)
+	owner := env.CreateUser("zip-names@test.com", "Owner", false)
+	project := env.CreateProject(owner, "ZIP names", "zip-names")
+	root := env.GetRootFolder(project)
+	shared := env.CreateFolder(project, owner, "Shared", &root.ID)
+	for _, name := range []string{"a:b.txt", "a_b.txt", "c_d"} {
+		env.CreateFile(shared, owner, name, []byte(name))
+	}
+	for _, name := range []string{"c:d", "e:f", "e_f"} {
+		folder := env.CreateFolder(project, owner, name, &shared.ID)
+		for _, file := range []string{"1.txt", "2.txt"} {
+			env.CreateFile(folder, owner, file, []byte(name))
+		}
+	}
+
+	link := createFolderLink(t, env, "/api/v1/projects/"+project.Slug+"/share-links", env.GetToken(owner), shared.ID, false)
+	res := env.Request(http.MethodGet, "/api/v1/s/"+link+"/download", nil, "")
+	env.AssertStatus(res, http.StatusOK)
+	archive, err := zip.NewReader(bytes.NewReader(res.Body.Bytes()), int64(res.Body.Len()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	folders := make(map[string]string)
+	for _, entry := range archive.File {
+		names = append(names, entry.Name)
+		dir, _, nested := strings.Cut(entry.Name, "/")
+		if !nested {
+			continue
+		}
+		body, err := entry.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		content, err := io.ReadAll(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if first, ok := folders[dir]; ok && first != string(content) {
+			t.Errorf("%s holds files of both %s and %s", dir, first, content)
+		}
+		folders[dir] = string(content)
+	}
+	slices.Sort(names)
+	want := []string{
+		"a_b (2).txt", "a_b.txt", "c_d", "c_d (2)/1.txt", "c_d (2)/2.txt",
+		"e_f (2)/1.txt", "e_f (2)/2.txt", "e_f/1.txt", "e_f/2.txt",
+	}
+	if !slices.Equal(names, want) {
 		t.Errorf("ZIP entries = %q, want %q", names, want)
 	}
 }

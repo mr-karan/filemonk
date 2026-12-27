@@ -400,8 +400,8 @@ func TestFailedScheduledPurgeWorksOnTheNextRun(t *testing.T) {
 	reaper := jobs.NewTTLReaperJob(env.Tree, env.Settings.TrashRetentionDays, slog.New(slog.DiscardHandler))
 
 	allow := refuse(t, env, onFileCommit)
-	if purged, err := reaper.Run(t.Context()); err != nil || purged != 0 {
-		t.Errorf("run with failing commits purged %d entries, %v, want none", purged, err)
+	if purged, err := reaper.Run(t.Context()); err == nil || purged != 0 {
+		t.Errorf("run with failing commits purged %d entries, %v, want none and a failure", purged, err)
 	}
 	allow()
 	if rows, _ := contentRows(t, env); !slices.Equal(rows, before) {
@@ -454,7 +454,10 @@ func TestDeletionWaitsForItsOwnBackend(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Local storage is the default backend here, and S3 is not configured.
-	env.DrainObjectDeletions(t)
+	reaper := jobs.NewObjectReaperJob(env.ObjectDeletionRepo, env.StorageManager, slog.New(slog.DiscardHandler))
+	if deleted, err := reaper.Run(t.Context()); err == nil || deleted != 0 {
+		t.Errorf("run without the object's backend deleted %d objects, %v, want none and a failure", deleted, err)
+	}
 	if pending, err := env.ObjectDeletionRepo.Pending(t.Context()); err != nil || pending != 1 {
 		t.Fatalf("pending deletions = %d, %v, want the S3 object to stay queued", pending, err)
 	}

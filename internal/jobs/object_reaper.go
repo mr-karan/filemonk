@@ -2,6 +2,8 @@ package jobs
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -51,7 +53,8 @@ func NewObjectReaperJob(
 func (j *objectReaper) run(ctx context.Context) (int, error) {
 	cutoff := time.Now()
 	deadline := cutoff.Add(reaperRunBudget)
-	deleted := 0
+	deleted, failed := 0, 0
+	var lastErr error
 	var after *repository.PendingObjectDeletion
 drain:
 	for time.Now().Before(deadline) && ctx.Err() == nil {
@@ -64,7 +67,12 @@ drain:
 			if !time.Now().Before(deadline) || ctx.Err() != nil {
 				break drain
 			}
-			if j.deleteObject(ctx, item) {
+			done, err := j.deleteObject(ctx, item)
+			if err != nil {
+				failed++
+				lastErr = err
+			}
+			if done {
 				deleted++
 			}
 		}
@@ -79,10 +87,13 @@ drain:
 		metrics.PendingObjectDeletions.Set(float64(pending))
 	}
 
+	if failed > 0 {
+		return deleted, errors.Join(fmt.Errorf("%d objects could not be deleted, the last one with: %w", failed, lastErr), ctx.Err())
+	}
 	return deleted, ctx.Err()
 }
 
-func (j *objectReaper) deleteObject(ctx context.Context, item repository.PendingObjectDeletion) bool {
+func (j *objectReaper) deleteObject(ctx context.Context, item repository.PendingObjectDeletion) (bool, error) {
 	backend := j.storageManager.GetBackend(item.Backend)
 	if backend == nil {
 		// Deliberately not falling back to the default backend: deleting
@@ -93,7 +104,7 @@ func (j *objectReaper) deleteObject(ctx context.Context, item repository.Pending
 			"backend", item.Backend,
 		)
 		j.retryObject(ctx, item, "backend not registered")
-		return false
+		return false, fmt.Errorf("the %s storage backend is not registered", item.Backend)
 	}
 
 	if err := backend.Delete(ctx, item.StorageKey); err != nil {
@@ -104,7 +115,7 @@ func (j *objectReaper) deleteObject(ctx context.Context, item repository.Pending
 			"error", err,
 		)
 		j.retryObject(ctx, item, err.Error())
-		return false
+		return false, err
 	}
 
 	if err := j.deletions.Done(ctx, item.ID); err != nil {
@@ -113,10 +124,10 @@ func (j *objectReaper) deleteObject(ctx context.Context, item repository.Pending
 		// success, so this self-heals.
 		j.logger.Warn("deleted an object but could not clear its queue entry",
 			"storage_key", item.StorageKey, "error", err)
-		return false
+		return false, nil
 	}
 
-	return true
+	return true, nil
 }
 
 func (j *objectReaper) retryObject(ctx context.Context, item repository.PendingObjectDeletion, reason string) {

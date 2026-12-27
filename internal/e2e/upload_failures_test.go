@@ -9,7 +9,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/textproto"
+	"strconv"
+	"strings"
 	"testing"
+	"testing/iotest"
+	"time"
 
 	"github.com/mr-karan/filemonk/internal/metrics"
 	"github.com/mr-karan/filemonk/internal/model"
@@ -124,6 +128,15 @@ func TestStorageFailureCountsAsFailedUpload(t *testing.T) {
 	root := env.GetRootFolder(project)
 	token := env.GetToken(owner)
 	linkPath := uploadLinkPath(t, env, owner, project, root)
+	pat := davMovePAT(t, env, owner)
+	grantee := env.CreateUser("failure-count-grantee@test.com", "Grantee", false)
+	if err := env.CreateShareGrant(t.Context(), &model.ShareGrant{
+		ProjectID: project.ID, ResourceType: model.ResourceTypeFolder, ResourceID: root.ID,
+		SubjectType: model.ShareSubjectUser, SubjectID: grantee.ID, Role: model.RoleEditor, CreatedBy: owner.ID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	granteeToken := env.GetToken(grantee)
 	local := env.StorageManager.GetDefaultBackend()
 	useBackend := func(t *testing.T, backend storage.Backend) {
 		env.StorageManager.RegisterBackend(model.StorageBackendLocal, backend)
@@ -154,11 +167,14 @@ func TestStorageFailureCountsAsFailedUpload(t *testing.T) {
 			"Upload-Offset": "0", "Content-Type": "application/offset+octet-stream",
 		})
 	}
-	failuresDuring := func(protocol string, run func()) uint64 {
-		counter := metrics.UploadOperations.WithLabelValues(protocol, "failure")
+	countDuring := func(protocol, action string, run func()) uint64 {
+		counter := metrics.UploadOperations.WithLabelValues(protocol, action)
 		before := counter.Get()
 		run()
 		return counter.Get() - before
+	}
+	failuresDuring := func(protocol string, run func()) uint64 {
+		return countDuring(protocol, "failure", run)
 	}
 
 	t.Run("resumable upload", func(t *testing.T) {
@@ -169,12 +185,72 @@ func TestStorageFailureCountsAsFailedUpload(t *testing.T) {
 			t.Errorf("failure counter = +%d, want +1", got)
 		}
 	})
-	t.Run("upload link", func(t *testing.T) {
-		refuseWrite(t)
-		if got := failuresDuring("share_link", func() {
-			env.AssertStatus(postUntypedFile(t, env, linkPath, "failed.txt", ""), http.StatusInternalServerError)
-		}); got != 1 {
-			t.Errorf("failure counter = +%d, want +1", got)
+	for _, tc := range []struct {
+		name string
+		wait time.Duration
+		want int
+	}{
+		{"publication that fails while the client waits", time.Minute, http.StatusServiceUnavailable},
+		{"publication that fails after the wait", time.Millisecond, http.StatusNoContent},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env.UploadSessions.WithPublishWait(tc.wait)
+			faulty := storagetest.NewFaultyBackend(local)
+			faulty.Delay("Get", 200*time.Millisecond)
+			faulty.FailNext("Get", 1)
+			useBackend(t, faulty)
+			if got := failuresDuring("tus", func() {
+				env.AssertStatus(sendChunk(t.Context()), tc.want)
+				env.UploadSessions.Wait()
+			}); got != 1 {
+				t.Errorf("failure counter = +%d, want +1", got)
+			}
+		})
+	}
+	for i, tc := range []struct {
+		name, protocol string
+		send           func(name string) *httptest.ResponseRecorder
+	}{
+		{"upload link", "share_link", func(name string) *httptest.ResponseRecorder {
+			return postUntypedFile(t, env, linkPath, name, "")
+		}},
+		{"single request", "multipart", func(name string) *httptest.ResponseRecorder {
+			return postUntypedFile(t, env, "/api/v1/projects/"+project.Slug+"/files", name, token)
+		}},
+		{"shared folder", "multipart", func(name string) *httptest.ResponseRecorder {
+			return postUntypedFile(t, env, "/api/v1/shared/folders/"+root.ID.String()+"/files", name, granteeToken)
+		}},
+		{"WebDAV", "webdav", func(name string) *httptest.ResponseRecorder {
+			return davPut(t, env, project.Slug, name, owner.Email, pat, []byte("content"))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bytesBefore := metrics.UploadBytesTotal.Get()
+			if got := countDuring(tc.protocol, "completed", func() {
+				env.AssertStatus(tc.send("saved-"+tc.protocol+"-"+strconv.Itoa(i)), http.StatusCreated)
+			}); got != 1 {
+				t.Errorf("completed counter = +%d, want +1", got)
+			}
+			if got := metrics.UploadBytesTotal.Get() - bytesBefore; got != 7 {
+				t.Errorf("upload bytes = +%d, want +7", got)
+			}
+			refuseWrite(t)
+			if got := failuresDuring(tc.protocol, func() {
+				env.AssertStatus(tc.send("failed-"+tc.protocol+"-"+strconv.Itoa(i)), http.StatusInternalServerError)
+			}); got != 1 {
+				t.Errorf("failure counter = +%d, want +1", got)
+			}
+		})
+	}
+	t.Run("a WebDAV body that breaks off is not a failure", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPut, "/dav/"+project.Slug+"/broken.txt",
+			io.MultiReader(strings.NewReader("con"), iotest.ErrReader(io.ErrUnexpectedEOF)))
+		req.ContentLength = 7
+		req.SetBasicAuth(owner.Email, pat)
+		if got := failuresDuring("webdav", func() {
+			env.AssertStatus(sendStorageRequest(env, req), http.StatusInternalServerError)
+		}); got != 0 {
+			t.Errorf("failure counter = +%d, want no change", got)
 		}
 	})
 	t.Run("a client that disconnects is not a failure", func(t *testing.T) {

@@ -299,6 +299,13 @@ func (s *UploadSessions) publishStaged(ctx context.Context, actor Actor, project
 // take over a full session once the lease expires.
 const publishTimeout = time.Hour
 
+// PublicationError is a failure that background publication has counted. The
+// request that started it may be gone by then.
+type PublicationError struct{ err error }
+
+func (e *PublicationError) Error() string { return e.err.Error() }
+func (e *PublicationError) Unwrap() error { return e.err }
+
 type publication struct {
 	done chan struct{}
 	file *model.File
@@ -342,6 +349,7 @@ func (u *UploadSession) Publish(ctx context.Context) (*model.File, error) {
 	u.lease = uuid.Nil
 	pub := &publication{done: make(chan struct{})}
 	s.publications.Store(u.ID, pub)
+	s.unconfirmed.Delete(u.ID)
 	s.background.Add(1)
 	go func() {
 		defer s.background.Done()
@@ -351,6 +359,12 @@ func (u *UploadSession) Publish(ctx context.Context) (*model.File, error) {
 		if pub.err != nil {
 			s.releaseFailedReservation(ctx, u.ID, lease, pub.err)
 			s.logger.Debug("failed to publish staged upload", "upload", u.ID, "error", pub.err)
+			if !TerminalUploadError(pub.err) && !errors.Is(pub.err, repository.ErrOffsetConflict) {
+				metrics.UploadOperations.WithLabelValues("tus", "failure").Inc()
+				pub.err = &PublicationError{pub.err}
+				s.unconfirmed.Store(u.ID, struct{}{})
+				_, _ = s.receipt(ctx, u.actor, u.project.ID, u.ID)
+			}
 		}
 		_ = s.repo.ReleaseLease(context.Background(), u.ID, lease)
 		close(pub.done)
