@@ -3,6 +3,64 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 FileMonk uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
+## v0.6.1 - 2026-12-27
+
+This release does not change the database, and no setting has to change. To go
+back to v0.6.0, start the old version again on the same database. Nothing is lost.
+
+Check these before you upgrade:
+
+- The `ttl_reaper` and `object_reaper` jobs, which empty old trash and free storage,
+  now fail when they could not delete an entry. Before, they reported success. If
+  the alert `FilemonkJobFailures` starts to fire, read the error under
+  **Administration > Jobs** and fix its cause. For `object_reaper`, check that
+  FileMonk can delete from the store and that every storage backend with files in it
+  is still configured. Both jobs try again on their own. What they delete has not
+  changed.
+- Deleting a team now also ends its file and folder shares, with an audit entry for
+  each.
+- Each password sign-in now writes an audit entry.
+- `-create-admin` now stops and changes nothing if it cannot write its audit entry.
+- `GET /projects/{slug}/trash` without `limit` now returns up to 10,000 entries
+  instead of 500, and answers 400 above that. Read a larger trash in pages with
+  `limit` and `offset`.
+- The docs said that the **Everyone** team holds all people. It holds the people who
+  had an account when `-create-admin` last created one, and those whom an
+  administrator added. Check its members if you use it to give access.
+- A person or service account can now run 3 ZIP downloads at once, and a public link
+  3 for each client address. Further ones get a 429 with `Retry-After` until one
+  finishes. Scripts that download many ZIPs must wait and try again.
+
+### Added
+
+- The audit log records changes to names and quotas, password sign-ins, and what
+  `-create-admin` does. An entry about one access token that was made with another
+  one names both.
+- Upload metrics count project, shared-folder and WebDAV uploads, with the new
+  `protocol` values `multipart` and `webdav`.
+- A limit on ZIP downloads at once, so that one person cannot slow the server down for
+  everyone.
+
+### Fixed
+
+- Administrators who edit the same person, project, team or settings at once no
+  longer undo each other's changes.
+- Signing out ends the session even if it was just renewed, for example in another
+  tab. The browser no longer says "Signed out" while a session is being renewed
+  elsewhere.
+- With several servers, people could be signed out when the clocks differed by more
+  than a few seconds.
+- The Trash page and API show every entry, in pages. They stopped at 500.
+- "Keep both" no longer takes the name of another file in the same upload.
+- The Move dialog and folder upload work in folders with more than 10,000 subfolders.
+- A ZIP from a public link could hold two entries with one name, and unpacking kept
+  only one of them.
+- `-create-admin` no longer changes a password when the command fails.
+- Uploads that failed late, or whose confirmation was lost, are counted, and
+  `filemonk_active_uploads` no longer stays too high.
+- The Job Executions panel in the Grafana dashboard separates failed runs from
+  successful ones.
+
 ## v0.6.0 - 2026-12-27
 
 This release changes the database (migrations 10 and 11). They only add tables
