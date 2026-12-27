@@ -1,6 +1,7 @@
 package metrics
 
 import (
+	"maps"
 	"strings"
 	"sync"
 
@@ -30,21 +31,15 @@ type vec[T any] struct {
 // declared supports contract tests because label vectors register a series
 // only after its first observation. A scrape can miss a metric that the build
 // declares.
-var declared []string
+var declared = map[string][]string{}
 
-func declare(name string) string {
-	declared = append(declared, name)
-	return name
-}
+func declare(name string, labels ...string) { declared[name] = labels }
 
-func Declared() []string {
-	out := make([]string, len(declared))
-	copy(out, declared)
-	return out
-}
+// Declared returns the labels of every declared metric, by metric name.
+func Declared() map[string][]string { return maps.Clone(declared) }
 
 func newVec[T any](name string, labels []string, create func(string) T) *vec[T] {
-	declare(name)
+	declare(name, labels...)
 	if len(labels) > maxLabels {
 		panic("metrics: " + name + " declares more labels than the cache key holds")
 	}
