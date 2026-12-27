@@ -372,7 +372,7 @@ func (r *UserRepository) CreateServiceAccount(ctx context.Context, name, email s
 type UserChanges struct {
 	Name               *string
 	IsAdmin            *bool
-	PasswordHash       *string
+	PasswordHash       *string `json:"-"`
 	SetStorageQuota    bool
 	StorageQuotaBytes  *int64
 	SetPersonalQuota   bool
