@@ -41,8 +41,11 @@ type Status struct {
 	CheckedAt time.Time    `json:"checked_at"`
 	Health    StatusHealth `json:"health"`
 	Server    StatusServer `json:"server"`
-	// Storage is nil if the totals could not be read in time.
-	Storage *StatusStorage `json:"storage"`
+	// Each of these is nil if its totals could not be read in time.
+	Storage  *StatusStorage  `json:"storage"`
+	Database *StatusDatabase `json:"database"`
+	Activity *StatusActivity `json:"activity_last_7_days"`
+	People   *StatusPeople   `json:"people"`
 }
 
 type StatusHealth struct {
@@ -171,6 +174,9 @@ type StatusService struct {
 	stop      context.CancelFunc
 	loads     singleflight.Group
 	storage   keptTotals[StatusStorage]
+	database  keptTotals[StatusDatabase]
+	activity  keptTotals[StatusActivity]
+	people    keptTotals[StatusPeople]
 }
 
 func NewStatusService(deps StatusDeps) *StatusService {
@@ -204,6 +210,9 @@ func (s *StatusService) Status(ctx context.Context) Status {
 	wait.Go(func() { jobs.Detail, jobProblem = s.checkJobs(ctx) })
 	wait.Go(func() { files.Detail, filProblem = s.checkFiles(ctx) })
 	wait.Go(func() { status.Storage = loadTotals(ctx, s, "storage", &s.storage, s.storageTotals) })
+	wait.Go(func() { status.Database = loadTotals(ctx, s, "database totals", &s.database, s.databaseTotals) })
+	wait.Go(func() { status.Activity = loadTotals(ctx, s, "activity", &s.activity, s.activityTotals) })
+	wait.Go(func() { status.People = loadTotals(ctx, s, "people", &s.people, s.peopleTotals) })
 	wait.Wait()
 
 	storageCheck := StatusCheck{Name: "Storage", Healthy: true, Detail: "Answers"}

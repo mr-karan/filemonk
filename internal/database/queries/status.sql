@@ -49,3 +49,45 @@ FROM reconciliation_cursors WHERE name IN ('missing_objects', 'checksum');
 
 -- name: CountFailedObjectDeletions :one
 SELECT COUNT(*) FROM pending_object_deletions WHERE attempts > 0;
+
+-- name: StatusDatabaseBytes :one
+SELECT pg_database_size(current_database())::bigint;
+
+-- name: StatusLargestTables :many
+-- The size of a table includes its indexes.
+SELECT c.relname::text AS name, pg_total_relation_size(c.oid)::bigint AS bytes
+FROM pg_catalog.pg_class c
+WHERE c.relnamespace = current_schema()::regnamespace AND c.relkind = 'r'
+ORDER BY bytes DESC, name LIMIT sqlc.arg(row_limit);
+
+-- name: StatusActivity :one
+-- file.revision.create is not an upload of its own: file.upload is recorded too.
+-- One ZIP download is one entry.
+SELECT COUNT(DISTINCT a.user_id) FILTER (WHERE NOT u.is_service_account AND (a.action LIKE 'file.%' OR a.action LIKE 'folder.%' OR a.action LIKE 'share.%')) AS people,
+       COUNT(*) FILTER (WHERE a.action IN ('file.upload', 'share.upload')) AS uploads,
+       COUNT(*) FILTER (WHERE a.action IN ('file.download', 'file.revision.download', 'share.access')) AS downloads,
+       COUNT(*) FILTER (WHERE a.metadata->>'via' = 'mcp') AS agent_actions,
+       -- The apps that ListOAuthConnections shows, for everyone.
+       (SELECT COUNT(*) FROM oauth_connections c WHERE c.revoked_at IS NULL AND EXISTS (
+           SELECT 1 FROM oauth_tokens t
+           WHERE t.connection_id = c.id AND t.kind <> 'code' AND t.used_at IS NULL AND t.expires_at > NOW()
+       )) AS connected_apps
+FROM audit_logs a LEFT JOIN users u ON u.id = a.user_id
+WHERE a.created_at >= sqlc.arg(since)::timestamptz;
+
+-- name: StatusPeople :one
+SELECT COUNT(*) FILTER (WHERE NOT u.is_service_account AND s.status = 'active') AS can_sign_in,
+       COUNT(*) FILTER (WHERE NOT u.is_service_account AND s.status = 'active' AND u.last_sign_in_at >= sqlc.arg(week_ago)::timestamptz) AS signed_in_7_days,
+       COUNT(*) FILTER (WHERE NOT u.is_service_account AND s.status = 'active' AND u.last_sign_in_at >= sqlc.arg(month_ago)::timestamptz) AS signed_in_30_days,
+       COUNT(*) FILTER (WHERE NOT u.is_service_account AND s.status IN ('active', 'invited') AND u.last_sign_in_at IS NULL) AS never_signed_in,
+       COUNT(*) FILTER (WHERE NOT u.is_service_account AND s.status = 'pending') AS waiting,
+       COUNT(*) FILTER (WHERE NOT u.is_service_account AND s.status = 'deactivated') AS deactivated,
+       COUNT(*) FILTER (WHERE u.is_service_account) AS service_accounts
+FROM users u JOIN user_account_status s ON s.user_id = u.id;
+
+-- name: StatusLargestUploaders :many
+SELECT u.name, u.last_sign_in_at, COUNT(*) AS files, SUM(f.size_bytes)::bigint AS bytes
+FROM files f JOIN users u ON u.id = f.uploaded_by
+WHERE f.deleted_at IS NULL AND u.deleted_at IS NULL AND NOT u.is_service_account
+GROUP BY u.id
+ORDER BY bytes DESC, u.id LIMIT sqlc.arg(row_limit);

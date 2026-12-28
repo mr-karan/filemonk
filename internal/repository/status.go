@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/mr-karan/filemonk/internal/database/sqlc"
 	"github.com/mr-karan/filemonk/internal/model"
 )
 
@@ -102,4 +103,63 @@ func (r *StatusRepository) FailedDeletions(ctx context.Context) (int64, error) {
 		return 0, fmt.Errorf("counting failed deletions: %w", err)
 	}
 	return count, nil
+}
+
+// NamedBytes is the size of a table.
+type NamedBytes struct {
+	Name  string
+	Bytes int64
+}
+
+// DatabaseSize returns the size of the database and its largest tables.
+func (r *StatusRepository) DatabaseSize(ctx context.Context, tables int32) (int64, []NamedBytes, error) {
+	total, err := r.db.Queries.StatusDatabaseBytes(ctx)
+	if err != nil {
+		return 0, nil, fmt.Errorf("reading the database size: %w", err)
+	}
+	rows, err := r.db.Queries.StatusLargestTables(ctx, tables)
+	if err != nil {
+		return 0, nil, fmt.Errorf("reading table sizes: %w", err)
+	}
+	largest := make([]NamedBytes, len(rows))
+	for i, row := range rows {
+		largest[i] = NamedBytes{Name: row.Name, Bytes: row.Bytes}
+	}
+	return total, largest, nil
+}
+
+func (r *StatusRepository) Activity(ctx context.Context, since time.Time) (sqlc.StatusActivityRow, error) {
+	row, err := r.db.Queries.StatusActivity(ctx, since)
+	if err != nil {
+		return row, fmt.Errorf("counting activity: %w", err)
+	}
+	return row, nil
+}
+
+func (r *StatusRepository) People(ctx context.Context, weekAgo, monthAgo time.Time) (sqlc.StatusPeopleRow, error) {
+	row, err := r.db.Queries.StatusPeople(ctx, sqlc.StatusPeopleParams{WeekAgo: weekAgo, MonthAgo: monthAgo})
+	if err != nil {
+		return row, fmt.Errorf("counting people: %w", err)
+	}
+	return row, nil
+}
+
+// Uploader is a person and the current files that they uploaded.
+type Uploader struct {
+	Name         string
+	LastSignInAt *time.Time
+	Files, Bytes int64
+}
+
+// LargestUploaders lists the people whose current files use the most space.
+func (r *StatusRepository) LargestUploaders(ctx context.Context, limit int32) ([]Uploader, error) {
+	rows, err := r.db.Queries.StatusLargestUploaders(ctx, limit)
+	if err != nil {
+		return nil, fmt.Errorf("reading storage per person: %w", err)
+	}
+	people := make([]Uploader, len(rows))
+	for i, row := range rows {
+		people[i] = Uploader{Name: row.Name, LastSignInAt: TimestamptzToTimePtr(row.LastSignInAt), Files: row.Files, Bytes: row.Bytes}
+	}
+	return people, nil
 }

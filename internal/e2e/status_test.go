@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
 	"github.com/mr-karan/filemonk/internal/service"
@@ -192,6 +194,143 @@ func TestStatusCountsWhatIsStored(t *testing.T) {
 	}
 }
 
+func TestStatusCountsPeopleAndActivity(t *testing.T) {
+	env, admin := oauthEnv(t)
+	token := env.GetToken(admin)
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := env.DB.Pool.Exec(t.Context(), query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`UPDATE users SET is_admin = true WHERE id = $1`, admin.ID)
+	exec(`INSERT INTO users (email, name, password_hash, last_sign_in_at, is_service_account, approval_requested_at, deactivated_at, deleted_at)
+		SELECT name || '@example.test', name, hash, NOW() - days * INTERVAL '1 day', robot,
+			CASE WHEN waiting THEN NOW() END, CASE WHEN waiting OR off THEN NOW() END, CASE WHEN gone THEN NOW() END
+		FROM (VALUES
+			('today', 'x', 0, false, false, false, false), ('lately', 'x', 20, false, false, false, false),
+			('long-ago', 'x', 90, false, false, false, false), ('new', 'x', NULL, false, false, false, false),
+			('invited', '', NULL, false, false, false, false), ('waiting', 'x', NULL, false, true, false, false),
+			('off', 'x', 1, false, false, true, false), ('robot', '', NULL, true, false, false, false),
+			('gone', 'x', NULL, false, false, false, true)
+		) v(name, hash, days, robot, waiting, off, gone)`)
+	webApp(t, env, admin).connect("read", "all")
+	webApp(t, env, admin).connect("read", "all")
+	exec(`UPDATE oauth_connections SET revoked_at = NOW() WHERE id = (SELECT id FROM oauth_connections LIMIT 1)`)
+
+	// The file numbers follow the names: robot and gone have the most, and do
+	// not count.
+	project := env.CreateProject(admin, "Reports", "reports")
+	root := env.GetRootFolder(project)
+	workspace := env.GetRootFolder(&model.Project{ID: workspaceOf(t, env, token)})
+	size := 0
+	for _, name := range []string{"invited", "today", "lately", "long-ago", "new", "off", "robot", "gone"} {
+		var uploader model.User
+		if err := env.DB.Pool.QueryRow(t.Context(), `SELECT id FROM users WHERE name = $1`, name).Scan(&uploader.ID); err != nil {
+			t.Fatal(err)
+		}
+		size++
+		env.CreateFile(root, &uploader, name, []byte(strings.Repeat("x", size)))
+		env.CreateFile(workspace, &uploader, name, []byte(strings.Repeat("x", size)))
+		env.CreateFile(root, &uploader, name+"-trashed", []byte("much more in the trash"))
+	}
+	exec(`UPDATE files SET deleted_at = NOW() WHERE name LIKE '%-trashed'`)
+
+	exec(`DELETE FROM audit_logs`)
+	exec(`INSERT INTO audit_logs (user_id, action, resource_type, metadata, created_at)
+		SELECT (SELECT id FROM users WHERE name = v.name), action, 'file', CASE WHEN agent THEN '{"via": "mcp"}'::jsonb ELSE '{}'::jsonb END, NOW() - days * INTERVAL '1 day'
+		FROM (VALUES
+			('today', 'file.upload', false, 0), ('today', 'file.revision.create', false, 0), ('today', 'file.download', true, 1),
+			('lately', 'folder.create', true, 6), ('robot', 'file.upload', false, 1), (NULL, 'share.upload', false, 1),
+			(NULL, 'share.access', false, 1), ('off', 'file.revision.download', false, 2), ('new', 'user.password.login', false, 1),
+			('long-ago', 'file.download', false, 8)
+		) v(name, action, agent, days)`)
+
+	status, page := readStatus(t, env, token)
+	if status.Activity == nil || status.People == nil || status.Database == nil {
+		t.Fatalf("status = %+v", status)
+	}
+	const people = `SELECT COUNT(*) FROM users WHERE deleted_at IS NULL AND NOT is_service_account AND `
+	const active = `approval_requested_at IS NULL AND deactivated_at IS NULL AND (password_hash <> '' OR last_sign_in_at IS NOT NULL)`
+	const recent = `FROM audit_logs WHERE created_at > NOW() - INTERVAL '7 days' AND `
+	for _, check := range []struct {
+		name, query string
+		got, want   int64
+	}{
+		{"can sign in", people + active, status.People.CanSignIn, 5},
+		{"signed in, 7 days", people + active + ` AND last_sign_in_at > NOW() - INTERVAL '7 days'`, status.People.SignedIn7Days, 1},
+		{"signed in, 30 days", people + active + ` AND last_sign_in_at > NOW() - INTERVAL '30 days'`, status.People.SignedIn30Days, 2},
+		{"never signed in", people + `deactivated_at IS NULL AND last_sign_in_at IS NULL`, status.People.NeverSignedIn, 3},
+		{"waiting", people + `approval_requested_at IS NOT NULL`, status.People.WaitingForApproval, 1},
+		{"deactivated", people + `deactivated_at IS NOT NULL AND approval_requested_at IS NULL`, status.People.Deactivated, 1},
+		{"service accounts", `SELECT COUNT(*) FROM users WHERE is_service_account`, status.People.ServiceAccounts, 1},
+		{
+			"active people",
+			`SELECT COUNT(DISTINCT user_id) ` + recent + `action ~ '^(file|folder|share)[.]' AND user_id IN (SELECT id FROM users WHERE NOT is_service_account)`,
+			status.Activity.People, 3,
+		},
+		{"uploads", `SELECT COUNT(*) ` + recent + `action IN ('file.upload', 'share.upload')`, status.Activity.Uploads, 3},
+		{"downloads", `SELECT COUNT(*) ` + recent + `action IN ('file.download', 'file.revision.download', 'share.access')`, status.Activity.Downloads, 3},
+		{"agent actions", `SELECT COUNT(*) ` + recent + `metadata @> '{"via": "mcp"}'`, status.Activity.AgentActions, 2},
+		{"connected apps", `SELECT COUNT(*) FROM oauth_connections WHERE revoked_at IS NULL`, status.Activity.ConnectedApps, 1},
+	} {
+		var counted int64
+		if err := env.DB.Pool.QueryRow(t.Context(), check.query).Scan(&counted); err != nil {
+			t.Fatal(err)
+		}
+		if check.got != counted || check.got != check.want {
+			t.Errorf("%s = %d, the tables say %d, want %d", check.name, check.got, counted, check.want)
+		}
+	}
+
+	var largest []string
+	for _, person := range status.People.Largest {
+		var files, bytes int64
+		if err := env.DB.Pool.QueryRow(t.Context(), `SELECT COUNT(*), SUM(size_bytes) FROM files
+			WHERE deleted_at IS NULL AND uploaded_by = (SELECT id FROM users WHERE name = $1)`, person.Name).Scan(&files, &bytes); err != nil {
+			t.Fatal(err)
+		}
+		if person.Files != files || person.Bytes != bytes || files != 2 {
+			t.Errorf("%+v, want %d files, %d bytes", person, files, bytes)
+		}
+		if (person.LastSignInAt == nil) != (person.Name == "new") {
+			t.Errorf("%s last signed in at %v", person.Name, person.LastSignInAt)
+		}
+		largest = append(largest, person.Name)
+	}
+	if want := []string{"off", "new", "long-ago", "lately", "today"}; !slices.Equal(largest, want) {
+		t.Errorf("most space = %q, want %q", largest, want)
+	}
+
+	if len(status.Database.Tables) != 5 || status.Database.Bytes < status.Database.Tables[0].Bytes {
+		t.Fatalf("database = %+v", status.Database)
+	}
+	for i, table := range status.Database.Tables {
+		var bytes int64
+		if err := env.DB.Pool.QueryRow(t.Context(), `SELECT pg_total_relation_size($1::regclass)`, table.Name).Scan(&bytes); err != nil {
+			t.Fatal(err)
+		}
+		// Loading the page can write to a table.
+		if diff := table.Bytes - bytes; diff > 1<<17 || diff < -1<<17 {
+			t.Errorf("%s = %d bytes, want %d", table.Name, table.Bytes, bytes)
+		}
+		if i > 0 && table.Bytes > status.Database.Tables[i-1].Bytes {
+			t.Error("the largest table is not first")
+		}
+	}
+	for _, want := range []string{"last 7 days", "1 connected app", `href="/admin/users?status=pending"`, "Old versions and trash are not included"} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the page does not show %q", want)
+		}
+	}
+}
+
+func workspaceOf(t *testing.T, env *testutil.TestEnv, token string) uuid.UUID {
+	t.Helper()
+	saveWorkspaceSettings(t, env, token, map[string]any{"personal_workspaces_enabled": true})
+	return openWorkspace(t, env, token).ID
+}
+
 func TestStatusNamesProblems(t *testing.T) {
 	env := testutil.NewTestEnv(t)
 	admin := env.CreateUser("admin@example.test", "Admin", true)
@@ -302,7 +441,7 @@ func TestStatusShowsTheRestWhenAQueryIsSlow(t *testing.T) {
 		t.Errorf("the page took %s", took)
 	}
 	env.AssertStatus(page, http.StatusOK)
-	for _, want := range []string{"These totals could not be read in time", "Storage limits could not be checked", "Running since"} {
+	for _, want := range []string{"These totals could not be read in time", "Storage limits could not be checked", "Running since", "Agent actions"} {
 		if !strings.Contains(page.Body.String(), want) {
 			t.Errorf("the page does not show %q", want)
 		}
@@ -311,7 +450,7 @@ func TestStatusShowsTheRestWhenAQueryIsSlow(t *testing.T) {
 	if err := tx.Rollback(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if status, _ := readStatus(t, env, token); status.Storage == nil || len(problems(status)) > 0 {
+	if status, _ := readStatus(t, env, token); status.Storage == nil || status.People == nil || len(problems(status)) > 0 {
 		t.Errorf("after the query is fast again: %+v", status)
 	}
 }
