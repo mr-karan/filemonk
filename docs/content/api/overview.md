@@ -547,6 +547,7 @@ for files and folder contents.
 
 | Method | Path | Notes |
 |---|---|---|
+| GET | `/admin/status` | Health, server and storage totals. Answers `200` also when something is wrong: read `health.healthy` |
 | GET | `/admin/jobs` · `/{id}` · `/{id}/runs` | Background job status and history |
 | POST/PATCH | `/admin/jobs/{id}/run` · `/{id}` | POST triggers now. PATCH sets `{"enabled": bool}` |
 | GET | `/admin/roles` · `/admin/roles/permissions` | Custom project/share roles, and the permissions valid for a scope |

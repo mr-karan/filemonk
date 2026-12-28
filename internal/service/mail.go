@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/mr-karan/filemonk/internal/metrics"
@@ -67,6 +68,9 @@ type MailService struct {
 
 	queue chan mailJob
 	wg    sync.WaitGroup
+	// undelivered counts queued messages that the relay did not take. Nothing
+	// sends them again.
+	undelivered atomic.Int64
 
 	// sendMu guards the queue's lifetime. Enqueuing holds it for read and
 	// closing holds it for write, so a send can never land on a closed
@@ -149,10 +153,14 @@ func (s *MailService) run() {
 		}
 		cancel()
 		if err != nil && !errors.Is(err, repository.ErrSMTPNotConfigured) {
+			s.undelivered.Add(1)
 			s.logger.Error("could not deliver a message", "kind", job.kind, "error", err)
 		}
 	}
 }
+
+// Undelivered returns how many queued messages failed since the server started.
+func (s *MailService) Undelivered() int64 { return s.undelivered.Load() }
 
 // Configured reports whether mail can be sent at all. The login page uses this
 // to decide whether offering a password reset would be a lie.

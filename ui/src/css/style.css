@@ -2001,6 +2001,161 @@ a:hover:not(:where([data-sort])),
     font-weight: var(--font-medium);
   }
 
+  /* Administration > Status */
+  .status-page {
+    display: grid;
+    gap: var(--space-4);
+  }
+
+  .status-page > *,
+  .status-pair > * {
+    min-width: 0;
+    margin: 0;
+  }
+
+  .status-page .card {
+    padding: var(--space-4);
+    font-size: var(--text-7);
+  }
+
+  .status-pair {
+    display: grid;
+    gap: var(--space-4);
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr));
+  }
+
+  .status-good .icon { color: var(--success); }
+  .status-bad .icon { color: var(--warning); }
+
+  .status-checks,
+  .status-problems {
+    display: grid;
+    gap: var(--space-3);
+    list-style: none;
+    margin: var(--space-3) 0 0;
+    padding: 0;
+  }
+
+  .status-checks {
+    grid-template-columns: repeat(auto-fit, minmax(7rem, 1fr));
+  }
+
+  .status-checks li,
+  .status-problems li {
+    display: flex;
+    gap: var(--space-2);
+    align-items: flex-start;
+    margin: 0;
+  }
+
+  .status-problems li > div {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .status-page li .entry-meta {
+    white-space: normal;
+  }
+
+  .status-tiles {
+    display: grid;
+    gap: var(--space-4);
+    grid-template-columns: repeat(auto-fit, minmax(7.5rem, 1fr));
+    margin-block-start: var(--space-3);
+  }
+
+  .status-value {
+    font-size: 1.6rem;
+    font-weight: var(--font-semibold);
+    line-height: 1.2;
+    color: var(--foreground);
+  }
+
+  .status-heading {
+    margin: var(--space-5) 0 var(--space-1);
+    font-size: var(--text-7);
+  }
+
+  .status-missing {
+    margin: var(--space-3) 0 0;
+    color: var(--muted-foreground);
+  }
+
+  .status-page .settings-summary th {
+    width: 45%;
+  }
+
+  .status-page .settings-summary meter {
+    display: block;
+    width: 100%;
+    max-width: 9.5rem;
+    height: 6px;
+    margin-block-start: var(--space-1);
+  }
+
+  .status-table {
+    table-layout: fixed;
+  }
+
+  .status-table :is(th, td) {
+    padding-inline-start: 0;
+  }
+
+  .status-table .status-share-col { width: 45%; }
+  .status-table .status-number-col { width: 6.5rem; }
+
+  .status-table td:has(> .status-share):not(:last-child) {
+    padding-inline-end: var(--space-6);
+  }
+
+  .status-page tr:last-child > * {
+    border-bottom: 0;
+  }
+
+  .status-share {
+    display: grid;
+    grid-template-columns: 4.6em 1fr 3.2em;
+    align-items: center;
+    gap: var(--space-2);
+  }
+
+  .status-share > :last-child {
+    color: var(--muted-foreground);
+    text-align: end;
+  }
+
+  .status-bar > span {
+    display: block;
+    height: 8px;
+    min-width: 2px;
+    border-radius: 0 4px 4px 0;
+    background: var(--primary);
+  }
+
+  @media (max-width: 640px) {
+    .status-share {
+      grid-template-columns: 4.6em 1fr;
+    }
+
+    .status-share > :last-child {
+      display: none;
+    }
+
+    /* Short values: a row stays a row here. */
+    .status-page .settings-summary { display: table; }
+    .status-page .settings-summary tbody { display: table-row-group; }
+    .status-page .settings-summary tr { display: table-row; }
+    .status-page .settings-summary :is(th, td) {
+      display: table-cell;
+      width: auto;
+      padding-block: var(--space-2);
+      border-bottom: 1px solid var(--border);
+    }
+    .status-page .settings-summary th { width: 45%; }
+    .status-page .settings-summary tr:last-child > * { border-bottom: 0; }
+  }
+
   .auth-divider {
     display: flex;
     align-items: center;

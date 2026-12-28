@@ -64,6 +64,16 @@ paths:
       responses:
         '200': { $ref: '#/components/responses/Paginated' }
         'default': { $ref: '#/components/responses/Error' }
+  /api/v1/admin/status:
+    get:
+      operationId: getAdminStatus
+      summary: Get the health, server and storage totals of the instance
+      description: >-
+        Answers 200 also when something is wrong. Read `health.healthy` and
+        `health.problems`. `storage` is null if its totals could not be read in time.
+      responses:
+        '200': { $ref: '#/components/responses/JSON' }
+        'default': { $ref: '#/components/responses/Error' }
   /api/v1/admin/roles:
     get:
       operationId: getAdminRoles

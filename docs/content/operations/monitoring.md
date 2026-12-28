@@ -34,6 +34,32 @@ it:
 The storage check looks for an object that does not exist, so it reaches the store
 and writes nothing.
 
+## Status page
+
+**Administration > Status** answers three questions: is anything broken, is there
+enough room, and what takes the space. Only administrators can open it.
+
+| Part | Shows |
+|---|---|
+| Health | "Everything is working", or a list of problems with a link to the page that helps |
+| Server | Version, memory, CPU, uploads in progress, and database connections |
+| Storage | Current files, old versions, trash, files added in 30 days, the largest projects, and each storage location |
+
+Health lists a problem when:
+
+- the database or a storage location does not answer
+- a background job failed on its last run
+- a file has missing or damaged content, or could not be checked
+- a deleted file cannot be removed from storage
+- an audit entry was lost or an email was not sent since the server started
+- the local disk, a project, or a personal workspace is more than 90% full
+
+Storage totals are at most one minute old. Everything else is read when the page
+opens. With more than one server, the Server part and the lost entries and emails
+are those of the server that answered.
+
+`GET /api/v1/admin/status` returns the same data.
+
 ## Metrics
 
 `GET /metrics` serves Prometheus metrics. It is on by default and needs no token,
