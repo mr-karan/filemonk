@@ -130,6 +130,42 @@ func (q *Queries) DisconnectOAuthConnection(ctx context.Context, arg DisconnectO
 	return i, err
 }
 
+const disconnectUserOAuthConnections = `-- name: DisconnectUserOAuthConnections :many
+UPDATE oauth_connections SET revoked_at = NOW()
+WHERE user_id = $1 AND revoked_at IS NULL
+RETURNING id, user_id, client_id, client_name, project_id, read_only, created_at, last_used_at, revoked_at
+`
+
+func (q *Queries) DisconnectUserOAuthConnections(ctx context.Context, userID uuid.UUID) ([]OauthConnection, error) {
+	rows, err := q.db.Query(ctx, disconnectUserOAuthConnections, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []OauthConnection{}
+	for rows.Next() {
+		var i OauthConnection
+		if err := rows.Scan(
+			&i.ID,
+			&i.UserID,
+			&i.ClientID,
+			&i.ClientName,
+			&i.ProjectID,
+			&i.ReadOnly,
+			&i.CreatedAt,
+			&i.LastUsedAt,
+			&i.RevokedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const endOAuthConnection = `-- name: EndOAuthConnection :one
 UPDATE oauth_connections SET revoked_at = NOW()
 WHERE id = $1 AND revoked_at IS NULL

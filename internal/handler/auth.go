@@ -295,6 +295,13 @@ func (h *AuthHandler) RedeemInvite(w http.ResponseWriter, r *http.Request) {
 			ResourceType: "user",
 			ResourceID:   redeemed.User.ID,
 		})
+	}, func(ended repository.ResetDisconnect) *model.AuditLog {
+		metadata := ended.App.AuditMetadata(ended.User.Name)
+		metadata["reason"] = "The password was reset"
+		return service.NewAuditLog(facts, service.AuditEntry{
+			UserID: &ended.User.ID, ActorLabel: ended.User.Email, Action: model.AuditAppDisconnect,
+			ResourceType: "app", ResourceID: ended.App.ID, Metadata: metadata,
+		})
 	})
 	if err != nil {
 		if errors.Is(err, repository.ErrInviteNotRedeemable) {

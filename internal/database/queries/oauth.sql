@@ -44,6 +44,11 @@ UPDATE oauth_connections SET revoked_at = NOW()
 WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL
 RETURNING *;
 
+-- name: DisconnectUserOAuthConnections :many
+UPDATE oauth_connections SET revoked_at = NOW()
+WHERE user_id = $1 AND revoked_at IS NULL
+RETURNING *;
+
 -- name: ListOAuthConnections :many
 -- An app that never fetched its tokens, or let them expire, has no access left.
 SELECT sqlc.embed(c), p.slug AS project_slug

@@ -56,17 +56,23 @@ type AppTokens struct {
 }
 
 // Connect records what a person allowed and returns a code that the app
-// exchanges for its first tokens.
-func (r *ConnectedAppRepository) Connect(ctx context.Context, app model.ConnectedApp, redirectURI, challenge string, audit AuditEvent[*model.ConnectedApp]) (string, error) {
+// exchanges for its first tokens. passwordVersion belongs to the session that
+// approved the app: a password reset that finishes in between must win.
+func (r *ConnectedAppRepository) Connect(ctx context.Context, app model.ConnectedApp, passwordVersion int64, redirectURI, challenge string, audit AuditEvent[*model.ConnectedApp]) (string, error) {
 	code, hash, err := generateToken("fm_oac_")
 	if err != nil {
 		return "", err
 	}
 	_, err = changeWithEvent(ctx, r.db, audit, func(queries *sqlc.Queries) (*model.ConnectedApp, error) {
-		if _, err := queries.LockActiveUser(ctx, app.UserID); errors.Is(err, pgx.ErrNoRows) {
+		version, err := queries.LockActiveUser(ctx, app.UserID)
+		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrUserNotFound
-		} else if err != nil {
+		}
+		if err != nil {
 			return nil, fmt.Errorf("lock account for connected app: %w", err)
+		}
+		if version != passwordVersion {
+			return nil, ErrPasswordChanged
 		}
 		row, err := queries.CreateOAuthConnection(ctx, sqlc.CreateOAuthConnectionParams{
 			ID: NewUUID(), UserID: app.UserID, ClientID: app.ClientID, ClientName: app.Name,

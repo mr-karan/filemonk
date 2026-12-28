@@ -280,7 +280,7 @@ follow their share grants on `/api/v1/shared` routes.
 | GET | `/auth/capabilities` | `{"password_login": bool, "password_reset": bool}` |
 | POST | `/auth/login` | Email + password → JWT pair |
 | POST | `/auth/password-reset/request` | `{"email"}` → generic `202` whether the request is accepted, throttled, or for an unknown address |
-| POST | `/auth/invite/redeem` | Single-use invitation or password-reset token + new password → JWT pair |
+| POST | `/auth/invite/redeem` | Single-use invitation or password-reset token + new password → JWT pair. Ends the account's other sessions and disconnects its apps |
 | POST | `/auth/refresh` | Exchanges the refresh token for a new access and refresh token |
 | POST | `/auth/session` | Renews browser cookies when needed. Returns `204` |
 | POST | `/auth/logout` | Ends the session of the refresh token, returns `204` |

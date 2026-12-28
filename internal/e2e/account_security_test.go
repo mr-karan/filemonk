@@ -759,7 +759,7 @@ func TestDeletingAndRedeemingInviteDoNotDeadlock(t *testing.T) {
 		}()
 		go func() {
 			<-start
-			_, _, err := env.UserRepo.RedeemInvite(ctx, token, "replacement-hash", nil)
+			_, _, err := env.UserRepo.RedeemInvite(ctx, token, "replacement-hash", nil, nil)
 			if errors.Is(err, repository.ErrInviteNotRedeemable) {
 				err = nil
 			}
@@ -954,7 +954,7 @@ func TestDeactivatedAccountCannotRedeemOrReissueTokens(t *testing.T) {
 			if cookies := res.Result().Cookies(); res.Code != http.StatusBadRequest || len(cookies) != 0 {
 				t.Errorf("redemption returned status %d and %d cookies, want 400 and no cookies", res.Code, len(cookies))
 			}
-			if _, _, err := env.UserRepo.RedeemInvite(ctx, token, user.PasswordHash, nil); !errors.Is(err, repository.ErrInviteNotRedeemable) {
+			if _, _, err := env.UserRepo.RedeemInvite(ctx, token, user.PasswordHash, nil, nil); !errors.Is(err, repository.ErrInviteNotRedeemable) {
 				t.Errorf("redeeming directly in the repository: got %v, want ErrInviteNotRedeemable", err)
 			}
 			var unchanged bool

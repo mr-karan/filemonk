@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"html"
 	"net/http"
 	"net/http/httptest"
@@ -660,6 +661,48 @@ func TestOAuthDisconnect(t *testing.T) {
 	}
 	if n := app.count(`SELECT count(*) FROM audit_logs WHERE action = 'app.disconnect' AND user_id = $1`, user.ID); n != 1 {
 		t.Errorf("%d audit entries", n)
+	}
+}
+
+func TestOAuthEndsWithAPasswordReset(t *testing.T) {
+	env, user := oauthEnv(t)
+	other := env.CreateUser("sam@example.com", "Sam", false)
+	ctx := context.Background()
+	app := webApp(t, env, user)
+	tokens := app.connect("read", "all")
+	code := app.answer(allow("read", "all")).Get("code")
+	untouched := webApp(t, env, other).connect("read", "all")
+	_, pat, err := env.PATRepo.Create(ctx, user.ID, "script", nil, model.PATScope{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err := env.UserRepo.GetByID(ctx, user.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, link, err := env.UserRepo.CreateInvite(ctx, user.ID, nil, time.Hour, repository.PurposePasswordReset, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := env.Request(http.MethodPost, "/api/v1/auth/invite/redeem", map[string]any{"token": link, "password": "a-brand-new-password"}, ""); w.Code != http.StatusOK {
+		t.Fatalf("reset: %d %s", w.Code, w.Body)
+	}
+
+	if app.mcp(tokens.AccessToken) != http.StatusUnauthorized || app.renew(tokens.RefreshToken).Error != "invalid_grant" || app.token(app.codeForm(code)).Error != "invalid_grant" {
+		t.Error("an app survived the password reset")
+	}
+	if app.mcp(untouched.AccessToken) != http.StatusOK || app.mcp(pat) != http.StatusOK {
+		t.Error("the reset ended access that it should keep")
+	}
+	if n := app.count(`SELECT count(*) FROM audit_logs WHERE action = 'app.disconnect' AND user_id = $1 AND actor_label = $2 AND metadata->>'reason' = 'The password was reset'`, user.ID, user.Email); n != 2 {
+		t.Errorf("%d audit entries for 2 connections", n)
+	}
+
+	// An approval that was already past the session check when the reset ended.
+	late := model.ConnectedApp{UserID: user.ID, ClientID: app.id, Name: "Example App", ReadOnly: true}
+	if _, err := env.AppRepo.Connect(ctx, late, session.PasswordVersion, app.redirect, "", nil); !errors.Is(err, repository.ErrPasswordChanged) {
+		t.Errorf("an approval from before the reset: %v", err)
 	}
 }
 
