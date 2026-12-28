@@ -39,7 +39,8 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -tags embed \
 # ── Runtime ───────────────────────────────────────────────────────────────
 FROM alpine:3.24
 
-RUN apk add --no-cache ca-certificates rsync tzdata && \
+# poppler-utils has pdftotext, which reads PDFs for AI agents.
+RUN apk add --no-cache ca-certificates poppler-utils rsync tzdata && \
     adduser -D -u 1000 filemonk && \
     mkdir -p /var/lib/filemonk/files && \
     chown -R filemonk:filemonk /var/lib/filemonk

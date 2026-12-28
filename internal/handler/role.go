@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -253,36 +252,4 @@ func roleEvent(r *http.Request, action model.AuditAction, previous *repository.R
 			Metadata:     metadata,
 		})
 	}
-}
-
-func resolveRoleSelection(
-	ctx context.Context,
-	roles *repository.AuthorizationRepository,
-	scope authorization.Scope,
-	roleID *uuid.UUID,
-	legacy model.Role,
-	defaultSlug string,
-) (*repository.RoleDefinition, error) {
-	if roleID != nil && *roleID != uuid.Nil {
-		role, err := roles.GetRole(ctx, *roleID)
-		if err != nil {
-			return nil, err
-		}
-		if role == nil || role.Scope != string(scope) {
-			return nil, repository.ErrRoleNotFound
-		}
-		return role, nil
-	}
-	slug := string(legacy)
-	if slug == "" {
-		slug = defaultSlug
-	}
-	role, err := roles.GetRoleByScopeAndSlug(ctx, string(scope), slug)
-	if err != nil {
-		return nil, err
-	}
-	if role == nil {
-		return nil, repository.ErrRoleNotFound
-	}
-	return role, nil
 }

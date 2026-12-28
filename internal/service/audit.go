@@ -194,6 +194,9 @@ func NewAuditLog(facts model.RequestFacts, entry AuditEntry) *model.AuditLog {
 		if _, exists := entry.Metadata["via"]; !exists && facts.Via != "" {
 			entry.Metadata["via"] = facts.Via
 		}
+		if facts.Client != "" {
+			entry.Metadata["client"] = facts.Client
+		}
 		if facts.ActorName != "" && entry.UserID != nil && facts.UserID != nil && *entry.UserID == *facts.UserID {
 			entry.Metadata["actor_name"] = facts.ActorName
 		}

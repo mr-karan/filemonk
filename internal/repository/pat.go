@@ -65,6 +65,18 @@ func (r *PersonalAccessTokenRepository) GetByToken(ctx context.Context, token st
 	return patToModel(result), nil
 }
 
+// GetByID also returns revoked and expired tokens. Check Status.
+func (r *PersonalAccessTokenRepository) GetByID(ctx context.Context, id uuid.UUID) (*model.PersonalAccessToken, error) {
+	result, err := r.db.Queries.GetPATByID(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to get personal access token by ID: %w", err)
+	}
+	return patToModel(result), nil
+}
+
 func (r *PersonalAccessTokenRepository) ListByUser(ctx context.Context, userID uuid.UUID, limit, offset int) ([]*model.PersonalAccessToken, int, error) {
 	total, err := r.db.Queries.CountPATsByUser(ctx, userID)
 	if err != nil {

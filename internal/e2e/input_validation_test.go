@@ -17,6 +17,7 @@ import (
 	"github.com/mr-karan/filemonk/internal/handler"
 	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/repository"
+	"github.com/mr-karan/filemonk/internal/service"
 	"github.com/mr-karan/filemonk/internal/testutil"
 )
 
@@ -158,7 +159,7 @@ func TestDatabaseFailureIsNotReportedAsMissing(t *testing.T) {
 	handler.NewShareHandler(operations, env.ShareLinkRepo, tree, env.ProjectRepo,
 		env.Settings, nil, nil, nil, handler.ShareUnlock{}, slog.New(slog.DiscardHandler), nil).
 		RegisterPublicRoutes(router, router, nil)
-	grants := handler.NewShareGrantHandler(env.ShareGrantRepo, tree, env.UserRepo, env.GroupRepo, nil, nil, nil)
+	grants := handler.NewShareGrantHandler(&service.ShareGrants{Grants: env.ShareGrantRepo, Tree: tree, Users: env.UserRepo, Groups: env.GroupRepo})
 	router.Get("/grants", func(w http.ResponseWriter, r *http.Request) {
 		grants.List(w, r.WithContext(middleware.WithProject(r.Context(), project)))
 	})

@@ -123,6 +123,7 @@ The creation response includes the token and its metadata.
 ```
 
 Every PAT starts with `fm_pat_`. Use it as a Bearer token exactly like a JWT.
+An [AI agent](../guides/agents.md) signs in at `/mcp` with the same token.
 The `fm_pat_` prefix selects the PAT lookup. Other bearer tokens are validated
 as JWTs. `GET /api/v1/tokens` lists yours
 (paginated), `DELETE /api/v1/tokens/{id}` revokes one and returns `204`.

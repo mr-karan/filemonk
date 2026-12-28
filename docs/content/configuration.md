@@ -262,6 +262,8 @@ deployments that need a cluster-wide ceiling should enforce one at the proxy.
 | `anonymous_upload_window` | duration | `"10m"` | Window for public file-drop uploads. |
 | `share_password_failures` | int | `5` | Failed password attempts per public share link. |
 | `share_password_window` | duration | `"1m"` | Window for failed share-link password attempts. |
+| `agent_calls` | int | `120` | Tool calls and file transfers by [AI agents](guides/agents.md), per access token. |
+| `agent_call_window` | duration | `"1m"` | Window for agent calls. |
 
 ### `settings`
 
@@ -311,6 +313,7 @@ deployments that need a cluster-wide ceiling should enforce one at the proxy.
 | `enable_metrics` | bool | `true` | Exposes the Prometheus metrics endpoint. |
 | `metrics_path` | string | `"/metrics"` | HTTP path for Prometheus scraping. |
 | `metrics_addr` | string | `""` | `host:port` for a separate metrics listener, such as `127.0.0.1:9100`. When set, the public server no longer serves metrics. Empty serves them on the public server. |
+| `enable_mcp` | bool | `true` | Lets [AI agents](guides/agents.md) work with files at `/mcp`, signed in with an access token. |
 
 ### `webhooks`
 

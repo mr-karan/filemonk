@@ -284,7 +284,7 @@ func (h *GroupHandler) GrantProject(w http.ResponseWriter, r *http.Request) {
 		BadRequest(w, "project_id is required")
 		return
 	}
-	role, err := resolveRoleSelection(r.Context(), h.roles, authorization.ScopeProject, req.RoleID, req.Role, "editor")
+	role, err := service.ResolveRole(r.Context(), h.roles, authorization.ScopeProject, req.RoleID, req.Role, "editor")
 	if err != nil {
 		BadRequest(w, "invalid role")
 		return

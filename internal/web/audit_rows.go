@@ -142,6 +142,8 @@ func auditViaLabel(via string) string {
 	switch via {
 	case "api":
 		return "API"
+	case "mcp":
+		return "Agent"
 	case "system":
 		return "System"
 	case "tus":

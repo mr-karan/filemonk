@@ -2,63 +2,34 @@ package handler
 
 import (
 	"encoding/json"
+	"errors"
 	"log/slog"
-	"maps"
 	"net/http"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
-	"github.com/mr-karan/filemonk/internal/authorization"
 	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/model"
-	"github.com/mr-karan/filemonk/internal/repository"
 	"github.com/mr-karan/filemonk/internal/service"
 )
 
 // ShareGrantHandler manages authenticated grants to users and groups.
 type ShareGrantHandler struct {
-	mail       *service.MailService
-	shareRepo  *repository.ShareGrantRepository
-	tree       *repository.TreeStore
-	userRepo   *repository.UserRepository
-	groupRepo  *repository.GroupRepository
-	roles      *repository.AuthorizationRepository
-	authorizer *authorization.Evaluator
+	grants *service.ShareGrants
 }
 
-func NewShareGrantHandler(
-	shareRepo *repository.ShareGrantRepository,
-	tree *repository.TreeStore,
-	userRepo *repository.UserRepository,
-	groupRepo *repository.GroupRepository,
-	roles *repository.AuthorizationRepository,
-	authorizer *authorization.Evaluator,
-	mail *service.MailService,
-) *ShareGrantHandler {
-	return &ShareGrantHandler{
-		mail:       mail,
-		shareRepo:  shareRepo,
-		tree:       tree,
-		userRepo:   userRepo,
-		groupRepo:  groupRepo,
-		roles:      roles,
-		authorizer: authorizer,
-	}
-}
-
-type ShareGrantSubject struct {
-	Type model.ShareSubjectType `json:"type"`
-	ID   uuid.UUID              `json:"id"`
+func NewShareGrantHandler(grants *service.ShareGrants) *ShareGrantHandler {
+	return &ShareGrantHandler{grants: grants}
 }
 
 type CreateShareGrantRequest struct {
-	ResourceType model.ResourceType  `json:"resource_type"`
-	ResourceID   uuid.UUID           `json:"resource_id"`
-	Role         model.Role          `json:"role"`
-	RoleID       *uuid.UUID          `json:"role_id,omitempty"`
-	Subjects     []ShareGrantSubject `json:"subjects"`
+	ResourceType model.ResourceType     `json:"resource_type"`
+	ResourceID   uuid.UUID              `json:"resource_id"`
+	Role         model.Role             `json:"role"`
+	RoleID       *uuid.UUID             `json:"role_id,omitempty"`
+	Subjects     []service.GrantSubject `json:"subjects"`
 }
 
 func (h *ShareGrantHandler) Create(w http.ResponseWriter, r *http.Request) {
@@ -76,138 +47,30 @@ func (h *ShareGrantHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !req.ResourceType.IsValid() || req.ResourceID == uuid.Nil {
-		BadRequest(w, "invalid resource")
-		return
-	}
-
-	role, err := resolveRoleSelection(r.Context(), h.roles, authorization.ScopeShare, req.RoleID, req.Role, "viewer")
+	grants, err := h.grants.Create(r.Context(), user, middleware.RequestFacts(r.Context()), project, service.GrantRequest{
+		ResourceType: req.ResourceType, ResourceID: req.ResourceID,
+		Role: req.Role, RoleID: req.RoleID, Subjects: req.Subjects,
+	})
 	if err != nil {
-		BadRequest(w, "invalid role")
+		writeGrantError(w, err, "failed to create share grants")
 		return
-	}
-	allowed, err := h.authorizer.CanAssignRole(r.Context(), authorization.PrincipalFromUser(user), project.ID, role.Permissions)
-	if err != nil {
-		InternalError(w, "failed to validate role assignment")
-		return
-	}
-	if !allowed {
-		Forbidden(w, "cannot grant permissions you do not have")
-		return
-	}
-
-	if len(req.Subjects) == 0 {
-		BadRequest(w, "subjects are required")
-		return
-	}
-
-	metadata, err := h.tree.ResourceAuditMetadata(r.Context(), project.ID, req.ResourceType, req.ResourceID)
-	if err != nil {
-		InternalError(w, "failed to get resource")
-		return
-	}
-	if metadata == nil {
-		NotFound(w, "resource not found")
-		return
-	}
-
-	userIDs := make([]uuid.UUID, 0)
-	groupIDs := make([]uuid.UUID, 0)
-	for _, subject := range req.Subjects {
-		if !subject.Type.IsValid() || subject.ID == uuid.Nil {
-			BadRequest(w, "invalid subject")
-			return
-		}
-		switch subject.Type {
-		case model.ShareSubjectUser:
-			userIDs = append(userIDs, subject.ID)
-		case model.ShareSubjectGroup:
-			groupIDs = append(groupIDs, subject.ID)
-		}
-	}
-
-	recipientLabels := make(map[ShareGrantSubject]string)
-	if len(userIDs) > 0 {
-		users, err := h.userRepo.GetByIDs(r.Context(), userIDs)
-		if err != nil {
-			InternalError(w, "failed to validate users")
-			return
-		}
-		for _, id := range userIDs {
-			if users[id] == nil {
-				NotFound(w, "user not found: "+id.String())
-				return
-			}
-			recipientLabels[ShareGrantSubject{Type: model.ShareSubjectUser, ID: id}] = users[id].Email
-		}
-	}
-
-	if len(groupIDs) > 0 {
-		groups, err := h.groupRepo.GetByIDs(r.Context(), groupIDs)
-		if err != nil {
-			InternalError(w, "failed to validate groups")
-			return
-		}
-		for _, id := range groupIDs {
-			if groups[id] == nil {
-				NotFound(w, "group not found: "+id.String())
-				return
-			}
-			recipientLabels[ShareGrantSubject{Type: model.ShareSubjectGroup, ID: id}] = groups[id].Name
-		}
-	}
-
-	newIDs := make([]uuid.UUID, len(req.Subjects))
-	grants := make([]*model.ShareGrant, 0, len(req.Subjects))
-	for i, subject := range req.Subjects {
-		newIDs[i] = repository.NewUUID()
-		grants = append(grants, &model.ShareGrant{
-			ID:           newIDs[i],
-			ProjectID:    project.ID,
-			ResourceType: req.ResourceType,
-			ResourceID:   req.ResourceID,
-			SubjectType:  subject.Type,
-			SubjectID:    subject.ID,
-			RoleID:       role.ID,
-			Role:         model.Role(role.Slug),
-			RoleName:     role.DisplayName,
-			CreatedBy:    user.ID,
-		})
-	}
-
-	metadata["role"], metadata["role_id"] = role.Slug, role.ID
-	facts := middleware.RequestFacts(r.Context())
-	if err := h.shareRepo.CreateBatch(r.Context(), grants, func(grants []*model.ShareGrant) *model.AuditLog {
-		recipients := make([]map[string]string, 0, len(grants))
-		for _, grant := range grants {
-			recipients = append(recipients, map[string]string{
-				"type": string(grant.SubjectType), "id": grant.SubjectID.String(),
-				"name":     recipientLabels[ShareGrantSubject{Type: grant.SubjectType, ID: grant.SubjectID}],
-				"grant_id": grant.ID.String(),
-			})
-		}
-		metadata["recipients"] = recipients
-		return service.NewAuditLog(facts, service.AuditEntry{
-			UserID:       &user.ID,
-			Action:       model.AuditShareGrant,
-			ResourceType: string(req.ResourceType),
-			ResourceID:   req.ResourceID,
-			ProjectID:    project.ID,
-			Metadata:     metadata,
-		})
-	}); err != nil {
-		InternalError(w, "failed to create share grants")
-		return
-	}
-
-	for i, grant := range grants {
-		// An upsert keeps the old ID when it only changes an existing role.
-		if grant.ID == newIDs[i] && grant.SubjectType == model.ShareSubjectUser && grant.SubjectID != user.ID {
-			h.mail.SendShared(user.Name, grant.ID)
-		}
 	}
 
 	Created(w, grants)
+}
+
+func writeGrantError(w http.ResponseWriter, err error, fallback string) {
+	refusal, ok := errors.AsType[*service.GrantError](err)
+	switch {
+	case !ok:
+		InternalError(w, fallback)
+	case errors.Is(refusal, service.ErrGrantDenied):
+		Forbidden(w, refusal.Message)
+	case errors.Is(refusal, service.ErrGrantMissing):
+		NotFound(w, refusal.Message)
+	default:
+		BadRequest(w, refusal.Message)
+	}
 }
 
 type ShareGrantSubjectResponse struct {
@@ -253,7 +116,7 @@ func (h *ShareGrantHandler) List(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	grants, err := h.shareRepo.ListByResource(r.Context(), resourceType, resourceID)
+	grants, err := h.grants.Grants.ListByResource(r.Context(), resourceType, resourceID)
 	if err != nil {
 		InternalError(w, "failed to list share grants")
 		return
@@ -279,13 +142,13 @@ func (h *ShareGrantHandler) List(w http.ResponseWriter, r *http.Request) {
 		groupIDs = append(groupIDs, id)
 	}
 
-	users, err := h.userRepo.GetByIDs(r.Context(), userIDs)
+	users, err := h.grants.Users.GetByIDs(r.Context(), userIDs)
 	if err != nil {
 		InternalError(w, "failed to load share users")
 		return
 	}
 
-	groups, err := h.groupRepo.GetByIDs(r.Context(), groupIDs)
+	groups, err := h.grants.Groups.GetByIDs(r.Context(), groupIDs)
 	if err != nil {
 		InternalError(w, "failed to load share groups")
 		return
@@ -341,56 +204,8 @@ func (h *ShareGrantHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	grant, err := h.shareRepo.GetByID(r.Context(), id)
-	if err != nil {
-		InternalError(w, "failed to get share grant")
-		return
-	}
-	if grant == nil || grant.ProjectID != project.ID {
-		NotFound(w, "share grant not found")
-		return
-	}
-
-	metadata := model.JSONB{
-		"grant_id": grant.ID, "subject_type": grant.SubjectType, "subject_id": grant.SubjectID,
-		"role": grant.Role, "role_id": grant.RoleID,
-	}
-	switch grant.SubjectType {
-	case model.ShareSubjectUser:
-		subject, err := h.userRepo.GetByID(r.Context(), grant.SubjectID)
-		if err != nil {
-			slog.WarnContext(r.Context(), "failed to get revoked grant recipient", "error", err)
-		}
-		if subject != nil {
-			metadata["recipients"] = subject.Email
-		}
-	case model.ShareSubjectGroup:
-		subject, err := h.groupRepo.GetByID(r.Context(), grant.SubjectID)
-		if err != nil {
-			slog.WarnContext(r.Context(), "failed to get revoked grant recipient", "error", err)
-		}
-		if subject != nil {
-			metadata["recipients"] = subject.Name
-		}
-	}
-	resource, err := h.tree.ResourceAuditMetadata(r.Context(), project.ID, grant.ResourceType, grant.ResourceID)
-	if err != nil {
-		slog.WarnContext(r.Context(), "failed to get revoked grant resource", "error", err)
-	}
-	maps.Copy(metadata, resource)
-
-	facts := middleware.RequestFacts(r.Context())
-	if err := h.shareRepo.Delete(r.Context(), id, func(uuid.UUID) *model.AuditLog {
-		return service.NewAuditLog(facts, service.AuditEntry{
-			UserID:       &user.ID,
-			Action:       model.AuditShareRevoke,
-			ResourceType: string(grant.ResourceType),
-			ResourceID:   grant.ResourceID,
-			ProjectID:    project.ID,
-			Metadata:     metadata,
-		})
-	}); err != nil {
-		InternalError(w, "failed to delete share grant")
+	if err := h.grants.Revoke(r.Context(), user, middleware.RequestFacts(r.Context()), project, id); err != nil {
+		writeGrantError(w, err, "failed to delete share grant")
 		return
 	}
 
@@ -400,17 +215,17 @@ func (h *ShareGrantHandler) Delete(w http.ResponseWriter, r *http.Request) {
 func (h *ShareGrantHandler) resourceBelongsToProject(r *http.Request, projectID uuid.UUID, resourceType model.ResourceType, resourceID uuid.UUID) (bool, error) {
 	switch resourceType {
 	case model.ResourceTypeFile:
-		file, err := h.tree.GetFile(r.Context(), resourceID)
+		file, err := h.grants.Tree.GetFile(r.Context(), resourceID)
 		if err != nil || file == nil {
 			return false, err
 		}
-		folder, err := h.tree.GetFolder(r.Context(), file.FolderID)
+		folder, err := h.grants.Tree.GetFolder(r.Context(), file.FolderID)
 		if err != nil || folder == nil {
 			return false, err
 		}
 		return folder.ProjectID == projectID, nil
 	case model.ResourceTypeFolder:
-		folder, err := h.tree.GetFolder(r.Context(), resourceID)
+		folder, err := h.grants.Tree.GetFolder(r.Context(), resourceID)
 		if err != nil || folder == nil {
 			return false, err
 		}

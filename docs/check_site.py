@@ -2,9 +2,11 @@
 """Check the built site: links, page metadata, images, and third-party requests.
 
 `zensical build --strict` checks only the links between Markdown files. This
-reads the HTML it wrote, so it also covers the landing page and the theme.
+reads the HTML it wrote, so it also covers the landing page and the theme. It also
+checks that llms.txt lists every page and links to nothing that is gone.
 """
 
+import re
 import sys
 from collections import defaultdict
 from html.parser import HTMLParser
@@ -12,6 +14,8 @@ from pathlib import Path
 from urllib.parse import unquote, urldefrag, urljoin, urlsplit
 
 SITE_URL = "https://filemonk.mrkaran.dev/"
+# Pages that llms.txt leaves out: the landing page, the index, and plans.
+UNLISTED = {SITE_URL, SITE_URL + "docs/", SITE_URL + "roadmap/"}
 # Attributes that make the browser fetch something when the page loads.
 LOADED = {"img": ["src"], "script": ["src"], "source": ["src"], "iframe": ["src"], "video": ["src", "poster"]}
 LOADED_RELS = {"stylesheet", "icon", "apple-touch-icon", "preload", "modulepreload", "preconnect", "dns-prefetch"}
@@ -99,6 +103,11 @@ def check(site):
                 report(f"broken link {link}")
             elif fragment and path in pages and unquote(fragment) not in pages[path].ids:
                 report(f"broken anchor {link}")
+
+    listed = set(re.findall(r"\]\((%s[^)]*)\)" % re.escape(SITE_URL), (site / "llms.txt").read_text(encoding="utf-8")))
+    built = {page.canonical for page in pages.values() if page.canonical}
+    problems += [f"llms.txt: broken link {url}" for url in sorted(listed - built)]
+    problems += [f"llms.txt: does not list {url}" for url in sorted(built - listed - UNLISTED)]
 
     for (key, value), names in seen.items():
         if len(names) > 1:

@@ -173,6 +173,30 @@ func (q *Queries) GetPATByHash(ctx context.Context, tokenHash string) (PersonalA
 	return i, err
 }
 
+const getPATByID = `-- name: GetPATByID :one
+SELECT id, user_id, name, token_hash, created_at, expires_at, last_used_at, revoked_at, project_id, read_only, admin, expiry_notified FROM personal_access_tokens WHERE id = $1
+`
+
+func (q *Queries) GetPATByID(ctx context.Context, id uuid.UUID) (PersonalAccessToken, error) {
+	row := q.db.QueryRow(ctx, getPATByID, id)
+	var i PersonalAccessToken
+	err := row.Scan(
+		&i.ID,
+		&i.UserID,
+		&i.Name,
+		&i.TokenHash,
+		&i.CreatedAt,
+		&i.ExpiresAt,
+		&i.LastUsedAt,
+		&i.RevokedAt,
+		&i.ProjectID,
+		&i.ReadOnly,
+		&i.Admin,
+		&i.ExpiryNotified,
+	)
+	return i, err
+}
+
 const getRefreshToken = `-- name: GetRefreshToken :one
 SELECT id, user_id, token_hash, expires_at, created_at, revoked_at, family_id, replaced_by FROM refresh_tokens
 WHERE token_hash = $1 AND revoked_at IS NULL AND expires_at > NOW()

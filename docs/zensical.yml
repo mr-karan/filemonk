@@ -82,6 +82,7 @@ nav:
       - Resumable uploads: api/resumable-uploads.md
       - WebDAV: api/webdav.md
       - Service accounts and automation: guides/service-accounts.md
+      - Connect an AI agent: guides/agents.md
       - Webhooks: guides/webhooks.md
   - Operate:
       - Upgrading: operations/upgrading.md

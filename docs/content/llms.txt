@@ -1,0 +1,42 @@
+# FileMonk
+
+> FileMonk is a self-hosted file-sharing server for teams: one Go binary, PostgreSQL, and local disk or S3 storage. Files live in projects. People, service accounts, and AI agents reach them through roles.
+
+AI agents work with files over MCP at `https://<your-filemonk-address>/mcp`, signed in with a FileMonk access token. Scripts use the REST API at `/api/v1` or WebDAV at `/dav/<project>`.
+
+## Automate
+
+- [Connect an AI agent](https://filemonk.mrkaran.dev/guides/agents/): MCP address, setup for each app, tools, limits
+- [REST API](https://filemonk.mrkaran.dev/api/overview/): tokens, endpoints, errors
+- [OpenAPI description](https://raw.githubusercontent.com/mr-karan/filemonk/main/openapi.yaml): every REST endpoint
+- [Resumable uploads](https://filemonk.mrkaran.dev/api/resumable-uploads/): protocol for large files
+- [WebDAV](https://filemonk.mrkaran.dev/api/webdav/): mount a project, or use rclone
+- [Service accounts](https://filemonk.mrkaran.dev/guides/service-accounts/): tokens for CI jobs and unattended agents
+- [Webhooks](https://filemonk.mrkaran.dev/guides/webhooks/): send file and folder changes to another system
+
+## Install and configure
+
+- [Quick start](https://filemonk.mrkaran.dev/getting-started/): run FileMonk with Docker Compose
+- [Deployment](https://filemonk.mrkaran.dev/deployment/): server, reverse proxy, storage
+- [Configuration](https://filemonk.mrkaran.dev/configuration/): every setting and its environment variable
+- [Authentication](https://filemonk.mrkaran.dev/features/authentication/): invitations, passwords, single sign-on
+- [Roles and teams](https://filemonk.mrkaran.dev/features/rbac/): who can do what
+- [Storage and retention](https://filemonk.mrkaran.dev/features/storage/): buckets, limits, file lifetimes, trash
+
+## Use
+
+- [Uploads](https://filemonk.mrkaran.dev/features/uploads/): browser uploads, duplicate names, resuming
+- [Sharing](https://filemonk.mrkaran.dev/features/sharing/): public links, file drops, people and teams
+- [File previews](https://filemonk.mrkaran.dev/features/previews/): what opens in the browser
+- [Version history](https://filemonk.mrkaran.dev/features/versions/): earlier copies of a file
+
+## Operate
+
+- [Upgrading](https://filemonk.mrkaran.dev/operations/upgrading/): move to a new release
+- [Backups](https://filemonk.mrkaran.dev/operations/backups/): back up the database and files, and test the restore
+- [Monitoring](https://filemonk.mrkaran.dev/operations/monitoring/): health checks, metrics, alerts
+
+## Optional
+
+- [Architecture](https://filemonk.mrkaran.dev/architecture/): how the parts fit
+- [Development](https://filemonk.mrkaran.dev/development/): build from source and run the tests

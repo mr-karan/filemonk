@@ -184,6 +184,11 @@ func (a *Authenticator) patUser(ctx context.Context, token, email string) (*mode
 	if err != nil {
 		return nil, nil, fmt.Errorf("load personal access token: %w", err)
 	}
+	return a.patOwner(ctx, pat, email)
+}
+
+// patOwner returns the account behind a usable token.
+func (a *Authenticator) patOwner(ctx context.Context, pat *model.PersonalAccessToken, email string) (*model.User, *authenticatedPAT, error) {
 	if pat == nil {
 		return nil, nil, auth.ErrInvalidToken
 	}

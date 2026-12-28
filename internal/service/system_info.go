@@ -108,6 +108,8 @@ func DescribeSystem(c *config.Config) SystemInfo {
 					Value: rateLimitLabel(c.RateLimit.AnonymousUploads, c.RateLimit.AnonymousUploadWindow, "link and address")},
 				{Key: "rate_limit.share_password_failures", Label: "Share link password failures",
 					Value: rateLimitLabel(c.RateLimit.SharePasswordFailures, c.RateLimit.SharePasswordWindow, "link")},
+				{Key: "rate_limit.agent_calls", Label: "Agent calls",
+					Value: rateLimitLabel(c.RateLimit.AgentCalls, c.RateLimit.AgentCallWindow, "access token")},
 			},
 		},
 		{
@@ -125,6 +127,7 @@ func DescribeSystem(c *config.Config) SystemInfo {
 				{Key: "features.enable_metrics", Label: "Prometheus metrics", Value: yesNo(c.Features.EnableMetrics)},
 				{Key: "features.metrics_path", Label: "Metrics path", Value: c.Features.MetricsPath},
 				{Key: "features.metrics_addr", Label: "Metrics listener", Value: orNone(c.Features.MetricsAddr, "the public server")},
+				{Key: "features.enable_mcp", Label: "Agent access (MCP)", Value: yesNo(c.Features.EnableMCP)},
 			},
 		},
 		{

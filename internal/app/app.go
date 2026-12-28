@@ -16,6 +16,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	chimw "github.com/go-chi/chi/v5/middleware"
 
+	"github.com/mr-karan/filemonk/internal/agent"
 	"github.com/mr-karan/filemonk/internal/auth"
 	"github.com/mr-karan/filemonk/internal/authorization"
 	"github.com/mr-karan/filemonk/internal/config"
@@ -247,6 +248,7 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 	resetCooldown := ratelimit.New(rl.PasswordResets, rl.PasswordResetWindow)
 	dropLimiter := ratelimit.New(rl.AnonymousUploads, rl.AnonymousUploadWindow)
 	sharePasswordLimiter := ratelimit.New(rl.SharePasswordFailures, rl.SharePasswordWindow)
+	agentCalls := ratelimit.New(rl.AgentCalls, rl.AgentCallWindow)
 
 	// Said out loud at boot. A limiter switched off is a deliberate act, and
 	// six months later nobody remembers which environment it was done in.
@@ -259,13 +261,18 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 		{"rate_limit.password_resets", "one address can flood a colleague's mailbox", rl.PasswordResets},
 		{"rate_limit.anonymous_uploads", "a public file-drop link accepts uploads without a ceiling", rl.AnonymousUploads},
 		{"rate_limit.share_password_failures", "public share password guessing is unbounded", rl.SharePasswordFailures},
+		{"rate_limit.agent_calls", "one agent can keep the server busy", rl.AgentCalls},
 	} {
 		if off.limit <= 0 {
 			logger.Warn("a rate limiter is disabled", "key", off.key, "risk", off.risk)
 		}
 	}
 
-	shareGrantHandler := handler.NewShareGrantHandler(shareGrantRepo, tree, userRepo, groupRepo, authorizationRepo, authorizer, mailService)
+	shareGrants := &service.ShareGrants{
+		Grants: shareGrantRepo, Tree: tree, Users: userRepo, Groups: groupRepo,
+		Roles: authorizationRepo, Authorizer: authorizer, Mail: mailService,
+	}
+	shareGrantHandler := handler.NewShareGrantHandler(shareGrants)
 	sharedHandler := handler.NewSharedHandler(operations, shareGrantRepo, tree, projectRepo)
 	passwordLogin := service.PasswordLogin{
 		Users:    userRepo,
@@ -354,6 +361,7 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 		Webhooks:            webhooks,
 		WebhookRepo:         webhookRepo,
 		RegistrationEnabled: cfg.Features.EnableRegistration,
+		AgentAccess:         cfg.Features.EnableMCP,
 		OIDCProviders:       oidcProviders,
 	})
 	if err != nil {
@@ -636,6 +644,16 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 		r.HandleFunc("/*", webdavHandler.ServeHTTP)
 		r.HandleFunc("/", webdavHandler.ServeHTTP)
 	})
+
+	if cfg.Features.EnableMCP {
+		agents := agent.New(agent.Deps{
+			Files: operations, Tree: tree, Projects: projectRepo, Grants: shareGrants, Authorizer: authorizer,
+			Auth: authMW, BaseURLs: baseURLs, Calls: agentCalls, Secret: cfg.Auth.JWTSecret, Version: opts.Version, Logger: logger,
+		})
+		r.With(middleware.RequestBodyLimit(agent.MaxRequestBytes, cfg.Server.ReadTimeout), authMW.AgentAuth).Handle(middleware.MCPPath, agents)
+		r.With(bodyLimit).Get(agent.TransferPath, agents.Download)
+		r.With(uploadTimeout).Put(agent.TransferPath, agents.Upload)
+	}
 
 	r.With(bodyLimit).Mount("/", webServer.Routes())
 
