@@ -179,7 +179,7 @@ func (s *AuditService) writeBatch(ctx context.Context, entries []*model.AuditLog
 // and events written with their change are both built here.
 func NewAuditLog(facts model.RequestFacts, entry AuditEntry) *model.AuditLog {
 	entry.fillFromRequest(facts)
-	if facts.TokenID != uuid.Nil || facts.Via != "" || (facts.ActorName != "" && entry.UserID != nil) {
+	if facts.TokenID != uuid.Nil || facts.ConnectionID != uuid.Nil || facts.Via != "" || (facts.ActorName != "" && entry.UserID != nil) {
 		if entry.Metadata == nil {
 			entry.Metadata = make(model.JSONB)
 		}
@@ -190,6 +190,9 @@ func NewAuditLog(facts model.RequestFacts, entry AuditEntry) *model.AuditLog {
 				key = "actor_token_id"
 			}
 			entry.Metadata[key] = facts.TokenID
+		}
+		if facts.ConnectionID != uuid.Nil {
+			entry.Metadata["connection_id"] = facts.ConnectionID
 		}
 		if _, exists := entry.Metadata["via"]; !exists && facts.Via != "" {
 			entry.Metadata["via"] = facts.Via

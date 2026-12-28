@@ -1,0 +1,15 @@
+{{ define "page-authorize-done" }}
+{{ template "bare-header" . }}
+
+<div class="centered-page">
+	<div class="empty">
+		<h1>{{ .Heading }}</h1>
+		<p>{{ .Detail }}</p>
+		<div class="page-actions">
+			<a href="{{ .Return }}" class="button" data-cy="authorize-return">Return to {{ .App }}</a>
+		</div>
+	</div>
+</div>
+
+{{ template "bare-footer" . }}
+{{ end }}

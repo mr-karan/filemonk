@@ -544,6 +544,30 @@ type MailRecipient struct {
 	EmailNotifications bool      `db:"email_notifications" json:"email_notifications"`
 }
 
+type OauthConnection struct {
+	ID         uuid.UUID          `db:"id" json:"id"`
+	UserID     uuid.UUID          `db:"user_id" json:"user_id"`
+	ClientID   string             `db:"client_id" json:"client_id"`
+	ClientName string             `db:"client_name" json:"client_name"`
+	ProjectID  pgtype.UUID        `db:"project_id" json:"project_id"`
+	ReadOnly   bool               `db:"read_only" json:"read_only"`
+	CreatedAt  time.Time          `db:"created_at" json:"created_at"`
+	LastUsedAt pgtype.Timestamptz `db:"last_used_at" json:"last_used_at"`
+	RevokedAt  pgtype.Timestamptz `db:"revoked_at" json:"revoked_at"`
+}
+
+type OauthToken struct {
+	ID            uuid.UUID          `db:"id" json:"id"`
+	ConnectionID  uuid.UUID          `db:"connection_id" json:"connection_id"`
+	Kind          string             `db:"kind" json:"kind"`
+	TokenHash     string             `db:"token_hash" json:"token_hash"`
+	RedirectUri   *string            `db:"redirect_uri" json:"redirect_uri"`
+	CodeChallenge *string            `db:"code_challenge" json:"code_challenge"`
+	ExpiresAt     time.Time          `db:"expires_at" json:"expires_at"`
+	UsedAt        pgtype.Timestamptz `db:"used_at" json:"used_at"`
+	CreatedAt     time.Time          `db:"created_at" json:"created_at"`
+}
+
 type PendingObjectDeletion struct {
 	ID                 uuid.UUID   `db:"id" json:"id"`
 	StorageKey         string      `db:"storage_key" json:"storage_key"`

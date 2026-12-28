@@ -7,14 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/http"
 	"net/netip"
 	"net/url"
 	"os"
-	"slices"
 	"strings"
-	"syscall"
 	"time"
+
+	"github.com/mr-karan/filemonk/internal/outbound"
 )
 
 const (
@@ -23,88 +22,19 @@ const (
 	webhookMaxURLLength = 2048
 )
 
-var (
-	errWebhookAddress   = errors.New("address is not allowed")
-	errWebhookPlainHTTP = errors.New("plain HTTP is only allowed to the configured private ranges")
-)
-
-// Special-purpose ranges from the IANA registries that a webhook must not
-// reach. In IPv6 everything outside 2000::/3 is refused before this list.
-var webhookBlockedRanges = parsePrefixes(
-	"0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12",
-	"192.0.0.0/24", "192.0.2.0/24", "192.88.99.0/24", "192.168.0.0/16", "198.18.0.0/15",
-	"198.51.100.0/24", "203.0.113.0/24", "224.0.0.0/4", "240.0.0.0/4",
-	"168.63.129.16/32", // Azure's metadata service, a public address
-	"2001::/23", "2001:db8::/32", "2002::/16", "3fff::/20",
-)
-
-var globalIPv6 = netip.MustParsePrefix("2000::/3")
-
-func parsePrefixes(ranges ...string) []netip.Prefix {
-	prefixes := make([]netip.Prefix, len(ranges))
-	for i, r := range ranges {
-		prefixes[i] = netip.MustParsePrefix(r)
-	}
-	return prefixes
-}
-
 // webhookNetwork decides which addresses a webhook may reach.
-type webhookNetwork struct {
-	allowed []netip.Prefix
-}
+type webhookNetwork struct{ outbound.Network }
 
 func newWebhookNetwork(allowedRanges []string) (webhookNetwork, error) {
-	var network webhookNetwork
+	allowed := make([]netip.Prefix, 0, len(allowedRanges))
 	for _, raw := range allowedRanges {
 		prefix, err := netip.ParsePrefix(strings.TrimSpace(raw))
 		if err != nil || prefix.Addr().Is4In6() {
-			return network, fmt.Errorf("webhooks.allowed_ranges entry %q must be a range such as 10.0.0.0/8 or fd00::/8", raw)
+			return webhookNetwork{}, fmt.Errorf("webhooks.allowed_ranges entry %q must be a range such as 10.0.0.0/8 or fd00::/8", raw)
 		}
-		network.allowed = append(network.allowed, prefix)
+		allowed = append(allowed, prefix)
 	}
-	return network, nil
-}
-
-func (n webhookNetwork) check(scheme string, addr netip.Addr) error {
-	addr = addr.Unmap()
-	contains := func(prefix netip.Prefix) bool { return prefix.Contains(addr) }
-	switch {
-	case slices.ContainsFunc(n.allowed, contains):
-		return nil
-	case scheme != "https":
-		return errWebhookPlainHTTP
-	case addr.Is6() && !globalIPv6.Contains(addr), slices.ContainsFunc(webhookBlockedRanges, contains):
-		return errWebhookAddress
-	default:
-		return nil
-	}
-}
-
-// client checks the address the socket connects to, after the DNS lookup, so
-// a name that changes its answer gains nothing.
-func (n webhookNetwork) client(scheme string, resolver *net.Resolver) *http.Client {
-	dialer := &net.Dialer{
-		Resolver: resolver,
-		Control: func(_, address string, _ syscall.RawConn) error {
-			target, err := netip.ParseAddrPort(address)
-			if err != nil {
-				return errWebhookAddress
-			}
-			return n.check(scheme, target.Addr())
-		},
-	}
-	return &http.Client{
-		Timeout:       webhookTimeout,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		Transport: &http.Transport{
-			// A proxy would hide the real address from the check.
-			Proxy:                  nil,
-			DialContext:            dialer.DialContext,
-			DisableKeepAlives:      true,
-			DisableCompression:     true,
-			MaxResponseHeaderBytes: webhookAnswerLimit,
-		},
-	}
+	return webhookNetwork{outbound.Network{Allowed: allowed}}, nil
 }
 
 // checkURL returns an error a project admin can act on. Names are resolved and
@@ -120,7 +50,7 @@ func (n webhookNetwork) checkURL(raw string) error {
 	switch target.Scheme {
 	case "https":
 	case "http":
-		if len(n.allowed) == 0 {
+		if len(n.Allowed) == 0 {
 			return errors.New("url must use https")
 		}
 	default:
@@ -133,7 +63,7 @@ func (n webhookNetwork) checkURL(raw string) error {
 		return errors.New("url must not contain a fragment")
 	}
 	if addr, err := netip.ParseAddr(target.Hostname()); err == nil {
-		if err := n.check(target.Scheme, addr); err != nil {
+		if err := n.Check(target.Scheme, addr); err != nil {
 			return fmt.Errorf("url cannot be used: %w", err)
 		}
 	}
@@ -148,10 +78,10 @@ func webhookFailureReason(err error) string {
 	var hostnameError x509.HostnameError
 	var recordError tls.RecordHeaderError
 	switch {
-	case errors.Is(err, errWebhookAddress):
-		return errWebhookAddress.Error()
-	case errors.Is(err, errWebhookPlainHTTP):
-		return errWebhookPlainHTTP.Error()
+	case errors.Is(err, outbound.ErrAddress):
+		return outbound.ErrAddress.Error()
+	case errors.Is(err, outbound.ErrPlainHTTP):
+		return outbound.ErrPlainHTTP.Error()
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, os.ErrDeadlineExceeded):
 		return "no answer within 10 seconds"
 	case errors.As(err, &dnsError):

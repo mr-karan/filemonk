@@ -22,13 +22,15 @@ type Authenticator struct {
 	userRepo   *repository.UserRepository
 	patRepo    *repository.PersonalAccessTokenRepository
 	patUsage   *patUsageTracker
+	apps       *repository.ConnectedAppRepository
 	sessions   *repository.TokenRepository
 	baseURL    string
 }
 
-func NewAuthenticator(jwtManager *auth.JWTManager, users *repository.UserRepository, pats *repository.PersonalAccessTokenRepository, sessions *repository.TokenRepository, baseURL string) *Authenticator {
+func NewAuthenticator(jwtManager *auth.JWTManager, users *repository.UserRepository, pats *repository.PersonalAccessTokenRepository, apps *repository.ConnectedAppRepository, sessions *repository.TokenRepository, baseURL string) *Authenticator {
 	return &Authenticator{
 		jwtManager: jwtManager, userRepo: users, patRepo: pats, patUsage: newPATUsageTracker(),
+		apps:     apps,
 		sessions: sessions, baseURL: baseURL,
 	}
 }
@@ -207,7 +209,7 @@ func (a *Authenticator) patOwner(ctx context.Context, pat *model.PersonalAccessT
 		return nil, nil, auth.ErrInvalidToken
 	}
 
-	a.touchPATLastUsed(ctx, pat.ID)
+	a.touchLastUsed(ctx, pat.ID, a.patRepo.TouchLastUsed)
 	user.IsAdmin = user.IsAdmin && pat.Admin
 	return user, &authenticatedPAT{PATScope: pat.PATScope, ID: pat.ID}, nil
 }
@@ -256,11 +258,11 @@ func (t *patUsageTracker) shouldTouch(id uuid.UUID, now time.Time) bool {
 	return true
 }
 
-func (a *Authenticator) touchPATLastUsed(ctx context.Context, id uuid.UUID) {
+func (a *Authenticator) touchLastUsed(ctx context.Context, id uuid.UUID, touch func(context.Context, uuid.UUID) error) {
 	if !a.patUsage.shouldTouch(id, time.Now()) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
-	_ = a.patRepo.TouchLastUsed(ctx, id)
+	_ = touch(ctx, id)
 }

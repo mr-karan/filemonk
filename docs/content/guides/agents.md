@@ -1,22 +1,48 @@
 ---
 title: Connect an AI agent
 description: >-
-  Let Claude Code, Codex, Cursor, or any MCP client find, read, write, and share
-  FileMonk files with a scoped access token.
+  Let ChatGPT, Claude, Claude Code, Codex, Cursor, or any MCP client find, read,
+  write, and share FileMonk files.
 ---
 
 # Connect an AI agent
 
 An AI agent can work with your FileMonk files over the
-[Model Context Protocol](https://modelcontextprotocol.io) (MCP). It signs in with
-an access token, has the same permissions as the account that owns the token, and
-leaves the same audit trail.
+[Model Context Protocol](https://modelcontextprotocol.io) (MCP). It has the same
+permissions as your account, within the limits you choose, and leaves the same
+audit trail.
 
 The address is your FileMonk address followed by `/mcp`:
 
 ```text
 https://files.example.com/mcp
 ```
+
+There are two ways to connect:
+
+- **Sign in** from ChatGPT, Claude, or Claude Code. You approve the app in your browser.
+- **Create a token** for Codex, Cursor, scripts, and agents that work on their own.
+
+## Sign in from an app
+
+1. Add the address to the app:
+    - **ChatGPT** and **Claude:** add a custom connector in the settings and paste
+      the address.
+    - **Claude Code:** run
+      `claude mcp add --transport http filemonk https://files.example.com/mcp`, then
+      open `/mcp` and choose **filemonk**.
+2. The app opens FileMonk in your browser. Sign in if FileMonk asks.
+3. Check the app's name and address. Keep **Read only**, or choose **Read and write**
+   to let it change files. Choose one project, or all of them.
+4. Select **Allow**.
+
+**Account > Access tokens** shows the address to copy and lists your connected apps.
+**Disconnect** ends an app's access immediately. An app that you do not use for 30
+days has to ask again.
+
+ChatGPT, and Claude on the web and desktop, connect from the internet, so they must
+be able to reach your FileMonk address. FileMonk loads the app's description from the
+app's own website, so your server needs outgoing HTTPS.
 
 ## Create a token
 
@@ -88,12 +114,9 @@ Choose the **Streamable HTTP** transport and send the token in this header:
 Authorization: Bearer fm_pat_...
 ```
 
-An app that runs in the cloud, such as Claude on the web, connects from the
-internet, so it must be able to reach your FileMonk address.
-
 ## What an agent can do
 
-| Tool | What it does | Token |
+| Tool | What it does | Access |
 | --- | --- | --- |
 | `browse` | Lists projects, shared items, folders, and the trash. Shows the versions and sharing of a file. | Any |
 | `search` | Finds files and folders by name in every project the account can open. | Any |
@@ -128,14 +151,17 @@ run the binary yourself, install `poppler-utils`.
 
 An agent that can run commands moves large files through a link, for example with
 `curl -T plan.pdf URL`. A link works for five minutes, for one file, without
-signing in. It stops working when the token is revoked or the account loses access
-to the file.
+signing in. It stops working when the token is revoked, the app is disconnected, or
+the account loses access to the file.
 
 ## How your files stay safe
 
 - **Your roles apply.** Each call goes through the same permission checks, storage
-  limits, and size limits as the web interface. The token of an instance
+  limits, and size limits as the web interface. The agent of an instance
   administrator reaches only the projects and items that were given to that person.
+- **Connected apps are limited to agent tools.** Their access works only at `/mcp`,
+  lasts one hour, and renews itself. If a used renewal token is sent again, FileMonk
+  disconnects the app, because someone may have copied it.
 - **Changes can be undone.** Deleted items go to the trash. A replaced file stays in
   the [version history](../features/versions.md). Permanent deletion stays with people.
 - **An agent cannot overwrite newer work.** To replace a file, it must name the
@@ -150,25 +176,27 @@ to the file.
 
 Open the audit log of a project, or **Administration > Audit log**. An entry made by
 an agent names the person and is marked **Agent**. Its details show the name of the
-app and the ID of the token. Reading a long file in parts adds an entry for each part.
+app and the ID of the token or connection. Reading a long file in parts adds an entry for each part.
 
-To stop an agent, open **Account > Access tokens** and revoke its token. That also
-ends its links.
+To stop an agent, open **Account > Access tokens** and revoke its token or disconnect
+the app. That also ends its links.
 
 ## Settings
 
 Agent access is on by default. To turn it off for the whole server, set
-[`features.enable_mcp`](../configuration.md#features) to `false`. Each token can make
-120 calls a minute, which you change with
+[`features.enable_mcp`](../configuration.md#features) to `false`. Each token
+or connected app can make 120 calls a minute, which you change with
 [`rate_limit.agent_calls`](../configuration.md#rate_limit).
 
 ## Troubleshooting
 
 | Symptom | What to check |
 | --- | --- |
+| The app says that it must sign in again | Connect it again. It was disconnected, or not used for 30 days. |
+| FileMonk says that the app cannot be connected | The page names the reason. If the description could not be loaded, check that your server can open the app's website over HTTPS. |
 | The app reports `401` | Check that the token is complete, not expired, and not revoked. Restart the app after you change `FILEMONK_TOKEN`. |
 | The app reports `404` | Check that the address ends in `/mcp` and that `features.enable_mcp` is on. |
-| The tools that change files are missing | The token is read-only. Create one with **Read and write**. |
-| A project is missing | Check the project's **Members** and the project slug of the token. |
-| Links point to the wrong address | Set [`server.base_url`](../configuration.md#server) to the address people use. |
+| The tools that change files are missing | The access is read-only. Create a token, or connect the app again, with **Read and write**. |
+| A project is missing | Check the project's **Members** and the project that the token or app is limited to. |
+| Links point to the wrong address | Set [`server.base_url`](../configuration.md#server) to the address people use. Apps cannot sign in while it is wrong. |
 | The agent says that it made too many calls | Wait a minute, or raise `rate_limit.agent_calls`. |

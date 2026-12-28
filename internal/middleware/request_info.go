@@ -58,7 +58,11 @@ func RequestFacts(ctx context.Context) model.RequestFacts {
 		facts.ActorName = user.Name
 	}
 	if pat := patScope(ctx); pat != nil {
-		facts.TokenID = pat.ID
+		if pat.App != "" {
+			facts.ConnectionID, facts.Client = pat.ID, pat.App
+		} else {
+			facts.TokenID = pat.ID
+		}
 	}
 	if project := GetProjectFromContext(ctx); project != nil {
 		facts.ProjectID = project.ID

@@ -499,6 +499,32 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Failure' }
         'default': { $ref: '#/components/responses/Error' }
+  /api/v1/connected-apps:
+    get:
+      operationId: listConnectedApps
+      summary: List the apps connected to the current user's files
+      description: Authenticate with a JWT or browser session. Lists apps that signed in through OAuth and still have access, newest first.
+      responses:
+        '200':
+          description: Connected apps
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { type: array, items: { $ref: '#/components/schemas/ConnectedApp' } }
+        'default': { $ref: '#/components/responses/Error' }
+  /api/v1/connected-apps/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    delete:
+      operationId: disconnectApp
+      summary: End the access of a connected app immediately
+      description: Authenticate with a JWT or browser session.
+      responses:
+        '204': { description: App disconnected }
+        'default': { $ref: '#/components/responses/Error' }
   /api/v1/groups:
     get:
       operationId: getGroups
@@ -2548,6 +2574,18 @@ components:
           type: boolean
           default: false
           description: Only for an instance administrator's token without a project scope.
+    ConnectedApp:
+      type: object
+      required: [id, client_id, name, read_only, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        client_id: { type: string, format: uri, description: Web address of the document that describes the app }
+        name: { type: string }
+        project_id: { type: string, format: uuid }
+        project_slug: { type: string }
+        read_only: { type: boolean }
+        created_at: { type: string, format: date-time }
+        last_used_at: { type: string, format: date-time }
     PAT:
       type: object
       required: [id, user_id, name, read_only, admin, created_at]

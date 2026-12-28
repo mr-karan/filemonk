@@ -219,6 +219,36 @@
 		</footer>
 	</dialog>
 	{{ template "pager" .Page }}
+
+	{{ with .AgentURL }}
+		<div class="card connected-apps" data-cy="connected-apps">
+			<header><h2 class="card-title">Connected apps</h2></header>
+			<p class="section-hint">Add this address to ChatGPT, Claude, or Claude Code, then sign in when the app asks.</p>
+			<div class="service-address gap-2">
+				<span class="mono" data-cy="agent-url">{{ . }}</span>
+				<button type="button" class="ghost small" @click="copyToClipboard({{ ToJSON . }})"
+					aria-label="Copy the address for apps" data-cy="agent-url-copy">{{ Icon "copy" }}</button>
+			</div>
+			{{ with $.Apps }}
+				<ul>
+					{{ range . }}
+						<li data-cy="app-row" data-name="{{ .Name }}">
+							<div>
+								<span class="entry-name">{{ .Name }}</span>
+								<small class="token-scope">{{ .Host }}
+									· {{ if .ReadOnly }}Read only{{ else }}Read and write{{ end }}
+									· {{ if .ProjectSlug }}{{ .ProjectSlug }}{{ else }}All projects{{ end }}</small>
+								<small class="token-scope">Connected {{ NiceDate .CreatedAt }}
+									· Last used {{ if .LastUsedAt }}{{ TimeAgo .LastUsedAt }}{{ else }}never{{ end }}</small>
+							</div>
+							<button type="button" class="ghost small" data-variant="danger"
+								@click="disconnect({{ ToJSON .ID }}, {{ ToJSON .Name }})" data-cy="btn-disconnect">Disconnect</button>
+						</li>
+					{{ end }}
+				</ul>
+			{{ end }}
+		</div>
+	{{ end }}
 </section>
 
 <script type="module" src="/static/js/views/tokens.js?v={{ AssetVersion }}" defer></script>

@@ -1258,6 +1258,62 @@ a:hover:not(:where([data-sort])),
     font-size: var(--text-8);
   }
 
+  .connected-apps {
+    margin-block-start: var(--space-4);
+  }
+
+  .connected-apps ul {
+    list-style: none;
+    margin: var(--space-4) 0 0;
+    padding: 0;
+  }
+
+  .connected-apps li {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-4);
+    margin: 0;
+    padding-block: var(--space-3);
+    border-block-start: 1px solid var(--border);
+    overflow-wrap: anywhere;
+  }
+
+  .connected-apps li:last-child {
+    padding-block-end: 0;
+  }
+
+  .connected-apps li > div {
+    min-width: 0;
+  }
+
+  .connected-apps .entry-name {
+    white-space: normal;
+  }
+
+  .connected-apps li > button {
+    flex-shrink: 0;
+  }
+
+  .authorize dl {
+    margin: 0 0 var(--space-4);
+    font-size: var(--text-7);
+  }
+
+  .authorize dt {
+    color: var(--muted-foreground);
+    font-size: var(--text-8);
+  }
+
+  .authorize dd {
+    margin: 0 0 var(--space-2);
+    overflow-wrap: anywhere;
+  }
+
+  .authorize fieldset label {
+    display: block;
+  }
+
   .agent-setup {
     margin-block-start: var(--space-4);
   }

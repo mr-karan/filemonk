@@ -5,6 +5,16 @@ import (
 	"testing"
 )
 
+func TestBaseURLsUseLowerCaseHosts(t *testing.T) {
+	urls := NewBaseURLs("HTTPS://Files.Example.com/", "https://Files.Example.net")
+	if got := urls.Primary(); got != "https://files.example.com" {
+		t.Errorf("primary: %s", got)
+	}
+	if got := urls.For(&http.Request{Host: "files.example.net"}); got != "https://files.example.net" {
+		t.Errorf("additional: %s", got)
+	}
+}
+
 func TestForMatchesTheHostTheRequestReached(t *testing.T) {
 	const primary = "https://files.example.com"
 	urls := NewBaseURLs(primary, "https://files.example.net", "https://[::1]", "https://files.example.org:8443/")

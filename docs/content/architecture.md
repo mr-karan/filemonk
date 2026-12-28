@@ -106,15 +106,22 @@ and `webdav_auth.go`) handles every credential type across the server:
 - `/dav/{slug}/*`: `Authenticator.WebDAVAuth` accepts HTTP Basic credentials
   where the username is the account email and the password is a PAT (`fm_pat_`
   prefix), then runs the same `LoadProject` middleware as the API.
-- `/mcp`: `Authenticator.AgentAuth` accepts only a PAT in the `Authorization`
-  header, never a cookie, and drops instance-administrator rights. The endpoint
+- `/mcp`: `Authenticator.AgentAuth` accepts only a PAT or the token of a connected
+  app (`fm_oat_` prefix) in the `Authorization` header, never a cookie, and drops instance-administrator rights. The endpoint
   is stateless: each request builds an MCP server with the tools that the token
   may use, so any replica can answer any call. The tools call the same file
   operations, listings, and share service as the API.
 - `/mcp/files/{ticket}`: transfers for files that should not pass through a
   model. The ticket is signed with a key derived from `auth.jwt_secret`, expires
-  after five minutes, and names the PAT that asked for it. Each use loads that
-  PAT and checks the permissions again.
+  after five minutes, and names the PAT or connected app that asked for it. Each
+  use loads it and checks the permissions again.
+- `/oauth/*` and `/.well-known/oauth-*`: OAuth 2.1 for apps that connect to `/mcp`,
+  when `features.enable_mcp` is on (`internal/oauth`). An app's client ID is the
+  HTTPS address of a document that describes it, which FileMonk loads after the
+  person signs in, from public addresses only. The person approves at
+  `/oauth/authorize`. `POST /oauth/token` exchanges the code, which is bound to a
+  PKCE challenge, and rotates refresh tokens. A second use of a code or refresh
+  token ends the connection.
 - `/`: the SSR frontend, mounted last so it only sees paths nothing above
   claimed. Pages use `Authenticator.SessionAuth`, which reads and rotates
   cookie sessions. Public share pages and `/login` run `SessionAuth` in
@@ -221,7 +228,7 @@ recorded on the file row. That digest is the reconciler's reference ([Background
 
 | Domain | Tables | Notes |
 |---|---|---|
-| Accounts | `users`, `personal_access_tokens` | Users include `password_version` (incremented on password change or reset to invalidate prior JWTs immediately) and service accounts (no password, PAT-driven). PATs are stored hashed with `read_only`, optional `project_id`, and `admin` scopes. |
+| Accounts | `users`, `personal_access_tokens`, `oauth_connections`, `oauth_tokens` | Users include `password_version` (incremented on password change or reset to invalidate prior JWTs immediately) and service accounts (no password, PAT-driven). PATs are stored hashed with `read_only`, optional `project_id`, and `admin` scopes. A connection is an app that a person approved. Its codes, access tokens, and refresh tokens are stored hashed. |
 | Projects | `projects`, `project_members` | A project names its storage backend and may carry its own quota. Membership points to normalized project roles. |
 | Authorization | `rbac_roles`, `rbac_permissions`, `rbac_permission_scopes`, `rbac_role_permissions` | Typed permission catalogue and reusable project/share roles, queried through `user_project_bindings` and `user_grant_bindings`. |
 | Files | `folders`, `files` | Folders form a path tree (`path_within()`). Files carry `storage_key`, `checksum_sha256`, `content_created_at`, `expires_at`, and the current version's `revision_id` and `revision_number`. |
@@ -309,7 +316,7 @@ Administration → Jobs.
 | `upload_cleanup` | `0 */5 * * * *` (every 5 min) | Removes expired TUS upload sessions and expired completion receipts. |
 | `ttl_reaper` | `0 */15 * * * *` (every 15 min) | Moves files past their TTL **to the trash**, then empties trash entries past `trash_retention_days`, queueing their objects for deletion. Batches of 100 within a one-minute pass budget, draining past failing entries. |
 | `object_reaper` | `0 */5 * * * *` (every 5 min) | Deletes queued objects whose 2-hour grace (`object_deletion_grace()`) has passed, in batches of 500 within a one-minute pass budget. **The only code in the system that removes bytes from storage.** A failure retries after 15 minutes and keeps the queue row, while the pass continues draining later entries. |
-| `token_cleanup` | `0 0 * * * *` (hourly) | Deletes refresh tokens in batches of 1,000: every token of a sign-in that has fully expired, and any token more than 7 days past its expiry. |
+| `token_cleanup` | `0 0 * * * *` (hourly) | Deletes refresh tokens in batches of 1,000: every token of a sign-in that has fully expired, and any token more than 7 days past its expiry. Also deletes expired codes and tokens of connected apps, and connections that have ended. |
 | `job_run_cleanup` | `0 0 3 * * *` (daily 03:00) | Prunes job-run history older than 30 days. |
 | `file_ttl_backfill` | On request | Applies the maximum lifetime to existing files, after an administrator selects **Apply to existing files**. |
 | `file_drop_mail` | `0 */1 * * * *` (every minute) | Emails people when files arrive in their file drop. Like the next two jobs, it records the notice before it sends, so a crash in between can lose an email but not repeat one. |

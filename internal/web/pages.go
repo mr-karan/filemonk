@@ -577,8 +577,11 @@ type tokensView struct {
 	View
 	ServiceAccount *model.User
 	AgentAccess    bool
-	Tokens         []model.PersonalAccessToken
-	Page           pageNav
+	// Apps and AgentURL are for people only: a service account cannot approve.
+	Apps     []model.ConnectedApp
+	AgentURL string
+	Tokens   []model.PersonalAccessToken
+	Page     pageNav
 }
 
 func (s *Server) TokensPage(w http.ResponseWriter, r *http.Request) {
@@ -623,6 +626,14 @@ func (s *Server) renderTokens(w http.ResponseWriter, r *http.Request, user *mode
 		data.View = s.page(r, user.Name+" tokens", "admin.service-accounts")
 	} else {
 		data.View = s.page(r, "Access tokens", "tokens")
+		if s.deps.AgentAccess {
+			apps, err := s.deps.AppRepo.ListByUser(r.Context(), user.ID)
+			if err != nil {
+				s.handleError(w, r, err)
+				return
+			}
+			data.Apps, data.AgentURL = derefAll(apps), s.deps.BaseURLs.For(r)+middleware.MCPPath
+		}
 	}
 	s.render(w, r, "page-tokens", data)
 }

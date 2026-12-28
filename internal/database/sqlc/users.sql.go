@@ -974,6 +974,7 @@ removed_share_grants AS (
 removed_share_links AS (DELETE FROM share_links WHERE created_by = $1 RETURNING 1),
 removed_refresh_tokens AS (DELETE FROM refresh_tokens WHERE user_id = $1 RETURNING 1),
 removed_access_tokens AS (DELETE FROM personal_access_tokens WHERE user_id = $1 RETURNING 1),
+removed_connected_apps AS (DELETE FROM oauth_connections WHERE user_id = $1 RETURNING 1),
 removed_invites AS (DELETE FROM user_invites WHERE user_id = $1 RETURNING 1),
 removed_folder_watches AS (DELETE FROM folder_watches WHERE user_id = $1 RETURNING 1)
 UPDATE users

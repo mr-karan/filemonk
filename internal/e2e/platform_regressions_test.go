@@ -57,7 +57,7 @@ func TestBearerPATLookupFailureReturnsServerError(t *testing.T) {
 	}
 
 	db := closedPlatformDB(t, env)
-	a := middleware.NewAuthenticator(env.JWTManager, env.UserRepo, repository.NewPersonalAccessTokenRepository(db), env.TokenRepo, "http://localhost")
+	a := middleware.NewAuthenticator(env.JWTManager, env.UserRepo, repository.NewPersonalAccessTokenRepository(db), nil, env.TokenRepo, "http://localhost")
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/projects", nil)
 	req.Header.Set("Authorization", "Bearer "+raw)
 	res := httptest.NewRecorder()
@@ -83,7 +83,7 @@ func TestSessionLookupFailureLeavesRefreshTokenUsable(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	req.AddCookie(&http.Cookie{Name: middleware.RefreshCookie, Value: raw})
-	a := middleware.NewAuthenticator(env.JWTManager, repository.NewUserRepository(closedPlatformDB(t, env), nil), nil, env.TokenRepo, "http://localhost")
+	a := middleware.NewAuthenticator(env.JWTManager, repository.NewUserRepository(closedPlatformDB(t, env), nil), nil, nil, env.TokenRepo, "http://localhost")
 	res := httptest.NewRecorder()
 	a.SessionAuth(false)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		t.Error("request authenticated when account storage was unavailable")

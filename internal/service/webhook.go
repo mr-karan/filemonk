@@ -95,7 +95,7 @@ func NewWebhookService(repo *repository.WebhookRepository, keys *EncryptionKeyri
 	}
 	return &WebhookService{
 		repo: repo, keys: keys, enabled: cfg.Enabled, network: network,
-		http: network.client("http", nil), https: network.client("https", nil),
+		http: network.Client("http", nil, webhookTimeout), https: network.Client("https", nil, webhookTimeout),
 		logger: logger.With("component", "webhooks"),
 	}, nil
 }

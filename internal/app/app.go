@@ -27,6 +27,7 @@ import (
 	"github.com/mr-karan/filemonk/internal/jobs"
 	"github.com/mr-karan/filemonk/internal/metrics"
 	"github.com/mr-karan/filemonk/internal/middleware"
+	"github.com/mr-karan/filemonk/internal/oauth"
 	"github.com/mr-karan/filemonk/internal/ratelimit"
 	"github.com/mr-karan/filemonk/internal/repository"
 	"github.com/mr-karan/filemonk/internal/service"
@@ -46,6 +47,10 @@ type Options struct {
 
 	// Tests exercise the registered jobs explicitly against their own fixtures.
 	ManualJobs bool
+
+	// AppDocuments loads the documents that describe apps. Without it they come
+	// from the public internet.
+	AppDocuments http.RoundTripper
 }
 
 // Application owns the HTTP routes and the resources they use.
@@ -76,6 +81,7 @@ type Application struct {
 	Authorizer         *authorization.Evaluator
 	UploadRepo         *repository.IncompleteUploadRepository
 	PATRepo            *repository.PersonalAccessTokenRepository
+	AppRepo            *repository.ConnectedAppRepository
 	TokenRepo          *repository.TokenRepository
 
 	auth               *handler.AuthHandler
@@ -110,6 +116,7 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 
 	tokenRepo := repository.NewTokenRepository(db)
 	patRepo := repository.NewPersonalAccessTokenRepository(db)
+	appRepo := repository.NewConnectedAppRepository(db)
 	projectRepo := repository.NewProjectRepository(db)
 	memberRepo := repository.NewMemberRepository(db)
 	tree := repository.NewTreeStore(db, cfg.Webhooks.Enabled)
@@ -298,6 +305,7 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 	groupHandler := handler.NewGroupHandler(groupRepo, userRepo, teamRepo, projectRepo, authorizationRepo, limitsService)
 	roleHandler := handler.NewRoleHandler(authorizationRepo)
 	patHandler := handler.NewPersonalAccessTokenHandler(patRepo, projectRepo, authorizer)
+	connectedAppHandler := handler.NewConnectedAppHandler(appRepo)
 	serviceAccountHandler := handler.NewServiceAccountHandler(userRepo, patHandler)
 	auditHandler := handler.NewAuditHandler(auditRepo)
 	smtpHandler := handler.NewSMTPHandler(userRepo, mailService, auditService)
@@ -316,7 +324,7 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 	settingsHandler := handler.NewSettingsHandler(settingsService, systemInfo, storageConfig, configuredProviders, fileTTLBackfill, jobRunner)
 
 	projectMW := middleware.NewProjectMiddleware(projectRepo, authorizer)
-	authMW := middleware.NewAuthenticator(jwtMgr, userRepo, patRepo, tokenRepo, cfg.Server.BaseURL)
+	authMW := middleware.NewAuthenticator(jwtMgr, userRepo, patRepo, appRepo, tokenRepo, cfg.Server.BaseURL)
 	bearerAuth := authMW.Authenticate
 	requireAdmin := authMW.RequireAdmin
 
@@ -362,6 +370,10 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 		WebhookRepo:         webhookRepo,
 		RegistrationEnabled: cfg.Features.EnableRegistration,
 		AgentAccess:         cfg.Features.EnableMCP,
+		BaseURLs:            baseURLs,
+		AppRepo:             appRepo,
+		AppClients:          oauth.NewClients(opts.AppDocuments, append([]string{cfg.Server.BaseURL}, cfg.Server.AdditionalBaseURLs...)...),
+		AppRequests:         ratelimit.New(30, 5*time.Minute),
 		OIDCProviders:       oidcProviders,
 	})
 	if err != nil {
@@ -498,6 +510,10 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 			ordinary.Route("/tokens", func(r chi.Router) {
 				r.Use(middleware.RequireAccountAuth)
 				patHandler.RegisterRoutes(r)
+			})
+			ordinary.Route("/connected-apps", func(r chi.Router) {
+				r.Use(middleware.RequireAccountAuth)
+				connectedAppHandler.RegisterRoutes(r)
 			})
 
 			r.With(middleware.RequireUnrestrictedPAT).Route("/shared", func(r chi.Router) {
@@ -650,9 +666,10 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 			Files: operations, Tree: tree, Projects: projectRepo, Grants: shareGrants, Authorizer: authorizer,
 			Auth: authMW, BaseURLs: baseURLs, Calls: agentCalls, Secret: cfg.Auth.JWTSecret, Version: opts.Version, Logger: logger,
 		})
-		r.With(middleware.RequestBodyLimit(agent.MaxRequestBytes, cfg.Server.ReadTimeout), authMW.AgentAuth).Handle(middleware.MCPPath, agents)
+		r.With(middleware.RequestBodyLimit(agent.MaxRequestBytes, cfg.Server.ReadTimeout), authMW.AgentAuth(baseURLs)).Handle(middleware.MCPPath, agents)
 		r.With(bodyLimit).Get(agent.TransferPath, agents.Download)
 		r.With(uploadTimeout).Put(agent.TransferPath, agents.Upload)
+		handler.NewOAuthHandler(appRepo, baseURLs, logger).RegisterRoutes(r.With(bodyLimit))
 	}
 
 	r.With(bodyLimit).Mount("/", webServer.Routes())
@@ -677,7 +694,7 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 		jobs.NewStorageWarningJob(smtpRepo, mailService),
 		jobs.NewTTLReaperJob(tree, settingsService.TrashRetentionDays, logger),
 		jobs.NewObjectReaperJob(objectDeletionRepo, storageMgr, logger),
-		jobs.NewTokenCleanupJob(tokenRepo, logger),
+		jobs.NewTokenCleanupJob(tokenRepo, appRepo, logger),
 		jobs.NewJobRunCleanupJob(jobRepo, logger),
 		jobs.NewReconcilerJob(jobRepo, storageMgr, logger),
 		jobs.NewWebhookCleanupJob(webhooks),
@@ -714,6 +731,7 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 	cleanup.Authorizer = authorizer
 	cleanup.UploadRepo = uploadRepo
 	cleanup.PATRepo = patRepo
+	cleanup.AppRepo = appRepo
 	cleanup.TokenRepo = tokenRepo
 	return cleanup, nil
 }

@@ -45,7 +45,7 @@ type Deps struct {
 	Authorizer *authorization.Evaluator
 	Auth       *middleware.Authenticator
 	BaseURLs   httpx.BaseURLs
-	// Calls bounds tool calls and transfers per access token.
+	// Calls bounds tool calls and transfers per access token or connected app.
 	Calls *ratelimit.Limiter
 	// Secret signs transfer links.
 	Secret  string
@@ -98,7 +98,9 @@ type session struct {
 func (s *Server) sessionFor(ctx context.Context, r *http.Request) *session {
 	token, scope := middleware.AgentToken(ctx)
 	facts := middleware.RequestFacts(ctx)
-	facts.Client = clientName(r.UserAgent())
+	if facts.ConnectionID == uuid.Nil {
+		facts.Client = clientName(r.UserAgent())
+	}
 	return &session{
 		Server: s, user: middleware.User(ctx), token: token, scope: scope,
 		facts: facts, baseURL: s.BaseURLs.For(r),
@@ -157,7 +159,7 @@ func add[In, Out any](server *mcp.Server, base *session, tool *mcp.Tool, run fun
 			return nil, none, refuse("Too many calls. Wait a minute, then continue.")
 		}
 		sess := *base
-		if info := req.ClientInfo(); info != nil && info.Name != "" {
+		if info := req.ClientInfo(); info != nil && info.Name != "" && sess.facts.ConnectionID == uuid.Nil {
 			sess.facts.Client = clientName(info.Name)
 		}
 		out, err := run(&sess, ctx, in)
