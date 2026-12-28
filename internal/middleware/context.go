@@ -60,9 +60,12 @@ func Project(ctx context.Context) *model.Project {
 	return project
 }
 
+// authenticatedPAT is the access token or connected app behind a request.
 type authenticatedPAT struct {
 	model.PATScope
 	ID uuid.UUID
+	// App is the name of the connected app, and empty for an access token.
+	App string
 }
 
 func patScope(ctx context.Context) *authenticatedPAT {

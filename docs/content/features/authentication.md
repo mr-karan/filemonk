@@ -107,11 +107,14 @@ fixed message. Text supplied by the identity provider is never displayed.
 | `user.password.login` | Signed in with a password | A session is issued for an email address and password. A refused sign-in is only counted in `filemonk_auth_attempts_total{method="password"}`. |
 | `user.password.change` | Changed password | Someone changes their own password, or `-create-admin` sets the password of an existing account. |
 | `user.logout` | Signed out | Someone ends their session. |
+| `app.connect` | Connected app | Someone lets an [app](../guides/agents.md) use their files. Includes the app's `name` and `client_id`, `redirect_uri`, `read_only`, and `project_id`. |
+| `app.disconnect` | Disconnected app | Someone disconnects an app, or FileMonk does because a used code or renewal token was sent again. That entry has a `reason` and no person. |
 
 Entries from `-create-admin` name **Command line** instead of a person. An entry
 never holds a password or a token. If a request was made with an access token, the
 entry has its ID in `token_id`. An entry about a token has the ID of that token in
-`token_id`, and the ID of the token used for the request in `actor_token_id`.
+`token_id`, and the ID of the token used for the request in `actor_token_id`. A
+request from a connected app has `connection_id` instead.
 
 `user.oidc.link` and `user.register` are saved together with the account. If the
 entry cannot be written, that first sign-in fails with `failed` and can be tried
@@ -229,8 +232,8 @@ Two consequences follow:
   signs back in immediately while your IdP session is still active.
 - **Offboarding:** FileMonk does not poll the IdP after issuing a session. To
   remove someone's access immediately, delete their FileMonk account under
-  **Administration > Users** (their refresh tokens, personal access tokens, and
-  access are revoked immediately; without deletion, an existing session lasts
+  **Administration > Users** (their refresh tokens, personal access tokens,
+  connected apps, and access are revoked immediately; without deletion, an existing session lasts
   until its refresh token expires).
 
 ---

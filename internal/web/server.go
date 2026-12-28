@@ -10,9 +10,12 @@ import (
 	"github.com/mr-karan/filemonk/internal/auth"
 	"github.com/mr-karan/filemonk/internal/authorization"
 	"github.com/mr-karan/filemonk/internal/files"
+	"github.com/mr-karan/filemonk/internal/httpx"
 	"github.com/mr-karan/filemonk/internal/jobs"
 	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/model"
+	"github.com/mr-karan/filemonk/internal/oauth"
+	"github.com/mr-karan/filemonk/internal/ratelimit"
 	"github.com/mr-karan/filemonk/internal/repository"
 	"github.com/mr-karan/filemonk/internal/service"
 	"github.com/mr-karan/filemonk/ui"
@@ -61,6 +64,13 @@ type Deps struct {
 	// AgentAccess says that the MCP endpoint is on.
 	AgentAccess   bool
 	OIDCProviders []auth.ProviderInfo
+
+	// Apps that sign people in through OAuth. BaseURLs names the server to them.
+	BaseURLs   httpx.BaseURLs
+	AppRepo    *repository.ConnectedAppRepository
+	AppClients *oauth.Clients
+	// AppRequests bounds how often one person makes FileMonk load a document.
+	AppRequests *ratelimit.Limiter
 
 	PasswordLogin service.PasswordLogin
 
@@ -115,6 +125,10 @@ func (s *Server) Routes() http.Handler {
 		r.Get("/shared/folders/{folderID}", s.SharedFolderPage)
 		r.Get("/account", s.AccountPage)
 		r.Get("/tokens", s.TokensPage)
+		if s.deps.AgentAccess {
+			r.Get("/oauth/authorize", s.AuthorizePage)
+			r.Post("/oauth/authorize", s.AuthorizeSubmit)
+		}
 
 		r.Route("/p/{slug}", func(r chi.Router) {
 			r.Get("/", s.BrowserPage)

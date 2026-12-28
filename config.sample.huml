@@ -106,7 +106,7 @@ rate_limit::
   share_password_failures: 5
   share_password_window: "1m"
 
-  # Tool calls and file transfers by AI agents, counted per access token.
+  # Tool calls and file transfers by AI agents, counted per access token or connected app.
   agent_calls: 120
   agent_call_window: "1m"
 
@@ -172,7 +172,7 @@ features::
   # Serve metrics on their own listener instead of the public server, for
   # example "127.0.0.1:9100". Empty keeps them on the public server.
   metrics_addr: ""
-  # Let AI agents work with files at /mcp, signed in with an access token.
+  # Let AI agents work with files at /mcp, with an access token or by signing in from the app.
   enable_mcp: true
 
 webhooks::

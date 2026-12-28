@@ -11,6 +11,8 @@ import (
 type AuditAction string
 
 const (
+	AuditAppConnect                 AuditAction = "app.connect"
+	AuditAppDisconnect              AuditAction = "app.disconnect"
 	AuditFileCopy                   AuditAction = "file.copy"
 	AuditFileDelete                 AuditAction = "file.delete"
 	AuditFileDownload               AuditAction = "file.download"
@@ -140,6 +142,8 @@ func (f *File) AuditMetadata(folderPath string) JSONB {
 }
 
 var auditLabels = map[AuditAction]string{
+	AuditAppConnect:                 "Connected app",
+	AuditAppDisconnect:              "Disconnected app",
 	AuditFileCopy:                   "Copied file",
 	AuditFileDelete:                 "Deleted file",
 	AuditFileDownload:               "Downloaded",

@@ -1,0 +1,65 @@
+{{ define "page-authorize" }}
+{{ template "bare-header" . }}
+
+<div class="centered-page">
+	<div class="panel">
+		<div class="align-center mb-6">
+			<span class="brand"><span class="brand-mark">FM</span> FileMonk</span>
+		</div>
+
+		<article class="card authorize" data-cy="authorize">
+			<header>
+				<h1 class="card-title">Connect {{ .App.Name }}?</h1>
+			</header>
+
+			{{ with .Error }}
+				<div role="alert" data-variant="error" class="mb-4" data-cy="authorize-error">{{ . }}</div>
+			{{ end }}
+
+			<dl>
+				<dt>App address</dt>
+				<dd data-cy="authorize-app">{{ .App.Host }}</dd>
+				<dt>Sends you back to</dt>
+				<dd data-cy="authorize-redirect">{{ if .Loopback }}This computer ({{ .Redirect }}){{ else }}{{ .Redirect }}{{ end }}</dd>
+				<dt>Your account</dt>
+				<dd data-cy="authorize-account">{{ .User.Email }}</dd>
+			</dl>
+
+			{{ if .Loopback }}
+				<div role="alert" data-variant="warning" class="mb-4" data-cy="authorize-loopback">
+					Any program on your computer can claim to be this app. Allow it only if you just started to connect it.
+				</div>
+			{{ end }}
+
+			<form method="post" action="{{ .Action }}">
+				<input type="hidden" name="app" value="{{ .App.Name }}" />
+				<fieldset>
+					<legend>Access to your files</legend>
+					<label><input type="radio" name="access" value="read" checked data-cy="authorize-read" /> Read only</label>
+					{{ if .Write }}
+						<label><input type="radio" name="access" value="write" data-cy="authorize-write" /> Read and write</label>
+					{{ end }}
+				</fieldset>
+
+				<label data-field>
+					Projects
+					<select name="project" data-cy="authorize-project">
+						<option value="all">All projects and shared items</option>
+						{{ range .Projects }}
+							<option value="{{ .ID }}">{{ .Name }}</option>
+						{{ end }}
+					</select>
+				</label>
+
+				{{/* Cancel comes first: Enter presses the first submit button. */}}
+				<footer class="hstack justify-end gap-2">
+					<button type="submit" name="decision" value="deny" class="outline" data-cy="authorize-deny">Cancel</button>
+					<button type="submit" name="decision" value="allow" data-cy="authorize-allow">Allow</button>
+				</footer>
+			</form>
+		</article>
+	</div>
+</div>
+
+{{ template "bare-footer" . }}
+{{ end }}

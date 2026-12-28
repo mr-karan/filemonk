@@ -54,7 +54,7 @@ func TestBearerAuthRoutesTokensByPrefix(t *testing.T) {
 	db := &repository.DB{Pool: pool, Queries: sqlc.New(pool)}
 	users := repository.NewUserRepository(db, nil)
 	pats := repository.NewPersonalAccessTokenRepository(db)
-	mux := middleware.NewAuthenticator(jwt, users, pats, nil, "").Authenticate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	mux := middleware.NewAuthenticator(jwt, users, pats, nil, nil, "").Authenticate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if got := middleware.GetUserFromContext(r.Context()); got == nil || got.ID != user.ID {
 			t.Error("authenticated request did not load the token owner")
 		}

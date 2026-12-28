@@ -2,7 +2,7 @@
 
 > FileMonk is a self-hosted file-sharing server for teams: one Go binary, PostgreSQL, and local disk or S3 storage. Files live in projects. People, service accounts, and AI agents reach them through roles.
 
-AI agents work with files over MCP at `https://<your-filemonk-address>/mcp`, signed in with a FileMonk access token. Scripts use the REST API at `/api/v1` or WebDAV at `/dav/<project>`.
+AI agents work with files over MCP at `https://<your-filemonk-address>/mcp`, signed in through OAuth or with a FileMonk access token. Scripts use the REST API at `/api/v1` or WebDAV at `/dav/<project>`.
 
 ## Automate
 

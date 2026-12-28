@@ -77,7 +77,7 @@ func NewTestEnv(t *testing.T, configure ...func(*config.Config)) *TestEnv {
 		t.Fatalf("Failed to reset test database: %v", err)
 	}
 
-	application, err := app.New(ctx, cfg, db, app.Options{Logger: logger, Version: "test", ManualJobs: true})
+	application, err := app.New(ctx, cfg, db, app.Options{Logger: logger, Version: "test", ManualJobs: true, AppDocuments: appDocuments{}})
 	if err != nil {
 		t.Fatalf("Failed to initialize application: %v", err)
 	}

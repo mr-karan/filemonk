@@ -155,16 +155,19 @@ func (j *ttlReaper) processBatch(ctx context.Context) (int, error) {
 	return trashed, nil
 }
 
-func NewTokenCleanupJob(tokens *repository.TokenRepository, logger *slog.Logger) Job {
+func NewTokenCleanupJob(tokens *repository.TokenRepository, apps *repository.ConnectedAppRepository, logger *slog.Logger) Job {
 	const id = "token_cleanup"
 	logger = logger.With("job", id)
 	return Job{
 		ID:          id,
-		Description: "Removes expired sign-in sessions",
+		Description: "Removes expired sign-in sessions and app connections",
 		Schedule:    "0 0 * * * *",
 		Run: func(ctx context.Context) (int, error) {
 			if err := tokens.CleanupExpired(ctx); err != nil {
 				return 0, fmt.Errorf("failed to cleanup refresh tokens: %w", err)
+			}
+			if err := apps.CleanupExpired(ctx); err != nil {
+				return 0, fmt.Errorf("failed to cleanup app connections: %w", err)
 			}
 			logger.Info("cleaned up expired tokens")
 			return 0, nil

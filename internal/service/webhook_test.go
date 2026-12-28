@@ -21,6 +21,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/mr-karan/filemonk/internal/config"
+	"github.com/mr-karan/filemonk/internal/outbound"
 )
 
 func TestWebhookNetworkRefusesPrivateAddresses(t *testing.T) {
@@ -35,10 +36,10 @@ func TestWebhookNetworkRefusesPrivateAddresses(t *testing.T) {
 		"198.51.100.1", "203.0.113.1", "224.0.0.1", "239.255.255.255", "240.0.0.1", "255.255.255.255",
 	}
 	for _, address := range blocked {
-		if err := network.check("https", netip.MustParseAddr(address)); !errors.Is(err, errWebhookAddress) {
+		if err := network.Check("https", netip.MustParseAddr(address)); !errors.Is(err, outbound.ErrAddress) {
 			t.Errorf("%s: got %v, want it refused", address, err)
 		}
-		if err := network.check("https", netip.MustParseAddr("::ffff:"+address)); !errors.Is(err, errWebhookAddress) {
+		if err := network.Check("https", netip.MustParseAddr("::ffff:"+address)); !errors.Is(err, outbound.ErrAddress) {
 			t.Errorf("::ffff:%s: got %v, want it refused", address, err)
 		}
 	}
@@ -46,7 +47,7 @@ func TestWebhookNetworkRefusesPrivateAddresses(t *testing.T) {
 		"::", "::1", "::127.0.0.1", "64:ff9b::7f00:1", "64:ff9b:1::1", "100::1", "2001::1", "2001:20::1", "2001:db8::1",
 		"2002:7f00:1::", "3fff::1", "5f00::1", "fc00::1", "fd00:ec2::254", "fe80::1", "fe80::1%eth0", "fec0::1", "ff02::1",
 	} {
-		if err := network.check("https", netip.MustParseAddr(address)); !errors.Is(err, errWebhookAddress) {
+		if err := network.Check("https", netip.MustParseAddr(address)); !errors.Is(err, outbound.ErrAddress) {
 			t.Errorf("%s: got %v, want it refused", address, err)
 		}
 	}
@@ -54,10 +55,10 @@ func TestWebhookNetworkRefusesPrivateAddresses(t *testing.T) {
 		"1.1.1.1", "9.255.255.255", "11.0.0.0", "100.63.255.255", "100.128.0.0", "172.15.255.255", "172.32.0.0",
 		"192.167.255.255", "223.255.255.255", "2606:4700:4700::1111", "2a00:1450:4001:80b::200e",
 	} {
-		if err := network.check("https", netip.MustParseAddr(address)); err != nil {
+		if err := network.Check("https", netip.MustParseAddr(address)); err != nil {
 			t.Errorf("%s over HTTPS: %v", address, err)
 		}
-		if err := network.check("http", netip.MustParseAddr(address)); !errors.Is(err, errWebhookPlainHTTP) {
+		if err := network.Check("http", netip.MustParseAddr(address)); !errors.Is(err, outbound.ErrPlainHTTP) {
 			t.Errorf("%s over HTTP: got %v, want it refused", address, err)
 		}
 	}
@@ -72,7 +73,7 @@ func TestWebhookNetworkAllowsOnlyConfiguredRanges(t *testing.T) {
 		"10.1.2.3": true, "::ffff:10.1.2.3": true, "fd12::1": true, "10.2.0.1": false, "127.0.0.1": false, "fd13::1": false,
 	} {
 		for _, scheme := range []string{"http", "https"} {
-			if err := network.check(scheme, netip.MustParseAddr(address)); (err == nil) != allowed {
+			if err := network.Check(scheme, netip.MustParseAddr(address)); (err == nil) != allowed {
 				t.Errorf("%s over %s: got %v, want allowed = %t", address, scheme, err, allowed)
 			}
 		}
@@ -170,15 +171,15 @@ func TestWebhookChecksTheAddressItConnectsTo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(addresses) != 1 || network.check("https", addresses[0]) != nil {
+	if len(addresses) != 1 || network.Check("https", addresses[0]) != nil {
 		t.Fatalf("the first lookup answered %v, want an address that passes the check", addresses)
 	}
 
-	response, err := network.client("https", resolver).Post("https://"+net.JoinHostPort(name, port), "application/json", nil)
+	response, err := network.Client("https", resolver, webhookTimeout).Post("https://"+net.JoinHostPort(name, port), "application/json", nil)
 	if err == nil {
 		_ = response.Body.Close()
 	}
-	if !errors.Is(err, errWebhookAddress) {
+	if !errors.Is(err, outbound.ErrAddress) {
 		t.Errorf("got %v, want the address refused", err)
 	}
 	if reason := webhookFailureReason(err); reason != "address is not allowed" {
@@ -198,7 +199,7 @@ func TestWebhookIgnoresProxyAndRedirects(t *testing.T) {
 	defer receiver.Close()
 
 	network, _ := newWebhookNetwork([]string{"127.0.0.0/8"})
-	client := network.client("http", nil)
+	client := network.Client("http", nil, webhookTimeout)
 	response, err := client.Post(receiver.URL, "application/json", strings.NewReader("{}"))
 	if err != nil {
 		t.Fatal(err)

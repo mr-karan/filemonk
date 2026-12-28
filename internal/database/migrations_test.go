@@ -37,6 +37,8 @@ var migrationHashes = map[string]string{
 	"000010_webhooks.up.sql":                          "6fcf0c6d6c84f5f2ed26ae6094693eeaee4b97ce0f45970a07e7aa166d7e82a6",
 	"000011_folder_watches.down.sql":                  "2353481297f52782c8376e554f3c4fcd290df872b58a52c3990ab584071d7d47",
 	"000011_folder_watches.up.sql":                    "f56958888c9b9d8869f2c97899bcd19bcbaed85493edb9930e88ef2bf32fbec0",
+	"000012_oauth.down.sql":                           "62cadad5362e19d7d2d97751aab2736c2734ee3bc0638d83dad02a7e41ac61b8",
+	"000012_oauth.up.sql":                             "45028e238d96e8a301ecd61b89e918c9a7a8304ac0b184dcfd196533e79a081a",
 }
 
 func TestMigrationsArePairedNumberedAndPinned(t *testing.T) {

@@ -85,6 +85,19 @@ function component(accountID) {
       await api('tokens', `${path}/${id}`, 'DELETE');
       u.reload(`Token “${name}” revoked`);
     },
+
+    async disconnect(id, name) {
+      if (!(await u.confirm({
+        title: `Disconnect “${name}”?`,
+        detail: 'It loses access to your files immediately.',
+        action: 'Disconnect',
+      }))) {
+        return;
+      }
+
+      await api('tokens', `/connected-apps/${id}`, 'DELETE');
+      u.reload(`“${name}” disconnected`);
+    },
   };
 }
 
