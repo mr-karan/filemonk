@@ -40,7 +40,7 @@ The Compose file uses the `latest` image unless you name one. To choose when you
 upgrade, set the image in `.env`:
 
 ```bash
-FILEMONK_IMAGE=ghcr.io/mr-karan/filemonk:v0.6.1
+FILEMONK_IMAGE=ghcr.io/mr-karan/filemonk:v0.7.0
 ```
 
 Change the tag to upgrade, then run step 3.
