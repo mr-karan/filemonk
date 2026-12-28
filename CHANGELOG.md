@@ -3,6 +3,31 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 FileMonk uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
+## v0.8.0 - 2026-12-28
+
+Administrators get a Status page that shows whether FileMonk works, how full it is and
+who uses the space.
+
+This release does not change the database, and no setting has to change. To go back to
+v0.7.0, start the old version again on the same database. Nothing is lost.
+
+### Added
+
+- **Administration > Status** lists what needs attention: a database or storage location
+  that does not answer, failing background jobs, missing or damaged files, lost audit
+  entries, unsent email, and disks or storage limits that are more than 90% full. Each
+  problem that has a page to fix it links there.
+- The page also shows the memory and CPU of the server, the size of the database, what
+  the files, old versions and trash take, the largest projects, the activity of the last
+  7 days, and the five people whose files use the most space. It does not show what one
+  person opened or downloaded.
+- `GET /api/v1/admin/status` returns the same data to administrators. It answers 200 also
+  when something is wrong, so read `health.healthy`.
+
+### Changed
+
+- The Administration link and `/admin` open Status instead of Users.
+
 ## v0.7.0 - 2026-12-28
 
 AI agents such as ChatGPT, Claude, Claude Code and Codex can now work with files.
