@@ -107,6 +107,12 @@ curl --fail --silent --show-error --user "$FILEMONK_USER" \
 
 A successful request returns an XML multistatus response.
 
+## Connect an AI agent
+
+An unattended agent uses the service account's token at
+`https://files.example.com/mcp`. Follow [Connect an AI agent](agents.md) from
+"Set up your app".
+
 ## Rotate without downtime
 
 1. While the first token still works, issue a second token with a distinct

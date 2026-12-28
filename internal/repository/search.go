@@ -108,6 +108,19 @@ func (r *TreeStore) SearchProject(ctx context.Context, projectID uuid.UUID, filt
 	return result, nil
 }
 
+// GetFolders leaves out folders that are gone.
+func (r *TreeStore) GetFolders(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]*model.Folder, error) {
+	rows, err := r.db.Queries.GetSearchFolders(ctx, ids)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get folders: %w", err)
+	}
+	folders := make(map[uuid.UUID]*model.Folder, len(rows))
+	for _, folder := range foldersToModels(rows) {
+		folders[folder.ID] = folder
+	}
+	return folders, nil
+}
+
 type SearchUploader struct {
 	ID   uuid.UUID `json:"id"`
 	Name string    `json:"name"`

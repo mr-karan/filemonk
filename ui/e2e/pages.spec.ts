@@ -70,6 +70,15 @@ test.describe('Access tokens', () => {
     await expect(value).toBeVisible({ timeout: 15_000 })
     expect(await value.inputValue()).toMatch(/^fm_pat_/)
 
+    await page.click('[data-cy="agent-setup"] summary')
+    const setup = `${new URL(page.url()).origin}/mcp`
+    for (const app of ['claude', 'codex', 'cursor']) {
+      await page.click(`[data-cy="agent-${app}"]`)
+      const text = page.locator(`[data-cy="agent-${app}-text"]`)
+      await expect(text).toContainText(setup)
+      await expect(text).toContainText(`Bearer ${await value.inputValue()}`)
+    }
+
     await page.mouse.click(5, 5)
     await expect(value).toHaveValue(/^fm_pat_/)
     await expect(value).toBeVisible()

@@ -31,6 +31,9 @@ func RequestInfo(next http.Handler) http.Handler {
 				via = "web"
 			}
 		}
+		if r.URL.Path == MCPPath || strings.HasPrefix(r.URL.Path, MCPPath+"/") {
+			via = "mcp"
+		}
 		facts := model.RequestFacts{IPAddress: clientIP(r), UserAgent: r.UserAgent(), Via: via}
 		ctx := context.WithValue(r.Context(), requestFactsKey, facts)
 		next.ServeHTTP(w, r.WithContext(ctx))
@@ -88,10 +91,11 @@ func UploadReadTimeout(readTimeout time.Duration) func(http.Handler) http.Handle
 func bodyReadPolicy(maxBytes int64, readTimeout time.Duration, streaming bool) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hasBody := r.Body != nil && r.Body != http.NoBody
 			if maxBytes > 0 {
 				r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
 			}
-			if readTimeout > 0 {
+			if readTimeout > 0 && hasBody {
 				controller := http.NewResponseController(w)
 				if err := controller.SetReadDeadline(time.Now().Add(readTimeout)); err == nil {
 					defer func() { _ = controller.SetReadDeadline(time.Time{}) }()
@@ -102,12 +106,30 @@ func bodyReadPolicy(maxBytes int64, readTimeout time.Duration, streaming bool) f
 							startedAt:   time.Now(),
 							idleTimeout: readTimeout,
 						}
+					} else {
+						r.Body = &deadlineBody{ReadCloser: r.Body, controller: controller}
 					}
 				}
 			}
 			next.ServeHTTP(w, r)
 		})
 	}
+}
+
+// deadlineBody lifts the socket deadline at the end of the body. The server keeps
+// reading the connection to notice a client that leaves, and a deadline there
+// would cancel the request while its response is still being sent.
+type deadlineBody struct {
+	io.ReadCloser
+	controller *http.ResponseController
+}
+
+func (b *deadlineBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if errors.Is(err, io.EOF) {
+		_ = b.controller.SetReadDeadline(time.Time{})
+	}
+	return n, err
 }
 
 // uploadDeadlineBody renews the socket deadline when an upload makes progress
@@ -126,6 +148,9 @@ func (b *uploadDeadlineBody) Read(p []byte) (int, error) {
 	_ = b.controller.SetReadDeadline(time.Now().Add(b.idleTimeout))
 	n, err := b.ReadCloser.Read(p)
 	b.readBytes += int64(n)
+	if errors.Is(err, io.EOF) {
+		_ = b.controller.SetReadDeadline(time.Time{})
+	}
 
 	elapsed := time.Since(b.startedAt)
 	if elapsed > b.idleTimeout {

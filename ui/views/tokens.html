@@ -197,6 +197,22 @@
 					{{ Icon "copy" }}
 				</button>
 			</fieldset>
+
+			{{ if .AgentAccess }}
+				<details class="agent-setup" data-cy="agent-setup">
+					<summary>Connect an AI agent</summary>
+					<ot-tabs>
+						<div role="tablist">
+							<button type="button" role="tab" data-cy="agent-claude">Claude Code</button>
+							<button type="button" role="tab" data-cy="agent-codex">Codex</button>
+							<button type="button" role="tab" data-cy="agent-cursor">Cursor</button>
+						</div>
+						{{ template "agent-panel" "claude" }}
+						{{ template "agent-panel" "codex" }}
+						{{ template "agent-panel" "cursor" }}
+					</ot-tabs>
+				</details>
+			{{ end }}
 		</div>
 		<footer class="hstack justify-end gap-2">
 			<button type="button" @click="closeReveal" data-cy="token-done">Done</button>
@@ -208,4 +224,14 @@
 <script type="module" src="/static/js/views/tokens.js?v={{ AssetVersion }}" defer></script>
 
 {{ template "footer" . }}
+{{ end }}
+
+{{ define "agent-panel" }}
+<div role="tabpanel">
+	<p class="section-hint" x-text="agentSetup.{{ . }}.where"></p>
+	<pre tabindex="0"><code x-text="agentSetup.{{ . }}.text" data-cy="agent-{{ . }}-text"></code></pre>
+	<button type="button" class="outline small" @click="copyToClipboard(agentSetup.{{ . }}.text)">
+		{{ Icon "copy" }} Copy
+	</button>
+</div>
 {{ end }}

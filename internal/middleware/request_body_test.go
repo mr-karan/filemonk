@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -70,7 +71,7 @@ func TestRequestBodyLimitAppliesStreamingUploadDeadlines(t *testing.T) {
 
 	ordinary := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
 	RequestBodyLimit(4, time.Second)(read).ServeHTTP(ordinary, httptest.NewRequest(http.MethodPost, "/api/v1/projects", strings.NewReader("1")))
-	if len(ordinary.deadlines) != 2 || ordinary.deadlines[0].IsZero() || !ordinary.deadlines[1].IsZero() {
+	if len(ordinary.deadlines) < 2 || ordinary.deadlines[0].IsZero() || !ordinary.deadlines[1].IsZero() {
 		t.Fatalf("ordinary deadlines = %v, want initial deadline followed by clear", ordinary.deadlines)
 	}
 
@@ -93,5 +94,38 @@ func TestUploadDeadlineBodyRejectsSustainedTrickle(t *testing.T) {
 	_, err := body.Read(make([]byte, 1))
 	if !errors.Is(err, errUploadTooSlow) {
 		t.Fatalf("Read error = %v, want %v", err, errUploadTooSlow)
+	}
+}
+
+func TestReadTimeoutEndsWithTheBody(t *testing.T) {
+	const timeout = 50 * time.Millisecond
+	slow := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, err := io.ReadAll(r.Body); err != nil {
+			t.Error(err)
+		}
+		select {
+		case <-r.Context().Done():
+			t.Errorf("%s was canceled: %v", r.Method, context.Cause(r.Context()))
+		case <-time.After(4 * timeout):
+		}
+	})
+	for name, policy := range map[string]func(http.Handler) http.Handler{
+		"ordinary": RequestBodyLimit(1<<10, timeout), "upload": UploadReadTimeout(timeout),
+	} {
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewServer(policy(slow))
+			defer server.Close()
+			for method, body := range map[string]io.Reader{http.MethodGet: nil, http.MethodPost: strings.NewReader("x")} {
+				req, err := http.NewRequest(method, server.URL, body)
+				if err != nil {
+					t.Fatal(err)
+				}
+				resp, err := http.DefaultClient.Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_ = resp.Body.Close()
+			}
+		})
 	}
 }

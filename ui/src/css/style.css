@@ -1258,6 +1258,25 @@ a:hover:not(:where([data-sort])),
     font-size: var(--text-8);
   }
 
+  .agent-setup {
+    margin-block-start: var(--space-4);
+  }
+
+  /* An inline element would lose the margin that Oat gives it. */
+  .agent-setup ot-tabs {
+    display: block;
+  }
+
+  .agent-setup [role="tabpanel"] {
+    padding-block-end: 0;
+  }
+
+  .agent-setup pre {
+    margin-block: var(--space-2);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
   .badge {
     /* Oat's default badge padding is generous for a marketing page; inside a
        dense table it needs to read as a label, not a button. */

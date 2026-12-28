@@ -1,5 +1,6 @@
 import { api } from '../main.js';
 import * as u from '../utils.js';
+import { agentSetup } from '../agent-setup.js';
 
 function newForm() {
   return { name: '', expiry: '90', projectSlug: '', access: 'read', admin: false, allProjects: false };
@@ -12,6 +13,10 @@ function component(accountID) {
     projectMissing: false,
     createdToken: '',
     revealCloseHandled: false,
+
+    get agentSetup() {
+      return agentSetup(`${window.location.origin}/mcp`, this.createdToken);
+    },
 
     openNew() {
       this.form = newForm();

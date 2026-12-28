@@ -20,6 +20,7 @@ the production routes and middleware. It serves:
 - the JSON API under `/api/v1` (chi router)
 - server-rendered pages at `/` (`internal/web`, Go `html/template` plus Alpine.js, no SPA, no frontend dev server)
 - WebDAV under `/dav/{slug}`
+- the MCP endpoint for AI agents at `/mcp` (`internal/agent`)
 - TUS resumable uploads under `/api/v1/projects/{slug}/upload`
 - background jobs, scheduled in-process
 
@@ -105,6 +106,15 @@ and `webdav_auth.go`) handles every credential type across the server:
 - `/dav/{slug}/*`: `Authenticator.WebDAVAuth` accepts HTTP Basic credentials
   where the username is the account email and the password is a PAT (`fm_pat_`
   prefix), then runs the same `LoadProject` middleware as the API.
+- `/mcp`: `Authenticator.AgentAuth` accepts only a PAT in the `Authorization`
+  header, never a cookie, and drops instance-administrator rights. The endpoint
+  is stateless: each request builds an MCP server with the tools that the token
+  may use, so any replica can answer any call. The tools call the same file
+  operations, listings, and share service as the API.
+- `/mcp/files/{ticket}`: transfers for files that should not pass through a
+  model. The ticket is signed with a key derived from `auth.jwt_secret`, expires
+  after five minutes, and names the PAT that asked for it. Each use loads that
+  PAT and checks the permissions again.
 - `/`: the SSR frontend, mounted last so it only sees paths nothing above
   claimed. Pages use `Authenticator.SessionAuth`, which reads and rotates
   cookie sessions. Public share pages and `/login` run `SessionAuth` in

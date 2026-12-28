@@ -576,6 +576,7 @@ func (s *Server) SharedPage(w http.ResponseWriter, r *http.Request) {
 type tokensView struct {
 	View
 	ServiceAccount *model.User
+	AgentAccess    bool
 	Tokens         []model.PersonalAccessToken
 	Page           pageNav
 }
@@ -611,6 +612,8 @@ func (s *Server) renderTokens(w http.ResponseWriter, r *http.Request, user *mode
 	}
 
 	data := tokensView{
+		AgentAccess: s.deps.AgentAccess,
+
 		Tokens: derefAll(tokens),
 		Page:   makePageNav(r, page, total, pageSize),
 	}

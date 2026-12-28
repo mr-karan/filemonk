@@ -41,6 +41,9 @@ S3-compatible bucket or a local directory.
 - **[REST API](https://filemonk.mrkaran.dev/api/overview/) and
   [WebDAV](https://filemonk.mrkaran.dev/api/webdav/).** Automate with scoped tokens
   and an [OpenAPI description](openapi.yaml), or mount a project as a drive.
+- **[AI agents](https://filemonk.mrkaran.dev/guides/agents/).** Connect Claude Code,
+  Codex, Cursor, or any MCP client. An agent finds, reads, writes, and shares files
+  with the permissions of its token, and the audit log shows what it did.
 - **[Backups](https://filemonk.mrkaran.dev/operations/backups/) and
   [monitoring](https://filemonk.mrkaran.dev/operations/monitoring/).** Back up the
   database and files together, test the restore with a drill, and watch the server

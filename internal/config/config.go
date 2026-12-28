@@ -242,6 +242,12 @@ type RateLimitConfig struct {
 
 	SharePasswordFailures int           `koanf:"share_password_failures"`
 	SharePasswordWindow   time.Duration `koanf:"share_password_window"`
+
+	// AgentCalls bounds MCP tool calls and file transfers per access token
+	// (default 120 per AgentCallWindow).
+	AgentCalls int `koanf:"agent_calls"`
+	// AgentCallWindow is how long the agent allowance lasts (default 1m).
+	AgentCallWindow time.Duration `koanf:"agent_call_window"`
 }
 
 type LogConfig struct {
@@ -264,6 +270,8 @@ type FeaturesConfig struct {
 	// "127.0.0.1:9100") and not on the public server. Empty keeps them on the
 	// public server.
 	MetricsAddr string `koanf:"metrics_addr"`
+	// EnableMCP serves the MCP endpoint for AI agents at /mcp (default true).
+	EnableMCP bool `koanf:"enable_mcp"`
 }
 
 // Defaults returns the built-in configuration without reading files or the environment.
@@ -725,6 +733,8 @@ func defaultsProvider() koanf.Provider {
 		"rate_limit.anonymous_upload_window": "10m",
 		"rate_limit.share_password_failures": 5,
 		"rate_limit.share_password_window":   "1m",
+		"rate_limit.agent_calls":             120,
+		"rate_limit.agent_call_window":       "1m",
 		"storage.default_backend":            "local",
 		"storage.local.root_dir":             "data/storage",
 		"storage.s3.region":                  DefaultS3Region,
@@ -736,6 +746,7 @@ func defaultsProvider() koanf.Provider {
 		"features.enable_metrics":      true,
 		"features.metrics_path":        defaultMetricsPath,
 		"features.metrics_addr":        "",
+		"features.enable_mcp":          true,
 		"webhooks.enabled":             false,
 	}}
 }

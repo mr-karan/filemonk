@@ -81,7 +81,7 @@ func (h *MemberHandler) Add(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	role, err := resolveRoleSelection(r.Context(), h.roles, authorization.ScopeProject, req.RoleID, req.Role, "viewer")
+	role, err := service.ResolveRole(r.Context(), h.roles, authorization.ScopeProject, req.RoleID, req.Role, "viewer")
 	if err != nil {
 		BadRequest(w, "invalid role")
 		return
@@ -192,7 +192,7 @@ func (h *MemberHandler) UpdateRole(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	role, err := resolveRoleSelection(r.Context(), h.roles, authorization.ScopeProject, req.RoleID, req.Role, "")
+	role, err := service.ResolveRole(r.Context(), h.roles, authorization.ScopeProject, req.RoleID, req.Role, "")
 	if err != nil {
 		BadRequest(w, "invalid role")
 		return
