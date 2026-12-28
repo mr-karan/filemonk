@@ -36,14 +36,17 @@ and writes nothing.
 
 ## Status page
 
-**Administration > Status** answers three questions: is anything broken, is there
-enough room, and what takes the space. Only administrators can open it.
+**Administration > Status** answers four questions: is anything broken, is there
+enough room, what takes the space, and who uses it. Only administrators can open it.
 
 | Part | Shows |
 |---|---|
 | Health | "Everything is working", or a list of problems with a link to the page that helps |
-| Server | Version, memory, CPU, uploads in progress, and database connections |
+| Server | Version, memory, CPU, and uploads in progress |
+| Database | Size, connections, and the largest tables with their indexes |
 | Storage | Current files, old versions, trash, files added in 30 days, the largest projects, and each storage location |
+| Activity | People who used files, uploads, downloads, agent actions in the last 7 days, and the apps connected now |
+| People | How many accounts can sign in, signed in lately, never did, wait for approval, or are deactivated, and the five people whose files use the most space |
 
 Health lists a problem when:
 
@@ -54,9 +57,12 @@ Health lists a problem when:
 - an audit entry was lost or an email was not sent since the server started
 - the local disk, a project, or a personal workspace is more than 90% full
 
-Storage totals are at most one minute old. Everything else is read when the page
-opens. With more than one server, the Server part and the lost entries and emails
-are those of the server that answered.
+The page shows totals only. What one person opened or downloaded is in the
+[audit log](#the-audit-log).
+
+Totals are at most one minute old. Health and Server are read when the page opens.
+With more than one server, the Server part, the database connections, and the lost
+entries and emails are those of the server that answered.
 
 `GET /api/v1/admin/status` returns the same data.
 

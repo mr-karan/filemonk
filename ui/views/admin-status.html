@@ -73,6 +73,9 @@
 				<h2 class="card-title">Database</h2>
 				<table class="settings-summary">
 					<tbody>
+						{{ with $status.Database }}
+							<tr><th scope="row">Size</th><td class="num">{{ FormatBytes .Bytes }}</td></tr>
+						{{ end }}
 						<tr>
 							<th scope="row">Connections</th>
 							<td class="num">
@@ -80,8 +83,12 @@
 								<meter min="0" max="100" low="70" high="90" optimum="1" value="{{ printf "%.1f" .ConnectionsPercent }}" aria-label="{{ Percent .ConnectionsPercent }} of connections in use"></meter>
 							</td>
 						</tr>
+						{{ with $status.Database }}{{ range .Tables }}
+							<tr data-name="{{ .Name }}"><th scope="row">{{ .Label }}</th><td class="num">{{ FormatBytes .Bytes }}</td></tr>
+						{{ end }}{{ end }}
 					</tbody>
 				</table>
+				{{ if not $status.Database }}{{ template "status-missing" }}{{ end }}
 			</article>
 		</div>
 		{{ end }}
@@ -154,12 +161,63 @@
 					</tbody>
 				</table>
 			{{ else }}
-				<p class="status-missing" role="status">These totals could not be read in time. Refresh to try again.</p>
+				{{ template "status-missing" }}
 			{{ end }}
 		</article>
 
-		{{ with $status.Storage }}
-			<p class="section-hint">Totals from {{ .TotalsAt.Format "15:04" }}. Refresh updates them at most once a minute.</p>
+		<article class="card" data-cy="status-activity">
+			<h2 class="card-title">Activity <span class="status-period">last 7 days</span></h2>
+			{{ with $status.Activity }}
+				<div class="status-tiles">
+					{{ template "status-tile" dict "Name" "People" "Value" (Count .People) }}
+					{{ template "status-tile" dict "Name" "Uploads" "Value" (Count .Uploads) }}
+					{{ template "status-tile" dict "Name" "Downloads" "Value" (Count .Downloads) }}
+					{{ template "status-tile" dict "Name" "Agent actions" "Value" (Count .AgentActions) "Detail" (Count .ConnectedApps "connected app" "connected apps") }}
+				</div>
+			{{ else }}
+				{{ template "status-missing" }}
+			{{ end }}
+		</article>
+
+		<article class="card" data-cy="status-people">
+			<h2 class="card-title">People</h2>
+			{{ with $status.People }}
+				<div class="status-tiles">
+					{{ template "status-tile" dict "Name" "Can sign in" "Value" (Count .CanSignIn) }}
+					{{ template "status-tile" dict "Name" "Signed in, 7 days" "Value" (Count .SignedIn7Days) }}
+					{{ template "status-tile" dict "Name" "Signed in, 30 days" "Value" (Count .SignedIn30Days) }}
+					{{ template "status-tile" dict "Name" "Never signed in" "Value" (Count .NeverSignedIn) }}
+					{{ template "status-tile" dict "Name" "Waiting for approval" "Value" (Count .WaitingForApproval) "URL" "/admin/users?status=pending" }}
+					{{ template "status-tile" dict "Name" "Deactivated" "Value" (Count .Deactivated) }}
+					{{ template "status-tile" dict "Name" "Service accounts" "Value" (Count .ServiceAccounts) }}
+				</div>
+
+				{{ if .Largest }}
+				<h3 class="status-heading">Most space used</h3>
+				<table class="status-table" data-cy="status-uploaders">
+					<thead>
+						<tr><th>Person</th><th class="hide-sm align-right status-number-col">Files</th><th>Size</th><th>Last sign-in</th></tr>
+					</thead>
+					<tbody>
+						{{ range .Largest }}
+							<tr data-name="{{ .Name }}">
+								<td><div class="entry-name" title="{{ .Name }}">{{ .Name }}</div></td>
+								<td class="hide-sm align-right num">{{ Count .Files }}</td>
+								<td class="num">{{ FormatBytes .Bytes }}</td>
+								<td class="num" title="{{ NiceDateTime .LastSignInAt }}">{{ if .LastSignInAt }}{{ TimeAgo .LastSignInAt }}{{ else }}Never{{ end }}</td>
+							</tr>
+						{{ end }}
+					</tbody>
+				</table>
+				<p class="section-hint">Counts the current files that each person uploaded, in projects and personal workspaces. Old versions and trash are not included.</p>
+				{{ end }}
+			{{ else }}
+				{{ template "status-missing" }}
+			{{ end }}
+		</article>
+
+		{{ if not $status.TotalsAt.IsZero }}
+			<p class="section-hint">Totals from {{ $status.TotalsAt.Format "15:04" }}. Refresh updates them at most once a minute.</p>
 		{{ end }}
 	</div>
 </section>
@@ -167,11 +225,15 @@
 {{ template "footer" . }}
 {{ end }}
 
-{{/* One number with its name. Params: Name, Value, and optionally Detail. */}}
+{{ define "status-missing" }}
+<p class="status-missing" role="status">These totals could not be read in time. Refresh to try again.</p>
+{{ end }}
+
+{{/* One number with its name. Params: Name, Value, and optionally Detail and URL. */}}
 {{ define "status-tile" }}
 <div class="status-tile" data-name="{{ .Name }}">
 	<div class="status-value num">{{ .Value }}</div>
-	<div>{{ .Name }}</div>
+	<div>{{ if .URL }}<a href="{{ .URL }}">{{ .Name }}</a>{{ else }}{{ .Name }}{{ end }}</div>
 	{{ with .Detail }}<div class="entry-meta">{{ . }}</div>{{ end }}
 </div>
 {{ end }}

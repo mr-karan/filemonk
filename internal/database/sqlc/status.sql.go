@@ -8,6 +8,8 @@ package sqlc
 import (
 	"context"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const countFailedObjectDeletions = `-- name: CountFailedObjectDeletions :one
@@ -19,6 +21,54 @@ func (q *Queries) CountFailedObjectDeletions(ctx context.Context) (int64, error)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
+}
+
+const statusActivity = `-- name: StatusActivity :one
+SELECT COUNT(DISTINCT a.user_id) FILTER (WHERE NOT u.is_service_account AND (a.action LIKE 'file.%' OR a.action LIKE 'folder.%' OR a.action LIKE 'share.%')) AS people,
+       COUNT(*) FILTER (WHERE a.action IN ('file.upload', 'share.upload')) AS uploads,
+       COUNT(*) FILTER (WHERE a.action IN ('file.download', 'file.revision.download', 'share.access')) AS downloads,
+       COUNT(*) FILTER (WHERE a.metadata->>'via' = 'mcp') AS agent_actions,
+       -- The apps that ListOAuthConnections shows, for everyone.
+       (SELECT COUNT(*) FROM oauth_connections c WHERE c.revoked_at IS NULL AND EXISTS (
+           SELECT 1 FROM oauth_tokens t
+           WHERE t.connection_id = c.id AND t.kind <> 'code' AND t.used_at IS NULL AND t.expires_at > NOW()
+       )) AS connected_apps
+FROM audit_logs a LEFT JOIN users u ON u.id = a.user_id
+WHERE a.created_at >= $1::timestamptz
+`
+
+type StatusActivityRow struct {
+	People        int64 `db:"people" json:"people"`
+	Uploads       int64 `db:"uploads" json:"uploads"`
+	Downloads     int64 `db:"downloads" json:"downloads"`
+	AgentActions  int64 `db:"agent_actions" json:"agent_actions"`
+	ConnectedApps int64 `db:"connected_apps" json:"connected_apps"`
+}
+
+// file.revision.create is not an upload of its own: file.upload is recorded too.
+// One ZIP download is one entry.
+func (q *Queries) StatusActivity(ctx context.Context, since time.Time) (StatusActivityRow, error) {
+	row := q.db.QueryRow(ctx, statusActivity, since)
+	var i StatusActivityRow
+	err := row.Scan(
+		&i.People,
+		&i.Uploads,
+		&i.Downloads,
+		&i.AgentActions,
+		&i.ConnectedApps,
+	)
+	return i, err
+}
+
+const statusDatabaseBytes = `-- name: StatusDatabaseBytes :one
+SELECT pg_database_size(current_database())::bigint
+`
+
+func (q *Queries) StatusDatabaseBytes(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, statusDatabaseBytes)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const statusFileFindings = `-- name: StatusFileFindings :many
@@ -60,6 +110,120 @@ func (q *Queries) StatusFileFindings(ctx context.Context) ([]StatusFileFindingsR
 		return nil, err
 	}
 	return items, nil
+}
+
+const statusLargestTables = `-- name: StatusLargestTables :many
+SELECT c.relname::text AS name, pg_total_relation_size(c.oid)::bigint AS bytes
+FROM pg_catalog.pg_class c
+WHERE c.relnamespace = current_schema()::regnamespace AND c.relkind = 'r'
+ORDER BY bytes DESC, name LIMIT $1
+`
+
+type StatusLargestTablesRow struct {
+	Name  string `db:"name" json:"name"`
+	Bytes int64  `db:"bytes" json:"bytes"`
+}
+
+// The size of a table includes its indexes.
+func (q *Queries) StatusLargestTables(ctx context.Context, rowLimit int32) ([]StatusLargestTablesRow, error) {
+	rows, err := q.db.Query(ctx, statusLargestTables, rowLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []StatusLargestTablesRow{}
+	for rows.Next() {
+		var i StatusLargestTablesRow
+		if err := rows.Scan(&i.Name, &i.Bytes); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const statusLargestUploaders = `-- name: StatusLargestUploaders :many
+SELECT u.name, u.last_sign_in_at, COUNT(*) AS files, SUM(f.size_bytes)::bigint AS bytes
+FROM files f JOIN users u ON u.id = f.uploaded_by
+WHERE f.deleted_at IS NULL AND u.deleted_at IS NULL AND NOT u.is_service_account
+GROUP BY u.id
+ORDER BY bytes DESC, u.id LIMIT $1
+`
+
+type StatusLargestUploadersRow struct {
+	Name         string             `db:"name" json:"name"`
+	LastSignInAt pgtype.Timestamptz `db:"last_sign_in_at" json:"last_sign_in_at"`
+	Files        int64              `db:"files" json:"files"`
+	Bytes        int64              `db:"bytes" json:"bytes"`
+}
+
+func (q *Queries) StatusLargestUploaders(ctx context.Context, rowLimit int32) ([]StatusLargestUploadersRow, error) {
+	rows, err := q.db.Query(ctx, statusLargestUploaders, rowLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []StatusLargestUploadersRow{}
+	for rows.Next() {
+		var i StatusLargestUploadersRow
+		if err := rows.Scan(
+			&i.Name,
+			&i.LastSignInAt,
+			&i.Files,
+			&i.Bytes,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const statusPeople = `-- name: StatusPeople :one
+SELECT COUNT(*) FILTER (WHERE NOT u.is_service_account AND s.status = 'active') AS can_sign_in,
+       COUNT(*) FILTER (WHERE NOT u.is_service_account AND s.status = 'active' AND u.last_sign_in_at >= $1::timestamptz) AS signed_in_7_days,
+       COUNT(*) FILTER (WHERE NOT u.is_service_account AND s.status = 'active' AND u.last_sign_in_at >= $2::timestamptz) AS signed_in_30_days,
+       COUNT(*) FILTER (WHERE NOT u.is_service_account AND s.status IN ('active', 'invited') AND u.last_sign_in_at IS NULL) AS never_signed_in,
+       COUNT(*) FILTER (WHERE NOT u.is_service_account AND s.status = 'pending') AS waiting,
+       COUNT(*) FILTER (WHERE NOT u.is_service_account AND s.status = 'deactivated') AS deactivated,
+       COUNT(*) FILTER (WHERE u.is_service_account) AS service_accounts
+FROM users u JOIN user_account_status s ON s.user_id = u.id
+`
+
+type StatusPeopleParams struct {
+	WeekAgo  time.Time `db:"week_ago" json:"week_ago"`
+	MonthAgo time.Time `db:"month_ago" json:"month_ago"`
+}
+
+type StatusPeopleRow struct {
+	CanSignIn       int64 `db:"can_sign_in" json:"can_sign_in"`
+	SignedIn7Days   int64 `db:"signed_in_7_days" json:"signed_in_7_days"`
+	SignedIn30Days  int64 `db:"signed_in_30_days" json:"signed_in_30_days"`
+	NeverSignedIn   int64 `db:"never_signed_in" json:"never_signed_in"`
+	Waiting         int64 `db:"waiting" json:"waiting"`
+	Deactivated     int64 `db:"deactivated" json:"deactivated"`
+	ServiceAccounts int64 `db:"service_accounts" json:"service_accounts"`
+}
+
+func (q *Queries) StatusPeople(ctx context.Context, arg StatusPeopleParams) (StatusPeopleRow, error) {
+	row := q.db.QueryRow(ctx, statusPeople, arg.WeekAgo, arg.MonthAgo)
+	var i StatusPeopleRow
+	err := row.Scan(
+		&i.CanSignIn,
+		&i.SignedIn7Days,
+		&i.SignedIn30Days,
+		&i.NeverSignedIn,
+		&i.Waiting,
+		&i.Deactivated,
+		&i.ServiceAccounts,
+	)
+	return i, err
 }
 
 const statusProjectUsage = `-- name: StatusProjectUsage :many

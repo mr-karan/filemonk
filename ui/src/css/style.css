@@ -2077,6 +2077,12 @@ a:hover:not(:where([data-sort])),
     font-size: var(--text-7);
   }
 
+  .status-period {
+    color: var(--muted-foreground);
+    font-size: var(--text-8);
+    font-weight: var(--font-normal);
+  }
+
   .status-missing {
     margin: var(--space-3) 0 0;
     color: var(--muted-foreground);
