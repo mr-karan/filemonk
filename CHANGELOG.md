@@ -3,6 +3,74 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 FileMonk uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
+## v0.7.0 - 2026-12-28
+
+AI agents such as ChatGPT, Claude, Claude Code and Codex can now work with files.
+
+This release changes the database (migration 12). It only adds two tables, and no
+setting has to change. Take a backup before you upgrade. Run the migration before the
+new version starts, as the [upgrade guide](https://filemonk.mrkaran.dev/operations/upgrading/)
+describes. Without it, the access tokens page and password resets fail.
+
+To go back to v0.6.1 without losing data, start the old version on the same database
+without migrating:
+
+1. Remove `FILEMONK_FEATURES__ENABLE_MCP`, `FILEMONK_RATE_LIMIT__AGENT_CALLS` and
+   `FILEMONK_RATE_LIMIT__AGENT_CALL_WINDOW` if you set them. v0.6.1 does not start with
+   one. It ignores the same settings in the config file.
+2. Set `database.auto_migrate` to `false`, and do not run `-migrate`. v0.6.1 stops with
+   an error if it tries to migrate this database. `false` is the default, but
+   `config.sample.huml` sets `true`.
+3. Start v0.6.1. With the release Compose file, set the old image tag and run
+   `docker compose up -d --no-deps api`, which skips its `migrate` service.
+
+Agents cannot connect while v0.6.1 runs. Connected apps stay in the database and work
+again after the next upgrade. A password reset on v0.6.1 does not disconnect them, so
+disconnect them under **Account > Access tokens** after the upgrade if someone else may
+have had the password.
+
+Check these before you upgrade:
+
+- Agent access is on by default. Existing access tokens also work at `/mcp`, with the
+  access they already have. To turn off agents and app sign-in, set
+  `features.enable_mcp` to `false`.
+- `server.base_url` must be the address that people open. Apps cannot sign in while it
+  is wrong.
+- To let people connect apps by signing in, allow outgoing HTTPS from the server.
+  FileMonk loads each app's description from the app's website. ChatGPT, and Claude on
+  the web and desktop, must also be able to reach your FileMonk address from the
+  internet.
+- If a proxy passes on only some paths, add `/mcp`, `/oauth/` and `/.well-known/`.
+- If you run the binary, install `poppler-utils` so that agents can read PDFs. The
+  Docker image includes it.
+
+### Added
+
+- AI agents can find, read, write, move, share, trash and restore files at `/mcp`. They
+  have the permissions and limits of the account they use, and the audit log shows what
+  they did. There is a [guide](https://filemonk.mrkaran.dev/guides/agents/) in the docs.
+- ChatGPT, Claude and Claude Code connect by signing in. People approve each app in the
+  browser, choose read only or read and write, and can limit it to one project.
+- **Account > Access tokens** lists connected apps and can disconnect them. The API has
+  `GET /api/v1/connected-apps` and `DELETE /api/v1/connected-apps/{id}`.
+- The dialog that shows a new access token has setup text for agents.
+- The audit log records when an app is connected and disconnected. Entries for what an
+  app did have its `connection_id`.
+- `rate_limit.agent_calls` limits each access token or connected app to 120 agent calls
+  in `rate_limit.agent_call_window`, which is one minute.
+
+### Changed
+
+- Resetting a password with an emailed link also disconnects the account's apps. Access
+  tokens keep working.
+- The `token_cleanup` job also removes expired app connections.
+
+### Fixed
+
+- A response that took longer than `server.read_timeout`, 30 seconds by default, could
+  be cut off.
+- Sharing answered 400 "invalid role" when the database failed. It now answers 500.
+
 ## v0.6.1 - 2026-12-27
 
 This release does not change the database, and no setting has to change. To go
