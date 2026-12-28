@@ -82,8 +82,12 @@ type AuditService struct {
 	wg           sync.WaitGroup
 	done         chan struct{}
 	droppedCount atomic.Int64
+	failedCount  atomic.Int64
 	stopOnce     sync.Once
 }
+
+// Lost returns how many entries this server could not save since it started.
+func (s *AuditService) Lost() int64 { return s.droppedCount.Load() + s.failedCount.Load() }
 
 const (
 	auditBatchSize   = 64
@@ -170,6 +174,7 @@ func (s *AuditService) writeBatch(ctx context.Context, entries []*model.AuditLog
 					"error", err,
 				)
 				metrics.AuditLogWriteErrors.Inc()
+				s.failedCount.Add(1)
 			}
 		}
 	}

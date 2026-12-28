@@ -1,0 +1,177 @@
+{{ define "page-admin-status" }}
+{{ template "header" . }}
+
+{{ $status := .Status }}
+<section>
+	<header class="page-header">
+		<h1 class="page-title">Status</h1>
+		<div class="page-actions">
+			<a class="button outline" href="/admin/status" data-cy="btn-refresh-status">{{ Icon "refresh-cw" }} Refresh</a>
+		</div>
+	</header>
+
+	{{ template "admin-nav" . }}
+
+	<div class="status-page">
+		{{ with $status.Health }}
+		<article class="card" data-cy="status-health">
+			{{ if .Healthy }}
+				<h2 class="card-title status-good">{{ Icon "check" }} Everything is working</h2>
+				<ul class="status-checks">
+					{{ range .Checks }}
+						<li data-name="{{ .Name }}">
+							<span class="status-good">{{ Icon "check" }}</span>
+							<div>{{ .Name }}<div class="entry-meta">{{ .Detail }}</div></div>
+						</li>
+					{{ end }}
+				</ul>
+			{{ else }}
+				<h2 class="card-title status-bad">{{ Icon "alert-triangle" }} {{ Pluralize (len .Problems) "thing needs" "things need" }} attention</h2>
+				<ul class="status-problems">
+					{{ range .Problems }}
+						<li data-cy="status-problem" data-name="{{ .Title }}">
+							<span class="status-bad">{{ Icon "alert-triangle" }}</span>
+							<div>
+								<strong>{{ .Title }}</strong>
+								{{ with .Detail }}<div class="entry-meta">{{ . }}</div>{{ end }}
+							</div>
+							{{ if .URL }}<a href="{{ .URL }}">{{ .URLLabel }}</a>{{ end }}
+						</li>
+					{{ end }}
+				</ul>
+			{{ end }}
+		</article>
+		{{ end }}
+
+		{{ with $status.Server }}
+		<div class="status-pair">
+			<article class="card" data-cy="status-server">
+				<h2 class="card-title">Server</h2>
+				<table class="settings-summary">
+					<tbody>
+						<tr><th scope="row">Version</th><td class="num">{{ .Version }}</td></tr>
+						<tr><th scope="row">Running since</th><td class="num">{{ NiceDateTime .StartedAt }}</td></tr>
+						<tr>
+							<th scope="row">Memory</th>
+							<td class="num">
+								{{ if .MemoryBytes }}
+									{{ FormatBytes .MemoryBytes }}{{ if .MemoryLimitBytes }} of {{ FormatBytes .MemoryLimitBytes }}
+									<meter min="0" max="100" low="70" high="90" optimum="1" value="{{ printf "%.1f" .MemoryPercent }}" aria-label="{{ Percent .MemoryPercent }} of memory used"></meter>{{ end }}
+								{{ else }}Not measured{{ end }}
+							</td>
+						</tr>
+						<tr>
+							<th scope="row">CPU, last minute</th>
+							<td class="num">{{ with .CPUPercent }}{{ Percent . }}{{ else }}Not measured{{ end }}</td>
+						</tr>
+						<tr><th scope="row">Uploads in progress</th><td class="num">{{ Count .UploadsInProgress }}</td></tr>
+					</tbody>
+				</table>
+			</article>
+
+			<article class="card" data-cy="status-database">
+				<h2 class="card-title">Database</h2>
+				<table class="settings-summary">
+					<tbody>
+						<tr>
+							<th scope="row">Connections</th>
+							<td class="num">
+								{{ .ConnectionsInUse }} of {{ .ConnectionsLimit }} in use
+								<meter min="0" max="100" low="70" high="90" optimum="1" value="{{ printf "%.1f" .ConnectionsPercent }}" aria-label="{{ Percent .ConnectionsPercent }} of connections in use"></meter>
+							</td>
+						</tr>
+					</tbody>
+				</table>
+			</article>
+		</div>
+		{{ end }}
+
+		<article class="card" data-cy="status-storage">
+			<h2 class="card-title">Storage</h2>
+			{{ with $status.Storage }}
+				<div class="status-tiles">
+					{{ template "status-tile" dict "Name" "Current files" "Value" (FormatBytes .Current.Bytes) "Detail" (Count .Current.Files "file" "files") }}
+					{{ template "status-tile" dict "Name" "Old versions" "Value" (FormatBytes .OldVersions.Bytes) "Detail" (Count .OldVersions.Files "version" "versions") }}
+					{{ template "status-tile" dict "Name" "Trash" "Value" (FormatBytes .Trash.Bytes) "Detail" (Count .Trash.Files "file" "files") }}
+					{{ template "status-tile" dict "Name" "Added in 30 days" "Value" (FormatBytes .Added.Bytes) "Detail" (Count .Added.Files "file" "files") }}
+				</div>
+
+				{{ if .Projects }}
+				<h3 class="status-heading">Largest projects</h3>
+				<table class="status-table" data-cy="status-projects">
+					<thead>
+						<tr>
+							<th>Project</th>
+							<th class="hide-sm align-right status-number-col">Files</th>
+							<th class="status-share-col">Size and share</th>
+							<th class="hide-sm status-number-col">Limit</th>
+						</tr>
+					</thead>
+					<tbody>
+						{{ range .Projects }}
+							<tr data-name="{{ .Name }}">
+								<td>
+									<div class="entry">
+										<span class="entry-icon" data-type="folder">{{ Icon "folder" }}</span>
+										<div class="entry-name" title="{{ .Name }}">{{ .Name }}</div>
+									</div>
+								</td>
+								<td class="hide-sm align-right num">{{ Count .Files }}</td>
+								<td>
+									<div class="status-share">
+										<span class="num">{{ FormatBytes .Bytes }}</span>
+										<span class="status-bar"><span style="width: {{ printf "%.1f" .Percent }}%"></span></span>
+										<span class="num">{{ Percent .Percent }}</span>
+									</div>
+								</td>
+								<td class="hide-sm num">{{ if .LimitBytes }}{{ FormatBytes .LimitBytes }}{{ else }}<span class="text-light">No limit</span>{{ end }}</td>
+							</tr>
+						{{ end }}
+					</tbody>
+				</table>
+				<p class="section-hint">Sizes include old versions.</p>
+				{{ end }}
+
+				<h3 class="status-heading">Locations</h3>
+				<table class="status-table" data-cy="status-locations">
+					<thead>
+						<tr><th>Location</th><th>Projects</th><th class="hide-sm">Files</th><th>Used</th><th>Free</th></tr>
+					</thead>
+					<tbody>
+						{{ range .Locations }}
+							<tr data-name="{{ .Type }}">
+								<td>{{ .Label }}</td>
+								<td class="num">{{ Count .Projects }}</td>
+								<td class="hide-sm num">{{ Count .Files }}</td>
+								<td class="num">{{ FormatBytes .Bytes }}</td>
+								<td class="num">
+									{{- if .FreeBytes }}{{ FormatBytes .FreeBytes }} <span class="text-light">({{ Percent .FreePercent }})</span>
+									{{- else if eq .Type "local" }}<span class="text-light">Not known</span>
+									{{- else }}<span class="text-light">Not limited</span>{{ end -}}
+								</td>
+							</tr>
+						{{ end }}
+					</tbody>
+				</table>
+			{{ else }}
+				<p class="status-missing" role="status">These totals could not be read in time. Refresh to try again.</p>
+			{{ end }}
+		</article>
+
+		{{ with $status.Storage }}
+			<p class="section-hint">Totals from {{ .TotalsAt.Format "15:04" }}. Refresh updates them at most once a minute.</p>
+		{{ end }}
+	</div>
+</section>
+
+{{ template "footer" . }}
+{{ end }}
+
+{{/* One number with its name. Params: Name, Value, and optionally Detail. */}}
+{{ define "status-tile" }}
+<div class="status-tile" data-name="{{ .Name }}">
+	<div class="status-value num">{{ .Value }}</div>
+	<div>{{ .Name }}</div>
+	{{ with .Detail }}<div class="entry-meta">{{ . }}</div>{{ end }}
+</div>
+{{ end }}

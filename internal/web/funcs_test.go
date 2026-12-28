@@ -56,3 +56,23 @@ func TestSortDateIsEmptyWhenAbsent(t *testing.T) {
 		}
 	}
 }
+
+func TestCountAndPercent(t *testing.T) {
+	for want, got := range map[string]string{
+		"0":           Count(0),
+		"999":         Count(999),
+		"1,000":       Count(1000),
+		"1 file":      Count(1, "file", "files"),
+		"1,247 files": Count(1247, "file", "files"),
+		"0%":          Percent(0),
+		"<0.1%":       Percent(0.04),
+		"1.5%":        Percent(1.52),
+		"9%":          Percent(9),
+		"10%":         Percent(9.96),
+		"100%":        Percent(100),
+	} {
+		if got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	}
+}

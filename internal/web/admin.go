@@ -625,6 +625,19 @@ func (s *Server) AdminServiceAccountsPage(w http.ResponseWriter, r *http.Request
 	s.render(w, r, "page-admin-service-accounts", data)
 }
 
+type adminStatusView struct {
+	View
+	Status service.Status
+}
+
+// AdminStatusPage shows whether the instance works and what it stores.
+func (s *Server) AdminStatusPage(w http.ResponseWriter, r *http.Request) {
+	s.render(w, r, "page-admin-status", adminStatusView{
+		View:   s.page(r, "Status", "admin.status"),
+		Status: s.deps.Status.Status(r.Context()),
+	})
+}
+
 type adminJobsView struct {
 	View
 	Jobs                 []model.JobStatus

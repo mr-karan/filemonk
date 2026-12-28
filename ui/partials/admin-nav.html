@@ -3,6 +3,9 @@
      page inside it. Param: the page view. */}}
 {{ define "admin-nav" }}
 <nav class="subnav" aria-label="Administration">
+	<a href="/admin/status" {{ IsNav .PageID "admin.status" }} data-cy="subnav-status">
+		Status
+	</a>
 	<a href="/admin/users" {{ IsNav .PageID "admin.users" }} data-cy="subnav-users">
 		Users {{ with .PendingApprovals }}<span class="badge" data-variant="warning" data-cy="subnav-pending">{{ . }}<span class="sr-only"> waiting for approval</span></span>{{ end }}
 	</a>

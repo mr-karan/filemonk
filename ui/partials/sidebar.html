@@ -49,7 +49,7 @@
 		     navigate between themselves with their own tabs. */}}
 		{{ if .IsAdmin }}
 			<li>
-				<a href="/admin/users"
+				<a href="/admin/status"
 					{{ IsNavSection $p "admin" }} data-cy="nav-admin">
 					{{ Icon "shield-check" }} Administration {{ with .PendingApprovals }}<span class="badge" data-variant="warning" data-cy="nav-pending">{{ . }}<span class="sr-only"> waiting for approval</span></span>{{ end }}
 				</a>

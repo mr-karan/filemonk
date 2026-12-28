@@ -87,6 +87,7 @@ type Application struct {
 	auth               *handler.AuthHandler
 	mail               *service.MailService
 	closeOnce          sync.Once
+	status             *service.StatusService
 	closeRuntimeConfig func()
 }
 
@@ -321,6 +322,17 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 	jobRunner := jobs.NewRunner(jobRepo, logger, jobs.RunnerOptions{})
 	cleanup.JobRunner = jobRunner
 	jobHandler := handler.NewJobHandler(jobRunner, jobRepo)
+	statusService := service.NewStatusService(service.StatusDeps{
+		Totals:   repository.NewStatusRepository(db),
+		Jobs:     jobRepo,
+		Backends: storageMgr,
+		Audit:    auditService,
+		Mail:     mailService,
+		Logger:   logger,
+		Version:  opts.Version,
+	})
+	cleanup.status = statusService
+	statusHandler := handler.NewStatusHandler(statusService)
 	settingsHandler := handler.NewSettingsHandler(settingsService, systemInfo, storageConfig, configuredProviders, fileTTLBackfill, jobRunner)
 
 	projectMW := middleware.NewProjectMiddleware(projectRepo, authorizer)
@@ -366,6 +378,7 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 		Limits:              limitsService,
 		StorageConfig:       storageConfig,
 		SystemInfo:          systemInfo,
+		Status:              statusService,
 		Webhooks:            webhooks,
 		WebhookRepo:         webhookRepo,
 		RegistrationEnabled: cfg.Features.EnableRegistration,
@@ -483,6 +496,8 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 				r.Get("/", personalWorkspaceHandler.List)
 				r.Delete("/{id}", personalWorkspaceHandler.Delete)
 			})
+
+			ordinary.With(requireAdmin).Get("/admin/status", statusHandler.Get)
 
 			ordinary.Route("/admin/jobs", func(r chi.Router) {
 				r.Use(requireAdmin)
@@ -748,6 +763,9 @@ func (a *Application) Close() {
 		}
 		if a.auth != nil {
 			a.auth.Close()
+		}
+		if a.status != nil {
+			a.status.Close()
 		}
 		if a.mail != nil {
 			a.mail.Close()

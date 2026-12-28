@@ -3,8 +3,6 @@ package handler
 import (
 	"context"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"net/http"
 	"time"
 
@@ -63,7 +61,7 @@ func (h *HealthHandler) Readiness(w http.ResponseWriter, r *http.Request) {
 	checks["database"] = dbStatus
 
 	storageStatus := "healthy"
-	if err := h.checkStorage(ctx); err != nil {
+	if h.storageManager == nil || storage.Probe(ctx, h.storageManager.GetDefaultBackend()) != nil {
 		storageStatus = "unhealthy"
 		ready = false
 		status = http.StatusServiceUnavailable
@@ -88,23 +86,4 @@ func (h *HealthHandler) writeResponse(w http.ResponseWriter, status int, state s
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(response)
-}
-
-func (h *HealthHandler) checkStorage(ctx context.Context) error {
-	if h.storageManager == nil {
-		return errors.New("storage manager not configured")
-	}
-	backend := h.storageManager.GetDefaultBackend()
-	if backend == nil {
-		return errors.New("default storage backend not configured")
-	}
-	key := fmt.Sprintf(".healthcheck/%d", time.Now().UnixNano())
-	exists, err := backend.Exists(ctx, key)
-	if err != nil {
-		return err
-	}
-	if exists {
-		return errors.New("storage healthcheck key unexpectedly exists")
-	}
-	return nil
 }

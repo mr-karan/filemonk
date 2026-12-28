@@ -178,6 +178,7 @@ test.describe('Administration', () => {
     await login(page)
 
     for (const [path, heading] of [
+      ['/admin/status', 'Status'],
       ['/admin/users', 'Users'],
       ['/admin/groups', 'Teams'],
       ['/admin/service-accounts', 'Service accounts'],
@@ -189,6 +190,21 @@ test.describe('Administration', () => {
       // the database held rows left over from an earlier run.
       await expect(page.getByRole('heading', { name: heading, level: 1 })).toBeVisible()
     }
+  })
+
+  test('opens on the status of the instance', async ({ page }) => {
+    await login(page)
+    await page.click('[data-cy="nav-admin"]')
+
+    await expect(page).toHaveURL(/\/admin\/status$/)
+    await expect(page.locator('[data-cy="subnav-status"]')).toHaveAttribute('aria-current', 'page')
+    await expect(page.locator('[data-cy="status-health"]')).toBeVisible()
+    await expect(page.locator('[data-cy="status-storage"] [data-name="Current files"]')).toBeVisible()
+    await expect(page.locator('[data-cy="status-locations"] [data-name="local"]')).toContainText('Local disk')
+
+    await page.setViewportSize({ width: 390, height: 800 })
+    const hidden = await page.locator('main').evaluate((main) => main.scrollWidth - main.clientWidth)
+    expect(hidden).toBe(0)
   })
 
   test('creates and deletes a group', async ({ page }) => {

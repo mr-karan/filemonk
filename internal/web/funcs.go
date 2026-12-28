@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"html/template"
+	"math"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -74,6 +76,8 @@ func (r *Renderer) funcs() template.FuncMap {
 		},
 
 		"FormatBytes":  FormatBytes,
+		"Count":        Count,
+		"Percent":      Percent,
 		"QuotaInput":   quotaInput,
 		"NiceDate":     NiceDate,
 		"NiceDateTime": NiceDateTime,
@@ -156,6 +160,36 @@ func FormatBytes(n int64) string {
 	}
 
 	return fmt.Sprintf("%.1f %s", size, units[i])
+}
+
+// Count writes a whole number with separators, and with its noun if given:
+//
+//	{{ Count .Files "file" "files" }}
+func Count(n int64, noun ...string) string {
+	digits := strconv.FormatInt(n, 10)
+	for i := len(digits) - 3; i > 0; i -= 3 {
+		digits = digits[:i] + "," + digits[i:]
+	}
+	if len(noun) != 2 {
+		return digits
+	}
+	if n == 1 {
+		return digits + " " + noun[0]
+	}
+	return digits + " " + noun[1]
+}
+
+func Percent(p float64) string {
+	switch {
+	case p <= 0:
+		return "0%"
+	case p < 0.1:
+		return "<0.1%"
+	case p < 9.95:
+		return strconv.FormatFloat(math.Round(p*10)/10, 'f', -1, 64) + "%"
+	default:
+		return strconv.FormatFloat(p, 'f', 0, 64) + "%"
+	}
 }
 
 // NiceDate formats a date for list columns. Accepts time.Time or *time.Time.

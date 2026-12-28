@@ -112,6 +112,17 @@ func newCounterVec(name string, labels ...string) *CounterVec {
 
 func (c *CounterVec) WithLabelValues(values ...string) *vm.Counter { return c.v.with(values) }
 
+// Total adds up the counters of all label values.
+func (c *CounterVec) Total() uint64 {
+	c.v.mu.RLock()
+	defer c.v.mu.RUnlock()
+	var total uint64
+	for _, counter := range c.v.resolved {
+		total += counter.Get()
+	}
+	return total
+}
+
 type HistogramVec struct{ v *vec[*vm.PrometheusHistogram] }
 
 // Buckets are explicit rather than the library's own auto-bucketing.

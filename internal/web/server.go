@@ -60,6 +60,7 @@ type Deps struct {
 	Limits              *service.LimitsService
 	StorageConfig       *service.StorageConfigService
 	SystemInfo          service.SystemInfo
+	Status              *service.StatusService
 	RegistrationEnabled bool
 	// AgentAccess says that the MCP endpoint is on.
 	AgentAccess   bool
@@ -143,8 +144,9 @@ func (s *Server) Routes() http.Handler {
 		r.Route("/admin", func(r chi.Router) {
 			r.Use(s.requireAdmin)
 			r.Get("/", func(w http.ResponseWriter, r *http.Request) {
-				http.Redirect(w, r, "/admin/users", http.StatusSeeOther)
+				http.Redirect(w, r, "/admin/status", http.StatusSeeOther)
 			})
+			r.Get("/status", s.AdminStatusPage)
 			r.Get("/users", s.AdminUsersPage)
 			r.Get("/groups", s.AdminGroupsPage)
 			r.Get("/groups/{id}", s.AdminGroupPage)
