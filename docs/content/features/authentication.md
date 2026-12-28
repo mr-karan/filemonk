@@ -108,7 +108,7 @@ fixed message. Text supplied by the identity provider is never displayed.
 | `user.password.change` | Changed password | Someone changes their own password, or `-create-admin` sets the password of an existing account. |
 | `user.logout` | Signed out | Someone ends their session. |
 | `app.connect` | Connected app | Someone lets an [app](../guides/agents.md) use their files. Includes the app's `name` and `client_id`, `redirect_uri`, `read_only`, and `project_id`. |
-| `app.disconnect` | Disconnected app | Someone disconnects an app, or FileMonk does because a used code or renewal token was sent again. That entry has a `reason` and no person. |
+| `app.disconnect` | Disconnected app | Someone disconnects an app, or FileMonk does because the password was reset, or because a used code or renewal token was sent again. FileMonk's entries have a `reason`. |
 
 Entries from `-create-admin` name **Command line** instead of a person. An entry
 never holds a password or a token. If a request was made with an access token, the

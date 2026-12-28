@@ -10,6 +10,7 @@ import (
 	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/oauth"
+	"github.com/mr-karan/filemonk/internal/repository"
 	"github.com/mr-karan/filemonk/internal/service"
 )
 
@@ -144,13 +145,16 @@ func (s *Server) AuthorizeSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 
 	facts := middleware.RequestFacts(r.Context())
-	code, err := s.deps.AppRepo.Connect(r.Context(), app, req.RedirectURI, req.Challenge, func(app *model.ConnectedApp) *model.AuditLog {
+	code, err := s.deps.AppRepo.Connect(r.Context(), app, user.PasswordVersion, req.RedirectURI, req.Challenge, func(app *model.ConnectedApp) *model.AuditLog {
 		metadata := app.AuditMetadata(user.Name)
 		metadata["redirect_uri"] = req.RedirectURI
 		return service.NewAuditLog(facts, service.AuditEntry{
 			Action: model.AuditAppConnect, ResourceType: "app", ResourceID: app.ID, Metadata: metadata,
 		})
 	})
+	if errors.Is(err, repository.ErrPasswordChanged) || errors.Is(err, repository.ErrUserNotFound) {
+		err = errUnauthorized
+	}
 	if err != nil {
 		s.handleError(w, r, err)
 		return

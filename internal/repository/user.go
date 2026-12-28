@@ -687,9 +687,16 @@ type InviteRedemption struct {
 	Purpose TokenPurpose
 }
 
+// ResetDisconnect is an app that lost its access because the password was set
+// from a link.
+type ResetDisconnect struct {
+	User *model.User
+	App  *model.ConnectedApp
+}
+
 // RedeemInvite returns ErrInviteNotRedeemable for unknown, expired, or spent
 // tokens. Callers must not reveal which condition matched.
-func (r *UserRepository) RedeemInvite(ctx context.Context, rawToken, passwordHash string, audit AuditEvent[InviteRedemption]) (*model.User, TokenPurpose, error) {
+func (r *UserRepository) RedeemInvite(ctx context.Context, rawToken, passwordHash string, audit AuditEvent[InviteRedemption], onDisconnect AuditEvent[ResetDisconnect]) (*model.User, TokenPurpose, error) {
 	tx, err := r.db.Pool.Begin(ctx)
 	if err != nil {
 		return nil, "", fmt.Errorf("failed to begin transaction: %w", err)
@@ -736,6 +743,11 @@ func (r *UserRepository) RedeemInvite(ctx context.Context, rawToken, passwordHas
 	if err := queries.RevokeAllRefreshTokensForUser(ctx, userID); err != nil {
 		return nil, "", fmt.Errorf("failed to end existing sessions: %w", err)
 	}
+	// Whoever had the account may have connected an app to keep their access.
+	apps, err := queries.DisconnectUserOAuthConnections(ctx, userID)
+	if err != nil {
+		return nil, "", fmt.Errorf("failed to disconnect apps: %w", err)
+	}
 
 	row, err := queries.GetActiveUserByID(ctx, userID)
 	if err != nil {
@@ -744,6 +756,11 @@ func (r *UserRepository) RedeemInvite(ctx context.Context, rawToken, passwordHas
 	user := modelUser(row)
 	if err := audit.record(ctx, queries, InviteRedemption{User: user, Purpose: purpose}); err != nil {
 		return nil, "", err
+	}
+	for _, app := range apps {
+		if err := onDisconnect.record(ctx, queries, ResetDisconnect{User: user, App: connectedAppModel(app)}); err != nil {
+			return nil, "", err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, "", fmt.Errorf("failed to commit redemption: %w", err)

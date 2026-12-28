@@ -38,7 +38,8 @@ There are two ways to connect:
 
 **Account > Access tokens** shows the address to copy and lists your connected apps.
 **Disconnect** ends an app's access immediately. An app that you do not use for 30
-days has to ask again.
+days has to ask again. Resetting a forgotten password disconnects all your apps, in
+case someone else connected one.
 
 ChatGPT, and Claude on the web and desktop, connect from the internet, so they must
 be able to reach your FileMonk address. FileMonk loads the app's description from the
@@ -192,7 +193,7 @@ or connected app can make 120 calls a minute, which you change with
 
 | Symptom | What to check |
 | --- | --- |
-| The app says that it must sign in again | Connect it again. It was disconnected, or not used for 30 days. |
+| The app says that it must sign in again | Connect it again. It was disconnected, not used for 30 days, or your password was reset. |
 | FileMonk says that the app cannot be connected | The page names the reason. If the description could not be loaded, check that your server can open the app's website over HTTPS. |
 | The app reports `401` | Check that the token is complete, not expired, and not revoked. Restart the app after you change `FILEMONK_TOKEN`. |
 | The app reports `404` | Check that the address ends in `/mcp` and that `features.enable_mcp` is on. |

@@ -373,6 +373,7 @@ paths:
     post:
       operationId: postAuthInviteRedeem
       summary: Redeem an invitation or reset token
+      description: Sets the password, ends the account's other sessions, and disconnects its apps. Personal access tokens keep working.
       security: []
       requestBody:
         required: true
