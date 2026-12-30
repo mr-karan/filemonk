@@ -55,15 +55,13 @@ func TestArchiveServing(t *testing.T) {
 			t.Fatalf("listing failed: %d %s", rr.Code, rr.Body.String())
 		}
 		var result struct {
-			Data struct {
-				Entries []archiveEntry `json:"entries"`
-			} `json:"data"`
+			Data []archiveEntry `json:"data"`
 		}
 		if err := json.Unmarshal(rr.Body.Bytes(), &result); err != nil {
 			t.Fatal(err)
 		}
-		if len(result.Data.Entries) != 4 || result.Data.Entries[1].Reason != "Unsafe entry path" {
-			t.Fatalf("unexpected listing: %+v", result.Data.Entries)
+		if len(result.Data) != 4 || result.Data[1].Reason != "Unsafe entry path" {
+			t.Fatalf("unexpected listing: %+v", result.Data)
 		}
 	})
 	t.Run("member download preserves bytes and forces an attachment", func(t *testing.T) {

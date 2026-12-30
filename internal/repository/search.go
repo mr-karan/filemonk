@@ -37,7 +37,7 @@ func (q SearchQuery) FileOnly() bool {
 type ProjectSearchResult struct {
 	Files   []*model.File   `json:"files"`
 	Folders []*model.Folder `json:"folders"`
-	Total   int             `json:"total"`
+	Total   int             `json:"-"`
 }
 
 func (r *TreeStore) SearchProject(ctx context.Context, projectID uuid.UUID, filters SearchQuery) (*ProjectSearchResult, error) {

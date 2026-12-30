@@ -47,10 +47,8 @@ func (h *AuthHandler) RequestPasswordReset(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	JSON(w, http.StatusAccepted, Response{
-		Data: map[string]string{
-			"message": "If that address has an account, a reset link is on its way.",
-		},
+	Accepted(w, map[string]string{
+		"message": "If that address has an account, a reset link is on its way.",
 	})
 
 	if !allowed {

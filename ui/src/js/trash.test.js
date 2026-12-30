@@ -52,12 +52,12 @@ function trash(entries, refused = {}) {
       const listed = [...left.values()].sort((a, b) => b.deleted_at.localeCompare(a.deleted_at));
       const limit = Number(query.get('limit'));
       const offset = Number(query.get('offset'));
-      if (limit) return json(200, { data: { data: listed.slice(offset, offset + limit), total: listed.length, limit, offset } });
-      return listed.length > maxWhole ? json(400, { error: 'read it in pages' }) : json(200, { data: listed });
+      if (limit) return json(200, { data: listed.slice(offset, offset + limit), page: { total: listed.length, limit, offset } });
+      return listed.length > maxWhole ? json(400, { message: 'read it in pages' }) : json(200, { data: listed });
     }
-    if (refused[id]) return json(refused[id].status, { error: refused[id].error });
+    if (refused[id]) return json(refused[id].status, { message: refused[id].error });
     const entry = left.get(id);
-    if (!entry) return json(404, { error: 'trash entry not found' });
+    if (!entry) return json(404, { message: 'trash entry not found' });
     left.delete(id);
     if (action) return json(200, { data: { name: entry.original_path.split('/').at(-1) } });
     for (const [other, { original_path: path }] of left) {

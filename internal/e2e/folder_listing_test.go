@@ -26,8 +26,12 @@ func readListing(t *testing.T, env *testutil.TestEnv, url, token string) folderL
 	if res.Code != http.StatusOK {
 		t.Fatalf("GET %s returned %d: %s", url, res.Code, res.Body.String())
 	}
-	data := env.ParseResponse(res)["data"].(map[string]any)
-	listing := folderListing{total: data["total"]}
+	body := env.ParseResponse(res)
+	data := body["data"].(map[string]any)
+	var listing folderListing
+	if page, ok := body["page"].(map[string]any); ok {
+		listing.total = page["total"]
+	}
 	for _, kind := range []string{"folders", "files"} {
 		for _, entry := range data[kind].([]any) {
 			listing.names = append(listing.names, entry.(map[string]any)["name"].(string))

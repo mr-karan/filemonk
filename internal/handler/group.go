@@ -56,7 +56,7 @@ func (h *GroupHandler) List(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	Paginated(w, groups, total, limit, offset)
+	List(w, groups, &Page{Total: total, Limit: limit, Offset: offset})
 }
 
 func (h *GroupHandler) Get(w http.ResponseWriter, r *http.Request) {
@@ -365,7 +365,7 @@ func (h *GroupHandler) ListMembers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	Success(w, members)
+	List(w, members, nil)
 }
 
 type AddGroupMemberRequest struct {

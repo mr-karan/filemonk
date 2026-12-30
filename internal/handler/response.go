@@ -7,27 +7,48 @@ import (
 	"github.com/mr-karan/filemonk/internal/service"
 )
 
+// Response is the body of every successful reply. Data is always the whole
+// payload, and is an array for a list.
 type Response struct {
-	Data interface{} `json:"data,omitempty"`
+	Status string `json:"status"`
+	Data   any    `json:"data"`
+	Page   *Page  `json:"page,omitempty"`
 }
 
-type PaginatedResponse struct {
-	Data   interface{} `json:"data"`
-	Total  int         `json:"total"`
-	Limit  int         `json:"limit"`
-	Offset int         `json:"offset"`
+// Page says which part of a longer list Data holds.
+type Page struct {
+	Total  int `json:"total"`
+	Limit  int `json:"limit"`
+	Offset int `json:"offset"`
 }
 
 func JSON(w http.ResponseWriter, status int, data any) {
 	httpx.JSON(w, status, data)
 }
 
-func Success(w http.ResponseWriter, data interface{}) {
-	JSON(w, http.StatusOK, Response{Data: data})
+func Success(w http.ResponseWriter, data any) {
+	SuccessPage(w, data, nil)
 }
 
-func Created(w http.ResponseWriter, data interface{}) {
-	JSON(w, http.StatusCreated, Response{Data: data})
+// SuccessPage takes a nil page when data is complete.
+func SuccessPage(w http.ResponseWriter, data any, page *Page) {
+	JSON(w, http.StatusOK, Response{Status: httpx.StatusSuccess, Data: data, Page: page})
+}
+
+// List sends an empty array, never null, when there are no items.
+func List[T any](w http.ResponseWriter, items []T, page *Page) {
+	if items == nil {
+		items = []T{}
+	}
+	SuccessPage(w, items, page)
+}
+
+func Created(w http.ResponseWriter, data any) {
+	JSON(w, http.StatusCreated, Response{Status: httpx.StatusSuccess, Data: data})
+}
+
+func Accepted(w http.ResponseWriter, data any) {
+	JSON(w, http.StatusAccepted, Response{Status: httpx.StatusSuccess, Data: data})
 }
 
 func NoContent(w http.ResponseWriter) {
@@ -66,31 +87,15 @@ func InternalError(w http.ResponseWriter, message string) {
 	Error(w, http.StatusInternalServerError, message)
 }
 
-// FileTypeNotAllowed provides a stable, machine-readable response for
-// extension-policy rejections.
+// FileTypeNotAllowed says which extensions the upload policy accepts.
 func FileTypeNotAllowed(w http.ResponseWriter, filename string, policy service.UploadPolicy) {
-	JSON(w, fileTypeFailure.status, struct {
-		Error                   string   `json:"error"`
-		Code                    string   `json:"code"`
+	httpx.Fail(w, fileTypeFailure.status, fileTypeFailure.code, fileTypeFailure.message, struct {
 		Filename                string   `json:"filename"`
 		AllowedExtensions       []string `json:"allowed_extensions"`
 		AllowExtensionlessFiles bool     `json:"allow_extensionless_files"`
 	}{
-		Error:                   fileTypeFailure.message,
-		Code:                    fileTypeFailure.code,
 		Filename:                filename,
 		AllowedExtensions:       policy.AllowedExtensions,
 		AllowExtensionlessFiles: policy.AllowExtensionlessFiles,
-	})
-}
-
-func Paginated(w http.ResponseWriter, data interface{}, total, limit, offset int) {
-	JSON(w, http.StatusOK, Response{
-		Data: PaginatedResponse{
-			Data:   data,
-			Total:  total,
-			Limit:  limit,
-			Offset: offset,
-		},
 	})
 }

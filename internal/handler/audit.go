@@ -79,5 +79,5 @@ func (h *AuditHandler) List(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	Paginated(w, logs, total, limit, offset)
+	List(w, logs, &Page{Total: total, Limit: limit, Offset: offset})
 }

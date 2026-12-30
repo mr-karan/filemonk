@@ -29,7 +29,7 @@ func (h *FileHandler) Revisions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	Success(w, rows)
+	List(w, rows, nil)
 }
 
 func (h *FileHandler) revisionObject(w http.ResponseWriter, r *http.Request) (*model.Project, *model.RevisionObject) {

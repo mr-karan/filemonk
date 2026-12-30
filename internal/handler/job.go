@@ -35,7 +35,7 @@ func (h *JobHandler) List(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	Success(w, jobsList)
+	List(w, jobsList, nil)
 }
 
 func (h *JobHandler) Get(w http.ResponseWriter, r *http.Request) {
@@ -116,5 +116,5 @@ func (h *JobHandler) ListRuns(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	Paginated(w, runs, total, limit, offset)
+	List(w, runs, &Page{Total: total, Limit: limit, Offset: offset})
 }

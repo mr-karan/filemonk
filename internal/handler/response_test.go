@@ -33,8 +33,8 @@ func TestJSON(t *testing.T) {
 		{
 			name:     "error response",
 			status:   http.StatusBadRequest,
-			data:     httpx.Failure{Error: "bad request"},
-			wantBody: `{"error":"bad request"}`,
+			data:     httpx.Failure{Status: httpx.StatusError, Message: "bad request", ErrorType: "invalid_request"},
+			wantBody: `{"status":"error","message":"bad request","error_type":"invalid_request"}`,
 		},
 	}
 
@@ -69,21 +69,10 @@ func TestFileTypeNotAllowed(t *testing.T) {
 		t.Fatalf("status = %d, want 415", w.Code)
 	}
 
-	var response struct {
-		Error                   string   `json:"error"`
-		Code                    string   `json:"code"`
-		Filename                string   `json:"filename"`
-		AllowedExtensions       []string `json:"allowed_extensions"`
-		AllowExtensionlessFiles bool     `json:"allow_extensionless_files"`
-	}
-	if err := json.NewDecoder(w.Body).Decode(&response); err != nil {
-		t.Fatalf("decode response: %v", err)
-	}
-	if response.Error != "This file type is not allowed." || response.Code != "file_type_not_allowed" || response.Filename != "script.sh" {
-		t.Errorf("response = %+v", response)
-	}
-	if len(response.AllowedExtensions) != 1 || response.AllowedExtensions[0] != ".pdf" || response.AllowExtensionlessFiles {
-		t.Errorf("policy response = %+v", response)
+	want := `{"status":"error","message":"This file type is not allowed.","error_type":"file_type_not_allowed",` +
+		`"data":{"filename":"script.sh","allowed_extensions":[".pdf"],"allow_extensionless_files":false}}`
+	if got := string(bytes.TrimSpace(w.Body.Bytes())); got != want {
+		t.Errorf("body = %s\nwant   %s", got, want)
 	}
 }
 
@@ -123,8 +112,9 @@ func TestError(t *testing.T) {
 		t.Fatalf("Failed to decode response: %v", err)
 	}
 
-	if resp.Error != "something went wrong" {
-		t.Errorf("Error() error = %v, want %v", resp.Error, "something went wrong")
+	want := httpx.Failure{Status: httpx.StatusError, Message: "something went wrong", ErrorType: "server_error"}
+	if resp != want {
+		t.Errorf("Error() body = %+v, want %+v", resp, want)
 	}
 }
 
@@ -182,32 +172,23 @@ func TestInternalError(t *testing.T) {
 	}
 }
 
-func TestPaginated(t *testing.T) {
-	w := httptest.NewRecorder()
-	data := []string{"item1", "item2"}
-	Paginated(w, data, 100, 10, 0)
-
-	if w.Code != http.StatusOK {
-		t.Errorf("Paginated() status = %v, want %v", w.Code, http.StatusOK)
-	}
-
-	var resp Response
-	if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
-		t.Fatalf("Failed to decode response: %v", err)
-	}
-
-	paginatedData, ok := resp.Data.(map[string]interface{})
-	if !ok {
-		t.Fatalf("Paginated() response data is not a map")
-	}
-
-	if int(paginatedData["total"].(float64)) != 100 {
-		t.Errorf("Paginated() total = %v, want 100", paginatedData["total"])
-	}
-	if int(paginatedData["limit"].(float64)) != 10 {
-		t.Errorf("Paginated() limit = %v, want 10", paginatedData["limit"])
-	}
-	if int(paginatedData["offset"].(float64)) != 0 {
-		t.Errorf("Paginated() offset = %v, want 0", paginatedData["offset"])
+func TestList(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		items []string
+		page  *Page
+		want  string
+	}{
+		{"complete", []string{"a"}, nil, `{"status":"success","data":["a"]}`},
+		{"empty", nil, nil, `{"status":"success","data":[]}`},
+		{"page", []string{"a"}, &Page{Total: 100, Limit: 1, Offset: 0}, `{"status":"success","data":["a"],"page":{"total":100,"limit":1,"offset":0}}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			List(w, test.items, test.page)
+			if got := string(bytes.TrimSpace(w.Body.Bytes())); got != test.want {
+				t.Errorf("body = %s, want %s", got, test.want)
+			}
+		})
 	}
 }

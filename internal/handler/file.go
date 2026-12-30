@@ -74,7 +74,7 @@ func (h *FileHandler) Activity(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	Paginated(w, logs, total, limit, offset)
+	List(w, logs, &Page{Total: total, Limit: limit, Offset: offset})
 }
 
 type UpdateFileRequest struct {
@@ -226,7 +226,7 @@ func (h *SearchHandler) Uploaders(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	Success(w, uploaders)
+	List(w, uploaders, nil)
 }
 
 func (h *SearchHandler) Search(w http.ResponseWriter, r *http.Request) {
@@ -246,5 +246,5 @@ func (h *SearchHandler) Search(w http.ResponseWriter, r *http.Request) {
 		InternalError(w, "failed to search project")
 		return
 	}
-	Success(w, result)
+	SuccessPage(w, result, &Page{Total: result.Total, Limit: filters.PageSize, Offset: filters.Offset})
 }

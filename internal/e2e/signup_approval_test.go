@@ -85,8 +85,8 @@ func TestSignupWaitsForApproval(t *testing.T) {
 
 	search := env.Request(http.MethodGet, "/api/v1/users/search?q=new", nil, token)
 	env.AssertStatus(search, http.StatusOK)
-	if total := env.ParseResponse(search)["data"].(map[string]any)["total"].(float64); total != 0 {
-		t.Errorf("user search offered %v accounts waiting for approval, want 0", total)
+	if found := env.ParseResponse(search)["data"].([]any); len(found) != 0 {
+		t.Errorf("user search offered %v, want no accounts waiting for approval", found)
 	}
 
 	page := workspaceSession(env, "/admin/users?status=pending", token)
@@ -257,7 +257,7 @@ func TestUserStatusFilterMatchesModel(t *testing.T) {
 	env.AssertStatus(env.Request(http.MethodGet, "/api/v1/users?type=nonsense", nil, token), http.StatusBadRequest)
 	service := env.Request(http.MethodGet, "/api/v1/users?type=service", nil, token)
 	env.AssertStatus(service, http.StatusOK)
-	if total := env.ParseResponse(service)["data"].(map[string]any)["total"].(float64); total != 1 {
+	if total := env.ParseResponse(service)["page"].(map[string]any)["total"].(float64); total != 1 {
 		t.Errorf("service accounts listed = %v, want 1", total)
 	}
 }

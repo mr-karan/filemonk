@@ -177,10 +177,7 @@ func (f *webhookFixture) deliver(t *testing.T) int {
 
 func (f *webhookFixture) deliveries(t *testing.T, id uuid.UUID) []repository.WebhookDelivery {
 	t.Helper()
-	page := decodeData[struct {
-		Data []repository.WebhookDelivery `json:"data"`
-	}](t, f.Request(http.MethodGet, f.path("/"+id.String()+"/deliveries"), nil, f.token), http.StatusOK)
-	return page.Data
+	return decodeData[[]repository.WebhookDelivery](t, f.Request(http.MethodGet, f.path("/"+id.String()+"/deliveries"), nil, f.token), http.StatusOK)
 }
 
 func (f *webhookFixture) exec(t *testing.T, sql string, args ...any) {

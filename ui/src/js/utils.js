@@ -10,7 +10,7 @@ export function requestError(body, status, fallback = '', contentType = '') {
   if (type.includes('json') || !type) {
     try {
       details = JSON.parse(body) || {};
-      message = typeof details === 'string' ? details : details.error || details.message || '';
+      message = typeof details === 'string' ? details : details.message || '';
     } catch {
       if (!type) message = body;
     }
@@ -21,8 +21,8 @@ export function requestError(body, status, fallback = '', contentType = '') {
   if (message.length > MAX_ERROR_MESSAGE_LENGTH || HTML_RESPONSE.test(message)) message = '';
   const error = new Error(message || fallback);
   error.status = status;
-  error.code = typeof details.code === 'string' ? details.code : undefined;
-  error.details = details;
+  error.code = typeof details.error_type === 'string' ? details.error_type : undefined;
+  error.details = details.data;
   return error;
 }
 

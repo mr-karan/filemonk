@@ -63,7 +63,7 @@ func (h *WebhookHandler) List(w http.ResponseWriter, r *http.Request) {
 		InternalError(w, "failed to list webhooks")
 		return
 	}
-	Success(w, endpoints)
+	List(w, endpoints, nil)
 }
 
 type CreateWebhookRequest struct {
@@ -186,7 +186,7 @@ func (h *WebhookHandler) Deliveries(w http.ResponseWriter, r *http.Request) {
 		webhookError(w, err, "failed to list webhook deliveries")
 		return
 	}
-	Paginated(w, deliveries, total, limit, offset)
+	List(w, deliveries, &Page{Total: total, Limit: limit, Offset: offset})
 }
 
 func (h *WebhookHandler) Retry(w http.ResponseWriter, r *http.Request) {

@@ -253,7 +253,7 @@ func (h *ShareHandler) List(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	Success(w, shares)
+	List(w, shares, nil)
 }
 
 func (h *ShareHandler) Revoke(w http.ResponseWriter, r *http.Request) {
@@ -462,7 +462,7 @@ func (h *ShareHandler) listContents(w http.ResponseWriter, r *http.Request, shar
 		return
 	}
 
-	Success(w, folderContents(targetFolder, contents, page))
+	SuccessPage(w, folderContents(targetFolder, contents), listedPage(contents, page))
 }
 
 func (h *ShareHandler) downloadFile(w http.ResponseWriter, r *http.Request, share *model.ShareLink) {

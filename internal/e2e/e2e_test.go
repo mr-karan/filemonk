@@ -70,8 +70,7 @@ func TestProjects_CreateAndList(t *testing.T) {
 	env.AssertStatus(rr, http.StatusOK)
 
 	resp = env.ParseResponse(rr)
-	paginatedData := resp["data"].(map[string]interface{})
-	projects := paginatedData["data"].([]interface{})
+	projects := resp["data"].([]interface{})
 	if len(projects) != 1 {
 		t.Fatalf("expected one project, got %d", len(projects))
 	}
@@ -99,8 +98,7 @@ func TestProjects_InstanceAdminListsProjectsWithoutMembership(t *testing.T) {
 	rr := env.Request(http.MethodGet, "/api/v1/projects", nil, env.GetToken(admin))
 	env.AssertStatus(rr, http.StatusOK)
 
-	page := env.ParseResponse(rr)["data"].(map[string]interface{})
-	projects := page["data"].([]interface{})
+	projects := env.ParseResponse(rr)["data"].([]interface{})
 	if len(projects) != 1 {
 		t.Fatalf("instance administrator saw %d projects, want the one they can administer", len(projects))
 	}
@@ -280,8 +278,7 @@ func TestGroups_AdminCreatesAndRegularUserCanList(t *testing.T) {
 	rr = env.Request("GET", "/api/v1/groups", nil, regularToken)
 	env.AssertStatus(rr, http.StatusOK)
 
-	page := env.ParseResponse(rr)["data"].(map[string]interface{})
-	groups := page["data"].([]interface{})
+	groups := env.ParseResponse(rr)["data"].([]interface{})
 	if len(groups) != 1 || groups[0].(map[string]interface{})["name"] != "Engineering" {
 		t.Errorf("listed groups = %v, want only Engineering", groups)
 	}

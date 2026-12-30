@@ -160,7 +160,7 @@ type ProviderInfo struct {
 
 func (h *AuthHandler) ListProviders(w http.ResponseWriter, r *http.Request) {
 	if h.oidcManager == nil {
-		Success(w, []ProviderInfo{})
+		List(w, []ProviderInfo{}, nil)
 		return
 	}
 
@@ -175,7 +175,7 @@ func (h *AuthHandler) ListProviders(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	Success(w, result)
+	List(w, result, nil)
 }
 
 type LoginRequest struct {

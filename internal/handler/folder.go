@@ -35,16 +35,18 @@ type FolderContents struct {
 	Folders     []*model.Folder `json:"folders"`
 	Files       []*model.File   `json:"files"`
 	AncestorIDs []uuid.UUID     `json:"ancestor_ids,omitempty"`
-	// Total counts the whole folder. Only a page has it.
-	Total *int `json:"total,omitempty"`
 }
 
-func folderContents(folder *model.Folder, read files.FolderRead, page *listing.Page) *FolderContents {
-	contents := &FolderContents{Folder: folder, Folders: read.Folders, Files: read.Files}
-	if page != nil {
-		contents.Total = &read.Total
+func folderContents(folder *model.Folder, read files.FolderRead) *FolderContents {
+	return &FolderContents{Folder: folder, Folders: read.Folders, Files: read.Files}
+}
+
+// listedPage counts the whole folder. It is nil for a folder read in one go.
+func listedPage(read files.FolderRead, page *listing.Page) *Page {
+	if page == nil {
+		return nil
 	}
-	return contents
+	return &Page{Total: read.Total, Limit: page.Limit, Offset: page.Offset}
 }
 
 // GetTree returns the first three levels of the project tree, or the direct children of a specified folder.
@@ -88,7 +90,7 @@ func (h *FolderHandler) GetTree(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	Success(w, tree)
+	List(w, tree, nil)
 }
 
 func (h *FolderHandler) ListRoot(w http.ResponseWriter, r *http.Request) {
@@ -113,7 +115,7 @@ func (h *FolderHandler) ListRoot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	Success(w, folderContents(root, contents, page))
+	SuccessPage(w, folderContents(root, contents), listedPage(contents, page))
 }
 
 type CreateFolderRequest struct {
@@ -163,10 +165,10 @@ func (h *FolderHandler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	result := folderContents(folder, contents, page)
+	result := folderContents(folder, contents)
 	result.AncestorIDs = ancestorIDs
 
-	Success(w, result)
+	SuccessPage(w, result, listedPage(contents, page))
 }
 
 type UpdateFolderRequest struct {

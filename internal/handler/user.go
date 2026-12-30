@@ -82,7 +82,7 @@ func (h *UserHandler) List(w http.ResponseWriter, r *http.Request) {
 	for i, user := range users {
 		results[i] = withUserStorage(user, stats[user.ID])
 	}
-	Paginated(w, results, total, limit, offset)
+	List(w, results, &Page{Total: total, Limit: limit, Offset: offset})
 }
 
 func (h *UserHandler) Search(w http.ResponseWriter, r *http.Request) {
@@ -105,7 +105,7 @@ func (h *UserHandler) Search(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	Paginated(w, users, total, limit, offset)
+	List(w, users, &Page{Total: total, Limit: limit, Offset: offset})
 }
 
 type CreateUserRequest struct {
@@ -633,7 +633,7 @@ func (h *UserHandler) Approve(w http.ResponseWriter, r *http.Request) {
 	for _, user := range users {
 		h.mail.SendApproved(user.ID)
 	}
-	Success(w, users)
+	List(w, users, nil)
 }
 
 type SetUserGroupsRequest struct {

@@ -191,7 +191,7 @@ func (h *SettingsHandler) ApplyFileTTL(w http.ResponseWriter, r *http.Request) {
 	if err := h.jobRunner.RunNow(ctx, repository.FileTTLBackfillJobID); err != nil {
 		slog.WarnContext(ctx, "file lifetime update will run on the next schedule", "error", err)
 	}
-	JSON(w, http.StatusAccepted, Response{Data: map[string]string{"job_id": repository.FileTTLBackfillJobID}})
+	Accepted(w, map[string]string{"job_id": repository.FileTTLBackfillJobID})
 }
 
 // System exposes only the bootstrap configuration redacted by service.SystemInfo.
@@ -206,7 +206,7 @@ func (h *SettingsHandler) ListStorage(w http.ResponseWriter, r *http.Request) {
 		InternalError(w, "failed to load storage locations")
 		return
 	}
-	Success(w, locations)
+	List(w, locations, nil)
 }
 
 func (h *SettingsHandler) CreateStorage(w http.ResponseWriter, r *http.Request) {

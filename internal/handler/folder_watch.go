@@ -68,7 +68,7 @@ func (h *FolderWatchHandler) List(w http.ResponseWriter, r *http.Request) {
 			answer[i].Project = &SharedProjectInfo{ID: folder.ProjectID, Name: folder.ProjectName, Slug: folder.ProjectSlug}
 		}
 	}
-	Success(w, answer)
+	List(w, answer, nil)
 }
 
 func (h *FolderWatchHandler) Watch(w http.ResponseWriter, r *http.Request) {

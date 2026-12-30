@@ -33,7 +33,7 @@ func (h *ConnectedAppHandler) List(w http.ResponseWriter, r *http.Request) {
 		InternalError(w, "failed to list connected apps")
 		return
 	}
-	Success(w, apps)
+	List(w, apps, nil)
 }
 
 func (h *ConnectedAppHandler) Disconnect(w http.ResponseWriter, r *http.Request) {

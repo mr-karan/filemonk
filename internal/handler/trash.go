@@ -59,10 +59,10 @@ func (h *TrashHandler) List(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if page == nil {
-		Success(w, entries)
+		List(w, entries, nil)
 		return
 	}
-	Paginated(w, entries, total, limit, offset)
+	List(w, entries, &Page{Total: total, Limit: limit, Offset: offset})
 }
 
 // Restore puts one entry back where it came from, or as close to it as the

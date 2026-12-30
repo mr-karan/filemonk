@@ -71,12 +71,8 @@ type SharedFolderItem struct {
 }
 
 type SharedListResponse struct {
-	Files       []*SharedFileItem   `json:"files"`
-	Folders     []*SharedFolderItem `json:"folders"`
-	FileTotal   int                 `json:"file_total"`
-	FolderTotal int                 `json:"folder_total"`
-	Limit       int                 `json:"limit"`
-	Offset      int                 `json:"offset"`
+	Files   []*SharedFileItem   `json:"files"`
+	Folders []*SharedFolderItem `json:"folders"`
 }
 
 func (h *SharedHandler) List(w http.ResponseWriter, r *http.Request) {
@@ -87,15 +83,16 @@ func (h *SharedHandler) List(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sharedFiles, fileTotal, err := h.shareRepo.ListSharedFiles(r.Context(), user.ID, limit, offset)
-	if err != nil {
-		InternalError(w, "failed to list shared files")
-		return
-	}
-
 	sharedFolders, folderTotal, err := h.shareRepo.ListSharedFolders(r.Context(), user.ID, limit, offset)
 	if err != nil {
 		InternalError(w, "failed to list shared folders")
+		return
+	}
+
+	// One page covers both lists, folders first, as in a folder listing.
+	sharedFiles, fileTotal, err := h.shareRepo.ListSharedFiles(r.Context(), user.ID, limit-len(sharedFolders), max(0, offset-folderTotal))
+	if err != nil {
+		InternalError(w, "failed to list shared files")
 		return
 	}
 
@@ -126,14 +123,8 @@ func (h *SharedHandler) List(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	Success(w, &SharedListResponse{
-		Files:       files,
-		Folders:     folders,
-		FileTotal:   fileTotal,
-		FolderTotal: folderTotal,
-		Limit:       limit,
-		Offset:      offset,
-	})
+	SuccessPage(w, &SharedListResponse{Files: files, Folders: folders},
+		&Page{Total: folderTotal + fileTotal, Limit: limit, Offset: offset})
 }
 
 func (h *SharedHandler) GetFolder(w http.ResponseWriter, r *http.Request) {
@@ -152,7 +143,7 @@ func (h *SharedHandler) GetFolder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	Success(w, folderContents(folder, contents, page))
+	SuccessPage(w, folderContents(folder, contents), listedPage(contents, page))
 }
 
 func (h *SharedHandler) GetFile(w http.ResponseWriter, r *http.Request) {

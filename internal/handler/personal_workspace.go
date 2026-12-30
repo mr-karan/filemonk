@@ -44,7 +44,7 @@ func (h *PersonalWorkspaceHandler) List(w http.ResponseWriter, r *http.Request) 
 		InternalError(w, "failed to list personal workspaces")
 		return
 	}
-	Paginated(w, rows, total, limit, offset)
+	List(w, rows, &Page{Total: total, Limit: limit, Offset: offset})
 }
 
 func (h *PersonalWorkspaceHandler) Delete(w http.ResponseWriter, r *http.Request) {

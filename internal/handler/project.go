@@ -109,7 +109,7 @@ func (h *ProjectHandler) List(w http.ResponseWriter, r *http.Request) {
 		result = append(result, item)
 	}
 
-	Paginated(w, result, total, limit, offset)
+	List(w, result, &Page{Total: total, Limit: limit, Offset: offset})
 }
 
 type CreateProjectRequest struct {

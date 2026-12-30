@@ -168,7 +168,7 @@ for entry in "${PEOPLE[@]}"; do
 	id="$(api POST /api/v1/users "{\"email\":\"$email\",\"name\":\"$name\"}" | jget data.user.id)"
 	if [[ -z "$id" ]]; then
 		# Already there from an earlier run: find them rather than fail.
-		id="$(api GET "/api/v1/users/search?q=$email" | jget data.data.0.id)"
+		id="$(api GET "/api/v1/users/search?q=$email" | jget data.0.id)"
 	fi
 	[[ -n "$id" ]] || { echo "could not resolve $email — seeding would be half-done" >&2; exit 1; }
 	USER_ID["$email"]="$id"

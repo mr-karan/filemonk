@@ -185,7 +185,7 @@ func (h *ShareGrantHandler) List(w http.ResponseWriter, r *http.Request) {
 		responses = append(responses, resp)
 	}
 
-	Success(w, responses)
+	List(w, responses, nil)
 }
 
 func (h *ShareGrantHandler) Delete(w http.ResponseWriter, r *http.Request) {

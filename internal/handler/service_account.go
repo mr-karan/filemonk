@@ -51,7 +51,7 @@ func (h *ServiceAccountHandler) List(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	Paginated(w, accounts, total, limit, offset)
+	List(w, accounts, &Page{Total: total, Limit: limit, Offset: offset})
 }
 
 func (h *ServiceAccountHandler) withAccount(next func(http.ResponseWriter, *http.Request, *model.User)) http.HandlerFunc {

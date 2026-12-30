@@ -263,9 +263,7 @@ func serveArchive(w http.ResponseWriter, r *http.Request, file *model.File, back
 			}
 			entries = append(entries, archiveEntry{Index: index, Name: entry.Name, CompressedSize: entry.CompressedSize64, Size: entry.UncompressedSize64, Reason: archiveEntryReason(entry)})
 		}
-		Success(w, struct {
-			Entries []archiveEntry `json:"entries"`
-		}{Entries: entries})
+		List(w, entries, nil)
 		return true
 	}
 	index, err := strconv.Atoi(r.URL.Query().Get("entry"))

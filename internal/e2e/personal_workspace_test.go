@@ -273,14 +273,12 @@ func TestPersonalWorkspaceContentRequiresOwnershipOrExplicitShare(t *testing.T) 
 	adminList := env.Request(http.MethodGet, adminPersonalWorkspaceAPI, nil, adminPAT)
 	env.AssertStatus(adminList, http.StatusOK)
 	var listed struct {
-		Data struct {
-			Data []repository.PersonalWorkspaceSummary
-		}
+		Data []repository.PersonalWorkspaceSummary
 	}
 	if err := json.Unmarshal(adminList.Body.Bytes(), &listed); err != nil {
 		t.Fatal(err)
 	}
-	if rows := listed.Data.Data; len(rows) != 1 || rows[0].OwnerID != owner.ID ||
+	if rows := listed.Data; len(rows) != 1 || rows[0].OwnerID != owner.ID ||
 		rows[0].FileCount != 1 || rows[0].StorageUsed != file.SizeBytes+int64(len(replacement)) || rows[0].QuotaBytes != 1024 {
 		t.Errorf("admin workspace metadata = %+v", rows)
 	}

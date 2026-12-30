@@ -178,7 +178,7 @@ export function previewMixin() {
         const response = await u.request(url, { signal: u.boundedSignal(20000, signal), redirect: 'error' }, { fallback: 'The ZIP preview could not be loaded.' });
         const body = JSON.parse(await readBoundedText(response, MAX_TEXT_BYTES, signal));
         if (signal.aborted) return;
-        this.previewEntries = body.data.entries;
+        this.previewEntries = body.data;
         this.preview.state = 'ready';
       } catch (err) {
         if (signal.aborted) return;

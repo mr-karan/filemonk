@@ -137,7 +137,7 @@ func (h *PersonalAccessTokenHandler) list(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	Paginated(w, tokens, total, limit, offset)
+	List(w, tokens, &Page{Total: total, Limit: limit, Offset: offset})
 }
 
 func (h *PersonalAccessTokenHandler) Revoke(w http.ResponseWriter, r *http.Request) {

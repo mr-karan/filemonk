@@ -150,17 +150,13 @@ paths:
             application/json:
               schema:
                 type: object
+                required: [status, data, page]
                 properties:
+                  status: { $ref: '#/components/schemas/SuccessStatus' }
                   data:
-                    type: object
-                    required: [data, total, limit, offset]
-                    properties:
-                      data:
-                        type: array
-                        items: { $ref: '#/components/schemas/PersonalWorkspaceSummary' }
-                      total: { type: integer }
-                      limit: { type: integer }
-                      offset: { type: integer }
+                    type: array
+                    items: { $ref: '#/components/schemas/PersonalWorkspaceSummary' }
+                  page: { $ref: '#/components/schemas/Page' }
         'default': { $ref: '#/components/responses/Error' }
   /api/v1/admin/personal-workspaces/{id}:
     parameters:
@@ -202,7 +198,9 @@ paths:
             application/json:
               schema:
                 type: object
+                required: [status, data]
                 properties:
+                  status: { $ref: '#/components/schemas/SuccessStatus' }
                   data:
                     type: object
                     properties:
@@ -238,7 +236,9 @@ paths:
             application/json:
               schema:
                 type: object
+                required: [status, data]
                 properties:
+                  status: { $ref: '#/components/schemas/SuccessStatus' }
                   data:
                     type: object
                     properties:
@@ -522,8 +522,9 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [data]
+                required: [status, data]
                 properties:
+                  status: { $ref: '#/components/schemas/SuccessStatus' }
                   data: { type: array, items: { $ref: '#/components/schemas/ConnectedApp' } }
         'default': { $ref: '#/components/responses/Error' }
   /api/v1/connected-apps/{id}:
@@ -687,7 +688,9 @@ paths:
             application/json:
               schema:
                 type: object
+                required: [status, data]
                 properties:
+                  status: { $ref: '#/components/schemas/SuccessStatus' }
                   data: { $ref: '#/components/schemas/PersonalWorkspace' }
         '404': { description: Personal workspace unavailable }
         'default': { $ref: '#/components/responses/Error' }
@@ -742,7 +745,9 @@ paths:
             application/json:
               schema:
                 type: object
+                required: [status, data]
                 properties:
+                  status: { $ref: '#/components/schemas/SuccessStatus' }
                   data: { $ref: '#/components/schemas/Project' }
         'default': { $ref: '#/components/responses/Error' }
     patch:
@@ -997,7 +1002,7 @@ paths:
         - { name: limit, in: query, required: false, description: "Page size. Required for a folder with more than 10,000 entries.", schema: { type: integer, minimum: 1, maximum: 1000 } }
         - { name: offset, in: query, required: false, description: "Entries to skip, folders first and then files. Needs `limit`.", schema: { type: integer, minimum: 0, maximum: 2147483647 } }
       responses:
-        '200': { $ref: '#/components/responses/JSON' }
+        '200': { $ref: '#/components/responses/FolderContents' }
         'default': { $ref: '#/components/responses/Error' }
     post:
       operationId: postProjectsBySlugFolders
@@ -1045,7 +1050,7 @@ paths:
         - { name: limit, in: query, required: false, description: "Page size. Required for a folder with more than 10,000 entries.", schema: { type: integer, minimum: 1, maximum: 1000 } }
         - { name: offset, in: query, required: false, description: "Entries to skip, folders first and then files. Needs `limit`.", schema: { type: integer, minimum: 0, maximum: 2147483647 } }
       responses:
-        '200': { $ref: '#/components/responses/JSON' }
+        '200': { $ref: '#/components/responses/FolderContents' }
         'default': { $ref: '#/components/responses/Error' }
     patch:
       operationId: patchProjectsBySlugFoldersById
@@ -1192,7 +1197,7 @@ paths:
         - { name: limit, in: query, required: false, schema: { type: integer } }
         - { name: offset, in: query, required: false, schema: { type: integer, minimum: 0 } }
       responses:
-        '200': { $ref: '#/components/responses/JSON' }
+        '200': { $ref: '#/components/responses/FilesAndFolders' }
         'default': { $ref: '#/components/responses/Error' }
   /api/v1/projects/{slug}/search/uploaders:
     parameters:
@@ -1290,12 +1295,12 @@ paths:
     get:
       operationId: getProjectsBySlugTrash
       summary: List recoverable trash entries
-      description: Without `limit`, `data` is an array of every entry. With it, `data` holds one page of entries in its own `data`, and `total`.
+      description: The response has every entry, or one page of them if you send `limit`.
       parameters:
         - { name: limit, in: query, required: false, description: "Page size. Required for a trash with more than 10,000 entries.", schema: { type: integer, minimum: 1, maximum: 1000 } }
         - { name: offset, in: query, required: false, description: "Entries to skip, newest first. Needs `limit`.", schema: { type: integer, minimum: 0, maximum: 2147483647 } }
       responses:
-        '200': { $ref: '#/components/responses/JSON' }
+        '200': { $ref: '#/components/responses/TrashEntries' }
         'default': { $ref: '#/components/responses/Error' }
   /api/v1/projects/{slug}/trash/{id}:
     parameters:
@@ -1476,7 +1481,7 @@ paths:
         - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 100, default: 50 } }
         - { name: offset, in: query, required: false, schema: { type: integer, minimum: 0 } }
       responses:
-        '200': { $ref: '#/components/responses/JSON' }
+        '200': { $ref: '#/components/responses/Paginated' }
         'default': { $ref: '#/components/responses/Error' }
   /api/v1/projects/{slug}/webhooks/{id}/deliveries/{delivery_id}/retry:
     parameters:
@@ -1537,7 +1542,7 @@ paths:
         - { name: limit, in: query, required: false, description: "Page size. Required for a folder with more than 10,000 entries.", schema: { type: integer, minimum: 1, maximum: 1000 } }
         - { name: offset, in: query, required: false, description: "Entries to skip, folders first and then files. Needs `limit`.", schema: { type: integer, minimum: 0, maximum: 2147483647 } }
       responses:
-        '200': { $ref: '#/components/responses/JSON' }
+        '200': { $ref: '#/components/responses/FolderContents' }
         'default': { $ref: '#/components/responses/Error' }
   /api/v1/s/{token}/download:
     parameters:
@@ -1626,8 +1631,9 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [data]
+                required: [status, data]
                 properties:
+                  status: { $ref: '#/components/schemas/SuccessStatus' }
                   data:
                     type: object
                     required: [valid]
@@ -1754,7 +1760,7 @@ paths:
         - { name: limit, in: query, schema: { type: integer } }
         - { name: offset, in: query, schema: { type: integer, minimum: 0 } }
       responses:
-        '200': { $ref: '#/components/responses/JSON' }
+        '200': { $ref: '#/components/responses/FilesAndFolders' }
         'default': { $ref: '#/components/responses/Error' }
   /api/v1/shared/download-zip:
     get:
@@ -1827,7 +1833,7 @@ paths:
         - { name: limit, in: query, required: false, description: "Page size. Required for a folder with more than 10,000 entries.", schema: { type: integer, minimum: 1, maximum: 1000 } }
         - { name: offset, in: query, required: false, description: "Entries to skip, folders first and then files. Needs `limit`.", schema: { type: integer, minimum: 0, maximum: 2147483647 } }
       responses:
-        '200': { $ref: '#/components/responses/JSON' }
+        '200': { $ref: '#/components/responses/FolderContents' }
         'default': { $ref: '#/components/responses/Error' }
     patch:
       operationId: patchSharedFoldersById
@@ -1922,14 +1928,11 @@ paths:
             application/json:
               schema:
                 type: object
+                required: [status, data, page]
                 properties:
-                  data:
-                    type: object
-                    properties:
-                      data: { type: array, items: { $ref: '#/components/schemas/UserWithStorage' } }
-                      total: { type: integer }
-                      limit: { type: integer }
-                      offset: { type: integer }
+                  status: { $ref: '#/components/schemas/SuccessStatus' }
+                  data: { type: array, items: { $ref: '#/components/schemas/UserWithStorage' } }
+                  page: { $ref: '#/components/schemas/Page' }
         'default': { $ref: '#/components/responses/Error' }
     post:
       operationId: postUsers
@@ -2003,7 +2006,9 @@ paths:
             application/json:
               schema:
                 type: object
+                required: [status, data]
                 properties:
+                  status: { $ref: '#/components/schemas/SuccessStatus' }
                   data: { type: array, items: { $ref: '#/components/schemas/FolderWatch' } }
         'default': { $ref: '#/components/responses/Error' }
   /api/v1/users/me/folder-watches/{folder_id}:
@@ -2121,7 +2126,9 @@ paths:
             application/json:
               schema:
                 type: object
+                required: [status, data]
                 properties:
+                  status: { $ref: '#/components/schemas/SuccessStatus' }
                   data: { $ref: '#/components/schemas/UserActivation' }
         '409': { description: 'The last active instance administrator must remain active, or the account is waiting for approval' }
         'default': { $ref: '#/components/responses/Error' }
@@ -2165,7 +2172,9 @@ paths:
             application/json:
               schema:
                 type: object
+                required: [status, data]
                 properties:
+                  status: { $ref: '#/components/schemas/SuccessStatus' }
                   data:
                     type: object
                     required: [user, emailed, invite_expires_at]
@@ -2180,7 +2189,9 @@ paths:
             application/json:
               schema:
                 type: object
+                required: [status, data]
                 properties:
+                  status: { $ref: '#/components/schemas/SuccessStatus' }
                   data:
                     type: object
                     required: [user, emailed, invite_token, invite_url, invite_expires_at]
@@ -2282,7 +2293,9 @@ components:
         application/json:
           schema:
             type: object
+            required: [status, data]
             properties:
+              status: { $ref: '#/components/schemas/SuccessStatus' }
               data: { $ref: '#/components/schemas/UserWithStorage' }
     AdminSettings:
       description: Runtime settings
@@ -2290,7 +2303,9 @@ components:
         application/json:
           schema:
             type: object
+            required: [status, data]
             properties:
+              status: { $ref: '#/components/schemas/SuccessStatus' }
               data: { $ref: '#/components/schemas/AdminSettings' }
     JSON:
       description: Request succeeded
@@ -2303,16 +2318,58 @@ components:
         application/json:
           schema:
             type: object
-            required: [data]
+            required: [status, data, page]
             properties:
+              status: { $ref: '#/components/schemas/SuccessStatus' }
+              data: { type: array, items: {} }
+              page: { $ref: '#/components/schemas/Page' }
+    FolderContents:
+      description: A folder with its direct subfolders and files. `page` is present if you send `limit`.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [status, data]
+            properties:
+              status: { $ref: '#/components/schemas/SuccessStatus' }
               data:
                 type: object
-                required: [data, total, limit, offset]
+                description: The fields of the folder, and its contents.
+                required: [id, name, path, folders, files]
                 properties:
-                  data: { type: [array, "null"], items: {} }
-                  total: { type: integer }
-                  limit: { type: integer }
-                  offset: { type: integer }
+                  id: { type: string, format: uuid }
+                  name: { type: string }
+                  path: { type: string, description: Path from the project root }
+                  folders: { type: array, items: { type: object } }
+                  files: { type: array, items: { type: object } }
+              page: { $ref: '#/components/schemas/Page' }
+    FilesAndFolders:
+      description: A page of folders and files. Folders come first, then files, and both arrays share the page.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [status, data, page]
+            properties:
+              status: { $ref: '#/components/schemas/SuccessStatus' }
+              data:
+                type: object
+                required: [folders, files]
+                properties:
+                  folders: { type: array, items: { type: object } }
+                  files: { type: array, items: { type: object } }
+              page: { $ref: '#/components/schemas/Page' }
+    TrashEntries:
+      description: Trash entries, newest first. `page` is present if you send `limit`.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [status, data]
+            properties:
+              status: { $ref: '#/components/schemas/SuccessStatus' }
+              data: { type: array, items: { type: object } }
+              page: { $ref: '#/components/schemas/Page' }
     Created:
       description: Resource created
       content:
@@ -2354,8 +2411,9 @@ components:
         application/json:
           schema:
             type: object
-            required: [data]
+            required: [status, data]
             properties:
+              status: { $ref: '#/components/schemas/SuccessStatus' }
               data:
                 type: object
                 required: [access_token, expires_in, user]
@@ -2370,8 +2428,9 @@ components:
         application/json:
           schema:
             type: object
-            required: [data]
+            required: [status, data]
             properties:
+              status: { $ref: '#/components/schemas/SuccessStatus' }
               data: { $ref: '#/components/schemas/ServiceAccount' }
     PersonalAccessToken:
       description: Token created. This response is the only time the token value is returned.
@@ -2379,8 +2438,9 @@ components:
         application/json:
           schema:
             type: object
-            required: [data]
+            required: [status, data]
             properties:
+              status: { $ref: '#/components/schemas/SuccessStatus' }
               data:
                 type: object
                 required: [token, pat]
@@ -2537,14 +2597,27 @@ components:
         approval_requested_at: { type: string, format: date-time, description: Set while a sign-up waits for an administrator. }
     Envelope:
       type: object
+      required: [status, data]
       properties:
+        status: { $ref: '#/components/schemas/SuccessStatus' }
         data: {}
+    SuccessStatus: { type: string, const: success }
+    Page:
+      type: object
+      description: Present when `data` is one page of a longer list. For `files` with `folders`, it covers both arrays.
+      required: [total, limit, offset]
+      properties:
+        total: { type: integer, minimum: 0, description: Number of entries in the whole list }
+        limit: { type: integer, minimum: 1 }
+        offset: { type: integer, minimum: 0 }
     Failure:
       type: object
-      required: [error]
+      required: [status, message, error_type]
       properties:
-        error: { type: string }
-        code: { type: string }
+        status: { type: string, const: error }
+        message: { type: string, description: A sentence for people. It can change. }
+        error_type: { type: string, description: A name for programs. It does not change. }
+        data: { type: object, description: More details of some errors }
     ServiceAccount:
       type: object
       required: [id, name, email, is_admin, is_service_account, created_at, updated_at]
@@ -2561,18 +2634,13 @@ components:
         last_sign_in_at: { type: string, format: date-time }
     ServiceAccountPage:
       type: object
-      required: [data]
+      required: [status, data, page]
       properties:
+        status: { $ref: '#/components/schemas/SuccessStatus' }
         data:
-          type: object
-          required: [data, total, limit, offset]
-          properties:
-            data:
-              type: [array, "null"]
-              items: { $ref: '#/components/schemas/ServiceAccount' }
-            total: { type: integer }
-            limit: { type: integer }
-            offset: { type: integer }
+          type: array
+          items: { $ref: '#/components/schemas/ServiceAccount' }
+        page: { $ref: '#/components/schemas/Page' }
     TokenRequest:
       type: object
       required: [name]
@@ -2614,18 +2682,13 @@ components:
         revoked_at: { type: string, format: date-time }
     PATPage:
       type: object
-      required: [data]
+      required: [status, data, page]
       properties:
+        status: { $ref: '#/components/schemas/SuccessStatus' }
         data:
-          type: object
-          required: [data, total, limit, offset]
-          properties:
-            data:
-              type: [array, "null"]
-              items: { $ref: '#/components/schemas/PAT' }
-            total: { type: integer }
-            limit: { type: integer }
-            offset: { type: integer }
+          type: array
+          items: { $ref: '#/components/schemas/PAT' }
+        page: { $ref: '#/components/schemas/Page' }
     AuditEvent:
       type: object
       required: [id, action, created_at]
@@ -2644,22 +2707,18 @@ components:
         created_at: { type: string, format: date-time }
     AuditPage:
       type: object
-      required: [data]
+      required: [status, data, page]
       properties:
+        status: { $ref: '#/components/schemas/SuccessStatus' }
         data:
-          type: object
-          required: [data, total, limit, offset]
-          properties:
-            data:
-              type: [array, "null"]
-              items: { $ref: '#/components/schemas/AuditEvent' }
-            total: { type: integer }
-            limit: { type: integer }
-            offset: { type: integer }
+          type: array
+          items: { $ref: '#/components/schemas/AuditEvent' }
+        page: { $ref: '#/components/schemas/Page' }
     FileEnvelope:
       type: object
-      required: [data]
+      required: [status, data]
       properties:
+        status: { $ref: '#/components/schemas/SuccessStatus' }
         data: { $ref: '#/components/schemas/File' }
     File:
       type: object

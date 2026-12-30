@@ -48,7 +48,7 @@ func (h *RoleHandler) List(w http.ResponseWriter, r *http.Request) {
 		InternalError(w, "failed to list roles")
 		return
 	}
-	Success(w, roles)
+	List(w, roles, nil)
 }
 
 func (h *RoleHandler) ListPermissions(w http.ResponseWriter, r *http.Request) {
@@ -58,7 +58,7 @@ func (h *RoleHandler) ListPermissions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	Success(w, authorization.Catalogue(scope))
+	List(w, authorization.Catalogue(scope), nil)
 }
 
 type roleRequest struct {

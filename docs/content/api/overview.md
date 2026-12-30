@@ -52,6 +52,7 @@ Returns an access token and a refresh token:
 
 ```json
 {
+  "status": "success",
   "data": {
     "access_token": "eyJ...",
     "refresh_token": "...",
@@ -115,6 +116,7 @@ The creation response includes the token and its metadata.
 
 ```json
 {
+  "status": "success",
   "data": {
     "token": "fm_pat_XXXXXXXX...",
     "pat": { "id": "...", "name": "backup script", ... }
@@ -193,32 +195,39 @@ the origin browsers use to reach FileMonk.
 
 ## 4. Response envelope and errors
 
-Successes wrap the payload:
+Every JSON response has a `status`. When it is `success`, `data` holds the result:
 
 ```json
-{ "data": { ... } }
+{ "status": "success", "data": { "id": "...", "name": "Field photos" } }
 ```
 
-List endpoints paginate, which nests one level deeper:
+`data` is an array for a list, and an empty list is `[]`:
 
 ```json
 {
-  "data": {
-    "data": [ ... ],
-    "total": 128,
-    "limit": 50,
-    "offset": 0
-  }
+  "status": "success",
+  "data": [ ... ],
+  "page": { "total": 128, "limit": 50, "offset": 0 }
 }
 ```
 
-`limit`/`offset` query parameters are accepted everywhere this shape appears.
-Absent values fall back to a per-endpoint default (usually 50). Errors are a
-status code plus a message:
+`page` is there when the response is one page of a longer list. Send `limit` and
+`offset` as query parameters to read the others. Without them you get the first page,
+usually 50 entries. Folder contents, search and shared items hold `folders` and `files`
+in `data`, and `page` covers both.
+
+An error has a `message` for people and an `error_type` for programs:
 
 ```json
-{ "error": "project with this slug already exists" }
+{
+  "status": "error",
+  "message": "A file or folder with that name already exists",
+  "error_type": "filename_conflict"
+}
 ```
+
+Compare `error_type`, not `message`: the text can change. Some errors add details in
+`data`. For example, `file_type_not_allowed` lists the `allowed_extensions`.
 
 Status codes, and what they mean here:
 
@@ -242,7 +251,6 @@ Two families do not use the JSON envelope: the TUS upload endpoints answer
 with protocol headers and plain-text errors (that is the TUS protocol), and
 file downloads either redirect (`307` to an S3 presigned URL, signed for two
 minutes) or stream the bytes with a `Content-Disposition` (local backend).
-Middleware failures write the same `{"error": ...}` shape the handlers do.
 
 ---
 
@@ -367,8 +375,8 @@ curl -H "Authorization: Bearer $FILEMONK_TOKEN" \
 ```
 
 `limit` is 1 to 1,000, and `offset` needs a `limit`. Other values return `400`.
-Folders come first, then files, and both arrays share the limit. `total` counts the
-whole folder. Add `limit` to `offset` until it reaches `total`. Entries added or
+Folders come first, then files, and both arrays share the limit. `page.total` counts the
+whole folder. Add `limit` to `offset` until it reaches `page.total`. Entries added or
 removed between two requests can shift the pages.
 
 Names sort as the database sorts them, so `scan-10` comes before `scan-2`. The
@@ -403,9 +411,8 @@ MIME, uploader, and size filters return files only. Combining them with
 `type=folder` returns 400. Invalid dates, UUIDs, sizes, pagination values, and
 reversed ranges also return 400. The API requires a filter or `search=1`.
 
-The response contains `files`, `folders`, and `total`. Both arrays share one page
-budget. Folders sort first, followed by files. Each group sorts by lowercase
-name, original name, then ID. `total` counts all matches, including when the
+`data` contains `files` and `folders`. Both arrays share one page. Folders sort first, followed by files. Each group sorts by lowercase
+name, original name, then ID. `page.total` counts all matches, including when the
 requested page is empty. Browsing stops at 10,000 results. Narrow the filters to
 find entries beyond that limit. Each search has a five-second database deadline.
 
@@ -488,9 +495,8 @@ revision listing, historical downloads, restore, and the mechanics of a
 | POST | `/projects/{slug}/trash/{id}/restore` | `editor`+ | Returns the name it came back under (it changes on collision) |
 | DELETE | `/projects/{slug}/trash/{id}` | `admin` | Purge now. Objects are removed after the grace period |
 
-Without `limit`, the list of trash entries is an array in `data`. With `limit` (1 to
-1,000) and `offset`, `data` is a page in the shape of [other lists](#4-response-envelope-and-errors),
-with `total`.
+Without `limit`, the response has every trash entry. With `limit` (1 to 1,000) and
+`offset`, it has one [page](#4-response-envelope-and-errors) of them.
 
 ### Webhooks
 

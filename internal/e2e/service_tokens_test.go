@@ -68,18 +68,16 @@ func TestServiceTokenRotation(t *testing.T) {
 	res := env.Request(http.MethodGet, path+"?limit=1&offset=1", nil, jwt)
 	env.AssertStatus(res, http.StatusOK)
 	var out struct {
-		Data struct {
-			Data  []model.PersonalAccessToken
-			Total int
-		}
+		Data []model.PersonalAccessToken
+		Page handler.Page
 	}
 	if err := json.Unmarshal(res.Body.Bytes(), &out); err != nil {
 		t.Fatal(err)
 	}
-	if out.Data.Total != 2 || len(out.Data.Data) != 1 {
-		t.Fatalf("got %d of %d tokens, want 1 of 2", len(out.Data.Data), out.Data.Total)
+	if out.Page.Total != 2 || len(out.Data) != 1 {
+		t.Fatalf("got %d of %d tokens, want 1 of 2", len(out.Data), out.Page.Total)
 	}
-	listed := out.Data.Data[0]
+	listed := out.Data[0]
 	if listed.ID != first.PAT.ID || listed.RevokedAt == nil || listed.UserID != bot.ID {
 		t.Error("expected the first token to be revoked")
 	}

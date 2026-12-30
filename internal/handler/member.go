@@ -52,7 +52,7 @@ func (h *MemberHandler) List(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	Success(w, members)
+	List(w, members, nil)
 }
 
 type AddMemberRequest struct {

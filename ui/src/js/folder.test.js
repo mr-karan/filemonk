@@ -64,7 +64,7 @@ for (const [name, files, prompts] of [
         first.resolve();
         while (sent[0].state === 'uploading') await Bun.sleep(1);
       }
-      return Response.json({ data: { files, folders: [] } });
+      return Response.json({ data: { files, folders: [] }, page: { total: files.length } });
     };
 
     await view.enqueue([new File(['one'], 'report.txt')]);
@@ -83,9 +83,9 @@ test('a name on a later page of the folder is still taken', async () => {
     const query = new URL(url, 'http://localhost').searchParams;
     const limit = Number(query.get('limit'));
     const offset = Number(query.get('offset'));
-    if (!limit) return Response.json({ error: 'read it in pages' }, { status: 400 });
+    if (!limit) return Response.json({ message: 'read it in pages' }, { status: 400 });
     const files = names.slice(offset, offset + limit).map(name => ({ id: name, name }));
-    return Response.json({ data: { files, folders: [], total: names.length } });
+    return Response.json({ data: { files, folders: [] }, page: { total: names.length } });
   };
   const view = views.projectFolderView({ basePath: '/projects/p', folderIDs: [], folderID: 'root', canUpload: true });
   let asked;
@@ -106,13 +106,13 @@ test('a folder uploads beside too many folders for one answer', async () => {
     requests.push(`${method} ${pathname}`);
     if (pathname.endsWith('/tree')) {
       return searchParams.get('parent_id') === 'root'
-        ? Response.json({ error: 'too many folders' }, { status: 400 })
+        ? Response.json({ message: 'too many folders' }, { status: 400 })
         : Response.json({ data: [] });
     }
     const offset = Number(searchParams.get('offset'));
     const inRoot = pathname.endsWith('/root') ? names : [];
     const folders = inRoot.slice(offset, offset + Number(searchParams.get('limit'))).map(name => ({ id: name, name }));
-    return Response.json({ data: { files: [], folders, total: inRoot.length } });
+    return Response.json({ data: { files: [], folders }, page: { total: inRoot.length } });
   };
   const view = views.projectFolderView({ basePath: '/projects/p', folderIDs: [], folderID: 'root', canUpload: true, canCreateFolders: true });
   const sent = [];
@@ -142,7 +142,7 @@ function publishInto(names) {
 
 test('a numbered copy leaves the names of the other files alone', async () => {
   const names = new Set(['report.txt']);
-  server = async () => Response.json({ data: { files: [{ id: 'file', name: 'report.txt' }], folders: [], total: 1 } });
+  server = async () => Response.json({ data: { files: [{ id: 'file', name: 'report.txt' }], folders: [] }, page: { total: 1 } });
   const view = views.projectFolderView({ basePath: '/projects/p', folderIDs: [], folderID: 'root', canUpload: true });
   view.askConflict = async () => 'keep_both';
   view.sendUpload = publishInto(names);
@@ -154,7 +154,7 @@ test('a numbered copy leaves the names of the other files alone', async () => {
 
 test('a file added later leaves the name of a numbered copy alone', async () => {
   const names = new Set(['report.txt']);
-  server = async () => Response.json({ data: { files: [{ id: 'file', name: 'report.txt' }], folders: [], total: 1 } });
+  server = async () => Response.json({ data: { files: [{ id: 'file', name: 'report.txt' }], folders: [] }, page: { total: 1 } });
   const view = views.projectFolderView({ basePath: '/projects/p', folderIDs: [], folderID: 'root', canUpload: true });
   view.askConflict = async () => 'keep_both';
   const first = Promise.withResolvers();
