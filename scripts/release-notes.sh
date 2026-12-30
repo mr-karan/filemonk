@@ -12,7 +12,7 @@ awk -v tag="$tag" '
   code { print; next }
   /^[[:space:]]*$/ { flush(); if (content) print ""; next }
   { content = 1 }
-  /^#/ { flush(); print; next }
+  /^#/ || /^[[:space:]]*[|]/ { flush(); print; next }
   line == "" || /^[[:space:]]*([-*]|[0-9]+\.) / { flush(); line = $0; next }
   { sub(/^[[:space:]]+/, ""); line = line " " $0 }
   END { flush(); exit !content }
