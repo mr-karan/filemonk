@@ -7,6 +7,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
+	"github.com/mr-karan/filemonk/internal/httpx"
 	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/repository"
 	"github.com/mr-karan/filemonk/internal/service"
@@ -28,7 +29,7 @@ func (h *PersonalWorkspaceHandler) Open(w http.ResponseWriter, r *http.Request) 
 	case err != nil:
 		InternalError(w, "failed to open personal workspace")
 	case project == nil:
-		NotFound(w, "personal workspace unavailable")
+		httpx.Fail(w, http.StatusNotFound, "personal_workspace_not_found", "personal workspace unavailable", nil)
 	default:
 		Success(w, project)
 	}
@@ -61,7 +62,7 @@ func (h *PersonalWorkspaceHandler) Delete(w http.ResponseWriter, r *http.Request
 		InternalError(w, "failed to load personal workspace")
 		return
 	case project == nil || project.PersonalOwnerID == nil:
-		NotFound(w, "personal workspace not found")
+		NotFound(w, "personal workspace")
 		return
 	case user.ID == *project.PersonalOwnerID:
 		Forbidden(w, "owners cannot delete their own personal workspace")
@@ -71,7 +72,7 @@ func (h *PersonalWorkspaceHandler) Delete(w http.ResponseWriter, r *http.Request
 	err = h.projects.RetirePersonalWorkspace(r.Context(), id, middleware.RequestFacts(r.Context()))
 	switch {
 	case errors.Is(err, repository.ErrProjectNotFound):
-		NotFound(w, "personal workspace not found")
+		NotFound(w, "personal workspace")
 	case err != nil:
 		InternalError(w, "failed to delete personal workspace")
 	default:

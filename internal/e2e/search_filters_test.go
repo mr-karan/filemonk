@@ -85,7 +85,7 @@ func TestSearchFilters(t *testing.T) {
 		}
 		assertFields(response.Data.Files[0], []string{
 			"revision_id", "revision_number", "content_created_at", "id", "folder_id",
-			"name", "size_bytes", "mime_type", "uploaded_by", "created_at", "updated_at",
+			"name", "path", "size_bytes", "mime_type", "uploaded_by", "created_at", "updated_at",
 		})
 		assertFields(response.Data.Folders[0], []string{
 			"id", "project_id", "parent_id", "name", "path", "created_by", "created_at", "updated_at",

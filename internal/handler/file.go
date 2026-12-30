@@ -1,8 +1,10 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
+	"path"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -33,6 +35,26 @@ func NewFileHandler(
 	}
 }
 
+// fileReply adds the file's path from the project root. Path is absent in
+// shared replies, and if the folder could not be read after a change that
+// already succeeded.
+type fileReply struct {
+	*model.File
+	Path string `json:"path,omitempty"`
+}
+
+func newFileReply(file *model.File, folderPath string) fileReply {
+	return fileReply{File: file, Path: path.Join(folderPath, file.Name)}
+}
+
+func (h *FileHandler) withPath(ctx context.Context, project *model.Project, file *model.File) fileReply {
+	folder, err := h.tree.GetProjectFolder(ctx, file.FolderID, project.ID)
+	if err != nil || folder == nil {
+		return fileReply{File: file}
+	}
+	return newFileReply(file, folder.Path)
+}
+
 func (h *FileHandler) Get(w http.ResponseWriter, r *http.Request) {
 	project := middleware.Project(r.Context())
 	file, ok := h.projectFile(w, r, project)
@@ -44,7 +66,7 @@ func (h *FileHandler) Get(w http.ResponseWriter, r *http.Request) {
 		writeJSONFileError(w, err, "failed to get file")
 		return
 	}
-	Success(w, file.File)
+	Success(w, newFileReply(file.File, file.FolderPath))
 }
 
 func (h *FileHandler) Activity(w http.ResponseWriter, r *http.Request) {
@@ -138,7 +160,7 @@ func (h *FileHandler) update(w http.ResponseWriter, r *http.Request, mode fileUp
 		writeJSONFileError(w, err, "failed to update file")
 		return
 	}
-	Success(w, updated)
+	Success(w, h.withPath(r.Context(), project, updated))
 }
 
 func validFileUpdateForMode(req UpdateFileRequest, mode fileUpdateMode) bool {
@@ -200,10 +222,15 @@ func (h *FileHandler) projectFile(w http.ResponseWriter, r *http.Request, projec
 		return nil, false
 	}
 	if file == nil {
-		NotFound(w, "file not found")
+		NotFound(w, "file")
 		return nil, false
 	}
 	return file, true
+}
+
+type SearchResults struct {
+	Files   []fileReply     `json:"files"`
+	Folders []*model.Folder `json:"folders"`
 }
 
 type SearchHandler struct {
@@ -246,5 +273,22 @@ func (h *SearchHandler) Search(w http.ResponseWriter, r *http.Request) {
 		InternalError(w, "failed to search project")
 		return
 	}
-	SuccessPage(w, result, &Page{Total: result.Total, Limit: filters.PageSize, Offset: filters.Offset})
+	folderIDs := make([]uuid.UUID, len(result.Files))
+	for i, file := range result.Files {
+		folderIDs[i] = file.FolderID
+	}
+	parents, err := h.tree.GetFolders(r.Context(), folderIDs)
+	if err != nil {
+		InternalError(w, "failed to search project")
+		return
+	}
+	found := SearchResults{Files: make([]fileReply, len(result.Files)), Folders: result.Folders}
+	for i, file := range result.Files {
+		if parent := parents[file.FolderID]; parent != nil {
+			found.Files[i] = newFileReply(file, parent.Path)
+		} else {
+			found.Files[i] = fileReply{File: file}
+		}
+	}
+	SuccessPage(w, found, &Page{Total: result.Total, Limit: filters.PageSize, Offset: filters.Offset})
 }

@@ -813,8 +813,13 @@ paths:
       summary: Upload a complete file in one request
       requestBody: { $ref: '#/components/requestBodies/ProjectUpload' }
       responses:
+        '200':
+          description: The file already has this content. Only with conflict_policy replace. No version was added.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/FileEnvelope' }
         '201': { $ref: '#/components/responses/FileCreated' }
-        '400': { description: "Invalid multipart form, filename, folder ID, conflict policy or file lifetime" }
+        '400': { description: "Invalid multipart form, unknown field, or invalid filename, folder, conflict policy or file lifetime" }
         '401': { description: Authentication required }
         '403': { description: Upload or replacement is forbidden }
         '404': { description: Project or destination folder is unavailable }
@@ -1013,13 +1018,21 @@ paths:
           application/json:
             schema:
               type: object
-              required: [name]
+              description: Send path, or name with an optional parent_id.
               properties:
+                path: { type: string, description: "Path of the new folder from the project root, such as Reports/2026" }
+                create_parents:
+                  type: boolean
+                  default: false
+                  description: Only with path. Create the folders above it that are missing, up to 20.
                 name: { type: string }
-                parent_id: { type: string, format: uuid }
+                parent_id: { type: string, format: uuid, description: Omit for the project root. }
                 default_ttl_days: { type: integer }
       responses:
+        '200': { description: "The folder already exists. Only with create_parents and without default_ttl_days.", content: { application/json: { schema: { $ref: '#/components/schemas/Envelope' } } } }
         '201': { $ref: '#/components/responses/Created' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
         'default': { $ref: '#/components/responses/Error' }
   /api/v1/projects/{slug}/folders/tree:
     parameters:
@@ -2276,7 +2289,20 @@ components:
               folder_id:
                 type: string
                 format: uuid
-                description: Destination folder in this project. Omit for the project root.
+                description: Destination folder in this project. Omit for the project root. Cannot be combined with folder_path.
+              folder_path:
+                type: string
+                description: >-
+                  Destination folder by its path from the project root, such as Reports/2026.
+                  A slash at either end is optional, and / is the root.
+              create_parents:
+                type: boolean
+                default: false
+                description: Create the folders of folder_path that are missing, up to 20. Requires folder.create.
+              expected_revision_id:
+                type: string
+                format: uuid
+                description: Only with conflict_policy replace. The upload fails with revision_conflict unless this is the current version.
               conflict_policy:
                 type: string
                 enum: [error, skip, keep_both, replace]
@@ -2284,7 +2310,8 @@ components:
                 description: >-
                   error rejects a name collision. skip rejects it with the upload_skipped
                   outcome. keep_both chooses a numbered filename. replace updates the
-                  current revision of an existing file and requires file.delete on it.
+                  current revision of an existing file and requires file.delete on it. It
+                  keeps the current version if the content and MIME type are the same.
                   A folder with the same name cannot be replaced.
   responses:
     UserWithStorage:
@@ -2730,6 +2757,7 @@ components:
         revision_number: { type: integer }
         content_created_at: { type: string, format: date-time }
         name: { type: string }
+        path: { type: string, description: "Path from the project root. Replies under `/shared` and `/s/{token}` omit it." }
         size_bytes: { type: integer, minimum: 0 }
         mime_type: { type: string }
         checksum_sha256: { type: string }

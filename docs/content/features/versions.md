@@ -60,7 +60,11 @@ To restore, send `{"expected_revision_id": "<current revision UUID>"}`. The
 response is the file with its new `revision_id` and `revision_number`. The server
 answers `409` if the current version has changed, and `507` if there is no space.
 
-To replace, create a [resumable upload](../api/resumable-uploads.md) with this
+To replace a file in one request, send `conflict_policy=replace` with a
+[single-request upload](../api/overview.md#single-request-upload). The same content
+again does not add a version.
+
+To replace a large file, create a [resumable upload](../api/resumable-uploads.md) with this
 metadata:
 
 - `conflict_policy`: `replace`

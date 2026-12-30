@@ -234,7 +234,7 @@ func (h *ProjectHandler) Create(w http.ResponseWriter, r *http.Request) {
 func (h *ProjectHandler) Get(w http.ResponseWriter, r *http.Request) {
 	project := middleware.GetProjectFromContext(r.Context())
 	if project == nil {
-		NotFound(w, "project not found")
+		NotFound(w, "project")
 		return
 	}
 
@@ -267,7 +267,7 @@ type UpdateProjectRequest struct {
 func (h *ProjectHandler) Update(w http.ResponseWriter, r *http.Request) {
 	project := middleware.GetProjectFromContext(r.Context())
 	if project == nil {
-		NotFound(w, "project not found")
+		NotFound(w, "project")
 		return
 	}
 
@@ -375,7 +375,7 @@ func teamNameAndID(team *model.Group) (name, id any) {
 func (h *ProjectHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	project := middleware.GetProjectFromContext(r.Context())
 	if project == nil {
-		NotFound(w, "project not found")
+		NotFound(w, "project")
 		return
 	}
 
@@ -395,7 +395,7 @@ func (h *ProjectHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		})
 	}); err != nil {
 		if errors.Is(err, repository.ErrProjectNotFound) {
-			NotFound(w, "project not found")
+			NotFound(w, "project")
 			return
 		}
 		InternalError(w, "failed to delete project")

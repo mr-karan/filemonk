@@ -73,7 +73,7 @@ func (h *GroupHandler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if group == nil {
-		NotFound(w, "group not found")
+		NotFound(w, "group")
 		return
 	}
 
@@ -153,7 +153,7 @@ func (h *GroupHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if group == nil {
-		NotFound(w, "group not found")
+		NotFound(w, "group")
 		return
 	}
 
@@ -166,7 +166,7 @@ func (h *GroupHandler) Update(w http.ResponseWriter, r *http.Request) {
 	group, err = h.groupRepo.Update(r.Context(), id, repository.GroupChanges{Name: req.Name, Description: req.Description}, teamUpdateEvent(r))
 	if err != nil {
 		if errors.Is(err, repository.ErrGroupNotFound) {
-			NotFound(w, "group not found")
+			NotFound(w, "group")
 			return
 		}
 		if isDuplicateError(err) {
@@ -251,7 +251,7 @@ func (h *GroupHandler) SetLimits(w http.ResponseWriter, r *http.Request) {
 	}, teamUpdateEvent(r))
 	if err != nil {
 		if errors.Is(err, repository.ErrGroupNotFound) {
-			NotFound(w, "group not found")
+			NotFound(w, "group")
 			return
 		}
 		InternalError(w, "failed to update team limits")
@@ -296,7 +296,7 @@ func (h *GroupHandler) GrantProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if group == nil {
-		NotFound(w, "group not found")
+		NotFound(w, "group")
 		return
 	}
 
@@ -306,7 +306,7 @@ func (h *GroupHandler) GrantProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if project == nil || project.PersonalOwnerID != nil {
-		NotFound(w, "project not found")
+		NotFound(w, "project")
 		return
 	}
 
@@ -355,7 +355,7 @@ func (h *GroupHandler) ListMembers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if group == nil {
-		NotFound(w, "group not found")
+		NotFound(w, "group")
 		return
 	}
 
@@ -397,7 +397,7 @@ func (h *GroupHandler) AddMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if group == nil {
-		NotFound(w, "group not found")
+		NotFound(w, "group")
 		return
 	}
 
@@ -407,7 +407,7 @@ func (h *GroupHandler) AddMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if user == nil {
-		NotFound(w, "user not found")
+		NotFound(w, "user")
 		return
 	}
 

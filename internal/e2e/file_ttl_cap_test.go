@@ -233,10 +233,10 @@ func TestFileTTLCapAcrossUploadSurfaces(t *testing.T) {
 				)
 			} else {
 				cases = append(cases,
-					uploadCase{name: "uncapped-clear-ignored", folder: &below, explicit: "clear", wantDays: below},
-					uploadCase{name: "uncapped-ttl-ignored", folder: &below, explicit: "1000000000", wantDays: below},
-					uploadCase{name: "capped-clear-ignored", cap: fileTTLCap, folder: &below, explicit: "clear", wantDays: below},
-					uploadCase{name: "capped-ttl-ignored", cap: fileTTLCap, folder: &below, explicit: "20", wantDays: below},
+					uploadCase{name: "uncapped-clear", folder: &below, explicit: "clear", bad: true},
+					uploadCase{name: "uncapped-ttl", folder: &below, explicit: "3", bad: true},
+					uploadCase{name: "capped-clear", cap: fileTTLCap, folder: &below, explicit: "clear", bad: true},
+					uploadCase{name: "capped-ttl", cap: fileTTLCap, folder: &below, explicit: "3", bad: true},
 				)
 			}
 			if surface.replace {
@@ -269,6 +269,8 @@ func TestFileTTLCapAcrossUploadSurfaces(t *testing.T) {
 					resp := httptest.NewRecorder()
 					env.Router.ServeHTTP(resp, surface.request(t, name, tc.explicit, existing))
 					switch {
+					case tc.bad && !surface.acceptsTTL:
+						assertFailure(t, resp, http.StatusBadRequest, "unknown_field", "")
 					case tc.bad && tc.cap > 0:
 						assertTTLCapRejection(t, resp)
 					case tc.bad:

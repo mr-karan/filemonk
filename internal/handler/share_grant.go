@@ -35,7 +35,7 @@ type CreateShareGrantRequest struct {
 func (h *ShareGrantHandler) Create(w http.ResponseWriter, r *http.Request) {
 	project := middleware.GetProjectFromContext(r.Context())
 	if project == nil {
-		NotFound(w, "project not found")
+		NotFound(w, "project")
 		return
 	}
 
@@ -67,7 +67,7 @@ func writeGrantError(w http.ResponseWriter, err error, fallback string) {
 	case errors.Is(refusal, service.ErrGrantDenied):
 		Forbidden(w, refusal.Message)
 	case errors.Is(refusal, service.ErrGrantMissing):
-		NotFound(w, refusal.Message)
+		Error(w, http.StatusNotFound, refusal.Message)
 	default:
 		BadRequest(w, refusal.Message)
 	}
@@ -93,7 +93,7 @@ type ShareGrantResponse struct {
 func (h *ShareGrantHandler) List(w http.ResponseWriter, r *http.Request) {
 	project := middleware.GetProjectFromContext(r.Context())
 	if project == nil {
-		NotFound(w, "project not found")
+		NotFound(w, "project")
 		return
 	}
 
@@ -112,7 +112,7 @@ func (h *ShareGrantHandler) List(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !belongs {
-		NotFound(w, "resource not found")
+		NotFound(w, "resource")
 		return
 	}
 
@@ -191,7 +191,7 @@ func (h *ShareGrantHandler) List(w http.ResponseWriter, r *http.Request) {
 func (h *ShareGrantHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	project := middleware.GetProjectFromContext(r.Context())
 	if project == nil {
-		NotFound(w, "project not found")
+		NotFound(w, "project")
 		return
 	}
 

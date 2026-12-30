@@ -2,6 +2,7 @@ package handler
 
 import (
 	"net/http"
+	"strings"
 
 	"github.com/mr-karan/filemonk/internal/httpx"
 	"github.com/mr-karan/filemonk/internal/service"
@@ -71,8 +72,10 @@ func Forbidden(w http.ResponseWriter, message string) {
 	Error(w, http.StatusForbidden, message)
 }
 
-func NotFound(w http.ResponseWriter, message string) {
-	Error(w, http.StatusNotFound, message)
+// NotFound names the missing thing in the message and in the error type, such
+// as share_link_not_found.
+func NotFound(w http.ResponseWriter, thing string) {
+	httpx.Fail(w, http.StatusNotFound, strings.ReplaceAll(thing, " ", "_")+"_not_found", thing+" not found", nil)
 }
 
 func Conflict(w http.ResponseWriter, message string) {
@@ -85,6 +88,10 @@ func TooManyRequests(w http.ResponseWriter, message string) {
 
 func InternalError(w http.ResponseWriter, message string) {
 	Error(w, http.StatusInternalServerError, message)
+}
+
+func conflictingParameters(w http.ResponseWriter, message string) {
+	httpx.Fail(w, http.StatusBadRequest, "conflicting_parameters", message, nil)
 }
 
 // FileTypeNotAllowed says which extensions the upload policy accepts.

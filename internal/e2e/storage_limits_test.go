@@ -235,10 +235,10 @@ func TestPersonalLifetimeCapAcrossUploadSurfaces(t *testing.T) {
 				{"inherited", "", 7}, {"explicit", "3", 3},
 				{"above", "8", 0}, {"zero", "0", 0}, {"clear", "clear", 0},
 			}
+			refusal := "7 days"
 			if surface.name == "grant" || surface.name == "signed-link" || surface.name == "drop" {
-				for i := range cases {
-					cases[i].wantDays = 7
-				}
+				refusal = "unknown field"
+				cases[1].wantDays = 0
 			}
 			for _, tc := range cases {
 				t.Run(tc.name, func(t *testing.T) {
@@ -246,7 +246,7 @@ func TestPersonalLifetimeCapAcrossUploadSurfaces(t *testing.T) {
 					started := time.Now()
 					response := fixture.upload(t, surface, name, tc.explicit, nil, true)
 					if tc.wantDays == 0 {
-						assertStorageLimitError(t, response, http.StatusBadRequest, "7 days")
+						assertStorageLimitError(t, response, http.StatusBadRequest, refusal)
 						return
 					}
 					env.AssertStatus(response, surface.success)

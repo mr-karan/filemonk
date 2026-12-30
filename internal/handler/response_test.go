@@ -147,7 +147,7 @@ func TestForbidden(t *testing.T) {
 
 func TestNotFound(t *testing.T) {
 	w := httptest.NewRecorder()
-	NotFound(w, "resource not found")
+	NotFound(w, "resource")
 
 	if w.Code != http.StatusNotFound {
 		t.Errorf("NotFound() status = %v, want %v", w.Code, http.StatusNotFound)

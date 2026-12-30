@@ -25,7 +25,7 @@ func (h *FileHandler) Revisions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(rows) == 0 {
-		NotFound(w, "file not found")
+		NotFound(w, "file")
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
@@ -50,7 +50,7 @@ func (h *FileHandler) revisionObject(w http.ResponseWriter, r *http.Request) (*m
 		return nil, nil
 	}
 	if file == nil {
-		NotFound(w, "version not found")
+		NotFound(w, "version")
 		return nil, nil
 	}
 	return project, file
@@ -88,5 +88,5 @@ func (h *FileHandler) RestoreRevision(w http.ResponseWriter, r *http.Request) {
 		writeJSONFileError(w, err, "failed to restore version")
 		return
 	}
-	Success(w, current)
+	Success(w, h.withPath(r.Context(), project, current))
 }

@@ -33,12 +33,26 @@ func NewFolderHandler(
 type FolderContents struct {
 	*model.Folder
 	Folders     []*model.Folder `json:"folders"`
-	Files       []*model.File   `json:"files"`
+	Files       []fileReply     `json:"files"`
 	AncestorIDs []uuid.UUID     `json:"ancestor_ids,omitempty"`
 }
 
-func folderContents(folder *model.Folder, read files.FolderRead) *FolderContents {
-	return &FolderContents{Folder: folder, Folders: read.Folders, Files: read.Files}
+// projectContents gives every file its path.
+func projectContents(folder *model.Folder, read files.FolderRead) *FolderContents {
+	contents := sharedContents(folder, read)
+	for i, file := range read.Files {
+		contents.Files[i] = newFileReply(file, folder.Path)
+	}
+	return contents
+}
+
+// sharedContents leaves out file paths, like every other shared reply.
+func sharedContents(folder *model.Folder, read files.FolderRead) *FolderContents {
+	replies := make([]fileReply, len(read.Files))
+	for i, file := range read.Files {
+		replies[i] = fileReply{File: file}
+	}
+	return &FolderContents{Folder: folder, Folders: read.Folders, Files: replies}
 }
 
 // listedPage counts the whole folder. It is nil for a folder read in one go.
@@ -72,7 +86,7 @@ func (h *FolderHandler) GetTree(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if root == nil {
-		NotFound(w, "parent folder not found")
+		NotFound(w, "folder")
 		return
 	}
 
@@ -115,12 +129,15 @@ func (h *FolderHandler) ListRoot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	SuccessPage(w, folderContents(root, contents), listedPage(contents, page))
+	SuccessPage(w, projectContents(root, contents), listedPage(contents, page))
 }
 
+// CreateFolderRequest names the folder by path, or by name inside parent_id.
 type CreateFolderRequest struct {
 	Name           string     `json:"name"`
 	ParentID       *uuid.UUID `json:"parent_id,omitempty"`
+	Path           *string    `json:"path,omitempty"`
+	CreateParents  bool       `json:"create_parents,omitempty"`
 	DefaultTTLDays *int       `json:"default_ttl_days,omitempty"`
 }
 
@@ -133,9 +150,30 @@ func (h *FolderHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	folder, err := h.operations.CreateFolder(r.Context(), requestActor(r, files.ProjectAccess), project, req.ParentID, req.Name, req.DefaultTTLDays)
+	switch {
+	case req.Path != nil && (req.Name != "" || req.ParentID != nil):
+		conflictingParameters(w, "send path, or name with parent_id, not both")
+		return
+	case req.CreateParents && req.Path == nil:
+		conflictingParameters(w, "create_parents needs path")
+		return
+	}
+
+	actor := requestActor(r, files.ProjectAccess)
+	var folder *model.Folder
+	var err error
+	created := true
+	if req.Path != nil {
+		folder, created, err = h.operations.CreateFolderByPath(r.Context(), actor, project, *req.Path, req.CreateParents, req.DefaultTTLDays)
+	} else {
+		folder, err = h.operations.CreateFolder(r.Context(), actor, project, req.ParentID, req.Name, req.DefaultTTLDays)
+	}
 	if err != nil {
 		writeJSONFileError(w, err, "failed to create folder")
+		return
+	}
+	if !created {
+		Success(w, folder)
 		return
 	}
 	Created(w, folder)
@@ -165,7 +203,7 @@ func (h *FolderHandler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	result := folderContents(folder, contents)
+	result := projectContents(folder, contents)
 	result.AncestorIDs = ancestorIDs
 
 	SuccessPage(w, result, listedPage(contents, page))
@@ -275,7 +313,7 @@ func (h *FolderHandler) projectFolder(w http.ResponseWriter, r *http.Request, pr
 		return nil, false
 	}
 	if folder == nil {
-		NotFound(w, "folder not found")
+		NotFound(w, "folder")
 		return nil, false
 	}
 	return folder, true

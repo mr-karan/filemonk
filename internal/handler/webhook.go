@@ -11,6 +11,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
+	"github.com/mr-karan/filemonk/internal/httpx"
 	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
@@ -43,7 +44,7 @@ func (h *WebhookHandler) RegisterRoutes(r chi.Router) {
 func (h *WebhookHandler) requireEnabled(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !h.webhooks.Enabled() {
-			NotFound(w, "webhooks are turned off on this server")
+			httpx.Fail(w, http.StatusNotFound, "webhooks_disabled", "webhooks are turned off on this server", nil)
 			return
 		}
 		next.ServeHTTP(w, r)
@@ -237,9 +238,9 @@ func webhookError(w http.ResponseWriter, err error, fallback string) {
 	case errors.As(err, &input):
 		BadRequest(w, input.Error())
 	case errors.Is(err, repository.ErrWebhookNotFound):
-		NotFound(w, "webhook not found")
+		NotFound(w, "webhook")
 	case errors.Is(err, repository.ErrWebhookDeliveryNotFound):
-		NotFound(w, "delivery not found")
+		NotFound(w, "delivery")
 	case errors.Is(err, service.ErrWebhookNoEncryptionKey):
 		Conflict(w, "this server has no encryption key to store the signing secret with; set settings.encryption_key first")
 	case errors.Is(err, repository.ErrWebhookLimit):

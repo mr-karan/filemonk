@@ -42,7 +42,7 @@ func NewMemberHandler(
 func (h *MemberHandler) List(w http.ResponseWriter, r *http.Request) {
 	project := middleware.GetProjectFromContext(r.Context())
 	if project == nil {
-		NotFound(w, "project not found")
+		NotFound(w, "project")
 		return
 	}
 
@@ -64,7 +64,7 @@ type AddMemberRequest struct {
 func (h *MemberHandler) Add(w http.ResponseWriter, r *http.Request) {
 	project := middleware.GetProjectFromContext(r.Context())
 	if project == nil {
-		NotFound(w, "project not found")
+		NotFound(w, "project")
 		return
 	}
 
@@ -102,7 +102,7 @@ func (h *MemberHandler) Add(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if user == nil {
-		NotFound(w, "user not found")
+		NotFound(w, "user")
 		return
 	}
 
@@ -168,7 +168,7 @@ type UpdateRoleRequest struct {
 func (h *MemberHandler) UpdateRole(w http.ResponseWriter, r *http.Request) {
 	project := middleware.GetProjectFromContext(r.Context())
 	if project == nil {
-		NotFound(w, "project not found")
+		NotFound(w, "project")
 		return
 	}
 
@@ -213,7 +213,7 @@ func (h *MemberHandler) UpdateRole(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if member == nil {
-		NotFound(w, "member not found")
+		NotFound(w, "member")
 		return
 	}
 
@@ -231,7 +231,7 @@ func (h *MemberHandler) UpdateRole(w http.ResponseWriter, r *http.Request) {
 		})
 	}); err != nil {
 		if errors.Is(err, repository.ErrMemberNotFound) {
-			NotFound(w, "member not found")
+			NotFound(w, "member")
 			return
 		}
 		InternalError(w, "failed to update role")
@@ -247,7 +247,7 @@ func (h *MemberHandler) UpdateRole(w http.ResponseWriter, r *http.Request) {
 func (h *MemberHandler) Remove(w http.ResponseWriter, r *http.Request) {
 	project := middleware.GetProjectFromContext(r.Context())
 	if project == nil {
-		NotFound(w, "project not found")
+		NotFound(w, "project")
 		return
 	}
 

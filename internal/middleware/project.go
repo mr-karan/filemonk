@@ -36,7 +36,7 @@ func (m *ProjectMiddleware) LoadProject(next http.Handler) http.Handler {
 			return
 		}
 		if project == nil {
-			httpx.Error(w, http.StatusNotFound, "project not found")
+			httpx.Fail(w, http.StatusNotFound, "project_not_found", "project not found", nil)
 			return
 		}
 

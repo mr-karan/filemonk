@@ -18,7 +18,7 @@ test.describe('Server error feedback', () => {
     await page.route(`**/api/v1/projects/${slug}/upload/`, (route) => route.fulfill({
       status: 500,
       contentType: 'application/json',
-      body: JSON.stringify({ error: 'failed to upload chunk' }),
+      body: JSON.stringify({ status: 'error', message: 'failed to upload chunk', error_type: 'server_error' }),
     }))
 
     await page.setInputFiles('input[type="file"]', {
@@ -69,7 +69,7 @@ test.describe('Server error feedback', () => {
     await page.route(`**/api/v1/projects/${slug}/upload/`, (route) => route.fulfill({
       status: 507,
       contentType: 'application/json',
-      body: JSON.stringify({ error: 'project storage quota exceeded' }),
+      body: JSON.stringify({ status: 'error', message: 'project storage quota exceeded', error_type: 'project_quota_exceeded' }),
     }))
 
     await page.setInputFiles('input[type="file"]', {
@@ -85,7 +85,7 @@ test.describe('Server error feedback', () => {
     await page.route('**/api/v1/projects/*/folders', (route) => route.fulfill({
       status: 409,
       contentType: 'application/json',
-      body: JSON.stringify({ error: 'the destination folder no longer exists' }),
+      body: JSON.stringify({ status: 'error', message: 'the destination folder no longer exists', error_type: 'folder_gone' }),
     }))
 
     await page.click('[data-cy="btn-new-folder"]')
@@ -101,7 +101,7 @@ test.describe('Server error feedback', () => {
     await page.route('**/api/v1/projects/*/folders', (route) => route.fulfill({
       status: 403,
       contentType: 'application/json',
-      body: JSON.stringify({ error: 'you do not have permission to create folders here' }),
+      body: JSON.stringify({ status: 'error', message: 'you do not have permission to create folders here', error_type: 'forbidden' }),
     }))
 
     await page.click('[data-cy="btn-new-folder"]')

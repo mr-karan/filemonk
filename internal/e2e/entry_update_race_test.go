@@ -92,8 +92,8 @@ func TestEntryUpdatesPreserveConcurrentChanges(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
-		if response.Code != http.StatusBadRequest {
-			t.Errorf("move into concurrently trashed folder returned %d, want 400", response.Code)
+		if response.Code != http.StatusNotFound {
+			t.Errorf("move into concurrently trashed folder returned %d, want 404", response.Code)
 		}
 		current, err := env.Tree.GetProjectFile(ctx, file.ID, project.ID)
 		if err != nil || current == nil || current.FolderID != root.ID {

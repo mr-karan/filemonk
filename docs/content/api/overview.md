@@ -226,7 +226,8 @@ An error has a `message` for people and an `error_type` for programs:
 }
 ```
 
-Compare `error_type`, not `message`: the text can change. Some errors add details in
+Compare `error_type`, not `message`: the text can change. A `404` names what is
+missing, such as `folder_not_found`. Some errors add details in
 `data`. For example, `file_type_not_allowed` lists the `allowed_extensions`.
 
 Status codes, and what they mean here:
@@ -335,7 +336,7 @@ follow their share grants on `/api/v1/shared` routes.
 | Method | Path | Role | Notes |
 |---|---|---|---|
 | GET | `/projects/{slug}/folders` · `/folders/tree` · `/folders/{id}` | Member | Root contents, the tree (3 levels), or one folder with contents. See [large folders](#large-folders) |
-| POST | `/projects/{slug}/folders` | `folder.create` | `{"name", "parent_id"?, "default_ttl_days"?}` |
+| POST | `/projects/{slug}/folders` | `folder.create` | `{"path", "create_parents"?, "default_ttl_days"?}`, or `{"name", "parent_id"?, "default_ttl_days"?}`. See [folder paths](#folder-paths) |
 | PATCH | `/projects/{slug}/folders/{id}/name` | `folder.rename` | Rename (`403` on project root) |
 | PATCH | `/projects/{slug}/folders/{id}/move` | `folder.move` | Move to another parent (`403` on project root, `409` on a cycle into its own subtree) |
 | PATCH | `/projects/{slug}/folders/{id}/retention` | `folder.retention.edit` | Set or clear the default lifetime (`clear_ttl: true`) |
@@ -361,6 +362,24 @@ up to 10,000 ZIP entries and 10 GiB of uncompressed file data. Preparation has
 a 10-second deadline. The server returns JSON with status `422` if any limit
 is exceeded. A selection that includes a folder and its descendants includes
 each entry once, under the selected ancestor.
+
+### Folder paths
+
+A folder path starts at the project root: `Reports/2026`. A slash at the start or the
+end makes no difference, and `/` is the root. Names are case-sensitive.
+
+```bash
+curl --fail-with-body -X POST -H "Authorization: Bearer $FILEMONK_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"path": "Reports/2026/Q1", "create_parents": true}' \
+  https://files.example.com/api/v1/projects/marketing/folders
+```
+
+With `create_parents`, the request also creates `Reports` and `2026` if they are
+missing. If the folder already exists, it returns `200` with that folder instead of
+`409`, unless you also send `default_ttl_days`.
+
+Files in project responses have their full `path`, and folders do too.
 
 ### Large folders
 
@@ -436,21 +455,32 @@ storage limits.
 
 ```bash
 curl --fail-with-body -H "Authorization: Bearer $FILEMONK_TOKEN" \
-  -F 'file=@report.pdf' -F 'conflict_policy=keep_both' \
+  -F file=@report.pdf -F folder_path=Reports/2026 -F create_parents=true \
   https://files.example.com/api/v1/projects/marketing/files
 ```
 
-Set `folder_id` to a destination folder UUID. Omit it to upload to the project
-root. The default `error` policy returns `409` with
-`Upload-Conflict: filename_conflict` on a collision. `skip` returns `409` with
-`Upload-Conflict: upload_skipped`. `keep_both` chooses an available numbered
-filename. `replace` updates an existing file in place and retains its old
-revision according to the project's version policy. Replacing a file also
-requires `file.delete`. A folder with the same name or a concurrent change to
-the replacement target returns `409`.
+| Field | Meaning |
+|---|---|
+| `file` | The file, once per request |
+| `folder_path` | Destination folder, such as `Reports/2026`, from the project root. Without a folder, the file goes to the root |
+| `folder_id` | Destination folder by UUID, instead of `folder_path` |
+| `create_parents` | `true` creates the folders of `folder_path` that are missing, up to 20. This needs `folder.create`. Without it, a missing folder returns `404` with `folder_not_found` |
+| `conflict_policy` | What to do when the name is taken: `error` (default), `skip`, `keep_both`, or `replace` |
+| `expected_revision_id` | With `replace`: return `409` with `revision_conflict` unless this is the current version |
+| `ttl_days`, `clear_ttl` | File lifetime. See [File lifetimes](../features/storage.md#file-lifetimes) |
 
-A successful request returns `201` with the resulting file in `data`, including
-its ID, revision ID, and final name.
+An unknown field returns `400` with `unknown_field`, and `data.allowed_fields` lists
+the fields you can send.
+
+On a collision, `error` returns `409` with `filename_conflict` and `skip` returns `409`
+with `upload_skipped`. The `Upload-Conflict` header holds the same value. `keep_both`
+chooses an available numbered filename. `replace` adds a new version to the existing
+file and needs `file.delete` too. If the content and its type are the same as the
+current version, `replace` keeps that version and returns `200`, so you can run the
+same upload again without filling the version history.
+
+A new file or version returns `201` with the file in `data`, including
+its `id`, `revision_id`, final `name`, and `path`.
 
 ### Uploads (TUS)
 
@@ -604,7 +634,17 @@ curl -s http://localhost:8080/api/v1/projects/field-photos/folders \
   -H "Authorization: Bearer $TOKEN" | jq .data.files
 ```
 
-**Upload a file (TUS, two steps):**
+**Upload a file into a folder, and create the folder if it is missing:**
+
+```bash
+curl -s http://localhost:8080/api/v1/projects/field-photos/files \
+  -H "Authorization: Bearer $TOKEN" \
+  -F file=@report.pdf -F folder_path=Reports/2026 -F create_parents=true
+```
+
+`201` with the file in `data`. Its `path` is `/Reports/2026/report.pdf`.
+
+**Upload a large file (TUS, two steps):**
 
 ```bash
 SIZE=$(stat -c%s report.pdf)
@@ -633,10 +673,7 @@ publishing the file within the request's ten-second wait. A large upload can
 take longer than that, so a client must not assume the header is present.
 Poll `HEAD` until it appears.
 
-**Upload via multipart:** single-request `multipart/form-data` bodies are
-accepted on `POST /api/v1/projects/{slug}/files` (see [Single-request
-upload](#single-request-upload) above) and on the share endpoints, not on the
-TUS route. As a grantee with an `uploader`-or-better grant:
+**Upload to a folder that is shared with you**, with an `uploader`-or-better grant:
 
 ```bash
 curl -s -X POST http://localhost:8080/api/v1/shared/folders/$FOLDER_ID/files \
@@ -644,7 +681,7 @@ curl -s -X POST http://localhost:8080/api/v1/shared/folders/$FOLDER_ID/files \
   -F file=@report.pdf
 ```
 
-The anonymous form, through a file-drop link, needs no credentials:
+**Upload through a file-drop link**, without credentials:
 
 ```bash
 curl -s -X POST http://localhost:8080/api/v1/s/$LINK_TOKEN/upload \

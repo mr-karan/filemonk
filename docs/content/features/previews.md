@@ -54,7 +54,7 @@ not supported.
 
 Add these to the address of a file download:
 
-- `?archive=list` returns `data.entries`. Each entry has an `index`, `name`, `size`,
+- `?archive=list` returns the entries in `data`. Each entry has an `index`, `name`, `size`,
   `compressed_size`, and a `reason` if it cannot be downloaded.
 - `?archive=entry&entry=0` downloads the entry with that index.
 

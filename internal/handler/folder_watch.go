@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/mr-karan/filemonk/internal/authorization"
+	"github.com/mr-karan/filemonk/internal/httpx"
 	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/repository"
 	"github.com/mr-karan/filemonk/internal/service"
@@ -88,7 +89,7 @@ func (h *FolderWatchHandler) Watch(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, repository.ErrSMTPNotConfigured):
 		Conflict(w, "this server does not send email, so folders cannot be watched")
 	case errors.Is(err, repository.ErrEntryNotFound):
-		NotFound(w, "folder not found")
+		NotFound(w, "folder")
 	case errors.Is(err, repository.ErrFolderWatchLimit):
 		Conflict(w, fmt.Sprintf("you can watch at most %d folders", repository.MaxFolderWatches))
 	case err != nil:
@@ -106,7 +107,7 @@ func (h *FolderWatchHandler) Stop(w http.ResponseWriter, r *http.Request) {
 	err := h.watches.Stop(r.Context(), middleware.User(r.Context()).ID, id)
 	switch {
 	case errors.Is(err, repository.ErrFolderWatchNotFound):
-		NotFound(w, "you do not watch this folder")
+		httpx.Fail(w, http.StatusNotFound, "folder_watch_not_found", "you do not watch this folder", nil)
 	case err != nil:
 		InternalError(w, "failed to stop watching the folder")
 	default:

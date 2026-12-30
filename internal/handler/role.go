@@ -105,7 +105,7 @@ func (h *RoleHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if existing == nil {
-		NotFound(w, "role not found")
+		NotFound(w, "role")
 		return
 	}
 	if existing.BuiltIn {
@@ -132,7 +132,7 @@ func (h *RoleHandler) Update(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		switch {
 		case errors.Is(err, repository.ErrRoleNotFound):
-			NotFound(w, "role not found")
+			NotFound(w, "role")
 		case errors.Is(err, repository.ErrRoleBuiltIn):
 			BadRequest(w, "built-in roles cannot be changed")
 		case isDuplicateError(err):
@@ -157,13 +157,13 @@ func (h *RoleHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if role == nil {
-		NotFound(w, "role not found")
+		NotFound(w, "role")
 		return
 	}
 	if err := h.roles.DeleteRole(r.Context(), id, roleEvent(r, model.AuditRoleDelete, nil)); err != nil {
 		switch {
 		case errors.Is(err, repository.ErrRoleNotFound):
-			NotFound(w, "role not found")
+			NotFound(w, "role")
 		case errors.Is(err, repository.ErrRoleBuiltIn):
 			BadRequest(w, "built-in roles cannot be deleted")
 		case errors.Is(err, repository.ErrRoleInUse):

@@ -47,7 +47,7 @@ func (h *JobHandler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if job == nil {
-		NotFound(w, "job not found")
+		NotFound(w, "job")
 		return
 	}
 
@@ -59,7 +59,7 @@ func (h *JobHandler) RunNow(w http.ResponseWriter, r *http.Request) {
 
 	if err := h.runner.RunNow(r.Context(), jobID); err != nil {
 		if errors.Is(err, jobs.ErrJobNotFound) {
-			NotFound(w, "job not found")
+			NotFound(w, "job")
 			return
 		}
 		InternalError(w, "failed to trigger job")
@@ -95,7 +95,7 @@ func (h *JobHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if job == nil {
-		NotFound(w, "job not found")
+		NotFound(w, "job")
 		return
 	}
 

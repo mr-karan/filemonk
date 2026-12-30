@@ -69,7 +69,7 @@ func (h *ServiceAccountHandler) withAccount(next func(http.ResponseWriter, *http
 			return
 		}
 		if user == nil || !user.IsServiceAccount {
-			NotFound(w, "service account not found")
+			NotFound(w, "service account")
 			return
 		}
 
@@ -138,7 +138,7 @@ func (h *ServiceAccountHandler) update(w http.ResponseWriter, r *http.Request, u
 	user, err := h.userRepo.Update(r.Context(), user.ID, repository.UserChanges{Name: req.Name}, serviceAccountRenameEvent(r))
 	if err != nil {
 		if errors.Is(err, repository.ErrUserNotFound) {
-			NotFound(w, "service account not found")
+			NotFound(w, "service account")
 			return
 		}
 		if isDuplicateError(err) {
@@ -159,7 +159,7 @@ func (h *ServiceAccountHandler) delete(w http.ResponseWriter, r *http.Request, u
 			return
 		}
 		if errors.Is(err, repository.ErrUserNotFound) {
-			NotFound(w, "service account not found")
+			NotFound(w, "service account")
 			return
 		}
 		InternalError(w, "failed to delete service account")

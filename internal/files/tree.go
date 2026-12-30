@@ -24,11 +24,8 @@ func (o *Operations) CreateFolderAt(ctx context.Context, actor Actor, project *m
 	if !ValidName(name) {
 		return nil, ErrInvalidName
 	}
-	if err := o.deps.Limits.ValidateProjectTTLDays(project, ttl); err != nil {
+	if err := o.validateFolderTTL(project, ttl); err != nil {
 		return nil, err
-	}
-	if ttl != nil && *ttl <= 0 {
-		return nil, ErrInvalidTTL
 	}
 	if parentID == nil {
 		if _, err := o.require(ctx, actor, authorization.ProjectResource(project.ID), authorization.ActionFolderCreate); err != nil {
@@ -58,6 +55,16 @@ func (o *Operations) CreateFolderAt(ctx context.Context, actor Actor, project *m
 		return nil, err
 	}
 	return folder, nil
+}
+
+func (o *Operations) validateFolderTTL(project *model.Project, ttl *int) error {
+	if err := o.deps.Limits.ValidateProjectTTLDays(project, ttl); err != nil {
+		return err
+	}
+	if ttl != nil && *ttl <= 0 {
+		return ErrInvalidTTL
+	}
+	return nil
 }
 
 func fileChangeActions(changes repository.FileChanges) []authorization.Action {

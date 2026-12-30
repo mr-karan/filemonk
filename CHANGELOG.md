@@ -3,6 +3,53 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 FileMonk uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+Scripts can name folders by path, and every response of the REST API has the same shape.
+
+This release does not change the database, and no setting has to change. **It changes the
+JSON of the REST API, so update your scripts together with the server.** The website,
+WebDAV, the MCP endpoint, webhooks and resumable uploads work as before. To go back to
+v0.8.0, start the old version again on the same database, and the old scripts with it.
+
+### Changed
+
+- Every JSON response has a `status`, and `data` is always the whole result. For a list,
+  `data` is an array, and `page` beside it has `total`, `limit` and `offset`:
+
+  | Before | Now |
+  |---|---|
+  | `.data.data[]` | `.data[]` |
+  | `.data.total`, `.data.limit`, `.data.offset` | `.page.total`, `.page.limit`, `.page.offset` |
+  | `.error` | `.message` |
+  | `.code` | `.error_type`, on every error |
+  | `.allowed_extensions` and other error details | `.data.allowed_extensions` |
+
+- A `404` names what is missing in `error_type`, such as `folder_not_found` or
+  `project_not_found`. Moving a file or folder into a missing folder, or creating one
+  there, returns `404` instead of `400`.
+- An empty list is `[]`, never `null`. The trash is an array with and without `limit`.
+- `GET /shared` returns `files` and `folders` as one list with one `page`, folders first.
+  `limit` counts both. `file_total` and `folder_total` are gone.
+- A ZIP listing (`?archive=list`) returns the entries as an array in `data`.
+- An upload form with an unknown field, a repeated field or a second file gets a `400`.
+  Before, FileMonk ignored them. This includes `ttl_days` on uploads to shared folders and
+  file-drop links, which never had an effect.
+- `clear_ttl` on `POST /projects/{slug}/files` must be `true` or `false`, and cannot be
+  combined with `ttl_days`. Before, a value such as `True` was ignored and the file expired.
+- Replacing a file with the same content through `POST /projects/{slug}/files` keeps the
+  current version and returns `200`. Before, it added a version and returned `201`.
+
+### Added
+
+- `POST /projects/{slug}/files` takes `folder_path`, such as `Reports/2026`, so a script
+  no longer has to look up the ID of the folder. With `create_parents=true` it creates
+  the folders that are missing.
+- `POST /projects/{slug}/folders` takes `path` and `create_parents`.
+- `expected_revision_id` on `POST /projects/{slug}/files` makes a replacement fail if
+  someone else changed the file first. FileMonk ignored this field before.
+- Files in project responses have their `path`.
+
 ## v0.8.0 - 2026-12-28
 
 Administrators get a Status page that shows whether FileMonk works, how full it is and

@@ -100,7 +100,7 @@ func (h *ShareHandler) withPublicLink(mode service.PublicShareMode, next func(ht
 		}
 		if link == nil {
 			metrics.ShareAccess.WithLabelValues("not_found").Inc()
-			NotFound(w, "share link not found")
+			NotFound(w, "share link")
 			return
 		}
 		next(w, r, link)
@@ -181,7 +181,7 @@ func (h *ShareHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if metadata == nil {
-		NotFound(w, "resource not found")
+		NotFound(w, "resource")
 		return
 	}
 
@@ -272,7 +272,7 @@ func (h *ShareHandler) Revoke(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if share == nil {
-		NotFound(w, "share link not found")
+		NotFound(w, "share link")
 		return
 	}
 
@@ -346,7 +346,7 @@ func (h *ShareHandler) accessLink(w http.ResponseWriter, r *http.Request, share 
 			return
 		}
 		if folder == nil {
-			NotFound(w, "folder not found")
+			NotFound(w, "folder")
 			return
 		}
 		response.Name = folder.Name
@@ -399,7 +399,7 @@ func (h *ShareHandler) downloadLink(w http.ResponseWriter, r *http.Request, shar
 		return
 	}
 	if result == nil {
-		NotFound(w, "file not found")
+		NotFound(w, "file")
 		return
 	}
 	h.serveSharedFile(w, r, share, result)
@@ -462,7 +462,7 @@ func (h *ShareHandler) listContents(w http.ResponseWriter, r *http.Request, shar
 		return
 	}
 
-	SuccessPage(w, folderContents(targetFolder, contents), listedPage(contents, page))
+	SuccessPage(w, sharedContents(targetFolder, contents), listedPage(contents, page))
 }
 
 func (h *ShareHandler) downloadFile(w http.ResponseWriter, r *http.Request, share *model.ShareLink) {
@@ -488,7 +488,7 @@ func (h *ShareHandler) downloadFile(w http.ResponseWriter, r *http.Request, shar
 		return
 	}
 	if result == nil {
-		NotFound(w, "file not found")
+		NotFound(w, "file")
 		return
 	}
 	h.serveSharedFile(w, r, share, result)
@@ -501,7 +501,7 @@ func (h *ShareHandler) readLinkedFile(w http.ResponseWriter, r *http.Request, sh
 		return nil, false
 	}
 	if result == nil {
-		NotFound(w, "file not found")
+		NotFound(w, "file")
 		return nil, false
 	}
 	if err := h.operations.ReadFile(r.Context(), linkActor(r, share), result.Project, result.File.ID); err != nil {
@@ -564,7 +564,7 @@ func (h *ShareHandler) resolveSharedFolder(w http.ResponseWriter, r *http.Reques
 		return nil, false
 	}
 	if folder == nil {
-		NotFound(w, "folder not found")
+		NotFound(w, "folder")
 		return nil, false
 	}
 	return folder, true

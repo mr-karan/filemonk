@@ -88,7 +88,8 @@ func (s *session) put(ctx context.Context, at *spot, input files.Upload) (*model
 	if at.existing.File != nil {
 		return s.Files.ReplaceUpload(ctx, at.actor, at.project, at.existing.File, input)
 	}
-	return s.Files.Upload(ctx, at.actor, at.project, input)
+	file, _, err := s.Files.Upload(ctx, at.actor, at.project, input)
+	return file, err
 }
 
 type folderIn struct {

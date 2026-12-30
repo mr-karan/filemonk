@@ -51,7 +51,7 @@ func (h *ConnectedAppHandler) Disconnect(w http.ResponseWriter, r *http.Request)
 		})
 	})
 	if errors.Is(err, repository.ErrConnectedAppNotFound) {
-		NotFound(w, "connected app not found")
+		NotFound(w, "connected app")
 		return
 	}
 	if err != nil {

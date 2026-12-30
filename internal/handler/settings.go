@@ -294,7 +294,7 @@ func (h *SettingsHandler) UpdateStorageCredentials(w http.ResponseWriter, r *htt
 func storageError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, repository.ErrStorageLocationNotFound):
-		NotFound(w, "storage location not found")
+		NotFound(w, "storage location")
 	case errors.Is(err, service.ErrStorageNotSaved):
 		slog.ErrorContext(r.Context(), "failed to save storage location", "error", err)
 		InternalError(w, "failed to save the storage location")

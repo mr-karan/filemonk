@@ -215,7 +215,7 @@ func (h *UserHandler) Invite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if user == nil {
-		NotFound(w, "user not found")
+		NotFound(w, "user")
 		return
 	}
 
@@ -271,7 +271,7 @@ func (h *UserHandler) Invite(w http.ResponseWriter, r *http.Request) {
 		invite, token, err = h.userRepo.CreateInvite(ctx, user.ID, createdBy, inviteTTL, repository.PurposePasswordReset, event)
 	}
 	if errors.Is(err, repository.ErrUserNotFound) {
-		NotFound(w, "user not found")
+		NotFound(w, "user")
 		return
 	}
 	if err != nil {
@@ -307,7 +307,7 @@ func (h *UserHandler) UnlinkIdentity(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if user == nil || user.OIDCSubject == nil {
-		NotFound(w, "identity not found")
+		NotFound(w, "identity")
 		return
 	}
 
@@ -333,7 +333,7 @@ func (h *UserHandler) UnlinkIdentity(w http.ResponseWriter, r *http.Request) {
 		})
 	}); err != nil {
 		if errors.Is(err, repository.ErrUserNotFound) {
-			NotFound(w, "identity not found")
+			NotFound(w, "identity")
 			return
 		}
 		InternalError(w, "failed to unlink identity")
@@ -374,7 +374,7 @@ func (h *UserHandler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if user == nil {
-		NotFound(w, "user not found")
+		NotFound(w, "user")
 		return
 	}
 
@@ -408,7 +408,7 @@ func (h *UserHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if user == nil {
-		NotFound(w, "user not found")
+		NotFound(w, "user")
 		return
 	}
 
@@ -433,7 +433,7 @@ func (h *UserHandler) Update(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if errors.Is(err, repository.ErrUserNotFound) {
-			NotFound(w, "user not found")
+			NotFound(w, "user")
 			return
 		}
 		InternalError(w, "failed to update user")
@@ -547,7 +547,7 @@ func (h *UserHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if user == nil {
-		NotFound(w, "user not found")
+		NotFound(w, "user")
 		return
 	}
 	if err := h.userRepo.Delete(r.Context(), id, middleware.RequestFacts(r.Context()), userDeletionEvent(r)); err != nil {
@@ -556,7 +556,7 @@ func (h *UserHandler) Delete(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if errors.Is(err, repository.ErrUserNotFound) {
-			NotFound(w, "user not found")
+			NotFound(w, "user")
 			return
 		}
 		InternalError(w, "failed to delete user")
@@ -589,7 +589,7 @@ func (h *UserHandler) SetActivation(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, repository.ErrLastInstanceAdmin), errors.Is(err, repository.ErrPendingApproval):
 		Conflict(w, err.Error())
 	case errors.Is(err, repository.ErrUserNotFound):
-		NotFound(w, "user not found")
+		NotFound(w, "user")
 	case err != nil:
 		InternalError(w, "failed to change account activation")
 	default:
@@ -656,7 +656,7 @@ func (h *UserHandler) SetGroups(w http.ResponseWriter, r *http.Request) {
 	err = h.userRepo.SetGroups(r.Context(), id, uniqueIDs(*req.GroupIDs), middleware.RequestFacts(r.Context()))
 	switch {
 	case errors.Is(err, repository.ErrUserNotFound):
-		NotFound(w, "user not found")
+		NotFound(w, "user")
 	case errors.Is(err, repository.ErrGroupNotFound):
 		BadRequest(w, "group not found")
 	case err != nil:

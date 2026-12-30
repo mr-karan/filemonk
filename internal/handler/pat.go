@@ -92,7 +92,7 @@ func (h *PersonalAccessTokenHandler) mint(w http.ResponseWriter, r *http.Request
 			return
 		}
 		if project == nil {
-			NotFound(w, "project not found")
+			NotFound(w, "project")
 			return
 		}
 
@@ -100,7 +100,7 @@ func (h *PersonalAccessTokenHandler) mint(w http.ResponseWriter, r *http.Request
 		principal.IsInstanceAdmin = false
 		err = h.authorizer.Require(r.Context(), principal, authorization.ActionProjectRead, authorization.ProjectResource(project.ID))
 		if authorization.IsDenied(err) {
-			NotFound(w, "project not found")
+			NotFound(w, "project")
 			return
 		}
 		if err != nil {
@@ -153,7 +153,7 @@ func (h *PersonalAccessTokenHandler) revoke(w http.ResponseWriter, r *http.Reque
 
 	if err := h.patRepo.Revoke(r.Context(), id, user.ID, tokenEvent(r, model.AuditTokenRevoke, user)); err != nil {
 		if errors.Is(err, repository.ErrPersonalAccessTokenNotFound) {
-			NotFound(w, "token not found")
+			NotFound(w, "token")
 			return
 		}
 		InternalError(w, "failed to revoke token")

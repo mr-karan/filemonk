@@ -85,11 +85,10 @@ test.describe('Upload extension policy', () => {
         status: 415,
         contentType: 'application/json',
         body: JSON.stringify({
-          error: 'This file type is not allowed.',
-          code: 'file_type_not_allowed',
-          filename: 'report.pdf',
-          allowed_extensions: extensions,
-          allow_extensionless_files: false,
+          status: 'error',
+          message: 'This file type is not allowed.',
+          error_type: 'file_type_not_allowed',
+          data: { filename: 'report.pdf', allowed_extensions: extensions, allow_extensionless_files: false },
         }),
       })
     })

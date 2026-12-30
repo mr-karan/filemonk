@@ -50,6 +50,8 @@ var (
 		{files.ErrNoChanges, operationError{http.StatusBadRequest, "no_changes", files.ErrNoChanges.Error()}},
 		{files.ErrMissingName, operationError{http.StatusBadRequest, "missing_name", files.ErrMissingName.Error()}},
 		{files.ErrInvalidName, operationError{http.StatusBadRequest, "invalid_name", files.ErrInvalidName.Error()}},
+		{files.ErrInvalidPath, operationError{http.StatusBadRequest, "invalid_path", files.ErrInvalidPath.Error()}},
+		{files.ErrTooManyNewFolders, operationError{http.StatusBadRequest, "invalid_path", files.ErrTooManyNewFolders.Error()}},
 		{files.ErrInvalidTTL, operationError{http.StatusBadRequest, "invalid_ttl", files.ErrInvalidTTL.Error()}},
 		{files.ErrInvalidFileTTL, operationError{http.StatusBadRequest, "invalid_ttl", files.ErrInvalidFileTTL.Error()}},
 		{files.ErrConflictingFileExpiry, operationError{http.StatusBadRequest, "conflicting_parameters", files.ErrConflictingFileExpiry.Error()}},
@@ -68,10 +70,12 @@ var (
 		{repository.ErrEntryNotFound, operationError{http.StatusNotFound, "entry_not_found", repository.ErrEntryNotFound.Error()}},
 		{repository.ErrTrashEntryNotFound, operationError{http.StatusNotFound, "trash_entry_not_found", repository.ErrTrashEntryNotFound.Error()}},
 		{repository.ErrShareLinkNotFound, operationError{http.StatusNotFound, "share_link_not_found", repository.ErrShareLinkNotFound.Error()}},
-		{repository.ErrInvalidEntryParent, operationError{http.StatusBadRequest, "folder_not_found", "destination folder not found"}},
+		{repository.ErrInvalidEntryParent, operationError{http.StatusNotFound, "folder_not_found", "folder not found"}},
 		{repository.ErrFolderMoveCycle, operationError{http.StatusConflict, "folder_move_cycle", repository.ErrFolderMoveCycle.Error()}},
 		{repository.ErrModifyRoot, operationError{http.StatusForbidden, "root_folder", repository.ErrModifyRoot.Error()}},
 		{repository.ErrMovePathChanged, operationError{http.StatusPreconditionFailed, "path_changed", repository.ErrMovePathChanged.Error()}},
+		// ErrFolderMoved wraps ErrRevisionConflict, so it must come first.
+		{files.ErrFolderMoved, operationError{http.StatusConflict, "folder_moved", "The folder moved while the request ran. Send it again."}},
 		{repository.ErrRevisionConflict, operationError{http.StatusConflict, "revision_conflict", repository.ErrRevisionConflict.Error()}},
 		{repository.ErrUploadSkipped, operationError{http.StatusConflict, "upload_skipped", filenameConflict.message}},
 		{repository.ErrOffsetConflict, operationError{http.StatusConflict, "upload_offset_conflict", "upload lease changed; check the offset before resuming"}},
@@ -96,6 +100,12 @@ func classifyFileError(err error) operationError {
 	}
 	if uploadErr, ok := errors.AsType[*files.UploadSessionError](err); ok && uploadErr.Issue == files.UploadInvalid {
 		return operationError{http.StatusBadRequest, "invalid_request", uploadErr.Message}
+	}
+	if pathErr, ok := errors.AsType[*files.FolderPathError](err); ok {
+		if errors.Is(err, files.ErrNotAFolder) {
+			return operationError{http.StatusConflict, "not_a_folder", pathErr.Path + " is a file, not a folder"}
+		}
+		return operationError{http.StatusNotFound, "folder_not_found", "folder not found: " + pathErr.Path + " (send create_parents=true to create it)"}
 	}
 	for _, spec := range fileOperationErrors {
 		if errors.Is(err, spec.cause) {
@@ -133,7 +143,11 @@ func writeOperationFailure(w http.ResponseWriter, err error, reply operationErro
 	if reply.code == "revision_conflict" || (upload && (reply.code == "filename_conflict" || reply.code == "upload_skipped")) {
 		w.Header().Set("Upload-Conflict", reply.code)
 	}
-	httpx.Fail(w, reply.status, reply.code, reply.message, nil)
+	var data any
+	if pathErr, ok := errors.AsType[*files.FolderPathError](err); ok {
+		data = map[string]string{"path": pathErr.Path}
+	}
+	httpx.Fail(w, reply.status, reply.code, reply.message, data)
 }
 
 func (h *WebDAVHandler) writeDAVFileError(w http.ResponseWriter, r *http.Request, err error) {

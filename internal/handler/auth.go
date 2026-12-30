@@ -433,7 +433,7 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 
 	provider, ok := h.oidcManager.GetProvider(providerName)
 	if !ok {
-		NotFound(w, "provider not found")
+		NotFound(w, "provider")
 		return
 	}
 
@@ -469,7 +469,7 @@ func (h *AuthHandler) Callback(w http.ResponseWriter, r *http.Request) {
 
 	provider, ok := h.oidcManager.GetProvider(providerName)
 	if !ok {
-		NotFound(w, "provider not found")
+		NotFound(w, "provider")
 		return
 	}
 
