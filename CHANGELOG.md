@@ -3,7 +3,7 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 FileMonk uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## v0.9.0 - 2026-12-30
 
 Scripts can work with names: files and folders by path, people by email, and teams by
 name. Every response of the REST API has the same shape.
