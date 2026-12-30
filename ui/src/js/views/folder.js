@@ -123,7 +123,7 @@ function projectFolderView({
     folderActions({
       basePath,
       createFolder: name => api('folders', `${basePath}/folders`, 'POST', { name, parent_id: folderID }),
-      rename: (kind, id, name) => api('rename', `${basePath}/${kind}/${id}/name`, 'PATCH', { name }),
+      rename: (kind, id, name) => api('rename', `${basePath}/${kind}/${id}`, 'PATCH', { name }),
       recovery: 'You can restore it from the trash.',
       removed: 'moved to trash',
     }),
@@ -312,7 +312,7 @@ function projectFolderView({
         const days = selected && selected !== 'current' ? Number(selected) : null;
 
         if (isFolder) {
-          await api('expiry', `${basePath}/folders/${id}/retention`, 'PATCH',
+          await api('expiry', `${basePath}/folders/${id}`, 'PATCH',
             days ? { default_ttl_days: days } : { clear_ttl: true });
         } else {
           let body = { clear_ttl: true };
@@ -321,7 +321,7 @@ function projectFolderView({
           } else if (days) {
             body = { ttl_days: days };
           }
-          await api('expiry', `${basePath}/files/${id}/metadata`, 'PATCH', body);
+          await api('expiry', `${basePath}/files/${id}`, 'PATCH', body);
         }
 
         this.$refs.expiryDialog.close();

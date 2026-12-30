@@ -1,10 +1,10 @@
 package handler
 
 import (
-	"encoding/json"
 	"errors"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
@@ -71,8 +71,7 @@ type roleRequest struct {
 
 func (h *RoleHandler) Create(w http.ResponseWriter, r *http.Request) {
 	var req roleRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		BadRequest(w, "invalid request body")
+	if !decodeJSON(w, r, &req) {
 		return
 	}
 
@@ -113,15 +112,19 @@ func (h *RoleHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var req roleRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		BadRequest(w, "invalid request body")
+	// Decoding over the current role keeps every field the request omits.
+	req := roleRequest{
+		Slug: existing.Slug, Scope: existing.Scope, DisplayName: existing.DisplayName,
+		Description: existing.Description, Permissions: slices.Clone(existing.Permissions),
+	}
+	if !decodeJSON(w, r, &req) {
 		return
 	}
-	// Scope and slug are stable identifiers because existing assignments and
-	// audit entries refer to them.
-	req.Scope = existing.Scope
-	req.Slug = existing.Slug
+	// Existing assignments and audit entries refer to these.
+	if req.Scope != existing.Scope || req.Slug != existing.Slug {
+		BadRequest(w, "the slug and scope of a role cannot be changed")
+		return
+	}
 	role, err := roleFromRequest(req)
 	if err != nil {
 		BadRequest(w, err.Error())

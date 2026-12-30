@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/mr-karan/filemonk/internal/authorization"
 	"github.com/mr-karan/filemonk/internal/metrics"
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
@@ -27,7 +28,7 @@ const (
 var (
 	ErrUploadFolderID       = errors.New("invalid folder ID")
 	ErrUploadConflictPolicy = errors.New("invalid conflict_policy")
-	ErrUploadReplacementIDs = errors.New("replace requires replace_file_id and expected_revision_id UUIDs")
+	ErrUploadReplacementIDs = errors.New("replace_file_id and expected_revision_id must be UUIDs")
 )
 
 type UploadSessionIssue uint8
@@ -114,10 +115,13 @@ func SanitizeUploadName(name string) (string, error) {
 }
 
 type StartUploadSession struct {
-	Size               int64
-	Filename           string
-	MimeType           string
-	FolderID           string
+	Size     int64
+	Filename string
+	MimeType string
+	FolderID string
+	// FolderPath names the folder instead of FolderID when it is not nil.
+	FolderPath         *string
+	CreateParents      bool
 	TTLDays            string
 	ClearTTL           bool
 	ConflictPolicy     model.UploadConflictPolicy
@@ -149,8 +153,21 @@ func (s *UploadSessions) Start(ctx context.Context, actor Actor, project *model.
 	if err := s.ops.validateUploadType(name); err != nil {
 		return nil, "", err
 	}
-	folderID, err := s.destination(ctx, actor, project.ID, input.FolderID)
-	if err != nil {
+	var folderID uuid.UUID
+	var folderPath string
+	var newFolders []string
+	if input.FolderPath != nil {
+		folder, missing, err := s.ops.Destination(ctx, actor, project, *input.FolderPath, input.CreateParents)
+		if err != nil {
+			return nil, "", err
+		}
+		folderID, folderPath, newFolders = folder.ID, folder.Path, missing
+		if len(newFolders) > 0 {
+			if _, err := s.ops.require(ctx, actor, authorization.FolderResource(project.ID, folderID), authorization.ActionFolderCreate); err != nil {
+				return nil, "", err
+			}
+		}
+	} else if folderID, err = s.destination(ctx, actor, project.ID, input.FolderID); err != nil {
 		return nil, "", err
 	}
 	ttl, err := s.ops.ParseUploadTTL(project, input.TTLDays, input.ClearTTL)
@@ -169,10 +186,13 @@ func (s *UploadSessions) Start(ctx context.Context, actor Actor, project *model.
 	plannedName := name
 	switch policy {
 	case model.UploadConflictReplace:
-		if err := s.prepareReplacement(ctx, actor, upload, input.ReplaceFileID, input.ExpectedRevisionID); err != nil {
+		if err := s.prepareReplacement(ctx, actor, upload, len(newFolders) > 0, input.ReplaceFileID, input.ExpectedRevisionID); err != nil {
 			return nil, "", err
 		}
 	case model.UploadConflictSkip, model.UploadConflictKeepBoth:
+		if len(newFolders) > 0 {
+			break
+		}
 		plannedName, err = s.ops.deps.Tree.PlanUploadName(ctx, folderID, name, policy)
 		if err != nil {
 			return nil, "", err
@@ -183,6 +203,21 @@ func (s *UploadSessions) Start(ctx context.Context, actor Actor, project *model.
 			return nil, plannedName, err
 		}
 		return nil, plannedName, &UploadSessionError{Issue: UploadStateUnavailable, Message: "failed to create upload", Cause: err}
+	}
+	// The new folders come after the quota check, so that a refused upload
+	// leaves none behind.
+	if len(newFolders) > 0 {
+		folder, err := s.ops.makeFolders(ctx, actor, project, folderID, folderPath, newFolders)
+		if err == nil {
+			err = s.repo.SetFolder(ctx, upload.ID, folder.ID)
+		}
+		if err != nil {
+			if cleanupErr := s.repo.Delete(ctx, upload.ID); cleanupErr != nil {
+				s.logger.Error("failed to discard upload", "upload", upload.ID, "error", cleanupErr)
+			}
+			return nil, "", err
+		}
+		upload.FolderID = folder.ID
 	}
 	s.active.Store(upload.ID, struct{}{})
 	metrics.UploadOperations.WithLabelValues("tus", "created").Inc()
@@ -221,25 +256,50 @@ func (s *UploadSessions) destination(ctx context.Context, actor Actor, projectID
 	return folderID, nil
 }
 
-func (s *UploadSessions) prepareReplacement(ctx context.Context, actor Actor, upload *model.IncompleteUpload, rawFileID, rawRevisionID string) error {
-	target, targetErr := uuid.Parse(rawFileID)
-	expected, expectedErr := uuid.Parse(rawRevisionID)
-	if targetErr != nil || expectedErr != nil {
-		return ErrUploadReplacementIDs
+// prepareReplacement finds the file by name when the client sends no
+// replace_file_id. With nothing to replace, the upload makes a new file.
+func (s *UploadSessions) prepareReplacement(ctx context.Context, actor Actor, upload *model.IncompleteUpload, inNewFolder bool, rawFileID, rawRevisionID string) error {
+	var file *model.File
+	var err error
+	tree := s.ops.deps.Tree
+	if rawFileID != "" {
+		id, parseErr := uuid.Parse(rawFileID)
+		if parseErr != nil {
+			return ErrUploadReplacementIDs
+		}
+		file, err = tree.GetProjectFile(ctx, id, upload.ProjectID)
+	} else if !inNewFolder {
+		file, err = tree.GetByNameInFolder(ctx, upload.FolderID, upload.Filename)
 	}
-	file, err := s.ops.deps.Tree.GetProjectFile(ctx, target, upload.ProjectID)
 	if err != nil {
 		return &UploadSessionError{Issue: UploadFailed, Message: "failed to get replacement target", Cause: err}
 	}
-	if file == nil || file.FolderID != upload.FolderID || file.Name != upload.Filename || file.RevisionID != expected {
+	if file == nil && rawFileID == "" && rawRevisionID == "" {
+		upload.ConflictPolicy = model.UploadConflictError
+		return nil
+	}
+	if file == nil || inNewFolder || file.FolderID != upload.FolderID || file.Name != upload.Filename {
 		return repository.ErrRevisionConflict
 	}
+	// Before the version is compared, so that only someone who may replace the
+	// file learns which one is current.
+	target, expected := file.ID, file.RevisionID
 	upload.ReplaceFileID, upload.ExpectedRevisionID = &target, &expected
-	err = s.ops.authorizeReplacement(ctx, actor, upload.ProjectID, upload)
-	if err != nil && !errors.Is(err, ErrReplacementForbidden) {
+	if err := s.ops.authorizeReplacement(ctx, actor, upload.ProjectID, upload); err != nil {
+		if errors.Is(err, ErrReplacementForbidden) {
+			return err
+		}
 		return &UploadSessionError{Issue: UploadFailed, Message: "failed to authorize replacement", Cause: err}
 	}
-	return err
+	if rawRevisionID != "" {
+		if expected, err = uuid.Parse(rawRevisionID); err != nil {
+			return ErrUploadReplacementIDs
+		}
+	}
+	if file.RevisionID != expected {
+		return repository.ErrRevisionConflict
+	}
+	return nil
 }
 
 func (s *UploadSessions) CheckSize(ctx context.Context, actor Actor, projectID uuid.UUID, size int64) error {

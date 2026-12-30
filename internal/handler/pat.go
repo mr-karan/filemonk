@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -54,8 +53,7 @@ func (h *PersonalAccessTokenHandler) Create(w http.ResponseWriter, r *http.Reque
 
 func (h *PersonalAccessTokenHandler) mint(w http.ResponseWriter, r *http.Request, user *model.User) {
 	var req CreatePATRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		BadRequest(w, "invalid request body")
+	if !decodeJSON(w, r, &req) {
 		return
 	}
 
@@ -119,6 +117,38 @@ func (h *PersonalAccessTokenHandler) mint(w http.ResponseWriter, r *http.Request
 		pat.ProjectSlug = &slug
 	}
 	Created(w, CreatePATResponse{Token: token, PAT: pat})
+}
+
+// WhoAmI describes the account and the token behind the request. Token is absent
+// for a browser session.
+type WhoAmI struct {
+	User  *model.User                `json:"user"`
+	Token *model.PersonalAccessToken `json:"token,omitempty"`
+}
+
+// WhoAmI also answers a token that is limited to one project, which cannot call
+// /users/me.
+func (h *PersonalAccessTokenHandler) WhoAmI(w http.ResponseWriter, r *http.Request) {
+	reply := WhoAmI{User: middleware.User(r.Context())}
+	if id, ok := middleware.TokenID(r.Context()); ok {
+		token, err := h.patRepo.GetByID(r.Context(), id)
+		if err != nil || token == nil {
+			InternalError(w, "failed to load token")
+			return
+		}
+		if token.ProjectID != nil && token.ProjectSlug == nil {
+			project, err := h.projects.GetByID(r.Context(), *token.ProjectID)
+			if err != nil {
+				InternalError(w, "failed to load project")
+				return
+			}
+			if project != nil {
+				token.ProjectSlug = &project.Slug
+			}
+		}
+		reply.Token = token
+	}
+	Success(w, reply)
 }
 
 func (h *PersonalAccessTokenHandler) List(w http.ResponseWriter, r *http.Request) {

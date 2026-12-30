@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -134,8 +133,7 @@ type InviteResponse struct {
 // to an administrator.
 func (h *UserHandler) Create(w http.ResponseWriter, r *http.Request) {
 	var req CreateUserRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		BadRequest(w, "invalid request body")
+	if !decodeJSON(w, r, &req) {
 		return
 	}
 
@@ -382,10 +380,10 @@ func (h *UserHandler) Get(w http.ResponseWriter, r *http.Request) {
 }
 
 type UpdateUserRequest struct {
-	Name               *string              `json:"name,omitempty"`
-	IsAdmin            *bool                `json:"is_admin,omitempty"`
-	StorageQuotaBytes  nullableLimit[int64] `json:"storage_quota_bytes"`
-	PersonalQuotaBytes nullableLimit[int64] `json:"personal_quota_bytes"`
+	Name               *string         `json:"name,omitempty"`
+	IsAdmin            *bool           `json:"is_admin,omitempty"`
+	StorageQuotaBytes  nullable[int64] `json:"storage_quota_bytes"`
+	PersonalQuotaBytes nullable[int64] `json:"personal_quota_bytes"`
 }
 
 func (h *UserHandler) Update(w http.ResponseWriter, r *http.Request) {
@@ -397,8 +395,7 @@ func (h *UserHandler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req UpdateUserRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		BadRequest(w, "invalid request body")
+	if !decodeJSON(w, r, &req) {
 		return
 	}
 
@@ -575,7 +572,10 @@ func (h *UserHandler) SetActivation(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Active *bool `json:"active"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Active == nil {
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if req.Active == nil {
 		BadRequest(w, "active is required")
 		return
 	}
@@ -608,8 +608,7 @@ type ApproveUsersRequest struct {
 // Approve lets sign-ups waiting for approval in, and adds them to groups.
 func (h *UserHandler) Approve(w http.ResponseWriter, r *http.Request) {
 	var req ApproveUsersRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		BadRequest(w, "invalid request body")
+	if !decodeJSON(w, r, &req) {
 		return
 	}
 	userIDs, groupIDs := uniqueIDs(req.UserIDs), uniqueIDs(req.GroupIDs)
@@ -648,7 +647,10 @@ func (h *UserHandler) SetGroups(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req SetUserGroupsRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.GroupIDs == nil {
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if req.GroupIDs == nil {
 		BadRequest(w, "group_ids is required")
 		return
 	}

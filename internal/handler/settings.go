@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -79,8 +80,7 @@ func (h *SettingsHandler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var body json.RawMessage
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		BadRequest(w, "invalid request body")
+	if !decodeJSON(w, r, &body) {
 		return
 	}
 	// refused is why the request is wrong, as opposed to why the save failed.
@@ -105,6 +105,10 @@ func (h *SettingsHandler) Update(w http.ResponseWriter, r *http.Request) {
 			Metadata:     metadata,
 		})
 	}); err != nil {
+		if badBody, ok := errors.AsType[*settingsBodyError](refused); ok {
+			writeDecodeError(w, badBody.error)
+			return
+		}
 		if refused != nil {
 			BadRequest(w, refused.Error())
 			return
@@ -117,14 +121,18 @@ func (h *SettingsHandler) Update(w http.ResponseWriter, r *http.Request) {
 	Success(w, h.settings.Get())
 }
 
+type settingsBodyError struct{ error }
+
 // applySettings changes only the settings that body names.
 func (h *SettingsHandler) applySettings(stored service.Settings, body json.RawMessage, user *model.User) (service.Settings, error) {
 	in := stored
 	in.AllowedFileExtensions = slices.Clone(stored.AllowedFileExtensions)
 	in.AllowedEmailDomains = slices.Clone(stored.AllowedEmailDomains)
 	in.RegistrationEmailDomains = slices.Clone(stored.RegistrationEmailDomains)
-	if err := json.Unmarshal(body, &in); err != nil {
-		return in, errors.New("invalid request body")
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&in); err != nil {
+		return in, &settingsBodyError{err}
 	}
 
 	if stored.PasswordLoginEnabled && !in.PasswordLoginEnabled {
@@ -166,8 +174,7 @@ func (h *SettingsHandler) ApplyFileTTL(w http.ResponseWriter, r *http.Request) {
 		MaxTTLDays         int `json:"max_ttl_days"`
 		PersonalMaxTTLDays int `json:"personal_max_ttl_days"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		BadRequest(w, "invalid request body")
+	if !decodeJSON(w, r, &in) {
 		return
 	}
 	settings := h.settings.Get()
@@ -217,8 +224,7 @@ func (h *SettingsHandler) CreateStorage(w http.ResponseWriter, r *http.Request) 
 	}
 
 	var in service.StorageLocationInput
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		BadRequest(w, "invalid request body")
+	if !decodeJSON(w, r, &in) {
 		return
 	}
 
@@ -247,8 +253,7 @@ func (h *SettingsHandler) UpdateStorage(w http.ResponseWriter, r *http.Request) 
 	}
 
 	var in service.StorageLocationInput
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		BadRequest(w, "invalid request body")
+	if !decodeJSON(w, r, &in) {
 		return
 	}
 
@@ -277,8 +282,7 @@ func (h *SettingsHandler) UpdateStorageCredentials(w http.ResponseWriter, r *htt
 	}
 
 	var in service.StorageLocationInput
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		BadRequest(w, "invalid request body")
+	if !decodeJSON(w, r, &in) {
 		return
 	}
 

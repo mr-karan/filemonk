@@ -133,6 +133,10 @@ as JWTs. `GET /api/v1/tokens` lists yours
 (paginated), `DELETE /api/v1/tokens/{id}` revokes one and returns `204`.
 Revocation is immediate. Expiry is checked on every use.
 
+To check a token in a script, call `GET /api/v1/auth/whoami`. It returns the account as
+`user` and, for a request with a personal or service account token, the `token` with its
+`project_slug`, `read_only`, `admin` and `expires_at`. Every token can call it.
+
 ### Service account tokens
 
 For CI and shared jobs, [create a service account](../guides/service-accounts.md).
@@ -213,7 +217,8 @@ Every JSON response has a `status`. When it is `success`, `data` holds the resul
 
 `page` is there when the response is one page of a longer list. Send `limit` and
 `offset` as query parameters to read the others. Without them you get the first page,
-usually 50 entries. Folder contents, search and shared items hold `folders` and `files`
+usually 50 entries. A `limit` below 1 or above the maximum returns `400` and names the
+maximum. Folder contents, search and shared items hold `folders` and `files`
 in `data`, and `page` covers both.
 
 An error has a `message` for people and an `error_type` for programs:
@@ -227,8 +232,16 @@ An error has a `message` for people and an `error_type` for programs:
 ```
 
 Compare `error_type`, not `message`: the text can change. A `404` names what is
-missing, such as `folder_not_found`. Some errors add details in
-`data`. For example, `file_type_not_allowed` lists the `allowed_extensions`.
+missing, such as `folder_not_found`, or `route_not_found` when the URL matches no
+endpoint. Some errors add details in `data`. For example, `file_type_not_allowed` lists
+the `allowed_extensions`.
+
+A JSON body with a field that the endpoint does not know returns `400` with
+`unknown_field`, and `data.field` has its name. A value of the wrong type returns `400`
+with the name in `data.field` too.
+
+Every response has an `X-Trace-ID` header. The server log has the same ID, so include it
+when you report a problem.
 
 Status codes, and what they mean here:
 
@@ -241,7 +254,8 @@ Status codes, and what they mean here:
 | 401 | No token, an expired one, or bad credentials |
 | 403 | Authenticated but not allowed: missing permission, CSRF rejection, root folder mutation, grant-root deletion, or disabled share feature |
 | 404 | Nothing at this path: unknown slug, resource in another project, or a refused read on `/api/v1/shared/*` (same answer, deliberately) |
-| 409 | Conflict: name collision, folder-move cycle, vanished shared-upload destination, stale `expected_revision_id`, or demoting/deleting the last active instance admin |
+| 405 | The endpoint exists, but not for this method. `Allow` lists the ones it takes |
+| 409 | Conflict: name collision, a path that names a folder where a file is needed or the reverse, folder-move cycle, vanished shared-upload destination, stale `expected_revision_id`, or demoting/deleting the last active instance admin |
 | 412/413 | TUS version mismatch / upload above the file-size ceiling |
 | 415 | Disallowed file extension (`file_type_not_allowed`) or wrong TUS `Content-Type` |
 | 429 | Rate limit tripped (see §8) |
@@ -299,6 +313,7 @@ follow their share grants on `/api/v1/shared` routes.
 
 | Method | Path | Who | Notes |
 |---|---|---|---|
+| GET | `/auth/whoami` | Any user or token | The account, and the token with its limits |
 | GET | `/users/me` | Any user | The authenticated user |
 | PUT | `/users/me/email-notifications` | Browser session or JWT | Set `enabled` to `true` or `false` for [optional emails](../deployment.md#optional-emails). Returns `204` |
 | PUT | `/users/me/password` | User signed in with a local password | Changes the local password. Returns `204` |
@@ -313,7 +328,7 @@ follow their share grants on `/api/v1/shared` routes.
 | GET/POST | `/service-accounts` · GET/PATCH/DELETE `/service-accounts/{id}` | Instance admin | List, create, get, rename, or delete accounts |
 | GET/POST | `/service-accounts/{id}/tokens` · DELETE `/service-accounts/{id}/tokens/{tokenID}` | Signed-in instance admin | List, issue, or revoke tokens |
 | GET | `/groups`, `/groups/{id}`, `/groups/{id}/members` | Any user | Teams |
-| POST/PATCH/DELETE | `/groups…`, `/groups/{id}/limits`, `/groups/{id}/projects…` | Instance admin | Team management and quotas |
+| POST/PATCH/DELETE | `/groups…`, `/groups/{id}/limits`, `/groups/{id}/projects…` | Instance admin | Team management and quotas. Add a member by `email` or `user_id`, and a project by `project_slug` or `project_id` |
 
 ### Projects
 
@@ -321,7 +336,7 @@ follow their share grants on `/api/v1/shared` routes.
 |---|---|---|---|
 | GET/POST | `/projects` | Any user | The creator becomes project admin. The instance chooses the storage backend. |
 | GET | `/projects/{slug}` | Member | Includes file count and storage used |
-| PATCH | `/projects/{slug}` | `project.update` | Quota and team changes also require instance admin. Storage is configured for the instance. |
+| PATCH | `/projects/{slug}` | `project.update` | Quota and team changes also require instance admin. `null` in `storage_quota_bytes`, `default_ttl_days` or `owner_group_id` removes the value. Storage is configured for the instance. |
 | DELETE | `/projects/{slug}` | `admin` | Objects are queued for deletion after a grace period |
 
 ### Members
@@ -329,33 +344,32 @@ follow their share grants on `/api/v1/shared` routes.
 | Method | Path | Role |
 |---|---|---|
 | GET | `/projects/{slug}/members` | Member |
-| POST | `/projects/{slug}/members` · PATCH/DELETE `/{user_id}` | `admin`: add, re-role, remove |
+| POST | `/projects/{slug}/members` · PATCH/DELETE `/{user}` | `admin`: add by `email`, change the role, remove. `{user}` is the member's email or user ID |
 
 ### Folders and files
 
 | Method | Path | Role | Notes |
 |---|---|---|---|
-| GET | `/projects/{slug}/folders` · `/folders/tree` · `/folders/{id}` | Member | Root contents, the tree (3 levels), or one folder with contents. See [large folders](#large-folders) |
-| POST | `/projects/{slug}/folders` | `folder.create` | `{"path", "create_parents"?, "default_ttl_days"?}`, or `{"name", "parent_id"?, "default_ttl_days"?}`. See [folder paths](#folder-paths) |
-| PATCH | `/projects/{slug}/folders/{id}/name` | `folder.rename` | Rename (`403` on project root) |
-| PATCH | `/projects/{slug}/folders/{id}/move` | `folder.move` | Move to another parent (`403` on project root, `409` on a cycle into its own subtree) |
-| PATCH | `/projects/{slug}/folders/{id}/retention` | `folder.retention.edit` | Set or clear the default lifetime (`clear_ttl: true`) |
-| PATCH | `/projects/{slug}/folders/{id}` | All three folder update permissions | Combined update (`403` on project root) |
-| DELETE | `/projects/{slug}/folders/{id}` | `folder.delete` | Subtree goes to trash as one unit (`403` on project root) |
-| GET | `/projects/{slug}/files/{id}` | Member | File metadata |
+| GET | `/projects/{slug}/folders?path=` | Member | A folder with its contents. Without `path`, the top of the project. See [large folders](#large-folders) |
+| GET | `/projects/{slug}/folders/tree` | Member | Three levels from the top, or the direct children of `parent_path` or `parent_id` |
+| POST | `/projects/{slug}/folders` | `folder.create` | `{"path", "create_parents"?, "default_ttl_days"?}`, or `{"name", "parent_id"?, "default_ttl_days"?}` |
+| PATCH | `/projects/{slug}/folders?path=` | One for each change | `name` needs `folder.rename`, `parent_path` or `parent_id` needs `folder.move`, and `default_ttl_days` or `clear_ttl` needs `folder.retention.edit`. `403` on the project root, `409` for a move into its own subtree |
+| DELETE | `/projects/{slug}/folders?path=` | `folder.delete` | The folder goes to the trash with everything in it (`403` on the project root) |
+| POST | `/projects/{slug}/files` | `file.upload` | [Upload a file](#single-request-upload) |
+| GET | `/projects/{slug}/files?path=` | Member | File metadata |
+| GET | `/projects/{slug}/files/download?path=` | `viewer`+ | `307` to a presigned URL, or the file itself |
+| PATCH | `/projects/{slug}/files?path=` | One for each change | `name` needs `file.rename`, `folder_path` or `folder_id` needs `file.move`, and `metadata`, `ttl_days`, `expires_at` or `clear_ttl` needs `file.metadata.edit` |
+| DELETE | `/projects/{slug}/files?path=` | `file.delete` | Moves the file to the trash |
+| GET | `/projects/{slug}/download-zip` | `file.download` | A ZIP archive of 1 to 200 files and folders. Repeat `path=Reports/2026`, `item=file:<uuid>` or `item=folder:<uuid>` for each |
 | GET | `/projects/{slug}/files/{id}/activity` | `admin` | Per-file audit entries |
-| GET | `/projects/{slug}/files/{id}/download` | `viewer`+ | `307` to presigned URL, or streamed |
-| GET | `/projects/{slug}/download-zip` | `file.download` | Repeated `item=file:<uuid>` or `item=folder:<uuid>` values (1 to 200 items) stream a ZIP archive |
 | GET | `/projects/{slug}/files/{id}/revisions` | Member | Version history: uploader, time, size, checksum |
 | GET | `/projects/{slug}/files/{id}/revisions/{revisionID}/download` | `viewer`+ | Download one historical version |
 | POST | `/projects/{slug}/files/{id}/revisions/{revisionID}/restore` | `editor`+ | `{"expected_revision_id"}` required. Publishes the version as the new current one |
-| PATCH | `/projects/{slug}/files/{id}/name` | `file.rename` | Rename |
-| PATCH | `/projects/{slug}/files/{id}/move` | `file.move` | Move to another folder |
-| PATCH | `/projects/{slug}/files/{id}/metadata` | `file.metadata.edit` | Update metadata or expiry |
-| PATCH | `/projects/{slug}/files/{id}` | All three file update permissions | Combined update |
-| DELETE | `/projects/{slug}/files/{id}` | `file.delete` | Move the file to trash |
-| GET | `/projects/{slug}/search` | Project file/folder read | Name and metadata filters, `folder_id`, paging |
+| GET | `/projects/{slug}/search` | Project file/folder read | Name and metadata filters, `folder_path` or `folder_id`, paging |
 | GET | `/projects/{slug}/search/uploaders` | Project file/folder read | People with live files, for the uploader filter |
+
+Every row with `?path=` also takes an ID in the URL instead, such as `/files/{id}`,
+`/files/{id}/download` or `/folders/{id}`.
 
 Project selections, share grant selections, and public folder links support
 up to 10,000 ZIP entries and 10 GiB of uncompressed file data. Preparation has
@@ -363,23 +377,49 @@ a 10-second deadline. The server returns JSON with status `422` if any limit
 is exceeded. A selection that includes a folder and its descendants includes
 each entry once, under the selected ancestor.
 
-### Folder paths
+### Paths
 
-A folder path starts at the project root: `Reports/2026`. A slash at the start or the
-end makes no difference, and `/` is the root. Names are case-sensitive.
+A path starts at the project root: `Reports/2026` or `Reports/2026/q1.pdf`. A slash at
+the start makes no difference, and `/` is the root. Names are case-sensitive. Encode a
+path in a URL, as `--url-query` (curl 7.87 and later) does here:
+
+```bash
+API=https://files.example.com/api/v1/projects/marketing
+
+# Download a file.
+curl --fail-with-body -L -H "Authorization: Bearer $FILEMONK_TOKEN" \
+  --url-query 'path=Reports/2026/q1.pdf' -o q1.pdf "$API/files/download"
+
+# Move it, and give it a new name.
+curl --fail-with-body -X PATCH -H "Authorization: Bearer $FILEMONK_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"folder_path": "Archive", "name": "2026-q1.pdf"}' \
+  --url-query 'path=Reports/2026/q1.pdf' "$API/files"
+```
+
+To create a folder, send its path in the body:
 
 ```bash
 curl --fail-with-body -X POST -H "Authorization: Bearer $FILEMONK_TOKEN" \
   -H 'Content-Type: application/json' \
-  -d '{"path": "Reports/2026/Q1", "create_parents": true}' \
-  https://files.example.com/api/v1/projects/marketing/folders
+  -d '{"path": "Reports/2026/Q1", "create_parents": true}' "$API/folders"
 ```
 
 With `create_parents`, the request also creates `Reports` and `2026` if they are
 missing. If the folder already exists, it returns `200` with that folder instead of
 `409`, unless you also send `default_ttl_days`.
 
-Files in project responses have their full `path`, and folders do too.
+Files and folders in project responses have their full `path`.
+
+| `error_type` | Meaning |
+|---|---|
+| `file_not_found`, `folder_not_found` | Nothing is at the path. `message` has the path |
+| `entry_not_found` | The same, where a file or a folder would do |
+| `not_a_file`, `not_a_folder` | `409`: the path names the other kind |
+| `revision_conflict`, `folder_moved` | `409`: someone changed or moved it, or the folder you move it to, during a `PATCH` or `DELETE` by path. Nothing changed |
+
+Looking something up by path needs permission to read it, `file.read` or `folder.read`.
+Uploads are the exception, so a script that can only upload can still name a folder.
 
 ### Large folders
 
@@ -390,7 +430,7 @@ they return `400`, never a partial list. Read a larger folder in pages:
 
 ```bash
 curl -H "Authorization: Bearer $FILEMONK_TOKEN" \
-  'https://files.example.com/api/v1/projects/marketing/folders/FOLDER_ID?limit=1000&offset=0'
+  'https://files.example.com/api/v1/projects/marketing/folders?path=Scans&limit=1000&offset=0'
 ```
 
 `limit` is 1 to 1,000, and `offset` needs a `limit`. Other values return `400`.
@@ -402,7 +442,7 @@ Names sort as the database sorts them, so `scan-10` comes before `scan-2`. The
 project page sorts numbers by value.
 
 `/projects/{slug}/folders/tree` returns `400` above 10,000 folders. Read one level
-at a time with `parent_id`, or list a folder with more subfolders than that in
+at a time with `parent_path`, or list a folder with more subfolders than that in
 pages.
 
 The browser and WebDAV open larger folders. A ZIP download holds up to 10,000
@@ -421,7 +461,7 @@ of these URL parameters:
 | `uploader` | Uploader UUID |
 | `modified_from`, `modified_to` | Inclusive UTC calendar dates, `YYYY-MM-DD` |
 | `min_size`, `max_size` | Inclusive nonnegative file sizes in bytes |
-| `folder_id` | Limit results to a project folder and its descendants |
+| `folder_path` or `folder_id` | Limit results to a project folder and its descendants |
 | `limit` | Page size, default 50, maximum 200 |
 | `offset` | Number of matching entries to skip, maximum 9,999 |
 | `search=1` | Explicitly search without a name or metadata filter |
@@ -500,8 +540,8 @@ header is absent and the client polls `HEAD` until it appears. When every byte
 is already staged, `HEAD` can restart publication after an interruption.
 
 Sessions expire after 24 hours. Metadata keys are base64: `filename`
-(required), `folder_id`, `content_type` or `filetype`, `ttl_days`, `clear_ttl`,
-`conflict_policy`, `replace_file_id`, `expected_revision_id`.
+(required), `folder_path` or `folder_id`, `create_parents`, `content_type` or `filetype`,
+`ttl_days`, `clear_ttl`, `conflict_policy`, `replace_file_id`, `expected_revision_id`.
 
 `conflict_policy` decides what happens when the planned name already exists in
 the destination folder:
@@ -511,7 +551,7 @@ the destination folder:
 | `error` (default) | `409` with `Upload-Conflict: filename_conflict` |
 | `skip` | `409` with `Upload-Conflict: upload_skipped` |
 | `keep_both` | Publishes under the next free numbered name, such as `report (1).pdf` |
-| `replace` | Overwrites a specific file. Requires `replace_file_id` and `expected_revision_id`, and the caller needs upload and delete permissions |
+| `replace` | Adds a new version to the file with that name. It also needs `file.delete`. Send `expected_revision_id` to fail if someone else changed the file first |
 
 [Resumable uploads](resumable-uploads.md) describes the protocol. For
 revision listing, historical downloads, restore, and the mechanics of a
@@ -554,8 +594,8 @@ Event types: `file.uploaded`, `file.version_created`, `file.renamed`, `file.move
 
 | Method | Path | Role | Notes |
 |---|---|---|---|
-| GET/POST | `/projects/{slug}/shares` · DELETE `/{id}` | `editor`+ | Direct grants to users/teams for a file or folder |
-| GET/POST | `/projects/{slug}/share-links` · DELETE `/{id}` | `editor`+ | Public `/s/{token}` URLs, with password, expiry, download cap, file-drop mode. Only the `POST` response has the `token` |
+| GET/POST | `/projects/{slug}/shares` · DELETE `/{id}` | `editor`+ | Direct grants to people and teams for a file or folder. See [the examples](../features/sharing.md#from-a-script) |
+| GET/POST | `/projects/{slug}/share-links` · DELETE `/{id}` | `editor`+ | Public `/s/{token}` URLs, for what you can read and download yourself, or upload to for a file drop, with password, expiry, download cap, file-drop mode. Only the `POST` response has the `token` and the full `url` |
 | GET | `/shared` | Any user | Everything shared with me, across projects (paginated) |
 | GET | `/shared/files/{id}` · `/{id}/download` · `/shared/folders/{id}` | Grantee | Metadata, bytes, folder contents. Refused reads return `404` |
 | GET | `/shared/download-zip` | Grantee | Takes 1 to 200 `item=file:<uuid>` or `item=folder:<uuid>` values to stream a ZIP archive |
@@ -574,7 +614,7 @@ Event types: `file.uploaded`, `file.version_created`, `file.renamed`, `file.move
 | POST | `/s/{token}/upload` | **Multipart** drop into a folder link, field `file` |
 | GET | `/s/{token}/download` · `/contents` · `/files/{id}/download` | The linked file (folders zip), folder contents |
 
-For password-protected links, send the unlock cookie or the
+Folder paths in `/contents` start at the shared folder. For password-protected links, send the unlock cookie or the
 `X-Share-Password` header when accessing link metadata, contents, downloads,
 or uploads. File-drop links (`allow_upload`) return `404` on the read routes
 for files and folder contents.
@@ -587,7 +627,7 @@ for files and folder contents.
 | GET | `/admin/jobs` · `/{id}` · `/{id}/runs` | Background job status and history |
 | POST/PATCH | `/admin/jobs/{id}/run` · `/{id}` | POST triggers now. PATCH sets `{"enabled": bool}` |
 | GET | `/admin/roles` · `/admin/roles/permissions` | Custom project/share roles, and the permissions valid for a scope |
-| POST/PATCH/DELETE | `/admin/roles` · `/{id}` | Create, change, or delete a custom role. Built-in roles are immutable |
+| POST/PATCH/DELETE | `/admin/roles` · `/{id}` | Create, change, or delete a custom role. `PATCH` keeps the fields you leave out. Built-in roles are immutable |
 | GET/PUT | `/admin/settings` · GET `/admin/settings/system` | Runtime settings, stored in the database. Bootstrap config, redacted |
 | GET/POST | `/admin/settings/storage…` · PUT `/{id}` · PUT `/{id}/credentials` | Storage locations. Credentials never come back out |
 | GET/PUT/DELETE | `/admin/settings/smtp` | The mail relay configuration. Never returns the stored secret |

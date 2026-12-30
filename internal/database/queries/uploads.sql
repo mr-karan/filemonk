@@ -11,6 +11,9 @@ VALUES (
 )
 RETURNING created_at, updated_at;
 
+-- name: SetIncompleteUploadFolder :execrows
+UPDATE incomplete_uploads SET folder_id = sqlc.arg(folder_id) WHERE id = sqlc.arg(id);
+
 -- name: GetIncompleteUploadByID :one
 SELECT * FROM incomplete_uploads WHERE id = sqlc.arg(id);
 

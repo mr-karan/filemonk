@@ -60,6 +60,18 @@ func (r *GroupRepository) GetByID(ctx context.Context, id uuid.UUID) (*model.Gro
 	return groupToModel(results), nil
 }
 
+// GetByName matches the exact name, which is unique.
+func (r *GroupRepository) GetByName(ctx context.Context, name string) (*model.Group, error) {
+	row, err := r.db.Queries.GetGroupByName(ctx, name)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("getting group by name: %w", err)
+	}
+	return groupToModel(row), nil
+}
+
 func (r *GroupRepository) Create(ctx context.Context, group *model.Group, audit AuditEvent[*model.Group]) error {
 	if group.ID == uuid.Nil {
 		group.ID = NewUUID()

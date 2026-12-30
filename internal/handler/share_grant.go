@@ -1,15 +1,17 @@
 package handler
 
 import (
-	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
+	"github.com/mr-karan/filemonk/internal/files"
+	"github.com/mr-karan/filemonk/internal/httpx"
 	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/service"
@@ -17,14 +19,16 @@ import (
 
 // ShareGrantHandler manages authenticated grants to users and groups.
 type ShareGrantHandler struct {
-	grants *service.ShareGrants
+	grants     *service.ShareGrants
+	operations *files.Operations
 }
 
-func NewShareGrantHandler(grants *service.ShareGrants) *ShareGrantHandler {
-	return &ShareGrantHandler{grants: grants}
+func NewShareGrantHandler(operations *files.Operations, grants *service.ShareGrants) *ShareGrantHandler {
+	return &ShareGrantHandler{grants: grants, operations: operations}
 }
 
 type CreateShareGrantRequest struct {
+	ResourcePath *string                `json:"resource_path,omitempty"`
 	ResourceType model.ResourceType     `json:"resource_type"`
 	ResourceID   uuid.UUID              `json:"resource_id"`
 	Role         model.Role             `json:"role"`
@@ -42,11 +46,17 @@ func (h *ShareGrantHandler) Create(w http.ResponseWriter, r *http.Request) {
 	user := middleware.GetUserFromContext(r.Context())
 
 	var req CreateShareGrantRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		BadRequest(w, "invalid request body")
+	if !decodeJSON(w, r, &req) {
 		return
 	}
 
+	if req.ResourcePath != nil {
+		var ok bool
+		req.ResourceType, req.ResourceID, ok = resourceAtPath(w, r, h.operations, project, *req.ResourcePath, req.ResourceType != "" || req.ResourceID != uuid.Nil)
+		if !ok {
+			return
+		}
+	}
 	grants, err := h.grants.Create(r.Context(), user, middleware.RequestFacts(r.Context()), project, service.GrantRequest{
 		ResourceType: req.ResourceType, ResourceID: req.ResourceID,
 		Role: req.Role, RoleID: req.RoleID, Subjects: req.Subjects,
@@ -67,7 +77,7 @@ func writeGrantError(w http.ResponseWriter, err error, fallback string) {
 	case errors.Is(refusal, service.ErrGrantDenied):
 		Forbidden(w, refusal.Message)
 	case errors.Is(refusal, service.ErrGrantMissing):
-		Error(w, http.StatusNotFound, refusal.Message)
+		httpx.Fail(w, http.StatusNotFound, strings.ReplaceAll(refusal.Missing, " ", "_")+"_not_found", refusal.Message, nil)
 	default:
 		BadRequest(w, refusal.Message)
 	}
@@ -97,11 +107,16 @@ func (h *ShareGrantHandler) List(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resourceType := model.ResourceType(r.URL.Query().Get("resource_type"))
-	resourceIDStr := r.URL.Query().Get("resource_id")
-	resourceID, err := uuid.Parse(resourceIDStr)
-	if err != nil || !resourceType.IsValid() {
-		BadRequest(w, "resource_type and resource_id are required")
+	query := r.URL.Query()
+	resourceType, byID := model.ResourceType(query.Get("resource_type")), query.Has("resource_type") || query.Has("resource_id")
+	resourceID, err := uuid.Parse(query.Get("resource_id"))
+	if query.Has("resource_path") {
+		var ok bool
+		if resourceType, resourceID, ok = resourceAtPath(w, r, h.operations, project, query.Get("resource_path"), byID); !ok {
+			return
+		}
+	} else if err != nil || !resourceType.IsValid() {
+		BadRequest(w, "send resource_path, or resource_type and resource_id")
 		return
 	}
 

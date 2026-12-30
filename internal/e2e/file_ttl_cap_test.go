@@ -260,7 +260,7 @@ func TestFileTTLCapAcrossUploadSurfaces(t *testing.T) {
 						existing = env.CreateFile(folder, admin, name, []byte("old"))
 						if tc.keep {
 							currentExpiry = time.Now().UTC().AddDate(0, 0, 8).Truncate(time.Second)
-							endpoint := base + "/files/" + existing.ID.String() + "/metadata"
+							endpoint := base + "/files/" + existing.ID.String()
 							env.AssertStatus(env.Request(http.MethodPatch, endpoint,
 								map[string]time.Time{"expires_at": currentExpiry}, adminToken), http.StatusOK)
 						}
@@ -377,8 +377,8 @@ func TestFileTTLCapValidatesEditsAndInheritedTeamDefaults(t *testing.T) {
 	team := env.CreateGroup(admin, "Reports")
 	token := env.GetToken(admin)
 	base := "/api/v1/projects/" + project.Slug
-	folderEndpoint := base + "/folders/" + folder.ID.String() + "/retention"
-	fileEndpoint := base + "/files/" + file.ID.String() + "/metadata"
+	folderEndpoint := base + "/folders/" + folder.ID.String()
+	fileEndpoint := base + "/files/" + file.ID.String()
 	teamEndpoint := "/api/v1/groups/" + team.ID.String() + "/limits"
 
 	request := func(method, path string, body map[string]any) *httptest.ResponseRecorder {

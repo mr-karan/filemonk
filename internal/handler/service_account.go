@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"encoding/json"
 	"errors"
 	"net/http"
 
@@ -87,8 +86,7 @@ type CreateServiceAccountRequest struct {
 
 func (h *ServiceAccountHandler) Create(w http.ResponseWriter, r *http.Request) {
 	var req CreateServiceAccountRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		BadRequest(w, "invalid request body")
+	if !decodeJSON(w, r, &req) {
 		return
 	}
 
@@ -125,8 +123,7 @@ type UpdateServiceAccountRequest struct {
 
 func (h *ServiceAccountHandler) update(w http.ResponseWriter, r *http.Request, user *model.User) {
 	var req UpdateServiceAccountRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		BadRequest(w, "invalid request body")
+	if !decodeJSON(w, r, &req) {
 		return
 	}
 

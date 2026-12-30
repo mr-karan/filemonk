@@ -45,6 +45,7 @@ func Logging(logger *slog.Logger) func(http.Handler) http.Handler {
 				traceID = generateTraceID()
 			}
 
+			w.Header().Set("X-Trace-ID", traceID)
 			ctx := context.WithValue(r.Context(), traceIDKey, traceID)
 			r = r.WithContext(ctx)
 

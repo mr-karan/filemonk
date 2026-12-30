@@ -246,7 +246,7 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 	folderHandler := handler.NewFolderHandler(operations, tree)
 	fileHandler := handler.NewFileHandler(operations, tree, auditRepo)
 	trashHandler := handler.NewTrashHandler(operations, tree)
-	searchHandler := handler.NewSearchHandler(tree)
+	searchHandler := handler.NewSearchHandler(operations, tree)
 	uploadSessions := files.NewUploadSessions(operations, uploadRepo, uploadTTL, logger)
 	uploadHandler := handler.NewUploadHandler(uploadSessions)
 	cleanup.UploadSessions = uploadSessions
@@ -280,7 +280,7 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 		Grants: shareGrantRepo, Tree: tree, Users: userRepo, Groups: groupRepo,
 		Roles: authorizationRepo, Authorizer: authorizer, Mail: mailService,
 	}
-	shareGrantHandler := handler.NewShareGrantHandler(shareGrants)
+	shareGrantHandler := handler.NewShareGrantHandler(operations, shareGrants)
 	sharedHandler := handler.NewSharedHandler(operations, shareGrantRepo, tree, projectRepo)
 	passwordLogin := service.PasswordLogin{
 		Users:    userRepo,
@@ -392,7 +392,7 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 	if err != nil {
 		return nil, fmt.Errorf("failed to initialise frontend: %w", err)
 	}
-	shareHandler := handler.NewShareHandler(operations, shareLinkRepo, tree, projectRepo, settingsService, dropLimiter, sharePasswordLimiter, webServer.RenderPublicContents, handler.ShareUnlock{Key: cfg.Auth.JWTSecret, Secure: strings.HasPrefix(cfg.Server.BaseURL, "https://")}, logger, mailService)
+	shareHandler := handler.NewShareHandler(operations, shareLinkRepo, tree, projectRepo, settingsService, dropLimiter, sharePasswordLimiter, webServer.RenderPublicContents, handler.ShareUnlock{Key: cfg.Auth.JWTSecret, Secure: strings.HasPrefix(cfg.Server.BaseURL, "https://")}, logger, mailService, cfg.Server.BaseURL)
 
 	r := chi.NewRouter()
 	// Deliberately not chi's RealIP: that one rewrites RemoteAddr from
@@ -405,10 +405,10 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 	// Records the client IP and user agent for the audit log. Must run after
 	// RealIP so it sees the resolved address.
 	r.Use(middleware.RequestInfo)
+	r.Use(middleware.Logging(logger))
 	// Cookie sessions make every unsafe request forgeable from a same-site
 	// sibling origin, which SameSite=Lax does not cover.
 	r.Use(middleware.CSRF(baseURLs))
-	r.Use(middleware.Logging(logger))
 	r.Use(chimw.Recoverer)
 	// Inside Logging, so logs and metrics count the bytes sent.
 	r.Use(httpx.Compress)
@@ -443,6 +443,10 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 	}
 
 	r.Route(apiV1Path, func(r chi.Router) {
+		r.Use(chimw.StripSlashes)
+		r.NotFound(handler.RouteNotFound)
+		r.MethodNotAllowed(handler.MethodNotAllowed)
+
 		r.Route("/s", func(r chi.Router) {
 			shareHandler.RegisterPublicRoutes(r.With(bodyLimit), r.With(uploadTimeout), webServer.ZIPErrorPage)
 		})
@@ -454,6 +458,7 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 
 		r.Group(func(r chi.Router) {
 			r.Use(bearerAuth)
+			r.Get(authPath+"/whoami", patHandler.WhoAmI)
 
 			ordinary := r.With(bodyLimit, middleware.RequireUnrestrictedPAT)
 			ordinary.Route("/users", func(r chi.Router) {
@@ -572,23 +577,22 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 					})
 
 					r.Route("/folders", func(r chi.Router) {
-						r.With(projectMW.RequireAction(authorization.ActionFolderRead)).Get("/", folderHandler.ListRoot)
+						r.With(projectMW.RequireAction(authorization.ActionFolderRead)).Get("/", folderHandler.List)
 						r.With(projectMW.RequireAction(authorization.ActionFolderRead)).Get("/tree", folderHandler.GetTree)
 						r.With(projectMW.RequireAction(authorization.ActionFolderRead)).Get("/{id}", folderHandler.Get)
 						r.Group(func(r chi.Router) {
 							r.Use(projectMW.RequireAction(authorization.ActionFolderCreate))
 							r.Post("/", folderHandler.Create)
 						})
-						r.With(projectMW.RequireAction(authorization.ActionFolderRename)).Patch("/{id}/name", folderHandler.Rename)
-						r.With(projectMW.RequireAction(authorization.ActionFolderMove)).Patch("/{id}/move", folderHandler.Move)
-						r.With(projectMW.RequireAction(authorization.ActionFolderRetentionEdit)).Patch("/{id}/retention", folderHandler.UpdateRetention)
-						r.With(
-							projectMW.RequireAction(authorization.ActionFolderRename),
-							projectMW.RequireAction(authorization.ActionFolderMove),
-							projectMW.RequireAction(authorization.ActionFolderRetentionEdit),
-						).Patch("/{id}", folderHandler.Update)
+						r.Group(func(r chi.Router) {
+							// The operation checks the permission for each field sent.
+							r.Use(projectMW.RequireAnyAction(authorization.ActionFolderRename, authorization.ActionFolderMove, authorization.ActionFolderRetentionEdit))
+							r.Patch("/", folderHandler.Update)
+							r.Patch("/{id}", folderHandler.Update)
+						})
 						r.Group(func(r chi.Router) {
 							r.Use(projectMW.RequireAction(authorization.ActionFolderDelete))
+							r.Delete("/", folderHandler.Delete)
 							r.Delete("/{id}", folderHandler.Delete)
 						})
 					})
@@ -596,6 +600,7 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 					projectRoutes.Route("/files", func(r chi.Router) {
 						r.With(uploadTimeout, projectMW.RequireAction(authorization.ActionFileUpload)).Post("/", fileHandler.UploadFile)
 						r = r.With(bodyLimit)
+						r.With(projectMW.RequireAction(authorization.ActionFileRead)).Get("/", fileHandler.Get)
 						r.With(projectMW.RequireAction(authorization.ActionFileRead)).Get("/{id}", fileHandler.Get)
 						r.With(projectMW.RequireAction(authorization.ActionFileRead)).Get("/{id}/revisions", fileHandler.Revisions)
 						r.With(projectMW.RequireAction(authorization.ActionFileDownload)).Get("/{id}/revisions/{revisionID}/download", fileHandler.DownloadRevision)
@@ -606,18 +611,18 @@ func New(ctx context.Context, cfg *config.Config, db *repository.DB, opts Option
 						})
 						r.Group(func(r chi.Router) {
 							r.Use(projectMW.RequireAction(authorization.ActionFileDownload))
+							r.Get("/download", fileHandler.Download)
 							r.Get("/{id}/download", fileHandler.Download)
 						})
-						r.With(projectMW.RequireAction(authorization.ActionFileRename)).Patch("/{id}/name", fileHandler.Rename)
-						r.With(projectMW.RequireAction(authorization.ActionFileMove)).Patch("/{id}/move", fileHandler.Move)
-						r.With(projectMW.RequireAction(authorization.ActionFileMetadataEdit)).Patch("/{id}/metadata", fileHandler.UpdateMetadata)
-						r.With(
-							projectMW.RequireAction(authorization.ActionFileRename),
-							projectMW.RequireAction(authorization.ActionFileMove),
-							projectMW.RequireAction(authorization.ActionFileMetadataEdit),
-						).Patch("/{id}", fileHandler.Update)
+						r.Group(func(r chi.Router) {
+							// The operation checks the permission for each field sent.
+							r.Use(projectMW.RequireAnyAction(authorization.ActionFileRename, authorization.ActionFileMove, authorization.ActionFileMetadataEdit))
+							r.Patch("/", fileHandler.Update)
+							r.Patch("/{id}", fileHandler.Update)
+						})
 						r.Group(func(r chi.Router) {
 							r.Use(projectMW.RequireAction(authorization.ActionFileDelete))
+							r.Delete("/", fileHandler.Delete)
 							r.Delete("/{id}", fileHandler.Delete)
 						})
 					})

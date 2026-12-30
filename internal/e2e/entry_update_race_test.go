@@ -86,7 +86,7 @@ func TestEntryUpdatesPreserveConcurrentChanges(t *testing.T) {
 		file := env.CreateFile(root, owner, "move.txt", []byte("content"))
 		dest := env.CreateFolder(project, owner, "dest", &root.ID)
 		response := requestDuringEntryMutation(t, env, project.ID, func() *httptest.ResponseRecorder {
-			return env.Request(http.MethodPatch, api+"/files/"+file.ID.String()+"/move", map[string]any{"folder_id": dest.ID}, token)
+			return env.Request(http.MethodPatch, api+"/files/"+file.ID.String(), map[string]any{"folder_id": dest.ID}, token)
 		}, func(tx pgx.Tx) {
 			if _, err := tx.Exec(ctx, "UPDATE folders SET deleted_at = statement_timestamp() WHERE id = $1", dest.ID); err != nil {
 				t.Fatal(err)
@@ -105,7 +105,7 @@ func TestEntryUpdatesPreserveConcurrentChanges(t *testing.T) {
 		file := env.CreateFile(root, owner, "metadata.txt", []byte("content"))
 		expiry := time.Now().Add(time.Hour).Truncate(time.Second)
 		response := requestDuringEntryMutation(t, env, project.ID, func() *httptest.ResponseRecorder {
-			return env.Request(http.MethodPatch, api+"/files/"+file.ID.String()+"/metadata", map[string]any{"metadata": map[string]any{"updated": true}}, token)
+			return env.Request(http.MethodPatch, api+"/files/"+file.ID.String(), map[string]any{"metadata": map[string]any{"updated": true}}, token)
 		}, func(tx pgx.Tx) {
 			if _, err := tx.Exec(ctx, "UPDATE files SET name = 'current.txt', expires_at = $1 WHERE id = $2", expiry, file.ID); err != nil {
 				t.Fatal(err)
@@ -127,7 +127,7 @@ func TestEntryUpdatesPreserveConcurrentChanges(t *testing.T) {
 		file := env.CreateFile(root, owner, "rename.txt", []byte("content"))
 		dest := env.CreateFolder(project, owner, "file-parent", &root.ID)
 		response := requestDuringEntryMutation(t, env, project.ID, func() *httptest.ResponseRecorder {
-			return env.Request(http.MethodPatch, api+"/files/"+file.ID.String()+"/name", map[string]any{"name": "renamed.txt"}, token)
+			return env.Request(http.MethodPatch, api+"/files/"+file.ID.String(), map[string]any{"name": "renamed.txt"}, token)
 		}, func(tx pgx.Tx) {
 			if _, err := tx.Exec(ctx, "UPDATE files SET folder_id = $1 WHERE id = $2", dest.ID, file.ID); err != nil {
 				t.Fatal(err)
@@ -146,7 +146,7 @@ func TestEntryUpdatesPreserveConcurrentChanges(t *testing.T) {
 		folder := env.CreateFolder(project, owner, "rename-folder", &root.ID)
 		dest := env.CreateFolder(project, owner, "folder-parent", &root.ID)
 		response := requestDuringEntryMutation(t, env, project.ID, func() *httptest.ResponseRecorder {
-			return env.Request(http.MethodPatch, api+"/folders/"+folder.ID.String()+"/name", map[string]any{"name": "renamed"}, token)
+			return env.Request(http.MethodPatch, api+"/folders/"+folder.ID.String(), map[string]any{"name": "renamed"}, token)
 		}, func(tx pgx.Tx) {
 			if _, err := tx.Exec(ctx, "UPDATE folders SET parent_id = $1, path = $2, default_ttl_days = 7 WHERE id = $3",
 				dest.ID, dest.Path+"/"+folder.Name, folder.ID); err != nil {

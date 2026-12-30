@@ -68,6 +68,16 @@ type authenticatedPAT struct {
 	App string
 }
 
+// TokenID returns the ID of the access token behind the request, and false for a
+// browser session.
+func TokenID(ctx context.Context) (uuid.UUID, bool) {
+	token := patScope(ctx)
+	if token == nil {
+		return uuid.Nil, false
+	}
+	return token.ID, true
+}
+
 func patScope(ctx context.Context) *authenticatedPAT {
 	scope, _ := ctx.Value(patScopeKey).(*authenticatedPAT)
 	return scope

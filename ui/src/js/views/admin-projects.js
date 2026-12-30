@@ -2,10 +2,6 @@ import { api } from '../main.js';
 import { deleteProject } from '../lib.js';
 import * as u from '../utils.js';
 
-// The zero UUID is how the API is told "no team": an absent field and a null
-// both decode to "leave it alone", so there has to be something to say with.
-const NO_TEAM = '00000000-0000-0000-0000-000000000000';
-
 function component({ teams }) {
   return {
     teams,
@@ -31,14 +27,10 @@ function component({ teams }) {
     async submit() {
       const body = {};
 
-      if (this.quotaValue !== '' && Number(this.quotaValue) > 0) {
+      if (this.quotaValue !== '') {
         body.storage_quota_bytes = u.bytesFromUnit(this.quotaValue, this.quotaUnit);
       } else if (this.target.quota !== null) {
-        // The API has no way to clear a quota — absent and null both decode
-        // to "leave it alone" — so an emptied field would silently keep the
-        // old value. Refuse loudly instead of saving something else.
-        u.toast('A quota cannot be removed. Enter a new size.', 'danger', 6000);
-        return;
+        body.storage_quota_bytes = null;
       }
 
       const lifetime = this.lifetime === '' ? null : Number(this.lifetime);
@@ -47,7 +39,7 @@ function component({ teams }) {
       }
 
       if (this.team !== (this.target.team || '')) {
-        body.owner_group_id = this.team === '' ? NO_TEAM : this.team;
+        body.owner_group_id = this.team || null;
       }
 
       if (Object.keys(body).length === 0) {

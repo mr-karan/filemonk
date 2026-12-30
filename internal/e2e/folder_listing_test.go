@@ -103,9 +103,10 @@ func TestFolderListingPagesFoldersThenFiles(t *testing.T) {
 					t.Errorf("limit %d offset %d = %v, want %v of 4", tc.limit, tc.offset, got, names)
 				}
 			}
-			for _, query := range []string{"limit=0", "limit=-1", "limit=1001", "limit=ten", "limit=", "offset=1"} {
+			for _, query := range []string{"limit=0", "limit=-1", "limit=1001", "limit=ten", "limit="} {
 				assertRefused(t, env.Request(http.MethodGet, url+"?"+query, nil, token), "limit must be between 1 and 1000")
 			}
+			assertRefused(t, env.Request(http.MethodGet, url+"?offset=1", nil, token), "offset needs limit, between 1 and 1000")
 			// 4294967295 does not fit the database's 32-bit offset and wraps to -1.
 			for _, offset := range []string{"-1", "4294967295", "ten"} {
 				assertRefused(t, env.Request(http.MethodGet, url+"?limit=1&offset="+offset, nil, token), "offset is out of range")

@@ -84,8 +84,10 @@ func (m EntryMove) replace(ctx context.Context, tx *projectMutation) error {
 var ErrFileNameNotAllowed = errors.New("file name not allowed")
 
 type FileChanges struct {
-	Name        *string
-	FolderID    *uuid.UUID
+	Name     *string
+	FolderID *uuid.UUID
+	// FolderPath makes the move fail if the folder is no longer there.
+	FolderPath  string
 	Metadata    model.JSONB
 	TTLDays     *int
 	ExpiresAt   *time.Time
@@ -132,6 +134,9 @@ func (r *TreeStore) updateFile(ctx context.Context, projectID, fileID uuid.UUID,
 				return nil, err
 			}
 			destinationPath = destination.Path
+			if changes.FolderPath != "" && changes.FolderPath != destination.Path {
+				return nil, ErrMovePathChanged
+			}
 			if move != nil {
 				if move.SourcePath != entryPath(sourceParent.Path, current.Name) || move.ParentPath != destination.Path {
 					return nil, ErrMovePathChanged
@@ -181,8 +186,10 @@ var (
 )
 
 type FolderChanges struct {
-	Name           *string
-	ParentID       *uuid.UUID
+	Name     *string
+	ParentID *uuid.UUID
+	// ParentPath makes the move fail if the parent is no longer there.
+	ParentPath     string
 	DefaultTTLDays *int
 	ClearTTL       bool
 }
@@ -228,6 +235,9 @@ func (r *TreeStore) updateFolder(ctx context.Context, projectID, folderID uuid.U
 		newPath, err := m.derivePath(ctx, folder)
 		if err != nil {
 			return nil, err
+		}
+		if changes.ParentPath != "" && entryPath(changes.ParentPath, folder.Name) != newPath {
+			return nil, ErrMovePathChanged
 		}
 		if newPath != row.Path && PathWithin(newPath, row.Path) {
 			return nil, ErrFolderMoveCycle

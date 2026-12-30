@@ -2,7 +2,10 @@ package handler
 
 import (
 	"net/http"
+	"slices"
 	"strings"
+
+	"github.com/go-chi/chi/v5"
 
 	"github.com/mr-karan/filemonk/internal/httpx"
 	"github.com/mr-karan/filemonk/internal/service"
@@ -76,6 +79,35 @@ func Forbidden(w http.ResponseWriter, message string) {
 // as share_link_not_found.
 func NotFound(w http.ResponseWriter, thing string) {
 	httpx.Fail(w, http.StatusNotFound, strings.ReplaceAll(thing, " ", "_")+"_not_found", thing+" not found", nil)
+}
+
+// RouteNotFound answers an API request that matches no endpoint.
+func RouteNotFound(w http.ResponseWriter, r *http.Request) {
+	httpx.Fail(w, http.StatusNotFound, "route_not_found", "no such endpoint: "+r.Method+" "+r.URL.Path, nil)
+}
+
+// MethodNotAllowed sets Allow itself, because a custom handler replaces the one
+// in chi that does.
+func MethodNotAllowed(w http.ResponseWriter, r *http.Request) {
+	// Routes.Match says yes to every method where a sub-router is mounted, so
+	// compare with the routes themselves.
+	var allowed []string
+	_ = chi.Walk(chi.RouteContext(r.Context()).Routes, func(method, route string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
+		if !slices.Contains(allowed, method) && routeMatches(route, r.URL.Path) {
+			allowed = append(allowed, method)
+		}
+		return nil
+	})
+	slices.Sort(allowed)
+	w.Header().Set("Allow", strings.Join(allowed, ", "))
+	Error(w, http.StatusMethodNotAllowed, r.Method+" is not allowed here")
+}
+
+func routeMatches(route, path string) bool {
+	want, got := strings.Split(strings.Trim(route, "/"), "/"), strings.Split(strings.Trim(path, "/"), "/")
+	return slices.EqualFunc(want, got, func(want, got string) bool {
+		return want == got || strings.HasPrefix(want, "{")
+	})
 }
 
 func Conflict(w http.ResponseWriter, message string) {

@@ -167,6 +167,27 @@ func (q *Queries) GetGroupByID(ctx context.Context, id uuid.UUID) (Group, error)
 	return i, err
 }
 
+const getGroupByName = `-- name: GetGroupByName :one
+SELECT id, name, description, created_by, created_at, updated_at, storage_quota_bytes, max_file_size_bytes, default_ttl_days FROM groups WHERE name = $1
+`
+
+func (q *Queries) GetGroupByName(ctx context.Context, name string) (Group, error) {
+	row := q.db.QueryRow(ctx, getGroupByName, name)
+	var i Group
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Description,
+		&i.CreatedBy,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.StorageQuotaBytes,
+		&i.MaxFileSizeBytes,
+		&i.DefaultTtlDays,
+	)
+	return i, err
+}
+
 const getGroupIDByName = `-- name: GetGroupIDByName :one
 SELECT id FROM groups WHERE name = $1
 `

@@ -153,18 +153,25 @@ Set `FILEMONK_TOKEN` to a [token](../api/overview.md) that can write.
 ```bash
 API=https://files.example.com/api/v1
 
-# Create a public link. Its address is https://files.example.com/s/ plus data.token.
-# Only this response has the token. Keep data.id to revoke the link.
+# Create a public link. Its address is in data.url, and only this response has it.
+# Keep data.id to revoke the link.
 curl --fail-with-body -X POST "$API/projects/marketing/share-links" \
   -H "Authorization: Bearer $FILEMONK_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"resource_type":"folder","resource_id":"<folder-uuid>","max_downloads":10}'
+  -d '{"resource_path":"Clients/Acme","max_downloads":10}'
 
-# Give one person access to a folder.
+# Give a person and a team access to a folder.
 curl --fail-with-body -X POST "$API/projects/marketing/shares" \
   -H "Authorization: Bearer $FILEMONK_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"resource_type":"folder","resource_id":"<folder-uuid>","role":"viewer","subjects":[{"type":"user","id":"<user-uuid>"}]}'
+  -d '{
+    "resource_path": "Clients/Acme",
+    "role": "viewer",
+    "subjects": [
+      {"type": "user", "email": "dev@example.com"},
+      {"type": "group", "name": "Design"}
+    ]
+  }'
 
 # Download from a link that has a password.
 curl --fail-with-body -OJ "$API/s/$LINK_TOKEN/download" \

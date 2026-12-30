@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -129,8 +128,7 @@ func (h *ProjectHandler) Create(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req CreateProjectRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		BadRequest(w, "invalid request body")
+	if !decodeJSON(w, r, &req) {
 		return
 	}
 
@@ -257,11 +255,10 @@ type UpdateProjectRequest struct {
 	Name              *string               `json:"name,omitempty"`
 	Description       *string               `json:"description,omitempty"`
 	StorageBackend    *model.StorageBackend `json:"storage_backend,omitempty"`
-	StorageQuotaBytes *int64                `json:"storage_quota_bytes,omitempty"`
-	DefaultTTLDays    nullableLimit[int]    `json:"default_ttl_days"`
-	// OwnerGroupID transfers the project to another team. Sent as the empty
-	// UUID to leave it with no team at all.
-	OwnerGroupID *uuid.UUID `json:"owner_group_id,omitempty"`
+	StorageQuotaBytes nullable[int64]       `json:"storage_quota_bytes"`
+	DefaultTTLDays    nullable[int]         `json:"default_ttl_days"`
+	// OwnerGroupID transfers the project to another team, or to none with null.
+	OwnerGroupID nullable[uuid.UUID] `json:"owner_group_id"`
 }
 
 func (h *ProjectHandler) Update(w http.ResponseWriter, r *http.Request) {
@@ -274,8 +271,7 @@ func (h *ProjectHandler) Update(w http.ResponseWriter, r *http.Request) {
 	user := middleware.GetUserFromContext(r.Context())
 
 	var req UpdateProjectRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		BadRequest(w, "invalid request body")
+	if !decodeJSON(w, r, &req) {
 		return
 	}
 
@@ -287,7 +283,7 @@ func (h *ProjectHandler) Update(w http.ResponseWriter, r *http.Request) {
 	// The quota and owning team are instance-admin only. Otherwise a project
 	// administrator could escape the team quota by raising an override or
 	// moving the project.
-	if req.StorageQuotaBytes != nil || req.OwnerGroupID != nil {
+	if req.StorageQuotaBytes.provided || req.OwnerGroupID.provided {
 		if user == nil || !user.IsAdmin {
 			Forbidden(w, "instance administrator access is required to change a project's quota or owning team")
 			return
@@ -309,35 +305,32 @@ func (h *ProjectHandler) Update(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if !validPositiveLimit(req.StorageQuotaBytes) {
-		BadRequest(w, "storage quota must be greater than zero; omit it to leave the project without one")
+	if !validPositiveLimit(req.StorageQuotaBytes.value) {
+		BadRequest(w, "storage quota must be greater than zero; send null to remove it")
 		return
 	}
-	var ownerGroupID *uuid.UUID
-	if req.OwnerGroupID != nil {
-		// The zero UUID is how a caller says "no team": JSON null is
-		// indistinguishable from the field being absent, and leaving a project
-		// with the wrong owner because the request could not express "none"
-		// would be worse than a slightly odd sentinel.
-		if *req.OwnerGroupID != uuid.Nil {
-			group, err := h.groupRepo.GetByID(r.Context(), *req.OwnerGroupID)
-			if err != nil {
-				InternalError(w, "failed to get team")
-				return
-			}
-			if group == nil {
-				BadRequest(w, "unknown team")
-				return
-			}
-			ownerGroupID = req.OwnerGroupID
+	// Scripts from before null worked send the empty UUID for no team.
+	ownerGroupID := req.OwnerGroupID.value
+	if ownerGroupID != nil && *ownerGroupID == uuid.Nil {
+		ownerGroupID = nil
+	}
+	if ownerGroupID != nil {
+		group, err := h.groupRepo.GetByID(r.Context(), *ownerGroupID)
+		if err != nil {
+			InternalError(w, "failed to get team")
+			return
+		}
+		if group == nil {
+			BadRequest(w, "unknown team")
+			return
 		}
 	}
 
 	facts := middleware.RequestFacts(r.Context())
 	project, err := h.projectRepo.UpdateSettings(r.Context(), project.ID, repository.ProjectChanges{
 		Name: req.Name, Description: req.Description,
-		SetStorageQuota: req.StorageQuotaBytes != nil, StorageQuotaBytes: req.StorageQuotaBytes,
-		SetOwnerGroup: req.OwnerGroupID != nil, OwnerGroupID: ownerGroupID,
+		SetStorageQuota: req.StorageQuotaBytes.provided, StorageQuotaBytes: req.StorageQuotaBytes.value,
+		SetOwnerGroup: req.OwnerGroupID.provided, OwnerGroupID: ownerGroupID,
 		SetDefaultTTL: req.DefaultTTLDays.provided, DefaultTTLDays: req.DefaultTTLDays.value,
 	}, func(update repository.ProjectUpdate) *model.AuditLog {
 		project := update.Project

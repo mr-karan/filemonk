@@ -52,9 +52,11 @@ func TestTrashIsReadInPages(t *testing.T) {
 		t.Errorf("the pages hold %d entries, want the same ones in the same order as the whole trash", len(paged))
 	}
 
-	for _, query := range []string{"limit=0", "limit=1001", "offset=1"} {
+	for _, query := range []string{"limit=0", "limit=1001"} {
 		assertRefused(t, env.Request(http.MethodGet, url+"?"+query, nil, token), "limit must be between 1 and 1000")
 	}
+
+	assertRefused(t, env.Request(http.MethodGet, url+"?offset=1", nil, token), "offset needs limit, between 1 and 1000")
 
 	trashFolders(9000, "more-")
 	assertRefused(t, env.Request(http.MethodGet, url, nil, token), "limit and offset")

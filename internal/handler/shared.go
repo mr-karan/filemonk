@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"encoding/json"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
@@ -220,8 +219,7 @@ func (h *SharedHandler) CreateFolder(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req CreateSharedFolderRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		BadRequest(w, "invalid request body")
+	if !decodeJSON(w, r, &req) {
 		return
 	}
 
@@ -247,8 +245,7 @@ func (h *SharedHandler) UpdateFile(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req UpdateSharedFileRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		BadRequest(w, "invalid request body")
+	if !decodeJSON(w, r, &req) {
 		return
 	}
 
@@ -290,8 +287,7 @@ func (h *SharedHandler) UpdateFolder(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req UpdateSharedFolderRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		BadRequest(w, "invalid request body")
+	if !decodeJSON(w, r, &req) {
 		return
 	}
 

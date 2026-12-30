@@ -360,7 +360,7 @@ func TestPersonalWorkspaceUploadLifetimes(t *testing.T) {
 	started := time.Now().UTC()
 	file := upload(path+"/files", ownerToken, name, "", fields)
 	assertFileTTL(t, file.ExpiresAt, started, 3)
-	metadata := path + "/files/" + file.ID.String() + "/metadata"
+	metadata := path + "/files/" + file.ID.String()
 	started = time.Now().UTC()
 	env.AssertStatus(env.Request(http.MethodPatch, metadata, map[string]int{"ttl_days": 4}, ownerToken), http.StatusOK)
 	file = getFile(name)

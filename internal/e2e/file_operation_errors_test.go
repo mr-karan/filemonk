@@ -134,7 +134,7 @@ func TestRootFolderRejectsModification(t *testing.T) {
 	pat := davMovePAT(t, env, owner)
 
 	t.Run("REST rename", func(t *testing.T) {
-		env.AssertStatus(env.Request(http.MethodPatch, folderURL+"/name", map[string]string{"name": "other"}, token), http.StatusForbidden)
+		env.AssertStatus(env.Request(http.MethodPatch, folderURL, map[string]string{"name": "other"}, token), http.StatusForbidden)
 	})
 	t.Run("REST delete", func(t *testing.T) {
 		env.AssertStatus(env.Request(http.MethodDelete, folderURL, nil, token), http.StatusForbidden)
@@ -168,7 +168,7 @@ func TestFolderMoveCycleReturnsConflict(t *testing.T) {
 	parent := env.CreateFolder(project, owner, "parent", &root.ID)
 	child := env.CreateFolder(project, owner, "child", &parent.ID)
 
-	url := "/api/v1/projects/" + project.Slug + "/folders/" + parent.ID.String() + "/move"
+	url := "/api/v1/projects/" + project.Slug + "/folders/" + parent.ID.String()
 	env.AssertStatus(env.Request(http.MethodPatch, url, map[string]string{"parent_id": child.ID.String()}, env.GetToken(owner)), http.StatusConflict)
 }
 

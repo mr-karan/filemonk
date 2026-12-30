@@ -37,13 +37,13 @@ curl --fail-with-body -X POST https://files.example.com/api/v1/projects/marketin
   -d '{"email": "dev@example.com", "role": "editor"}'
 
 # Change a role.
-curl --fail-with-body -X PATCH https://files.example.com/api/v1/projects/marketing/members/<user-uuid> \
+curl --fail-with-body -X PATCH https://files.example.com/api/v1/projects/marketing/members/dev@example.com \
   -H "Authorization: Bearer $FILEMONK_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"role": "viewer"}'
 
 # Remove someone.
-curl --fail-with-body -X DELETE https://files.example.com/api/v1/projects/marketing/members/<user-uuid> \
+curl --fail-with-body -X DELETE https://files.example.com/api/v1/projects/marketing/members/dev@example.com \
   -H "Authorization: Bearer $FILEMONK_TOKEN"
 ```
 

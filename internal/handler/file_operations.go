@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/google/uuid"
+
 	"github.com/mr-karan/filemonk/internal/authorization"
 	"github.com/mr-karan/filemonk/internal/files"
 	"github.com/mr-karan/filemonk/internal/httpx"
@@ -32,6 +34,43 @@ func davActor(r *http.Request) files.Actor {
 	actor := requestActor(r, files.ResourceAccess)
 	actor.Via = "webdav"
 	return actor
+}
+
+// queryPath is required, so that a request without it never means the root.
+func queryPath(w http.ResponseWriter, r *http.Request) (string, bool) {
+	paths := r.URL.Query()["path"]
+	if len(paths) != 1 {
+		BadRequest(w, "send one path, such as ?path=Reports/2026")
+		return "", false
+	}
+	return paths[0], true
+}
+
+func findResource(r *http.Request, operations *files.Operations, project *model.Project, rawPath string) (model.ResourceType, uuid.UUID, error) {
+	file, folder, err := operations.FindEntry(r.Context(), requestActor(r, files.ProjectAccess), project, rawPath)
+	switch {
+	case err != nil:
+		return "", uuid.Nil, err
+	case folder != nil:
+		return model.ResourceTypeFolder, folder.ID, nil
+	default:
+		return model.ResourceTypeFile, file.ID, nil
+	}
+}
+
+// resourceAtPath is findResource for a request that can name the resource by
+// type and ID instead.
+func resourceAtPath(w http.ResponseWriter, r *http.Request, operations *files.Operations, project *model.Project, rawPath string, alsoByID bool) (model.ResourceType, uuid.UUID, bool) {
+	if alsoByID {
+		conflictingParameters(w, "send resource_path, or resource_type and resource_id, not both")
+		return "", uuid.Nil, false
+	}
+	kind, id, err := findResource(r, operations, project, rawPath)
+	if err != nil {
+		writeJSONFileError(w, err, "failed to get resource")
+		return "", uuid.Nil, false
+	}
+	return kind, id, true
 }
 
 type operationError struct {
@@ -101,11 +140,22 @@ func classifyFileError(err error) operationError {
 	if uploadErr, ok := errors.AsType[*files.UploadSessionError](err); ok && uploadErr.Issue == files.UploadInvalid {
 		return operationError{http.StatusBadRequest, "invalid_request", uploadErr.Message}
 	}
-	if pathErr, ok := errors.AsType[*files.FolderPathError](err); ok {
-		if errors.Is(err, files.ErrNotAFolder) {
+	if pathErr, ok := errors.AsType[*files.PathError](err); ok {
+		switch {
+		case errors.Is(err, files.ErrNotAFolder):
 			return operationError{http.StatusConflict, "not_a_folder", pathErr.Path + " is a file, not a folder"}
+		case errors.Is(err, files.ErrNotAFile):
+			return operationError{http.StatusConflict, "not_a_file", pathErr.Path + " is a folder, not a file"}
+		case errors.Is(err, files.ErrFileNotFound):
+			return operationError{http.StatusNotFound, "file_not_found", "file not found: " + pathErr.Path}
+		case errors.Is(err, repository.ErrEntryNotFound):
+			return operationError{http.StatusNotFound, "entry_not_found", "file or folder not found: " + pathErr.Path}
 		}
-		return operationError{http.StatusNotFound, "folder_not_found", "folder not found: " + pathErr.Path + " (send create_parents=true to create it)"}
+		message := "folder not found: " + pathErr.Path
+		if pathErr.CanCreate {
+			message += " (send create_parents=true to create it)"
+		}
+		return operationError{http.StatusNotFound, "folder_not_found", message}
 	}
 	for _, spec := range fileOperationErrors {
 		if errors.Is(err, spec.cause) {
@@ -144,7 +194,7 @@ func writeOperationFailure(w http.ResponseWriter, err error, reply operationErro
 		w.Header().Set("Upload-Conflict", reply.code)
 	}
 	var data any
-	if pathErr, ok := errors.AsType[*files.FolderPathError](err); ok {
+	if pathErr, ok := errors.AsType[*files.PathError](err); ok {
 		data = map[string]string{"path": pathErr.Path}
 	}
 	httpx.Fail(w, reply.status, reply.code, reply.message, data)

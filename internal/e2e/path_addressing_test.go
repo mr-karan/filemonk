@@ -212,7 +212,7 @@ func TestMissingFolderIsOneError(t *testing.T) {
 		"upload by path":   f.upload(t, "x", field{"folder_path", "Missing"}),
 		"create by parent": f.Request(http.MethodPost, f.api+"/folders", map[string]any{"name": "a", "parent_id": missing}, f.token),
 		"create by path":   f.Request(http.MethodPost, f.api+"/folders", map[string]any{"path": "Missing/a"}, f.token),
-		"move a file":      f.Request(http.MethodPatch, f.api+"/files/"+file.ID.String()+"/move", map[string]any{"folder_id": missing}, f.token),
+		"move a file":      f.Request(http.MethodPatch, f.api+"/files/"+file.ID.String(), map[string]any{"folder_id": missing}, f.token),
 		"read":             f.Request(http.MethodGet, f.api+"/folders/"+missing, nil, f.token),
 	} {
 		t.Run(name, func(t *testing.T) { assertFailure(t, rr, http.StatusNotFound, "folder_not_found", "folder not found") })
@@ -383,7 +383,7 @@ func TestFileResponsesHaveThePath(t *testing.T) {
 			t.Errorf("%s files = %+v", list, got.Files)
 		}
 	}
-	moved := f.Request(http.MethodPatch, url+"/move", map[string]any{"folder_id": f.GetRootFolder(f.project).ID}, f.token)
+	moved := f.Request(http.MethodPatch, url, map[string]any{"folder_id": f.GetRootFolder(f.project).ID}, f.token)
 	if got := decodeData[fileWithPath](t, moved, http.StatusOK); got.Path != "/report.txt" {
 		t.Errorf("moved file path = %q", got.Path)
 	}

@@ -49,8 +49,11 @@ func TestListsRejectOffsetsOutOfRange(t *testing.T) {
 				t.Errorf("GET %soffset=%s returned %d, want 400", path, offset, res.Code)
 			}
 		}
-		if res := env.Request(http.MethodGet, path+"offset=1&limit=-1", nil, token); res.Code != http.StatusOK {
-			t.Errorf("GET %soffset=1&limit=-1 returned %d, want 200 with the default limit", path, res.Code)
+		for _, limit := range []string{"0", "-1", "9999", "ten", ""} {
+			assertRefused(t, env.Request(http.MethodGet, path+"limit="+limit, nil, token), "limit must be between 1 and ")
+		}
+		if res := env.Request(http.MethodGet, path+"offset=1", nil, token); res.Code != http.StatusOK {
+			t.Errorf("GET %soffset=1 returned %d, want 200 with the default limit", path, res.Code)
 		}
 	}
 }
@@ -157,9 +160,9 @@ func TestDatabaseFailureIsNotReportedAsMissing(t *testing.T) {
 	})
 	router := chi.NewRouter()
 	handler.NewShareHandler(operations, env.ShareLinkRepo, tree, env.ProjectRepo,
-		env.Settings, nil, nil, nil, handler.ShareUnlock{}, slog.New(slog.DiscardHandler), nil).
+		env.Settings, nil, nil, nil, handler.ShareUnlock{}, slog.New(slog.DiscardHandler), nil, "").
 		RegisterPublicRoutes(router, router, nil)
-	grants := handler.NewShareGrantHandler(&service.ShareGrants{Grants: env.ShareGrantRepo, Tree: tree, Users: env.UserRepo, Groups: env.GroupRepo})
+	grants := handler.NewShareGrantHandler(operations, &service.ShareGrants{Grants: env.ShareGrantRepo, Tree: tree, Users: env.UserRepo, Groups: env.GroupRepo})
 	router.Get("/grants", func(w http.ResponseWriter, r *http.Request) {
 		grants.List(w, r.WithContext(middleware.WithProject(r.Context(), project)))
 	})

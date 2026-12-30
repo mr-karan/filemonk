@@ -123,6 +123,7 @@ paths:
     patch:
       operationId: patchAdminRolesById
       summary: Update a custom role
+      description: Send only the fields to change. The slug and scope cannot change.
       requestBody:
         required: true
         content:
@@ -185,7 +186,7 @@ paths:
             schema: { $ref: '#/components/schemas/AdminSettings' }
       responses:
         '200': { $ref: '#/components/responses/AdminSettings' }
-        '400': { description: 'Invalid settings, including a default lifetime above the maximum' }
+        '400': { description: 'Unknown or invalid settings, including a default lifetime above the maximum' }
         'default': { $ref: '#/components/responses/Error' }
   /api/v1/admin/settings/file-ttl-backfill:
     get:
@@ -510,6 +511,28 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Failure' }
         'default': { $ref: '#/components/responses/Error' }
+  /api/v1/auth/whoami:
+    get:
+      operationId: getAuthWhoami
+      summary: Get the account and the token behind the request
+      description: Every token can call it, including one limited to a project. token is absent for a browser session.
+      responses:
+        '200':
+          description: The caller
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, data]
+                properties:
+                  status: { $ref: '#/components/schemas/SuccessStatus' }
+                  data:
+                    type: object
+                    required: [user]
+                    properties:
+                      user: { $ref: '#/components/schemas/User' }
+                      token: { $ref: '#/components/schemas/PAT' }
+        'default': { $ref: '#/components/responses/Error' }
   /api/v1/connected-apps:
     get:
       operationId: listConnectedApps
@@ -630,8 +653,9 @@ paths:
           application/json:
             schema:
               type: object
-              required: [user_id]
+              description: Send email or user_id.
               properties:
+                email: { type: string, format: email }
                 user_id: { type: string, format: uuid }
       responses:
         '204': { description: Request succeeded }
@@ -658,8 +682,9 @@ paths:
           application/json:
             schema:
               type: object
-              required: [project_id]
+              description: Send project_slug or project_id.
               properties:
+                project_slug: { type: string }
                 project_id: { type: string, format: uuid }
                 role: { type: string }
                 role_id: { type: string, format: uuid }
@@ -764,9 +789,9 @@ paths:
                 name: { type: string, minLength: 1 }
                 description: { type: string }
                 storage_backend: { type: string }
-                storage_quota_bytes: { type: integer, format: int64, minimum: 1, description: Instance administrator only }
+                storage_quota_bytes: { type: [integer, "null"], format: int64, minimum: 1, description: Instance administrator only. Null removes the project's own quota. }
                 default_ttl_days: { type: [integer, "null"], minimum: 1, description: Default lifetime in days. Null inherits the team or instance default. }
-                owner_group_id: { type: string, format: uuid }
+                owner_group_id: { type: [string, "null"], format: uuid, description: Null removes the owner team. }
       responses:
         '200': { $ref: '#/components/responses/JSON' }
         '400': { description: Invalid settings or default lifetime exceeds the instance maximum }
@@ -799,7 +824,8 @@ paths:
       operationId: downloadProjectZIP
       summary: Download selected project files and folders as a ZIP archive
       parameters:
-        - $ref: '#/components/parameters/ZIPItems'
+        - $ref: '#/components/parameters/ZIPPaths'
+        - { name: item, in: query, style: form, explode: true, description: "The same by ID. Use file:<uuid> or folder:<uuid>.", schema: { type: array, maxItems: 200, items: { type: string } } }
       responses:
         '200': { $ref: '#/components/responses/ZIP' }
         '422': { description: "ZIP exceeded the entry, size, or preparation limit" }
@@ -808,6 +834,38 @@ paths:
   /api/v1/projects/{slug}/files:
     parameters:
       - { name: slug, in: path, required: true, schema: { type: string } }
+    delete:
+      operationId: deleteProjectFileByPath
+      summary: Move the file at a path to trash
+      parameters:
+        - $ref: '#/components/parameters/FilePath'
+      responses:
+        '204': { description: Request succeeded }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { description: "The path is a folder, or the file changed or moved meanwhile", content: { application/json: { schema: { $ref: '#/components/schemas/Failure' } } } }
+        'default': { $ref: '#/components/responses/Error' }
+    get:
+      operationId: getProjectFileByPath
+      summary: Get the metadata of the file at a path
+      parameters:
+        - $ref: '#/components/parameters/FilePath'
+      responses:
+        '200': { $ref: '#/components/responses/File' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { description: "The path names a folder", content: { application/json: { schema: { $ref: '#/components/schemas/Failure' } } } }
+        'default': { $ref: '#/components/responses/Error' }
+    patch:
+      operationId: patchProjectFileByPath
+      summary: Update the name, folder, metadata or lifetime of the file at a path
+      description: Send only the fields to change. Each needs its own permission - file.rename, file.move or file.metadata.edit.
+      parameters:
+        - $ref: '#/components/parameters/FilePath'
+      requestBody: { $ref: '#/components/requestBodies/UpdateFile' }
+      responses:
+        '200': { $ref: '#/components/responses/File' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { description: "The path is a folder, the new name is taken, or the file changed or moved meanwhile", content: { application/json: { schema: { $ref: '#/components/schemas/Failure' } } } }
+        'default': { $ref: '#/components/responses/Error' }
     post:
       operationId: uploadProjectFile
       summary: Upload a complete file in one request
@@ -828,6 +886,23 @@ paths:
         '415': { description: File type is forbidden by the upload policy }
         '507': { description: Project or user storage quota exceeded }
         'default': { $ref: '#/components/responses/Error' }
+  /api/v1/projects/{slug}/files/download:
+    parameters:
+      - { name: slug, in: path, required: true, schema: { type: string } }
+    get:
+      operationId: downloadProjectFileByPath
+      summary: Download the file at a path
+      parameters:
+        - $ref: '#/components/parameters/FilePath'
+        - $ref: '#/components/parameters/Preview'
+        - { name: Range, in: header, required: false, schema: { type: string } }
+      responses:
+        '200': { $ref: '#/components/responses/Binary' }
+        '206': { $ref: '#/components/responses/Binary' }
+        '307': { $ref: '#/components/responses/Redirect' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { description: "The path names a folder", content: { application/json: { schema: { $ref: '#/components/schemas/Failure' } } } }
+        'default': { $ref: '#/components/responses/Error' }
   /api/v1/projects/{slug}/files/{id}:
     parameters:
       - { name: slug, in: path, required: true, schema: { type: string } }
@@ -846,20 +921,9 @@ paths:
         'default': { $ref: '#/components/responses/Error' }
     patch:
       operationId: patchProjectsBySlugFilesById
-      summary: Update file name, destination, metadata or expiry
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                name: { type: string }
-                folder_id: { type: string, format: uuid }
-                metadata: { type: object }
-                ttl_days: { type: integer, minimum: 1, description: Days from the server's current UTC time. Mutually exclusive with expires_at and clear_ttl. }
-                expires_at: { type: string, format: date-time }
-                clear_ttl: { type: boolean }
+      summary: Update a file's name, folder, metadata or lifetime
+      description: Send only the fields to change. Each needs its own permission - file.rename, file.move or file.metadata.edit.
+      requestBody: { $ref: '#/components/requestBodies/UpdateFile' }
       responses:
         '200': { $ref: '#/components/responses/File' }
         'default': { $ref: '#/components/responses/Error' }
@@ -890,65 +954,6 @@ paths:
         '200': { $ref: '#/components/responses/Binary' }
         '206': { $ref: '#/components/responses/Binary' }
         '307': { $ref: '#/components/responses/Redirect' }
-        'default': { $ref: '#/components/responses/Error' }
-  /api/v1/projects/{slug}/files/{id}/metadata:
-    parameters:
-      - { name: slug, in: path, required: true, schema: { type: string } }
-      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
-    patch:
-      operationId: patchProjectsBySlugFilesByIdMetadata
-      summary: Update file metadata or expiry
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                metadata: { type: object }
-                ttl_days: { type: integer, minimum: 1, description: Days from the server's current UTC time. Mutually exclusive with expires_at and clear_ttl. }
-                expires_at: { type: string, format: date-time }
-                clear_ttl: { type: boolean }
-      responses:
-        '200': { $ref: '#/components/responses/File' }
-        'default': { $ref: '#/components/responses/Error' }
-  /api/v1/projects/{slug}/files/{id}/move:
-    parameters:
-      - { name: slug, in: path, required: true, schema: { type: string } }
-      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
-    patch:
-      operationId: patchProjectsBySlugFilesByIdMove
-      summary: Move a file to a different folder
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [folder_id]
-              properties:
-                folder_id: { type: string, format: uuid }
-      responses:
-        '200': { $ref: '#/components/responses/File' }
-        'default': { $ref: '#/components/responses/Error' }
-  /api/v1/projects/{slug}/files/{id}/name:
-    parameters:
-      - { name: slug, in: path, required: true, schema: { type: string } }
-      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
-    patch:
-      operationId: patchProjectsBySlugFilesByIdName
-      summary: Rename a file
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [name]
-              properties:
-                name: { type: string }
-      responses:
-        '200': { $ref: '#/components/responses/File' }
         'default': { $ref: '#/components/responses/Error' }
   /api/v1/projects/{slug}/files/{id}/revisions:
     parameters:
@@ -1000,14 +1005,38 @@ paths:
   /api/v1/projects/{slug}/folders:
     parameters:
       - { name: slug, in: path, required: true, schema: { type: string } }
+    delete:
+      operationId: deleteProjectFolderByPath
+      summary: Move the folder at a path and everything in it to trash
+      parameters:
+        - $ref: '#/components/parameters/FolderPath'
+      responses:
+        '204': { description: Request succeeded }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { description: "The path is a file, or the folder moved meanwhile", content: { application/json: { schema: { $ref: '#/components/schemas/Failure' } } } }
+        'default': { $ref: '#/components/responses/Error' }
+    patch:
+      operationId: patchProjectFolderByPath
+      summary: Update the name, parent or default lifetime of the folder at a path
+      description: Send only the fields to change. Each needs its own permission - folder.rename, folder.move or folder.retention.edit.
+      parameters:
+        - $ref: '#/components/parameters/FolderPath'
+      requestBody: { $ref: '#/components/requestBodies/UpdateFolder' }
+      responses:
+        '200': { $ref: '#/components/responses/JSON' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { description: "The path is a file, the new name is taken, or the folder moved meanwhile", content: { application/json: { schema: { $ref: '#/components/schemas/Failure' } } } }
+        'default': { $ref: '#/components/responses/Error' }
     get:
       operationId: getProjectsBySlugFolders
-      summary: List the root folder contents
+      summary: List the contents of a folder
       parameters:
+        - { name: path, in: query, required: false, description: "Path of the folder from the project root. Omit for the root.", schema: { type: string }, example: Reports/2026 }
         - { name: limit, in: query, required: false, description: "Page size. Required for a folder with more than 10,000 entries.", schema: { type: integer, minimum: 1, maximum: 1000 } }
         - { name: offset, in: query, required: false, description: "Entries to skip, folders first and then files. Needs `limit`.", schema: { type: integer, minimum: 0, maximum: 2147483647 } }
       responses:
         '200': { $ref: '#/components/responses/FolderContents' }
+        '409': { description: "The path names a file", content: { application/json: { schema: { $ref: '#/components/schemas/Failure' } } } }
         'default': { $ref: '#/components/responses/Error' }
     post:
       operationId: postProjectsBySlugFolders
@@ -1042,7 +1071,8 @@ paths:
       summary: Get the project folder tree
       description: Returns 400 above 10,000 folders.
       parameters:
-        - { name: parent_id, in: query, required: false, description: "Return only the direct children of this folder, instead of three levels from the root.", schema: { type: string, format: uuid } }
+        - { name: parent_path, in: query, required: false, description: "Return only the direct children of the folder at this path, instead of three levels from the root.", schema: { type: string } }
+        - { name: parent_id, in: query, required: false, description: "The same, for a folder by ID. Cannot be combined with parent_path.", schema: { type: string, format: uuid } }
       responses:
         '200': { $ref: '#/components/responses/JSON' }
         'default': { $ref: '#/components/responses/Error' }
@@ -1067,75 +1097,9 @@ paths:
         'default': { $ref: '#/components/responses/Error' }
     patch:
       operationId: patchProjectsBySlugFoldersById
-      summary: Update a folder name, parent or default retention
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                name: { type: string }
-                parent_id: { type: string, format: uuid }
-                default_ttl_days: { type: integer }
-                clear_ttl: { type: boolean }
-      responses:
-        '200': { $ref: '#/components/responses/JSON' }
-        'default': { $ref: '#/components/responses/Error' }
-  /api/v1/projects/{slug}/folders/{id}/move:
-    parameters:
-      - { name: slug, in: path, required: true, schema: { type: string } }
-      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
-    patch:
-      operationId: patchProjectsBySlugFoldersByIdMove
-      summary: Move a folder to a different parent
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [parent_id]
-              properties:
-                parent_id: { type: string, format: uuid }
-      responses:
-        '200': { $ref: '#/components/responses/JSON' }
-        'default': { $ref: '#/components/responses/Error' }
-  /api/v1/projects/{slug}/folders/{id}/name:
-    parameters:
-      - { name: slug, in: path, required: true, schema: { type: string } }
-      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
-    patch:
-      operationId: patchProjectsBySlugFoldersByIdName
-      summary: Rename a folder
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [name]
-              properties:
-                name: { type: string }
-      responses:
-        '200': { $ref: '#/components/responses/JSON' }
-        'default': { $ref: '#/components/responses/Error' }
-  /api/v1/projects/{slug}/folders/{id}/retention:
-    parameters:
-      - { name: slug, in: path, required: true, schema: { type: string } }
-      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
-    patch:
-      operationId: patchProjectsBySlugFoldersByIdRetention
-      summary: Set or clear default folder retention
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                default_ttl_days: { type: integer }
-                clear_ttl: { type: boolean }
+      summary: Update a folder's name, parent or default lifetime
+      description: Send only the fields to change. Each needs its own permission - folder.rename, folder.move or folder.retention.edit.
+      requestBody: { $ref: '#/components/requestBodies/UpdateFolder' }
       responses:
         '200': { $ref: '#/components/responses/JSON' }
         'default': { $ref: '#/components/responses/Error' }
@@ -1168,7 +1132,7 @@ paths:
   /api/v1/projects/{slug}/members/{user_id}:
     parameters:
       - { name: slug, in: path, required: true, schema: { type: string } }
-      - { name: user_id, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: user_id, in: path, required: true, description: "The member's email or user ID", schema: { type: string } }
     delete:
       operationId: deleteProjectsBySlugMembersByUserId
       summary: Remove a project member
@@ -1205,7 +1169,8 @@ paths:
         - { name: modified_to, in: query, required: false, schema: { type: string, format: date } }
         - { name: min_size, in: query, required: false, schema: { type: integer } }
         - { name: max_size, in: query, required: false, schema: { type: integer } }
-        - { name: folder_id, in: query, required: false, schema: { type: string, format: uuid } }
+        - { name: folder_path, in: query, required: false, description: "Search this folder and the ones inside it", schema: { type: string } }
+        - { name: folder_id, in: query, required: false, description: "Cannot be combined with folder_path", schema: { type: string, format: uuid } }
         - { name: search, in: query, required: false, schema: { type: integer } }
         - { name: limit, in: query, required: false, schema: { type: integer } }
         - { name: offset, in: query, required: false, schema: { type: integer, minimum: 0 } }
@@ -1227,8 +1192,9 @@ paths:
     get:
       operationId: getProjectsBySlugShareLinks
       summary: List public share links
-      description: Lists every active link in the project. Send resource_type and resource_id together to list only the links to one file or folder.
+      description: Lists every active link in the project. Send resource_path, or resource_type and resource_id, to list only the links to one file or folder.
       parameters:
+        - { name: resource_path, in: query, required: false, description: "Path of the file or folder from the project root", schema: { type: string } }
         - { name: resource_type, in: query, required: false, schema: { type: string, enum: [file, folder] } }
         - { name: resource_id, in: query, required: false, schema: { type: string, format: uuid } }
       responses:
@@ -1243,8 +1209,9 @@ paths:
           application/json:
             schema:
               type: object
-              required: [resource_type, resource_id]
+              description: Name the file or folder with resource_path, or with resource_type and resource_id.
               properties:
+                resource_path: { type: string, description: "Path from the project root, such as Contracts/acme.pdf" }
                 resource_type: { type: string }
                 resource_id: { type: string, format: uuid }
                 password: { type: string, format: password }
@@ -1252,7 +1219,11 @@ paths:
                 max_downloads: { type: integer, minimum: 1 }
                 allow_upload: { type: boolean }
       responses:
-        '201': { $ref: '#/components/responses/Created' }
+        '201':
+          description: The new link. `url` is the address to send to people.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Envelope' }
         'default': { $ref: '#/components/responses/Error' }
   /api/v1/projects/{slug}/share-links/{id}:
     parameters:
@@ -1270,6 +1241,11 @@ paths:
     get:
       operationId: getProjectsBySlugShares
       summary: List direct resource grants
+      description: Send resource_path, or resource_type and resource_id.
+      parameters:
+        - { name: resource_path, in: query, required: false, description: "Path of the file or folder from the project root", schema: { type: string } }
+        - { name: resource_type, in: query, required: false, schema: { type: string, enum: [file, folder] } }
+        - { name: resource_id, in: query, required: false, schema: { type: string, format: uuid } }
       responses:
         '200': { $ref: '#/components/responses/JSON' }
         'default': { $ref: '#/components/responses/Error' }
@@ -1282,8 +1258,10 @@ paths:
           application/json:
             schema:
               type: object
-              required: [resource_type, resource_id, subjects]
+              description: Name the file or folder with resource_path, or with resource_type and resource_id.
+              required: [subjects]
               properties:
+                resource_path: { type: string, description: "Path from the project root, such as Clients/Acme" }
                 resource_type: { type: string }
                 resource_id: { type: string, format: uuid }
                 role: { type: string }
@@ -1360,7 +1338,10 @@ paths:
           in: header
           required: true
           schema: { type: string }
-          description: Accepts ttl_days as a positive day count and clear_ttl=true for indefinite expiry when the cap is off.
+          description: >-
+            Comma-separated keys, each with a base64 value. Needs filename. Accepts folder_path
+            or folder_id, create_parents, content_type, conflict_policy,
+            replace_file_id, expected_revision_id, ttl_days and clear_ttl.
       responses:
         '201':
           description: Upload session created
@@ -1369,6 +1350,8 @@ paths:
             Location: { schema: { type: string } }
             X-File-Id: { schema: { type: string, format: uuid } }
         '400': { description: Invalid upload metadata or file lifetime }
+        '404': { description: The folder of folder_path does not exist }
+        '409': { description: 'The name is taken, or the file to replace changed' }
         '507': { description: Project or user storage quota exceeded }
         default: { description: Upload request failed }
   /api/v1/projects/{slug}/upload/{id}:
@@ -1546,6 +1529,7 @@ paths:
     get:
       operationId: getSByTokenContents
       summary: List public folder share contents
+      description: Folder paths start at the shared folder.
       security:
         - {}
         - shareUnlockCookie: []
@@ -2242,6 +2226,31 @@ components:
       in: header
       name: X-Share-Password
   parameters:
+    FilePath:
+      name: path
+      in: query
+      required: true
+      description: Path of the file from the project root.
+      schema: { type: string }
+      example: Reports/2026/q1.pdf
+    FolderPath:
+      name: path
+      in: query
+      required: true
+      description: Path of the folder from the project root.
+      schema: { type: string }
+      example: Reports/2026
+    ZIPPaths:
+      name: path
+      in: query
+      style: form
+      explode: true
+      description: Repeat the parameter for each file or folder to include, by its path from the project root. Can be mixed with item.
+      schema:
+        type: array
+        maxItems: 200
+        items: { type: string }
+      example: ['Reports/2026', 'Contracts/acme.pdf']
     ZIPItems:
       name: item
       in: query
@@ -2261,6 +2270,34 @@ components:
       schema: { type: string, const: '1' }
       description: Stream file bytes from FileMonk and display PDFs inline.
   requestBodies:
+    UpdateFile:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            minProperties: 1
+            properties:
+              name: { type: string }
+              folder_path: { type: string, description: "Move the file to this folder, such as Reports/2026" }
+              folder_id: { type: string, format: uuid, description: Cannot be combined with folder_path. }
+              metadata: { type: object }
+              ttl_days: { type: integer, minimum: 1, description: Days from the server's current UTC time. Mutually exclusive with expires_at and clear_ttl. }
+              expires_at: { type: string, format: date-time }
+              clear_ttl: { type: boolean }
+    UpdateFolder:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            minProperties: 1
+            properties:
+              name: { type: string }
+              parent_path: { type: string, description: "Move the folder into this one. / is the project root." }
+              parent_id: { type: string, format: uuid, description: Cannot be combined with parent_path. }
+              default_ttl_days: { type: integer, minimum: 1 }
+              clear_ttl: { type: boolean, description: Remove the default lifetime. Cannot be combined with default_ttl_days. }
     CreatePAT:
       required: true
       content:
@@ -2510,6 +2547,17 @@ components:
             id: { type: string, format: uuid }
             name: { type: string }
             slug: { type: string }
+    User:
+      type: object
+      required: [id, email, name, is_admin, is_service_account, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string, format: email }
+        name: { type: string }
+        is_admin: { type: boolean }
+        is_service_account: { type: boolean }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
     UserWithStorage:
       type: object
       required: [id, email, name, storage_used, effective_storage_quota_bytes, storage_quota_bytes, personal_quota_bytes]
@@ -2768,7 +2816,10 @@ components:
         updated_at: { type: string, format: date-time }
     ShareGrantSubject:
       type: object
-      required: [type, id]
+      description: Name a user by email or id, and a group by name or id.
+      required: [type]
       properties:
         type: { type: string, enum: [user, group] }
+        email: { type: string, format: email, description: Only for a user }
+        name: { type: string, description: Only for a group }
         id: { type: string, format: uuid }

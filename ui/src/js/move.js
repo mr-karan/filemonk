@@ -40,7 +40,7 @@ export function moveEntries(basePath, folderSet, rootID) {
       for (const id of this.moveIDs) {
         const folder = folderSet.has(id);
         try {
-          await api('move', `${basePath}/${folder ? 'folders' : 'files'}/${id}/move`, 'PATCH',
+          await api('move', `${basePath}/${folder ? 'folders' : 'files'}/${id}`, 'PATCH',
             folder ? { parent_id: target.id } : { folder_id: target.id }, { silent: true });
           moved++;
         } catch (err) {

@@ -1,9 +1,10 @@
 package handler
 
 import (
-	"encoding/json"
 	"errors"
 	"net/http"
+	"path"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -55,6 +56,27 @@ func sharedContents(folder *model.Folder, read files.FolderRead) *FolderContents
 	return &FolderContents{Folder: folder, Folders: read.Folders, Files: replies}
 }
 
+// linkContents gives paths inside the shared folder, because a public link must
+// not tell a stranger the names of the folders above it.
+func linkContents(root string, folder *model.Folder, read files.FolderRead) *FolderContents {
+	inLink := func(folder *model.Folder) *model.Folder {
+		shown := *folder
+		inside, ok := strings.CutPrefix(folder.Path+"/", strings.TrimSuffix(root, "/")+"/")
+		if !ok {
+			// The shared folder moved while this request ran.
+			inside = folder.Name
+		}
+		shown.Path = path.Join("/", inside)
+		return &shown
+	}
+	contents := sharedContents(inLink(folder), read)
+	contents.Folders = make([]*model.Folder, len(read.Folders))
+	for i, child := range read.Folders {
+		contents.Folders[i] = inLink(child)
+	}
+	return contents
+}
+
 // listedPage counts the whole folder. It is nil for a folder read in one go.
 func listedPage(read files.FolderRead, page *listing.Page) *Page {
 	if page == nil {
@@ -70,7 +92,19 @@ func (h *FolderHandler) GetTree(w http.ResponseWriter, r *http.Request) {
 	var root *model.Folder
 	var err error
 	depth := 3
-	if raw := r.URL.Query().Get("parent_id"); raw != "" {
+	query := r.URL.Query()
+	if query.Has("parent_id") && query.Has("parent_path") {
+		conflictingParameters(w, "send parent_id or parent_path, not both")
+		return
+	}
+	if query.Has("parent_path") {
+		root, err = h.operations.FindFolder(ctx, requestActor(r, files.ProjectAccess), project, query.Get("parent_path"))
+		if err != nil {
+			writeJSONFileError(w, err, "failed to get parent folder")
+			return
+		}
+		depth = 1
+	} else if raw := query.Get("parent_id"); raw != "" {
 		id, parseErr := uuid.Parse(raw)
 		if parseErr != nil {
 			BadRequest(w, "invalid parent folder ID")
@@ -107,7 +141,12 @@ func (h *FolderHandler) GetTree(w http.ResponseWriter, r *http.Request) {
 	List(w, tree, nil)
 }
 
-func (h *FolderHandler) ListRoot(w http.ResponseWriter, r *http.Request) {
+// List returns the folder at ?path=, or the top of the project without one.
+func (h *FolderHandler) List(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Has("path") {
+		h.Get(w, r)
+		return
+	}
 	project := middleware.Project(r.Context())
 
 	user := middleware.User(r.Context())
@@ -145,8 +184,7 @@ func (h *FolderHandler) Create(w http.ResponseWriter, r *http.Request) {
 	project := middleware.Project(r.Context())
 
 	var req CreateFolderRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		BadRequest(w, "invalid request body")
+	if !decodeJSON(w, r, &req) {
 		return
 	}
 
@@ -212,38 +250,13 @@ func (h *FolderHandler) Get(w http.ResponseWriter, r *http.Request) {
 type UpdateFolderRequest struct {
 	Name           *string    `json:"name,omitempty"`
 	ParentID       *uuid.UUID `json:"parent_id,omitempty"`
+	ParentPath     *string    `json:"parent_path,omitempty"`
 	DefaultTTLDays *int       `json:"default_ttl_days,omitempty"`
 	ClearTTL       bool       `json:"clear_ttl,omitempty"`
 }
 
-type folderUpdateMode uint8
-
-const (
-	folderUpdateAll folderUpdateMode = iota
-	folderUpdateName
-	folderUpdateMove
-	folderUpdateRetention
-)
-
-func (h *FolderHandler) Rename(w http.ResponseWriter, r *http.Request) {
-	h.update(w, r, folderUpdateName)
-}
-
-func (h *FolderHandler) Move(w http.ResponseWriter, r *http.Request) {
-	h.update(w, r, folderUpdateMove)
-}
-
-func (h *FolderHandler) UpdateRetention(w http.ResponseWriter, r *http.Request) {
-	h.update(w, r, folderUpdateRetention)
-}
-
-// Update is the compatibility endpoint for clients that send one combined
-// update. Its route requires every update permission.
+// Update needs only the permissions for the fields that the request sends.
 func (h *FolderHandler) Update(w http.ResponseWriter, r *http.Request) {
-	h.update(w, r, folderUpdateAll)
-}
-
-func (h *FolderHandler) update(w http.ResponseWriter, r *http.Request, mode folderUpdateMode) {
 	project := middleware.Project(r.Context())
 	folder, ok := h.projectFolder(w, r, project)
 	if !ok {
@@ -251,38 +264,40 @@ func (h *FolderHandler) update(w http.ResponseWriter, r *http.Request, mode fold
 	}
 
 	var req UpdateFolderRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		BadRequest(w, "invalid request body")
+	if !decodeJSON(w, r, &req) {
 		return
 	}
-	if !validFolderUpdateForMode(req, mode) {
-		BadRequest(w, "request fields do not match this update endpoint")
+	switch {
+	case req.ParentID != nil && req.ParentPath != nil:
+		conflictingParameters(w, "send parent_id or parent_path, not both")
 		return
+	case req.DefaultTTLDays != nil && req.ClearTTL:
+		conflictingParameters(w, "send default_ttl_days or clear_ttl, not both")
+		return
+	}
+	actor, parentPath := requestActor(r, files.ProjectAccess), ""
+	if req.ParentPath != nil {
+		parent, err := h.operations.FindFolder(r.Context(), actor, project, *req.ParentPath)
+		if err != nil {
+			writeJSONFileError(w, err, "failed to get folder")
+			return
+		}
+		req.ParentID, parentPath = &parent.ID, parent.Path
 	}
 
-	folder, err := h.operations.ChangeFolder(r.Context(), requestActor(r, files.ProjectAccess), project, folder, repository.FolderChanges{
-		Name: req.Name, ParentID: req.ParentID, DefaultTTLDays: req.DefaultTTLDays, ClearTTL: req.ClearTTL,
+	// A folder named by ID may move while the request runs.
+	at := folder.Path
+	if chi.URLParam(r, "id") != "" {
+		at = ""
+	}
+	folder, err := h.operations.ChangeFolderAt(r.Context(), actor, project, folder, at, repository.FolderChanges{
+		Name: req.Name, ParentID: req.ParentID, ParentPath: parentPath, DefaultTTLDays: req.DefaultTTLDays, ClearTTL: req.ClearTTL,
 	})
 	if err != nil {
 		writeJSONFileError(w, err, "failed to update folder")
 		return
 	}
 	Success(w, folder)
-}
-
-func validFolderUpdateForMode(req UpdateFolderRequest, mode folderUpdateMode) bool {
-	switch mode {
-	case folderUpdateName:
-		return req.Name != nil && req.ParentID == nil && req.DefaultTTLDays == nil && !req.ClearTTL
-	case folderUpdateMove:
-		return req.Name == nil && req.ParentID != nil && req.DefaultTTLDays == nil && !req.ClearTTL
-	case folderUpdateRetention:
-		return req.Name == nil && req.ParentID == nil && (req.DefaultTTLDays != nil || req.ClearTTL)
-	case folderUpdateAll:
-		return req.Name != nil || req.ParentID != nil || req.DefaultTTLDays != nil || req.ClearTTL
-	default:
-		return false
-	}
 }
 
 // Delete moves a subtree to the trash as one unit so restoring a folder also
@@ -301,8 +316,23 @@ func (h *FolderHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	NoContent(w)
 }
 
+// projectFolder finds the folder by the ID in the URL, or by ?path= on a route
+// without one.
 func (h *FolderHandler) projectFolder(w http.ResponseWriter, r *http.Request, project *model.Project) (*model.Folder, bool) {
-	id, err := uuid.Parse(chi.URLParam(r, "id"))
+	rawID := chi.URLParam(r, "id")
+	if rawID == "" {
+		rawPath, ok := queryPath(w, r)
+		if !ok {
+			return nil, false
+		}
+		folder, err := h.operations.FindFolder(r.Context(), requestActor(r, files.ProjectAccess), project, rawPath)
+		if err != nil {
+			writeJSONFileError(w, err, "failed to get folder")
+			return nil, false
+		}
+		return folder, true
+	}
+	id, err := uuid.Parse(rawID)
 	if err != nil {
 		BadRequest(w, "invalid folder ID")
 		return nil, false

@@ -6,6 +6,9 @@ RETURNING *;
 -- name: GetGroupByID :one
 SELECT * FROM groups WHERE id = $1;
 
+-- name: GetGroupByName :one
+SELECT * FROM groups WHERE name = $1;
+
 -- name: GetGroupsByIDs :many
 SELECT * FROM groups WHERE id = ANY(sqlc.arg(ids)::uuid[]);
 

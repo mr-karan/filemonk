@@ -129,7 +129,15 @@ func (h *FileHandler) setUploadFolder(w http.ResponseWriter, r *http.Request, ac
 }
 
 func formBool(w http.ResponseWriter, r *http.Request, name string) (value, ok bool) {
-	switch r.PostFormValue(name) {
+	return strictBool(w, name, r.PostFormValue(name))
+}
+
+func metadataBool(w http.ResponseWriter, metadata map[string]string, name string) (value, ok bool) {
+	return strictBool(w, name, metadata[name])
+}
+
+func strictBool(w http.ResponseWriter, name, raw string) (value, ok bool) {
+	switch raw {
 	case "", "false":
 		return false, true
 	case "true":

@@ -172,6 +172,17 @@ func (r *IncompleteUploadRepository) ReleaseReservation(ctx context.Context, id,
 
 // Delete removes an incomplete upload record. Its staged blocks cascade and
 // their objects are queued for deletion by trigger.
+func (r *IncompleteUploadRepository) SetFolder(ctx context.Context, id, folderID uuid.UUID) error {
+	n, err := r.db.Queries.SetIncompleteUploadFolder(ctx, sqlc.SetIncompleteUploadFolderParams{ID: id, FolderID: folderID})
+	if err != nil {
+		return fmt.Errorf("setting upload folder: %w", err)
+	}
+	if n == 0 {
+		return ErrUploadNotFound
+	}
+	return nil
+}
+
 func (r *IncompleteUploadRepository) Delete(ctx context.Context, id uuid.UUID) error {
 	n, err := r.db.Queries.DeleteIncompleteUpload(ctx, id)
 	if err != nil {

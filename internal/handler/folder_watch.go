@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -80,7 +79,10 @@ func (h *FolderWatchHandler) Watch(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		IncludeSubfolders *bool `json:"include_subfolders"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.IncludeSubfolders == nil {
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if req.IncludeSubfolders == nil {
 		BadRequest(w, "include_subfolders must be true or false")
 		return
 	}

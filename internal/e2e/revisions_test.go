@@ -100,7 +100,7 @@ func TestFileRevisions(t *testing.T) {
 		t.Fatalf("history quota: %d %v", used, err)
 	}
 	url := base + "/files/" + file.ID.String() + "/revisions/" + originalID.String()
-	renameURL := base + "/files/" + file.ID.String() + "/name"
+	renameURL := base + "/files/" + file.ID.String()
 	env.AssertStatus(env.Request(http.MethodPatch, renameURL, map[string]string{"name": "renamed.txt"}, token), http.StatusOK)
 	download := env.Request(http.MethodGet, url+"/download", nil, token)
 	env.AssertStatus(download, http.StatusOK)

@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"encoding/json"
 	"errors"
 	"net/http"
 	"path"
@@ -74,8 +73,7 @@ type CreateWebhookRequest struct {
 
 func (h *WebhookHandler) Create(w http.ResponseWriter, r *http.Request) {
 	var req CreateWebhookRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		BadRequest(w, "invalid request body")
+	if !decodeJSON(w, r, &req) {
 		return
 	}
 	project := middleware.GetProjectFromContext(r.Context())
@@ -99,8 +97,7 @@ func (h *WebhookHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req UpdateWebhookRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		BadRequest(w, "invalid request body")
+	if !decodeJSON(w, r, &req) {
 		return
 	}
 	if req.URL == nil && req.EventTypes == nil && req.Enabled == nil {

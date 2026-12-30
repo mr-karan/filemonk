@@ -94,7 +94,7 @@ func accessChanges(t *testing.T, env *testutil.TestEnv) []auditedChange {
 		}},
 		{"take a permission from a role", []model.AuditAction{model.AuditRoleUpdate}, func(t *testing.T) *http.Request {
 			created := createRole(t, env, adminToken, role("project.read", "file.read"))
-			return auditedRequest(t, adminToken, http.MethodPatch, roles+"/"+created.ID.String(), role("project.read"))
+			return auditedRequest(t, adminToken, http.MethodPatch, roles+"/"+created.ID.String(), map[string]any{"permissions": []string{"project.read"}})
 		}},
 		{"delete a role", []model.AuditAction{model.AuditRoleDelete}, func(t *testing.T) *http.Request {
 			created := createRole(t, env, adminToken, role("project.read"))

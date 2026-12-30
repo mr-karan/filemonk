@@ -50,7 +50,7 @@ func TestFolderRetentionDays(t *testing.T) {
 	}
 }
 
-func TestEntryUpdateRoutesRejectUnrelatedFields(t *testing.T) {
+func TestEntryUpdateRoutes(t *testing.T) {
 	env := handlerTestEnv(t)
 	owner := env.CreateUser("entry-owner@example.com", "Owner", true)
 	project := env.CreateProject(owner, "Entries", "entry-test")
@@ -70,18 +70,19 @@ func TestEntryUpdateRoutesRejectUnrelatedFields(t *testing.T) {
 		body map[string]any
 		want int
 	}{
-		{"folder rename rejects retention", folderURL + "/name", map[string]any{"name": "renamed", "default_ttl_days": 30}, 400},
-		{"folder retention rejects move", folderURL + "/retention", map[string]any{"clear_ttl": true, "parent_id": target.ID}, 400},
 		{"empty folder update", folderURL, map[string]any{}, 400},
-		{"file rename rejects expiry", fileURL + "/name", map[string]any{"name": "renamed.txt", "expires_at": expires}, 400},
-		{"file metadata rejects move", fileURL + "/metadata", map[string]any{"clear_ttl": true, "folder_id": target.ID}, 400},
 		{"empty file update", fileURL, map[string]any{}, 400},
-		{"folder rename", folderURL + "/name", map[string]any{"name": "renamed"}, 200},
-		{"folder move", folderURL + "/move", map[string]any{"parent_id": target.ID}, 200},
-		{"folder retention", folderURL + "/retention", map[string]any{"default_ttl_days": 30}, 200},
-		{"file rename", fileURL + "/name", map[string]any{"name": "renamed.txt"}, 200},
-		{"file move", fileURL + "/move", map[string]any{"folder_id": target.ID}, 200},
-		{"file metadata", fileURL + "/metadata", map[string]any{"expires_at": expires}, 200},
+		{"folder update names an unknown field", folderURL, map[string]any{"name": "renamed", "folder_id": target.ID}, 400},
+		{"file update names an unknown field", fileURL, map[string]any{"name": "renamed.txt", "parent_id": target.ID}, 400},
+		{"folder retention both ways", folderURL, map[string]any{"clear_ttl": true, "default_ttl_days": 5}, 400},
+		{"folder moved two ways", folderURL, map[string]any{"parent_id": target.ID, "parent_path": "/target"}, 400},
+		{"file moved two ways", fileURL, map[string]any{"folder_id": target.ID, "folder_path": "/target"}, 400},
+		{"folder rename", folderURL, map[string]any{"name": "renamed"}, 200},
+		{"folder move", folderURL, map[string]any{"parent_id": target.ID}, 200},
+		{"folder retention", folderURL, map[string]any{"default_ttl_days": 30}, 200},
+		{"file rename", fileURL, map[string]any{"name": "renamed.txt"}, 200},
+		{"file move", fileURL, map[string]any{"folder_id": target.ID}, 200},
+		{"file metadata", fileURL, map[string]any{"expires_at": expires}, 200},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			res := env.Request(http.MethodPatch, tc.path, tc.body, token)

@@ -101,7 +101,7 @@ func TestFolderRenameMovesOnlyItsOwnDescendants(t *testing.T) {
 	deletedChild := env.CreateFolder(project, owner, "deleted-child", &liveChild.ID)
 	trash(deletedChild)
 
-	env.AssertStatus(env.Request(http.MethodPatch, folders+live.ID.String()+"/name",
+	env.AssertStatus(env.Request(http.MethodPatch, folders+live.ID.String(),
 		map[string]string{"name": "b"}, token), http.StatusOK)
 	for _, tc := range []struct {
 		folder *model.Folder

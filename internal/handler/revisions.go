@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"encoding/json"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
@@ -78,7 +77,10 @@ func (h *FileHandler) RestoreRevision(w http.ResponseWriter, r *http.Request) {
 	var input struct {
 		ExpectedRevisionID uuid.UUID `json:"expected_revision_id"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&input); err != nil || input.ExpectedRevisionID == uuid.Nil {
+	if !decodeJSON(w, r, &input) {
+		return
+	}
+	if input.ExpectedRevisionID == uuid.Nil {
 		BadRequest(w, "expected_revision_id is required")
 		return
 	}

@@ -73,6 +73,12 @@ func (m *ProjectMiddleware) LoadProject(next http.Handler) http.Handler {
 // current project. Object handlers that need a narrower scope authorize the
 // loaded folder or file themselves.
 func (m *ProjectMiddleware) RequireAction(action authorization.Action) func(http.Handler) http.Handler {
+	return m.RequireAnyAction(action)
+}
+
+// RequireAnyAction lets through a member who may do at least one of the
+// actions. The handler must then check the one the request needs.
+func (m *ProjectMiddleware) RequireAnyAction(actions ...authorization.Action) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			user := GetUserFromContext(r.Context())
@@ -81,9 +87,15 @@ func (m *ProjectMiddleware) RequireAction(action authorization.Action) func(http
 				httpx.Error(w, http.StatusForbidden, "access denied")
 				return
 			}
-			err := m.authorizer.Require(
-				r.Context(), authorization.PrincipalFromUser(user), action, authorization.ProjectResource(project.ID),
-			)
+			var err error
+			for _, action := range actions {
+				err = m.authorizer.Require(
+					r.Context(), authorization.PrincipalFromUser(user), action, authorization.ProjectResource(project.ID),
+				)
+				if !authorization.IsDenied(err) {
+					break
+				}
+			}
 			if authorization.IsDenied(err) {
 				httpx.Error(w, http.StatusForbidden, "insufficient permissions")
 				return
