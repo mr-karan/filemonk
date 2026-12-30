@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/mr-karan/filemonk/internal/handler"
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
 	"github.com/mr-karan/filemonk/internal/testutil"
@@ -47,10 +48,12 @@ func TestSearchFilters(t *testing.T) {
 		}
 		var response struct {
 			Data repository.ProjectSearchResult `json:"data"`
+			Page handler.Page                   `json:"page"`
 		}
 		if err := json.Unmarshal(rr.Body.Bytes(), &response); err != nil {
 			t.Fatal(err)
 		}
+		response.Data.Total = response.Page.Total
 		return response.Data
 	}
 	t.Run("search returns public file and folder fields", func(t *testing.T) {
@@ -60,13 +63,13 @@ func TestSearchFilters(t *testing.T) {
 			Data struct {
 				Files   []map[string]json.RawMessage
 				Folders []map[string]json.RawMessage
-				Total   int
 			}
+			Page handler.Page
 		}
 		if err := json.Unmarshal(rr.Body.Bytes(), &response); err != nil {
 			t.Fatal(err)
 		}
-		if response.Data.Total != 5 || len(response.Data.Files) != 4 || len(response.Data.Folders) != 1 {
+		if response.Page.Total != 5 || len(response.Data.Files) != 4 || len(response.Data.Folders) != 1 {
 			t.Fatalf("unexpected search response: %s", rr.Body.String())
 		}
 		assertFields := func(item map[string]json.RawMessage, fields []string) {
@@ -82,7 +85,7 @@ func TestSearchFilters(t *testing.T) {
 		}
 		assertFields(response.Data.Files[0], []string{
 			"revision_id", "revision_number", "content_created_at", "id", "folder_id",
-			"name", "size_bytes", "mime_type", "uploaded_by", "created_at", "updated_at",
+			"name", "path", "size_bytes", "mime_type", "uploaded_by", "created_at", "updated_at",
 		})
 		assertFields(response.Data.Folders[0], []string{
 			"id", "project_id", "parent_id", "name", "path", "created_by", "created_at", "updated_at",

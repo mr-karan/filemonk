@@ -35,8 +35,8 @@ func TestProjectOperationsRecordAuditDetails(t *testing.T) {
 	api := "/api/v1/projects/" + project.Slug
 	fileURL := api + "/files/" + file.ID.String()
 
-	env.AssertStatus(env.Request(http.MethodPatch, fileURL+"/name", map[string]string{"name": "review.txt"}, token), http.StatusOK)
-	env.AssertStatus(env.Request(http.MethodPatch, fileURL+"/move", map[string]any{"folder_id": second.ID}, token), http.StatusOK)
+	env.AssertStatus(env.Request(http.MethodPatch, fileURL, map[string]string{"name": "review.txt"}, token), http.StatusOK)
+	env.AssertStatus(env.Request(http.MethodPatch, fileURL, map[string]any{"folder_id": second.ID}, token), http.StatusOK)
 	env.AssertStatus(env.Request(http.MethodGet, fileURL+"/download", nil, token), http.StatusOK)
 	env.AssertStatus(env.Request(http.MethodGet, api+"/download-zip?item=file:"+file.ID.String(), nil, token), http.StatusOK)
 

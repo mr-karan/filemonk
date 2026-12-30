@@ -101,7 +101,7 @@ func TestFolderRenameMovesOnlyItsOwnDescendants(t *testing.T) {
 	deletedChild := env.CreateFolder(project, owner, "deleted-child", &liveChild.ID)
 	trash(deletedChild)
 
-	env.AssertStatus(env.Request(http.MethodPatch, folders+live.ID.String()+"/name",
+	env.AssertStatus(env.Request(http.MethodPatch, folders+live.ID.String(),
 		map[string]string{"name": "b"}, token), http.StatusOK)
 	for _, tc := range []struct {
 		folder *model.Folder
@@ -222,16 +222,18 @@ func TestTUSPublicationReportsChangedExtensionPolicy(t *testing.T) {
 	env.Router.ServeHTTP(response, patch)
 	env.AssertStatus(response, http.StatusUnsupportedMediaType)
 	var payload struct {
-		Code                    string   `json:"code"`
-		Filename                string   `json:"filename"`
-		AllowedExtensions       []string `json:"allowed_extensions"`
-		AllowExtensionlessFiles bool     `json:"allow_extensionless_files"`
+		ErrorType string `json:"error_type"`
+		Data      struct {
+			Filename                string   `json:"filename"`
+			AllowedExtensions       []string `json:"allowed_extensions"`
+			AllowExtensionlessFiles bool     `json:"allow_extensionless_files"`
+		} `json:"data"`
 	}
 	if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil {
 		t.Fatal(err)
 	}
-	if payload.Code != "file_type_not_allowed" || payload.Filename != name ||
-		!slices.Equal(payload.AllowedExtensions, []string{".txt"}) || !payload.AllowExtensionlessFiles {
+	if payload.ErrorType != "file_type_not_allowed" || payload.Data.Filename != name ||
+		!slices.Equal(payload.Data.AllowedExtensions, []string{".txt"}) || !payload.Data.AllowExtensionlessFiles {
 		t.Fatalf("file type rejection omitted policy details: %s", response.Body)
 	}
 }

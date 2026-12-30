@@ -125,7 +125,8 @@ func TestSecurityMailIgnoresPreference(t *testing.T) {
 		t.Fatal(err)
 	}
 	env.AssertStatus(env.Request(http.MethodPut, path, map[string]bool{"enabled": false}, pat), http.StatusForbidden)
-	env.AssertStatus(env.Request(http.MethodPut, path, map[string]any{"enabled": false, "extra": "untrusted"}, token), http.StatusNoContent)
+	env.AssertStatus(env.Request(http.MethodPut, path, map[string]any{"enabled": false, "extra": "untrusted"}, token), http.StatusBadRequest)
+	env.AssertStatus(env.Request(http.MethodPut, path, map[string]any{"enabled": false}, token), http.StatusNoContent)
 	env.AssertStatus(env.Request(http.MethodPut, "/api/v1/users/me/password", map[string]string{"current_password": "password123", "new_password": "changed-password"}, token), http.StatusNoContent)
 	nextMail(t, received, owner.Email, "Your password changed", "UTC", "contact your administrator")
 	_, reset, err := env.UserRepo.CreateInvite(t.Context(), owner.ID, nil, time.Hour, repository.PurposePasswordReset, nil)

@@ -136,8 +136,8 @@ function component({ slug, paths }) {
           // Read every page before deleting, because a deletion moves the rest up.
           const paths = {};
           // eslint-disable-next-line no-await-in-loop
-          for await (const { data } of pages('trash', `/projects/${this.slug}/trash`)) {
-            for (const { id, original_path, deleted_at } of data) {
+          for await (const entries of pages('trash', `/projects/${this.slug}/trash`)) {
+            for (const { id, original_path, deleted_at } of entries) {
               // Skipping what was tried ends the loop when an entry cannot be deleted.
               if (!tried.has(id) && Date.parse(deleted_at) <= Date.parse(newest)) paths[id] = original_path;
             }

@@ -26,7 +26,7 @@ func (h *AuditHandler) RegisterRoutes(r chi.Router) {
 func (h *AuditHandler) List(w http.ResponseWriter, r *http.Request) {
 	project := middleware.GetProjectFromContext(r.Context())
 	if project == nil {
-		NotFound(w, "project not found")
+		NotFound(w, "project")
 		return
 	}
 
@@ -79,5 +79,5 @@ func (h *AuditHandler) List(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	Paginated(w, logs, total, limit, offset)
+	List(w, logs, &Page{Total: total, Limit: limit, Offset: offset})
 }

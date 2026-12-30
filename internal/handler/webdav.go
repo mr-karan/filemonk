@@ -361,7 +361,7 @@ func (h *WebDAVHandler) handlePut(w http.ResponseWriter, r *http.Request) {
 		file, err = h.operations.ReplaceUpload(r.Context(), actor, project, existing.File, input)
 		status = http.StatusNoContent
 	} else {
-		file, err = h.operations.Upload(r.Context(), actor, project, input)
+		file, _, err = h.operations.Upload(r.Context(), actor, project, input)
 	}
 	if body.err == nil {
 		countUpload(r, "webdav", file, err)

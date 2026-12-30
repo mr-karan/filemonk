@@ -52,13 +52,30 @@ func serveSelectionZIP(w http.ResponseWriter, r *http.Request, operations *files
 		backURL = "/p/" + project.Slug
 	}
 
-	raw := r.URL.Query()["item"]
-	if len(raw) == 0 || len(raw) > 200 {
+	raw, paths := r.URL.Query()["item"], r.URL.Query()["path"]
+	if access != files.ProjectAccess && len(paths) > 0 {
+		BadRequest(w, "path needs a project; send item")
+		return
+	}
+	if count := len(raw) + len(paths); count == 0 || count > 200 {
 		BadRequest(w, "select between 1 and 200 files or folders")
 		return
 	}
-	seen := make(map[files.ZIPSelection]bool, len(raw))
-	selection := make([]files.ZIPSelection, 0, len(raw))
+	actor := requestActor(r, access)
+	seen := make(map[files.ZIPSelection]bool, len(raw)+len(paths))
+	selection := make([]files.ZIPSelection, 0, len(raw)+len(paths))
+	for _, rawPath := range paths {
+		kind, id, err := findResource(r, operations, project, rawPath)
+		if err != nil {
+			writeJSONFileError(w, err, "failed to prepare ZIP")
+			return
+		}
+		item := files.ZIPSelection{Kind: kind, ID: id}
+		if !seen[item] {
+			selection = append(selection, item)
+			seen[item] = true
+		}
+	}
 	for _, value := range raw {
 		kind, idText, _ := strings.Cut(value, ":")
 		id, err := uuid.Parse(idText)
@@ -72,7 +89,6 @@ func serveSelectionZIP(w http.ResponseWriter, r *http.Request, operations *files
 			seen[item] = true
 		}
 	}
-	actor := requestActor(r, access)
 	if err := serveZIP(w, r, "user:"+actor.Principal.ID.String(), func(ctx context.Context) (files.ZIP, error) {
 		return operations.SelectionZIP(ctx, actor, project, selection)
 	}); err != nil {

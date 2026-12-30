@@ -63,6 +63,20 @@ var ErrOutsideLink = errors.New("resource is not in this share")
 
 // A link actor carries a link resolved for the request after password checks.
 // Scope is checked here against the live tree, independently of path or ID input.
+// AuthorizeNewLink requires what the link will let strangers do, so that nobody
+// can publish what they cannot open themselves.
+func (o *Operations) AuthorizeNewLink(ctx context.Context, actor Actor, projectID uuid.UUID, kind model.ResourceType, dropsFiles bool) error {
+	action, additional := authorization.ActionFileDownload, []authorization.Action{authorization.ActionFileRead}
+	switch {
+	case dropsFiles:
+		action, additional = authorization.ActionFileUpload, nil
+	case kind == model.ResourceTypeFolder:
+		additional = append(additional, authorization.ActionFolderRead)
+	}
+	_, err := o.require(ctx, actor, authorization.ProjectResource(projectID), action, additional...)
+	return err
+}
+
 func (o *Operations) requireLink(ctx context.Context, actor Actor, resource authorization.Resource, action authorization.Action) error {
 	link := actor.Link
 	if link == nil {

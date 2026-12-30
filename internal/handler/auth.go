@@ -160,7 +160,7 @@ type ProviderInfo struct {
 
 func (h *AuthHandler) ListProviders(w http.ResponseWriter, r *http.Request) {
 	if h.oidcManager == nil {
-		Success(w, []ProviderInfo{})
+		List(w, []ProviderInfo{}, nil)
 		return
 	}
 
@@ -175,7 +175,7 @@ func (h *AuthHandler) ListProviders(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	Success(w, result)
+	List(w, result, nil)
 }
 
 type LoginRequest struct {
@@ -191,8 +191,7 @@ func (h *AuthHandler) LoginWithPassword(w http.ResponseWriter, r *http.Request) 
 	}
 
 	var req LoginRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		BadRequest(w, "invalid request body")
+	if !decodeJSON(w, r, &req) {
 		return
 	}
 
@@ -242,8 +241,7 @@ func (h *AuthHandler) RedeemInvite(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req RedeemInviteRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		BadRequest(w, "invalid request body")
+	if !decodeJSON(w, r, &req) {
 		return
 	}
 
@@ -433,7 +431,7 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 
 	provider, ok := h.oidcManager.GetProvider(providerName)
 	if !ok {
-		NotFound(w, "provider not found")
+		NotFound(w, "provider")
 		return
 	}
 
@@ -469,7 +467,7 @@ func (h *AuthHandler) Callback(w http.ResponseWriter, r *http.Request) {
 
 	provider, ok := h.oidcManager.GetProvider(providerName)
 	if !ok {
-		NotFound(w, "provider not found")
+		NotFound(w, "provider")
 		return
 	}
 
@@ -645,8 +643,7 @@ func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req RefreshRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		BadRequest(w, "invalid request body")
+	if !decodeJSON(w, r, &req) {
 		return
 	}
 
@@ -714,8 +711,7 @@ func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 
 func (h *AuthHandler) Logout(w http.ResponseWriter, r *http.Request) {
 	var req RefreshRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		BadRequest(w, "invalid request body")
+	if !decodeJSON(w, r, &req) {
 		return
 	}
 

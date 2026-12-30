@@ -53,13 +53,13 @@ test('a folder with too many subfolders for one answer still opens', async () =>
   const folders = Array.from({ length: 2500 }, (_, i) => ({ id: `folder-${i}`, name: `Folder ${i}` }));
   const files = Array.from({ length: 3000 }, (_, i) => ({ id: `file-${i}`, name: `${i}.txt` }));
   server = ({ pathname, searchParams }) => {
-    if (pathname.endsWith('/tree')) return Response.json({ error: 'too many folders' }, { status: 400 });
+    if (pathname.endsWith('/tree')) return Response.json({ message: 'too many folders' }, { status: 400 });
     const limit = Number(searchParams.get('limit'));
     const offset = Number(searchParams.get('offset'));
     const page = [...folders, ...files].slice(offset, offset + limit);
     return Response.json({ data: {
-      folders: page.filter(entry => folders.includes(entry)), files: page.filter(entry => files.includes(entry)), total: 5500,
-    } });
+      folders: page.filter(entry => folders.includes(entry)), files: page.filter(entry => files.includes(entry)),
+    }, page: { total: 5500 } });
   };
   const view = await openMove(['folder-7']);
   expect(view.moveTrail).toEqual([{ id: 'root', name: 'Project root' }]);

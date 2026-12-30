@@ -3,6 +3,93 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 FileMonk uses [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+Scripts can work with names: files and folders by path, people by email, and teams by
+name. Every response of the REST API has the same shape.
+
+This release does not change the database, and no setting has to change. **It changes the
+REST API, so update your scripts together with the server.** The website, WebDAV, the MCP
+endpoint and webhooks work as before, and so do resumable uploads that follow the
+documentation. To go back to v0.8.0, start the old version again on the same database, and
+the old scripts with it.
+
+### Changed
+
+- Every JSON response has a `status`, and `data` is always the whole result. For a list,
+  `data` is an array, and `page` beside it has `total`, `limit` and `offset`:
+
+  | Before | Now |
+  |---|---|
+  | `.data.data[]` | `.data[]` |
+  | `.data.total`, `.data.limit`, `.data.offset` | `.page.total`, `.page.limit`, `.page.offset` |
+  | `.error` | `.message` |
+  | `.code` | `.error_type`, on every error |
+  | `.allowed_extensions` and other error details | `.data.allowed_extensions` |
+
+- A `404` names what is missing in `error_type`, such as `folder_not_found` or
+  `project_not_found`. Moving a file or folder into a missing folder, or creating one
+  there, returns `404` instead of `400`.
+- An empty list is `[]`, never `null`. The trash is an array with and without `limit`.
+- `GET /shared` returns `files` and `folders` as one list with one `page`, folders first.
+  `limit` counts both. `file_total` and `folder_total` are gone.
+- A ZIP listing (`?archive=list`) returns the entries as an array in `data`.
+- An upload form with an unknown field, a repeated field or a second file gets a `400`.
+  Before, FileMonk ignored them. This includes `ttl_days` on uploads to shared folders and
+  file-drop links, which never had an effect.
+- `clear_ttl` on `POST /projects/{slug}/files` must be `true` or `false`, and cannot be
+  combined with `ttl_days`. Before, a value such as `True` was ignored and the file expired.
+- One `PATCH` changes a file, and one changes a folder. It needs only the permissions for
+  the fields you send. Before, it needed all of them. The narrower endpoints are gone:
+
+  | Before | Now |
+  |---|---|
+  | `PATCH /files/{id}/name`, `/move`, `/metadata` | `PATCH /files/{id}` with the same body |
+  | `PATCH /folders/{id}/name`, `/move`, `/retention` | `PATCH /folders/{id}` with the same body |
+
+- A JSON body with a field that the endpoint does not know gets a `400` with
+  `unknown_field`. Before, FileMonk ignored a misspelled field and reported success.
+- A `limit` out of range gets a `400` that names the maximum. Before, some lists used a
+  default instead, so a script that counted in its own steps could miss entries.
+- A public link needs the permissions it gives: to read and download for a normal link, and
+  to upload for a file drop. Before, a custom role with only `share.manage` could publish
+  files that its members could not open. The built-in roles are not affected.
+- An unknown URL under `/api/v1` gets a JSON `404` with `route_not_found`, and a wrong
+  method gets a JSON `405`.
+- Folder paths in the contents of a public link start at the shared folder. They used to
+  show the names of the folders above it.
+- Adding a member with a custom role returns the slug of that role. Before, `role` was
+  `viewer`.
+- Changing a custom role keeps the fields you leave out. Sending another `slug` or `scope`
+  gets a `400`. Before, FileMonk ignored it.
+- `clear_ttl` on a resumable upload must be `true` or `false`, and cannot be combined with
+  `ttl_days`. The same holds for `clear_ttl` and `default_ttl_days` on a folder.
+- Replacing a file with the same content through `POST /projects/{slug}/files` keeps the
+  current version and returns `200`. Before, it added a version and returned `201`.
+
+### Added
+
+- Read, download, change and delete a file or folder by its path, such as
+  `GET /projects/{slug}/files/download?path=Reports/2026/q1.pdf`. If someone moves or
+  changes it during a change or delete, the request gets a `409` and does nothing.
+- Uploads, including resumable ones, take `folder_path`, such as `Reports/2026`. With
+  `create_parents=true` they create the folders that are missing.
+- `POST /projects/{slug}/folders` takes `path` and `create_parents`.
+- Moves, search, the folder tree, ZIP downloads, share links and direct shares also take
+  paths.
+- Share with a person by `email` or a team by `name`. Name project members by email, add
+  team members by `email`, and give a team access by `project_slug`.
+- The response to a new share link has its full `url`.
+- `GET /auth/whoami` shows the account and the limits of the token in use.
+- A resumable upload with `conflict_policy` `replace` no longer needs the ID of the file
+  and its version. It finds the file by name.
+- Send `null` to remove a project's storage quota or owner team. Administrators can also
+  clear the quota on the website.
+- Every response has an `X-Trace-ID` header that matches the server log.
+- `expected_revision_id` on `POST /projects/{slug}/files` makes a replacement fail if
+  someone else changed the file first. FileMonk ignored this field before.
+- Files in project responses have their `path`.
+
 ## v0.8.0 - 2026-12-28
 
 Administrators get a Status page that shows whether FileMonk works, how full it is and

@@ -89,8 +89,11 @@ func Parse(values url.Values) (Filters, error) {
 	for name, target := range map[string]*int{"limit": &f.Limit, "offset": &f.Offset} {
 		if value := values.Get(name); value != "" {
 			number, err := strconv.Atoi(value)
-			if err != nil || number < 0 {
-				return f, fmt.Errorf("%s must be a nonnegative integer", name)
+			if err != nil {
+				number = -1
+			}
+			if number < 0 && name == "offset" {
+				return f, fmt.Errorf("offset must be a nonnegative integer")
 			}
 			*target = number
 		}

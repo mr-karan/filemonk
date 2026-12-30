@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"encoding/json"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
@@ -25,11 +24,11 @@ func (h *FileHandler) Revisions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(rows) == 0 {
-		NotFound(w, "file not found")
+		NotFound(w, "file")
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	Success(w, rows)
+	List(w, rows, nil)
 }
 
 func (h *FileHandler) revisionObject(w http.ResponseWriter, r *http.Request) (*model.Project, *model.RevisionObject) {
@@ -50,7 +49,7 @@ func (h *FileHandler) revisionObject(w http.ResponseWriter, r *http.Request) (*m
 		return nil, nil
 	}
 	if file == nil {
-		NotFound(w, "version not found")
+		NotFound(w, "version")
 		return nil, nil
 	}
 	return project, file
@@ -78,7 +77,10 @@ func (h *FileHandler) RestoreRevision(w http.ResponseWriter, r *http.Request) {
 	var input struct {
 		ExpectedRevisionID uuid.UUID `json:"expected_revision_id"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&input); err != nil || input.ExpectedRevisionID == uuid.Nil {
+	if !decodeJSON(w, r, &input) {
+		return
+	}
+	if input.ExpectedRevisionID == uuid.Nil {
 		BadRequest(w, "expected_revision_id is required")
 		return
 	}
@@ -88,5 +90,5 @@ func (h *FileHandler) RestoreRevision(w http.ResponseWriter, r *http.Request) {
 		writeJSONFileError(w, err, "failed to restore version")
 		return
 	}
-	Success(w, current)
+	Success(w, h.withPath(r.Context(), project, current))
 }

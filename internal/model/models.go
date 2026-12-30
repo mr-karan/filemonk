@@ -321,7 +321,9 @@ type ShareLink struct {
 	ProjectID uuid.UUID `json:"-"`
 	// Token is known only on a new link and on a link found by its token.
 	// The database holds a hash of it.
-	Token         string       `json:"token,omitempty"`
+	Token string `json:"token,omitempty"`
+	// URL is the page to send to people. Only the reply to a new link has it.
+	URL           string       `json:"url,omitempty"`
 	ResourceType  ResourceType `json:"resource_type"`
 	ResourceID    uuid.UUID    `json:"resource_id"`
 	PasswordHash  *string      `json:"-"`

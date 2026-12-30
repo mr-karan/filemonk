@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -38,14 +39,12 @@ func TestTrashIsReadInPages(t *testing.T) {
 	for _, offset := range []int{0, 1000, 2000} {
 		page := env.Request(http.MethodGet, url+"?limit=1000&offset="+strconv.Itoa(offset), nil, token)
 		env.AssertStatus(page, http.StatusOK)
-		data, ok := env.ParseResponse(page)["data"].(map[string]any)
-		if !ok {
-			t.Fatal("a page of the trash has no total")
+		body := env.ParseResponse(page)
+		want := map[string]any{"total": 1001.0, "limit": 1000.0, "offset": float64(offset)}
+		if got, _ := body["page"].(map[string]any); !maps.Equal(got, want) {
+			t.Errorf("page at %d reports %v, want %v", offset, got, want)
 		}
-		if data["total"] != float64(1001) || data["limit"] != float64(1000) || data["offset"] != float64(offset) {
-			t.Errorf("page at %d reports total %v, limit %v, offset %v", offset, data["total"], data["limit"], data["offset"])
-		}
-		for _, entry := range data["data"].([]any) {
+		for _, entry := range body["data"].([]any) {
 			paged = append(paged, trashEntry{Name: entry.(map[string]any)["name"].(string)})
 		}
 	}
@@ -53,9 +52,11 @@ func TestTrashIsReadInPages(t *testing.T) {
 		t.Errorf("the pages hold %d entries, want the same ones in the same order as the whole trash", len(paged))
 	}
 
-	for _, query := range []string{"limit=0", "limit=1001", "offset=1"} {
+	for _, query := range []string{"limit=0", "limit=1001"} {
 		assertRefused(t, env.Request(http.MethodGet, url+"?"+query, nil, token), "limit must be between 1 and 1000")
 	}
+
+	assertRefused(t, env.Request(http.MethodGet, url+"?offset=1", nil, token), "offset needs limit, between 1 and 1000")
 
 	trashFolders(9000, "more-")
 	assertRefused(t, env.Request(http.MethodGet, url, nil, token), "limit and offset")

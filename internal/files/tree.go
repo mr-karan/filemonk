@@ -24,11 +24,8 @@ func (o *Operations) CreateFolderAt(ctx context.Context, actor Actor, project *m
 	if !ValidName(name) {
 		return nil, ErrInvalidName
 	}
-	if err := o.deps.Limits.ValidateProjectTTLDays(project, ttl); err != nil {
+	if err := o.validateFolderTTL(project, ttl); err != nil {
 		return nil, err
-	}
-	if ttl != nil && *ttl <= 0 {
-		return nil, ErrInvalidTTL
 	}
 	if parentID == nil {
 		if _, err := o.require(ctx, actor, authorization.ProjectResource(project.ID), authorization.ActionFolderCreate); err != nil {
@@ -60,6 +57,16 @@ func (o *Operations) CreateFolderAt(ctx context.Context, actor Actor, project *m
 	return folder, nil
 }
 
+func (o *Operations) validateFolderTTL(project *model.Project, ttl *int) error {
+	if err := o.deps.Limits.ValidateProjectTTLDays(project, ttl); err != nil {
+		return err
+	}
+	if ttl != nil && *ttl <= 0 {
+		return ErrInvalidTTL
+	}
+	return nil
+}
+
 func fileChangeActions(changes repository.FileChanges) []authorization.Action {
 	var actions []authorization.Action
 	if changes.Name != nil {
@@ -75,6 +82,12 @@ func fileChangeActions(changes repository.FileChanges) []authorization.Action {
 }
 
 func (o *Operations) ChangeFile(ctx context.Context, actor Actor, project *model.Project, previous *model.File, changes repository.FileChanges) (*model.File, error) {
+	return o.ChangeFileAt(ctx, actor, project, previous, "", changes)
+}
+
+// ChangeFileAt fails if the file is no longer in the folder at parentPath. An
+// empty parentPath allows any folder.
+func (o *Operations) ChangeFileAt(ctx context.Context, actor Actor, project *model.Project, previous *model.File, parentPath string, changes repository.FileChanges) (*model.File, error) {
 	actions := fileChangeActions(changes)
 	if len(actions) == 0 {
 		return nil, ErrNoChanges
@@ -83,10 +96,10 @@ func (o *Operations) ChangeFile(ctx context.Context, actor Actor, project *model
 	if err != nil {
 		return nil, err
 	}
-	return o.applyFileChanges(ctx, actor, project, previous, changes, nil, role, actions)
+	return o.applyFileChanges(ctx, actor, project, previous, parentPath, changes, nil, role, actions)
 }
 
-func (o *Operations) applyFileChanges(ctx context.Context, actor Actor, project *model.Project, previous *model.File, changes repository.FileChanges, move *repository.EntryMove, role string, actions []authorization.Action) (*model.File, error) {
+func (o *Operations) applyFileChanges(ctx context.Context, actor Actor, project *model.Project, previous *model.File, parentPath string, changes repository.FileChanges, move *repository.EntryMove, role string, actions []authorization.Action) (*model.File, error) {
 	if changes.Name != nil && !ValidName(*changes.Name) {
 		return nil, ErrInvalidName
 	}
@@ -134,8 +147,14 @@ func (o *Operations) applyFileChanges(ctx context.Context, actor Actor, project 
 		check = authorization.AllFileMutationChecks(check, atFile(previous, path.Dir(move.SourcePath)))
 		file, err = o.deps.Tree.MoveFile(ctx, project.ID, previous.ID, *move, policy.Allows, check, audit)
 	} else {
+		if parentPath != "" {
+			check = authorization.AllFileMutationChecks(check, atFile(previous, parentPath))
+		}
 		changes.NameAllowed = policy.Allows
 		file, err = o.deps.Tree.UpdateFile(ctx, project.ID, previous.ID, changes, check, audit)
+		if errors.Is(err, repository.ErrMovePathChanged) {
+			err = ErrFolderMoved
+		}
 	}
 	if errors.Is(err, repository.ErrFileNameNotAllowed) {
 		name := changes.Name
@@ -165,6 +184,12 @@ func folderChangeActions(changes repository.FolderChanges) []authorization.Actio
 }
 
 func (o *Operations) ChangeFolder(ctx context.Context, actor Actor, project *model.Project, previous *model.Folder, changes repository.FolderChanges) (*model.Folder, error) {
+	return o.ChangeFolderAt(ctx, actor, project, previous, "", changes)
+}
+
+// ChangeFolderAt fails if the folder is no longer at folderPath. An empty
+// folderPath allows any place.
+func (o *Operations) ChangeFolderAt(ctx context.Context, actor Actor, project *model.Project, previous *model.Folder, folderPath string, changes repository.FolderChanges) (*model.Folder, error) {
 	resource := authorization.FolderResource(project.ID, previous.ID)
 	actions := folderChangeActions(changes)
 	if len(actions) == 0 {
@@ -174,10 +199,10 @@ func (o *Operations) ChangeFolder(ctx context.Context, actor Actor, project *mod
 	if err != nil {
 		return nil, err
 	}
-	return o.applyFolderChanges(ctx, actor, project, previous, changes, nil, role, actions)
+	return o.applyFolderChanges(ctx, actor, project, previous, folderPath, changes, nil, role, actions)
 }
 
-func (o *Operations) applyFolderChanges(ctx context.Context, actor Actor, project *model.Project, previous *model.Folder, changes repository.FolderChanges, move *repository.EntryMove, role string, actions []authorization.Action) (*model.Folder, error) {
+func (o *Operations) applyFolderChanges(ctx context.Context, actor Actor, project *model.Project, previous *model.Folder, folderPath string, changes repository.FolderChanges, move *repository.EntryMove, role string, actions []authorization.Action) (*model.Folder, error) {
 	if changes.Name != nil && !ValidName(*changes.Name) {
 		return nil, ErrInvalidName
 	}
@@ -187,7 +212,7 @@ func (o *Operations) applyFolderChanges(ctx context.Context, actor Actor, projec
 	if !changes.ClearTTL && changes.DefaultTTLDays != nil && *changes.DefaultTTLDays <= 0 {
 		return nil, ErrInvalidTTL
 	}
-	check := folderCheck(actor, actions[0], actions[1:]...)
+	check := atFolder(folderPath, folderCheck(actor, actions[0], actions[1:]...))
 	audit := func(folder *repository.FolderChangeResult) *model.AuditLog {
 		action := model.AuditFolderMetadata
 		if changes.Name != nil {
@@ -211,6 +236,9 @@ func (o *Operations) applyFolderChanges(ctx context.Context, actor Actor, projec
 		folder, err = o.deps.Tree.MoveFolder(ctx, project.ID, previous.ID, *move, check, audit)
 	} else {
 		folder, err = o.deps.Tree.UpdateFolder(ctx, project.ID, previous.ID, changes, check, audit)
+		if errors.Is(err, repository.ErrMovePathChanged) {
+			err = ErrFolderMoved
+		}
 	}
 	if err != nil {
 		return nil, err

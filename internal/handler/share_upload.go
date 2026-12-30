@@ -27,7 +27,7 @@ func (h *ShareHandler) uploadToLink(w http.ResponseWriter, r *http.Request, shar
 		return
 	}
 	if folder == nil {
-		NotFound(w, "share link not found")
+		NotFound(w, "share link")
 		return
 	}
 
@@ -57,7 +57,7 @@ func (h *ShareHandler) uploadToLink(w http.ResponseWriter, r *http.Request, shar
 	}
 
 	actor := linkActor(r, share)
-	record, err := h.operations.Upload(r.Context(), actor, project, files.Upload{
+	record, _, err := h.operations.Upload(r.Context(), actor, project, files.Upload{
 		FolderID: folder.ID, Name: name, Size: header.Size, MimeType: header.Header.Get("Content-Type"), Body: part,
 	})
 	countUpload(r, "share_link", record, err)

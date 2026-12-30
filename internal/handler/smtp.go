@@ -1,7 +1,8 @@
 package handler
 
 import (
-	"encoding/json"
+	"bufio"
+	"io"
 	"net/http"
 	"net/mail"
 	"strings"
@@ -60,8 +61,7 @@ func (h *SMTPHandler) Save(w http.ResponseWriter, r *http.Request) {
 	actor := middleware.GetUserFromContext(r.Context())
 
 	var req SMTPRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		BadRequest(w, "invalid request body")
+	if !decodeJSON(w, r, &req) {
 		return
 	}
 
@@ -233,8 +233,13 @@ func (h *SMTPHandler) Test(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req TestRequest
-	if r.Body != nil {
-		_ = json.NewDecoder(r.Body).Decode(&req)
+	// The body is optional.
+	body := bufio.NewReader(r.Body)
+	if _, err := body.Peek(1); err != io.EOF { //nolint:errorlint // Peek returns io.EOF itself.
+		r.Body = io.NopCloser(body)
+		if !decodeJSON(w, r, &req) {
+			return
+		}
 	}
 	to := strings.ToLower(strings.TrimSpace(req.To))
 	if to == "" {

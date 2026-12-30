@@ -2,7 +2,7 @@ package handler
 
 import (
 	"cmp"
-	"math"
+	"fmt"
 	"net/http"
 	"strconv"
 
@@ -11,38 +11,40 @@ import (
 
 const maxFolderPage = 1000
 
+// pageParams refuses a bad limit instead of using a default, because a client
+// that steps by its own limit would skip the entries in between.
 func pageParams(w http.ResponseWriter, r *http.Request, defaultLimit, maxLimit int) (limit, offset int, ok bool) {
 	query := r.URL.Query()
-	limit, _ = strconv.Atoi(query.Get("limit"))
-	offset, _ = strconv.Atoi(query.Get("offset"))
-	if limit <= 0 || limit > maxLimit {
-		limit = defaultLimit
+	limit = defaultLimit
+	if query.Has("limit") {
+		var err error
+		if limit, err = strconv.Atoi(query.Get("limit")); err != nil || limit < 1 || limit > maxLimit {
+			BadRequest(w, fmt.Sprintf("limit must be between 1 and %d", maxLimit))
+			return 0, 0, false
+		}
 	}
 	// The queries take a 32-bit offset, so a larger one would wrap to negative.
-	if offset < 0 || offset > math.MaxInt32 {
+	start, err := strconv.ParseInt(cmp.Or(query.Get("offset"), "0"), 10, 32)
+	if err != nil || start < 0 {
 		BadRequest(w, "offset is out of range")
 		return 0, 0, false
 	}
-	return limit, offset, true
+	return limit, int(start), true
 }
 
-// listingPage returns nil if the request asks for the whole folder. It refuses a
-// bad limit instead of using a default, because a client that steps by its own
-// limit would skip the entries in between.
+// listingPage returns nil if the request asks for the whole folder.
 func listingPage(w http.ResponseWriter, r *http.Request) (page *listing.Page, ok bool) {
 	query := r.URL.Query()
 	if !query.Has("limit") && !query.Has("offset") {
 		return nil, true
 	}
-	limit, err := strconv.Atoi(query.Get("limit"))
-	if err != nil || limit < 1 || limit > maxFolderPage {
-		BadRequest(w, "limit must be between 1 and 1000")
+	if !query.Has("limit") {
+		BadRequest(w, fmt.Sprintf("offset needs limit, between 1 and %d", maxFolderPage))
 		return nil, false
 	}
-	offset, err := strconv.ParseInt(cmp.Or(query.Get("offset"), "0"), 10, 32)
-	if err != nil || offset < 0 {
-		BadRequest(w, "offset is out of range")
+	limit, offset, ok := pageParams(w, r, maxFolderPage, maxFolderPage)
+	if !ok {
 		return nil, false
 	}
-	return &listing.Page{Limit: limit, Offset: int(offset)}, true
+	return &listing.Page{Limit: limit, Offset: offset}, true
 }

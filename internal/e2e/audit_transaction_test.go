@@ -116,13 +116,13 @@ func auditedChanges(t *testing.T, env *testutil.TestEnv) []auditedChange {
 			return upload(t, base+"/files", ownerToken)
 		}},
 		{"rename a file", []model.AuditAction{model.AuditFileRename}, func(*testing.T) *http.Request {
-			return api(http.MethodPatch, "/files/"+newFile(root).ID.String()+"/name", map[string]any{"name": name("renamed")})
+			return api(http.MethodPatch, "/files/"+newFile(root).ID.String(), map[string]any{"name": name("renamed")})
 		}},
 		{"move a file", []model.AuditAction{model.AuditFileMove}, func(*testing.T) *http.Request {
-			return api(http.MethodPatch, "/files/"+newFile(root).ID.String()+"/move", map[string]any{"folder_id": newFolder(root).ID})
+			return api(http.MethodPatch, "/files/"+newFile(root).ID.String(), map[string]any{"folder_id": newFolder(root).ID})
 		}},
 		{"edit file metadata", []model.AuditAction{model.AuditFileMetadata}, func(*testing.T) *http.Request {
-			return api(http.MethodPatch, "/files/"+newFile(root).ID.String()+"/metadata", map[string]any{"metadata": map[string]string{"key": "value"}})
+			return api(http.MethodPatch, "/files/"+newFile(root).ID.String(), map[string]any{"metadata": map[string]string{"key": "value"}})
 		}},
 		{"rename and move a file", []model.AuditAction{model.AuditFileMove}, func(*testing.T) *http.Request {
 			return api(http.MethodPatch, "/files/"+newFile(root).ID.String(), map[string]any{"name": name("renamed"), "folder_id": newFolder(root).ID})
@@ -153,13 +153,13 @@ func auditedChanges(t *testing.T, env *testutil.TestEnv) []auditedChange {
 			return api(http.MethodPost, "/folders", map[string]any{"name": name("created")})
 		}},
 		{"rename a folder", []model.AuditAction{model.AuditFolderRename}, func(*testing.T) *http.Request {
-			return api(http.MethodPatch, "/folders/"+newFolder(root).ID.String()+"/name", map[string]any{"name": name("renamed")})
+			return api(http.MethodPatch, "/folders/"+newFolder(root).ID.String(), map[string]any{"name": name("renamed")})
 		}},
 		{"move a folder", []model.AuditAction{model.AuditFolderMove}, func(*testing.T) *http.Request {
-			return api(http.MethodPatch, "/folders/"+newFolder(root).ID.String()+"/move", map[string]any{"parent_id": newFolder(root).ID})
+			return api(http.MethodPatch, "/folders/"+newFolder(root).ID.String(), map[string]any{"parent_id": newFolder(root).ID})
 		}},
 		{"change folder retention", []model.AuditAction{model.AuditFolderMetadata}, func(*testing.T) *http.Request {
-			return api(http.MethodPatch, "/folders/"+newFolder(root).ID.String()+"/retention", map[string]any{"default_ttl_days": 5})
+			return api(http.MethodPatch, "/folders/"+newFolder(root).ID.String(), map[string]any{"default_ttl_days": 5})
 		}},
 		{"rename and move a folder", []model.AuditAction{model.AuditFolderMove}, func(*testing.T) *http.Request {
 			return api(http.MethodPatch, "/folders/"+newFolder(root).ID.String(), map[string]any{"name": name("renamed"), "parent_id": newFolder(root).ID})

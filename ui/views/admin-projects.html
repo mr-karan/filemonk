@@ -156,12 +156,7 @@
 							{{ template "quota-units" "GiB" }}
 						</select>
 					</div>
-					<small data-hint x-show="target.quota === null">
-						Once set, a quota can be changed but not removed.
-					</small>
-					<small data-hint x-show="target.quota !== null">
-						Uploads stop when the project reaches this size.
-					</small>
+					<small data-hint>Uploads stop when the project reaches this size. Leave blank for no limit.</small>
 				</label>
 
 				<label data-field>

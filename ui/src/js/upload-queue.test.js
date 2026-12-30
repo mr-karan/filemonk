@@ -10,7 +10,7 @@ test('a batch uploads three files at a time unless two could compete', async () 
     },
     document: { addEventListener: (type, listener) => type === 'alpine:init' && listeners.push(listener) },
     sessionStorage: { getItem() { return null; } },
-    fetch: async () => Response.json({ data: { files: [], folders: [{ name: 'Docs' }] } }),
+    fetch: async () => Response.json({ data: { files: [], folders: [{ name: 'Docs' }] }, page: { total: 1 } }),
   };
   for (const [key, value] of Object.entries(browser)) {
     Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });

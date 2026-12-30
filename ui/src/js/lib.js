@@ -5,8 +5,7 @@ export async function searchUsers(query, limit, options) {
   const q = query.trim();
   if (!q) return [];
 
-  const result = await api('usersearch', `/users/search?q=${encodeURIComponent(q)}&limit=${limit}`, 'GET', null, options);
-  return result?.data ?? [];
+  return api('usersearch', `/users/search?q=${encodeURIComponent(q)}&limit=${limit}`, 'GET', null, options);
 }
 
 // Object spread *invokes* a getter and copies the resulting value, which

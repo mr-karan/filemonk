@@ -80,7 +80,7 @@ func TestStatusCountsWhatIsStored(t *testing.T) {
 			file := env.CreateFile(root, admin, name, []byte(strings.Repeat("x", size)))
 			if strings.HasSuffix(name, "version") {
 				res := sendStorageRequest(env, fileTTLMultipart(t, path, token, name, "", map[string]string{
-					"folder_id": root.ID.String(), "conflict_policy": "replace", "replace_file_id": file.ID.String(),
+					"folder_id": root.ID.String(), "conflict_policy": "replace", "expected_revision_id": file.RevisionID.String(),
 				}))
 				env.AssertStatus(res, http.StatusCreated)
 			}

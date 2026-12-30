@@ -273,14 +273,12 @@ func TestPersonalWorkspaceContentRequiresOwnershipOrExplicitShare(t *testing.T) 
 	adminList := env.Request(http.MethodGet, adminPersonalWorkspaceAPI, nil, adminPAT)
 	env.AssertStatus(adminList, http.StatusOK)
 	var listed struct {
-		Data struct {
-			Data []repository.PersonalWorkspaceSummary
-		}
+		Data []repository.PersonalWorkspaceSummary
 	}
 	if err := json.Unmarshal(adminList.Body.Bytes(), &listed); err != nil {
 		t.Fatal(err)
 	}
-	if rows := listed.Data.Data; len(rows) != 1 || rows[0].OwnerID != owner.ID ||
+	if rows := listed.Data; len(rows) != 1 || rows[0].OwnerID != owner.ID ||
 		rows[0].FileCount != 1 || rows[0].StorageUsed != file.SizeBytes+int64(len(replacement)) || rows[0].QuotaBytes != 1024 {
 		t.Errorf("admin workspace metadata = %+v", rows)
 	}
@@ -362,16 +360,19 @@ func TestPersonalWorkspaceUploadLifetimes(t *testing.T) {
 	started := time.Now().UTC()
 	file := upload(path+"/files", ownerToken, name, "", fields)
 	assertFileTTL(t, file.ExpiresAt, started, 3)
-	metadata := path + "/files/" + file.ID.String() + "/metadata"
+	metadata := path + "/files/" + file.ID.String()
 	started = time.Now().UTC()
 	env.AssertStatus(env.Request(http.MethodPatch, metadata, map[string]int{"ttl_days": 4}, ownerToken), http.StatusOK)
 	file = getFile(name)
 	assertFileTTL(t, file.ExpiresAt, started, 4)
 
 	fields["conflict_policy"] = "replace"
-	version := upload(path+"/files", ownerToken, name, "", fields)
-	if version.RevisionID == file.RevisionID || version.ExpiresAt == nil || !version.ExpiresAt.Equal(*file.ExpiresAt) {
-		t.Fatalf("upload should create a version and keep the existing expiry: %+v", version)
+	repeated := httptest.NewRecorder()
+	env.Router.ServeHTTP(repeated, fileTTLMultipart(t, path+"/files", ownerToken, name, "", fields))
+	env.AssertStatus(repeated, http.StatusOK)
+	version := getFile(name)
+	if version.RevisionID != file.RevisionID || version.ExpiresAt == nil || !version.ExpiresAt.Equal(*file.ExpiresAt) {
+		t.Fatalf("the same content should keep the version and its expiry: %+v", version)
 	}
 	started = time.Now().UTC()
 	shorter := upload(path+"/files", ownerToken, name, "2", fields)
@@ -381,10 +382,10 @@ func TestPersonalWorkspaceUploadLifetimes(t *testing.T) {
 		"personal_workspaces_enabled": false, "max_ttl_days": 2, "personal_default_ttl_days": 2,
 	})
 	started = time.Now().UTC()
-	sharedFile := upload("/api/v1/shared/folders/"+folder.ID.String()+"/files", guestToken, "shared.txt", "1", nil)
+	sharedFile := upload("/api/v1/shared/folders/"+folder.ID.String()+"/files", guestToken, "shared.txt", "", nil)
 	assertFileTTL(t, sharedFile.ExpiresAt, started, 2)
 	started = time.Now().UTC()
-	droppedFile := upload("/api/v1/s/"+drop+"/upload", "", "drop.txt", "clear", nil)
+	droppedFile := upload("/api/v1/s/"+drop+"/upload", "", "drop.txt", "", nil)
 	assertFileTTL(t, droppedFile.ExpiresAt, started, 2)
 }
 

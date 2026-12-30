@@ -49,7 +49,7 @@ func TestCustomRolePermissionsAndAssignment(t *testing.T) {
 	if err := json.Unmarshal(rr.Body.Bytes(), &assignment); err != nil {
 		t.Fatal(err)
 	}
-	if assignment.Data.Role != model.RoleViewer || assignment.Data.RoleID != readerRole.ID {
+	if string(assignment.Data.Role) != readerRole.Slug || assignment.Data.RoleID != readerRole.ID {
 		t.Fatalf("unexpected custom role assignment response: %s", rr.Body.String())
 	}
 
@@ -79,16 +79,14 @@ func TestCustomRolePermissionsAndAssignment(t *testing.T) {
 	env.AssertStatus(rr, http.StatusCreated)
 	metadataToken := env.GetToken(metadataEditor)
 	expiresAt := time.Now().Add(24 * time.Hour).UTC().Format(time.RFC3339)
-	env.AssertStatus(env.Request(http.MethodPatch, filePath+"/metadata", map[string]any{
-		"expires_at": expiresAt,
-	}, metadataToken), http.StatusOK)
-	env.AssertStatus(env.Request(http.MethodPatch, filePath+"/name", map[string]any{
-		"name": "renamed.txt",
-	}, metadataToken), http.StatusForbidden)
-	// The compatibility endpoint requires every file-update permission, so it
-	// cannot be used to bypass the field-specific routes.
 	env.AssertStatus(env.Request(http.MethodPatch, filePath, map[string]any{
 		"expires_at": expiresAt,
+	}, metadataToken), http.StatusOK)
+	env.AssertStatus(env.Request(http.MethodPatch, filePath, map[string]any{
+		"name": "renamed.txt",
+	}, metadataToken), http.StatusForbidden)
+	env.AssertStatus(env.Request(http.MethodPatch, filePath, map[string]any{
+		"expires_at": expiresAt, "name": "renamed.txt",
 	}, metadataToken), http.StatusForbidden)
 
 	managerRole := createRole(t, env, adminToken, map[string]any{

@@ -1,9 +1,10 @@
 package handler
 
 import (
-	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -42,7 +43,7 @@ func NewMemberHandler(
 func (h *MemberHandler) List(w http.ResponseWriter, r *http.Request) {
 	project := middleware.GetProjectFromContext(r.Context())
 	if project == nil {
-		NotFound(w, "project not found")
+		NotFound(w, "project")
 		return
 	}
 
@@ -52,7 +53,7 @@ func (h *MemberHandler) List(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	Success(w, members)
+	List(w, members, nil)
 }
 
 type AddMemberRequest struct {
@@ -64,15 +65,14 @@ type AddMemberRequest struct {
 func (h *MemberHandler) Add(w http.ResponseWriter, r *http.Request) {
 	project := middleware.GetProjectFromContext(r.Context())
 	if project == nil {
-		NotFound(w, "project not found")
+		NotFound(w, "project")
 		return
 	}
 
 	currentUser := middleware.GetUserFromContext(r.Context())
 
 	var req AddMemberRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		BadRequest(w, "invalid request body")
+	if !decodeJSON(w, r, &req) {
 		return
 	}
 
@@ -102,7 +102,7 @@ func (h *MemberHandler) Add(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if user == nil {
-		NotFound(w, "user not found")
+		NotFound(w, "user")
 		return
 	}
 
@@ -148,14 +148,6 @@ func (h *MemberHandler) Add(w http.ResponseWriter, r *http.Request) {
 		ProjectMember: *member,
 		User:          user,
 	}
-	// For compatibility, role is viewer for custom assignments in the creation
-	// response. role_id and role_name identify the assigned role.
-	switch memberWithUser.Role {
-	case model.RoleAdmin, model.RoleEditor, model.RoleUploader, model.RoleViewer:
-	default:
-		memberWithUser.Role = model.RoleViewer
-	}
-
 	h.mail.SendProjectAdded(currentUser, *member)
 	Created(w, memberWithUser)
 }
@@ -168,16 +160,14 @@ type UpdateRoleRequest struct {
 func (h *MemberHandler) UpdateRole(w http.ResponseWriter, r *http.Request) {
 	project := middleware.GetProjectFromContext(r.Context())
 	if project == nil {
-		NotFound(w, "project not found")
+		NotFound(w, "project")
 		return
 	}
 
 	currentUser := middleware.GetUserFromContext(r.Context())
 
-	userIDStr := chi.URLParam(r, "user_id")
-	userID, err := uuid.Parse(userIDStr)
-	if err != nil {
-		BadRequest(w, "invalid user ID")
+	userID, ok := h.memberID(w, r, project)
+	if !ok {
 		return
 	}
 
@@ -187,8 +177,7 @@ func (h *MemberHandler) UpdateRole(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req UpdateRoleRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		BadRequest(w, "invalid request body")
+	if !decodeJSON(w, r, &req) {
 		return
 	}
 
@@ -213,7 +202,7 @@ func (h *MemberHandler) UpdateRole(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if member == nil {
-		NotFound(w, "member not found")
+		NotFound(w, "member")
 		return
 	}
 
@@ -231,7 +220,7 @@ func (h *MemberHandler) UpdateRole(w http.ResponseWriter, r *http.Request) {
 		})
 	}); err != nil {
 		if errors.Is(err, repository.ErrMemberNotFound) {
-			NotFound(w, "member not found")
+			NotFound(w, "member")
 			return
 		}
 		InternalError(w, "failed to update role")
@@ -247,16 +236,14 @@ func (h *MemberHandler) UpdateRole(w http.ResponseWriter, r *http.Request) {
 func (h *MemberHandler) Remove(w http.ResponseWriter, r *http.Request) {
 	project := middleware.GetProjectFromContext(r.Context())
 	if project == nil {
-		NotFound(w, "project not found")
+		NotFound(w, "project")
 		return
 	}
 
 	currentUser := middleware.GetUserFromContext(r.Context())
 
-	userIDStr := chi.URLParam(r, "user_id")
-	userID, err := uuid.Parse(userIDStr)
-	if err != nil {
-		BadRequest(w, "invalid user ID")
+	userID, ok := h.memberID(w, r, project)
+	if !ok {
 		return
 	}
 
@@ -286,6 +273,35 @@ func (h *MemberHandler) Remove(w http.ResponseWriter, r *http.Request) {
 	}
 
 	NoContent(w)
+}
+
+// memberID reads the user from the URL, as an ID or as the email of a member.
+func (h *MemberHandler) memberID(w http.ResponseWriter, r *http.Request, project *model.Project) (uuid.UUID, bool) {
+	raw, err := url.PathUnescape(chi.URLParam(r, "user_id"))
+	if err != nil {
+		BadRequest(w, "invalid user")
+		return uuid.Nil, false
+	}
+	if !strings.Contains(raw, "@") {
+		id, err := uuid.Parse(raw)
+		if err != nil {
+			BadRequest(w, "name the member by email or user ID")
+			return uuid.Nil, false
+		}
+		return id, true
+	}
+	members, err := h.memberRepo.ListByProject(r.Context(), project.ID)
+	if err != nil {
+		InternalError(w, "failed to list members")
+		return uuid.Nil, false
+	}
+	for _, member := range members {
+		if member.User != nil && strings.EqualFold(member.User.Email, raw) {
+			return member.UserID, true
+		}
+	}
+	NotFound(w, "member")
+	return uuid.Nil, false
 }
 
 func previousMemberMetadata(member repository.PreviousMember) model.JSONB {

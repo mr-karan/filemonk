@@ -2,6 +2,8 @@ package files
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -25,14 +27,20 @@ var (
 )
 
 type Upload struct {
-	FolderID       uuid.UUID
-	FolderPath     string
+	FolderID   uuid.UUID
+	FolderPath string
+	// NewFolders are created below the folder once the content is stored, so
+	// that a refused upload leaves none behind. They need FolderPath.
+	NewFolders     []string
 	Name           string
 	Size           int64
 	MimeType       string
 	Body           io.Reader
 	ConflictPolicy model.UploadConflictPolicy
-	TTLDays        *int
+	// ExpectedRevisionID makes a replacement fail unless the file is still at
+	// this revision.
+	ExpectedRevisionID uuid.UUID
+	TTLDays            *int
 }
 
 const (
@@ -92,12 +100,17 @@ func (o *Operations) ParseUploadTTL(project *model.Project, rawDays string, clea
 	return &days, nil
 }
 
-func (o *Operations) Upload(ctx context.Context, actor Actor, project *model.Project, input Upload) (*model.File, error) {
+// Upload also reports whether it stored anything: a replacement with the same
+// content keeps the current version.
+func (o *Operations) Upload(ctx context.Context, actor Actor, project *model.Project, input Upload) (file *model.File, stored bool, err error) {
 	role, err := o.AuthorizeUpload(ctx, actor, project.ID, input.FolderID)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	check := atFolder(input.FolderPath, folderCheck(actor, authorization.ActionFileUpload))
+	check := folderCheck(actor, authorization.ActionFileUpload)
+	if len(input.NewFolders) == 0 {
+		check = atFolder(input.FolderPath, check)
+	}
 	action := model.AuditFileUpload
 	uploader := actor.Principal.ID
 	metadata := model.JSONB{}
@@ -111,44 +124,85 @@ func (o *Operations) Upload(ctx context.Context, actor Actor, project *model.Pro
 		metadata["uploaded_via"] = "share_grant"
 	}
 	if err := o.ValidateUploadName(input.Name); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if err := o.deps.Limits.ValidateProjectTTLDays(project, input.TTLDays); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if err := o.validateSize(ctx, actor, project.ID, input.Size); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if input.MimeType == "" {
 		input.MimeType = "application/octet-stream"
 	}
-	file := &model.File{
+	file = &model.File{
 		ID: repository.NewUUID(), FolderID: input.FolderID, Name: input.Name, SizeBytes: input.Size,
 		MimeType: input.MimeType, StorageKey: storage.NewObjectKey(project.ID), Metadata: metadata, UploadedBy: uploader,
 	}
+	var makeFolders func(context.Context) error
+	if len(input.NewFolders) > 0 {
+		if _, err := o.require(ctx, actor, authorization.FolderResource(project.ID, input.FolderID), authorization.ActionFolderCreate); err != nil {
+			return nil, false, err
+		}
+		permission, createdPath := check, ""
+		makeFolders = func(ctx context.Context) error {
+			folder, err := o.makeFolders(ctx, actor, project, input.FolderID, input.FolderPath, input.NewFolders)
+			if err != nil {
+				return err
+			}
+			file.FolderID, createdPath = folder.ID, folder.Path
+			return nil
+		}
+		check = func(ctx context.Context, current authorization.FolderSnapshot, access authorization.TxAccess) error {
+			return atFolder(createdPath, permission)(ctx, current, access)
+		}
+	}
 	if input.ConflictPolicy == model.UploadConflictReplace {
-		current, err := o.deps.Tree.GetByNameInFolder(ctx, input.FolderID, input.Name)
-		if err != nil {
-			return nil, err
+		var current *model.File
+		if makeFolders == nil {
+			if current, err = o.deps.Tree.GetByNameInFolder(ctx, input.FolderID, input.Name); err != nil {
+				return nil, false, err
+			}
 		}
 		if current != nil {
-			return o.replace(ctx, actor, project, replacement{
-				fileID: current.ID, expected: current.RevisionID, ttl: input.TTLDays, next: file, body: input.Body,
+			expected := current.RevisionID
+			if input.ExpectedRevisionID != uuid.Nil {
+				expected = input.ExpectedRevisionID
+			}
+			if expected == current.RevisionID {
+				same, err := o.hasSameContent(ctx, project, current, input)
+				if err != nil {
+					return nil, false, err
+				}
+				if same {
+					_, err := o.require(ctx, actor, authorization.FileResource(project.ID, current.ID), authorization.ActionFileUpload, authorization.ActionFileDelete)
+					if err != nil {
+						return nil, false, err
+					}
+					return current, false, nil
+				}
+			}
+			file, err := o.replace(ctx, actor, project, replacement{
+				fileID: current.ID, expected: expected, ttl: input.TTLDays, parentPath: input.FolderPath, next: file, body: input.Body,
 				action: action, upload: &input,
 			})
+			return file, err == nil, err
+		}
+		if input.ExpectedRevisionID != uuid.Nil {
+			return nil, false, repository.ErrRevisionConflict
 		}
 	}
 	audit := func(file *repository.FileWithPath) *model.AuditLog {
 		return auditLog(actor, project, role, action, authorization.FileResource(project.ID, file.ID),
 			uploadAuditMetadata(file, input.Name, input.ConflictPolicy, nil))
 	}
-	if err := o.writeNew(ctx, project, file, check, input.Body, "", nil, input.ConflictPolicy, input.TTLDays, audit); err != nil {
+	if err := o.writeNew(ctx, project, file, check, makeFolders, input.Body, "", nil, input.ConflictPolicy, input.TTLDays, audit); err != nil {
 		if actor.Access == LinkAccess && errors.Is(err, repository.ErrUploadFolderGone) {
-			return nil, ErrShareLinkNoLongerUsable
+			return nil, false, ErrShareLinkNoLongerUsable
 		}
-		return nil, err
+		return nil, false, err
 	}
-	return file, nil
+	return file, true, nil
 }
 
 func uploadAuditMetadata(file *repository.FileWithPath, requested string, policy model.UploadConflictPolicy, previous *uuid.UUID) model.JSONB {
@@ -189,8 +243,13 @@ func (o *Operations) validateSize(ctx context.Context, actor Actor, projectID uu
 	return nil
 }
 
-func (o *Operations) writeNew(ctx context.Context, project *model.Project, file *model.File, check authorization.FolderMutationCheck, body io.Reader, sourceKey string, replacement *repository.EntryMove, policy model.UploadConflictPolicy, ttl *int, audit repository.AuditEvent[*repository.FileWithPath]) error {
+func (o *Operations) writeNew(ctx context.Context, project *model.Project, file *model.File, check authorization.FolderMutationCheck, makeFolders func(context.Context) error, body io.Reader, sourceKey string, replacement *repository.EntryMove, policy model.UploadConflictPolicy, ttl *int, audit repository.AuditEvent[*repository.FileWithPath]) error {
 	publish := func(ctx context.Context) error {
+		if makeFolders != nil {
+			if err := makeFolders(ctx); err != nil {
+				return err
+			}
+		}
 		expiresAt, err := o.deps.Limits.ExpiresAt(ctx, project, file.FolderID, ttl)
 		if err != nil {
 			return err
@@ -335,4 +394,46 @@ func (o *Operations) replace(ctx context.Context, actor Actor, project *model.Pr
 		return nil, err
 	}
 	return request.next, nil
+}
+
+// hasSameContent reports whether replacing current with the upload would change
+// nothing. It reads the stored object too, because sending the same file again
+// is also how a person repairs a missing or damaged one.
+func (o *Operations) hasSameContent(ctx context.Context, project *model.Project, current *model.File, input Upload) (bool, error) {
+	body, ok := input.Body.(io.ReadSeeker)
+	if !ok || current.SizeBytes != input.Size || current.MimeType != input.MimeType {
+		return false, nil
+	}
+	limit, err := o.deps.Limits.RevisionExpiresAt(project, input.TTLDays)
+	if err != nil {
+		return false, err
+	}
+	if limit != nil && (current.ExpiresAt == nil || current.ExpiresAt.After(*limit)) {
+		return false, nil
+	}
+	sent, err := checksum(body)
+	if err != nil {
+		return false, fmt.Errorf("reading upload: %w", err)
+	}
+	if _, err := body.Seek(0, io.SeekStart); err != nil {
+		return false, fmt.Errorf("rewinding upload: %w", err)
+	}
+	if sent != current.ChecksumSHA256 {
+		return false, nil
+	}
+	object, err := o.deps.Storage.GetBackendForProject(project).Get(ctx, current.StorageKey)
+	if err != nil {
+		return false, nil
+	}
+	defer func() { _ = object.Close() }()
+	stored, err := checksum(object)
+	return err == nil && stored == sent, nil
+}
+
+func checksum(r io.Reader) (string, error) {
+	hasher := sha256.New()
+	if _, err := io.Copy(hasher, r); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(hasher.Sum(nil)), nil
 }

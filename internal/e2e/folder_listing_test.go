@@ -26,8 +26,12 @@ func readListing(t *testing.T, env *testutil.TestEnv, url, token string) folderL
 	if res.Code != http.StatusOK {
 		t.Fatalf("GET %s returned %d: %s", url, res.Code, res.Body.String())
 	}
-	data := env.ParseResponse(res)["data"].(map[string]any)
-	listing := folderListing{total: data["total"]}
+	body := env.ParseResponse(res)
+	data := body["data"].(map[string]any)
+	var listing folderListing
+	if page, ok := body["page"].(map[string]any); ok {
+		listing.total = page["total"]
+	}
 	for _, kind := range []string{"folders", "files"} {
 		for _, entry := range data[kind].([]any) {
 			listing.names = append(listing.names, entry.(map[string]any)["name"].(string))
@@ -99,9 +103,10 @@ func TestFolderListingPagesFoldersThenFiles(t *testing.T) {
 					t.Errorf("limit %d offset %d = %v, want %v of 4", tc.limit, tc.offset, got, names)
 				}
 			}
-			for _, query := range []string{"limit=0", "limit=-1", "limit=1001", "limit=ten", "limit=", "offset=1"} {
+			for _, query := range []string{"limit=0", "limit=-1", "limit=1001", "limit=ten", "limit="} {
 				assertRefused(t, env.Request(http.MethodGet, url+"?"+query, nil, token), "limit must be between 1 and 1000")
 			}
+			assertRefused(t, env.Request(http.MethodGet, url+"?offset=1", nil, token), "offset needs limit, between 1 and 1000")
 			// 4294967295 does not fit the database's 32-bit offset and wraps to -1.
 			for _, offset := range []string{"-1", "4294967295", "ten"} {
 				assertRefused(t, env.Request(http.MethodGet, url+"?limit=1&offset="+offset, nil, token), "offset is out of range")

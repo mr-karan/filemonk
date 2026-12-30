@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"encoding/json"
 	"errors"
 	"net/http"
 
@@ -51,7 +50,7 @@ func (h *ServiceAccountHandler) List(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	Paginated(w, accounts, total, limit, offset)
+	List(w, accounts, &Page{Total: total, Limit: limit, Offset: offset})
 }
 
 func (h *ServiceAccountHandler) withAccount(next func(http.ResponseWriter, *http.Request, *model.User)) http.HandlerFunc {
@@ -69,7 +68,7 @@ func (h *ServiceAccountHandler) withAccount(next func(http.ResponseWriter, *http
 			return
 		}
 		if user == nil || !user.IsServiceAccount {
-			NotFound(w, "service account not found")
+			NotFound(w, "service account")
 			return
 		}
 
@@ -87,8 +86,7 @@ type CreateServiceAccountRequest struct {
 
 func (h *ServiceAccountHandler) Create(w http.ResponseWriter, r *http.Request) {
 	var req CreateServiceAccountRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		BadRequest(w, "invalid request body")
+	if !decodeJSON(w, r, &req) {
 		return
 	}
 
@@ -125,8 +123,7 @@ type UpdateServiceAccountRequest struct {
 
 func (h *ServiceAccountHandler) update(w http.ResponseWriter, r *http.Request, user *model.User) {
 	var req UpdateServiceAccountRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		BadRequest(w, "invalid request body")
+	if !decodeJSON(w, r, &req) {
 		return
 	}
 
@@ -138,7 +135,7 @@ func (h *ServiceAccountHandler) update(w http.ResponseWriter, r *http.Request, u
 	user, err := h.userRepo.Update(r.Context(), user.ID, repository.UserChanges{Name: req.Name}, serviceAccountRenameEvent(r))
 	if err != nil {
 		if errors.Is(err, repository.ErrUserNotFound) {
-			NotFound(w, "service account not found")
+			NotFound(w, "service account")
 			return
 		}
 		if isDuplicateError(err) {
@@ -159,7 +156,7 @@ func (h *ServiceAccountHandler) delete(w http.ResponseWriter, r *http.Request, u
 			return
 		}
 		if errors.Is(err, repository.ErrUserNotFound) {
-			NotFound(w, "service account not found")
+			NotFound(w, "service account")
 			return
 		}
 		InternalError(w, "failed to delete service account")

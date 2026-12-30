@@ -1,10 +1,10 @@
 package handler
 
 import (
-	"encoding/json"
 	"errors"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
@@ -48,7 +48,7 @@ func (h *RoleHandler) List(w http.ResponseWriter, r *http.Request) {
 		InternalError(w, "failed to list roles")
 		return
 	}
-	Success(w, roles)
+	List(w, roles, nil)
 }
 
 func (h *RoleHandler) ListPermissions(w http.ResponseWriter, r *http.Request) {
@@ -58,7 +58,7 @@ func (h *RoleHandler) ListPermissions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	Success(w, authorization.Catalogue(scope))
+	List(w, authorization.Catalogue(scope), nil)
 }
 
 type roleRequest struct {
@@ -71,8 +71,7 @@ type roleRequest struct {
 
 func (h *RoleHandler) Create(w http.ResponseWriter, r *http.Request) {
 	var req roleRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		BadRequest(w, "invalid request body")
+	if !decodeJSON(w, r, &req) {
 		return
 	}
 
@@ -105,7 +104,7 @@ func (h *RoleHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if existing == nil {
-		NotFound(w, "role not found")
+		NotFound(w, "role")
 		return
 	}
 	if existing.BuiltIn {
@@ -113,15 +112,19 @@ func (h *RoleHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var req roleRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		BadRequest(w, "invalid request body")
+	// Decoding over the current role keeps every field the request omits.
+	req := roleRequest{
+		Slug: existing.Slug, Scope: existing.Scope, DisplayName: existing.DisplayName,
+		Description: existing.Description, Permissions: slices.Clone(existing.Permissions),
+	}
+	if !decodeJSON(w, r, &req) {
 		return
 	}
-	// Scope and slug are stable identifiers because existing assignments and
-	// audit entries refer to them.
-	req.Scope = existing.Scope
-	req.Slug = existing.Slug
+	// Existing assignments and audit entries refer to these.
+	if req.Scope != existing.Scope || req.Slug != existing.Slug {
+		BadRequest(w, "the slug and scope of a role cannot be changed")
+		return
+	}
 	role, err := roleFromRequest(req)
 	if err != nil {
 		BadRequest(w, err.Error())
@@ -132,7 +135,7 @@ func (h *RoleHandler) Update(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		switch {
 		case errors.Is(err, repository.ErrRoleNotFound):
-			NotFound(w, "role not found")
+			NotFound(w, "role")
 		case errors.Is(err, repository.ErrRoleBuiltIn):
 			BadRequest(w, "built-in roles cannot be changed")
 		case isDuplicateError(err):
@@ -157,13 +160,13 @@ func (h *RoleHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if role == nil {
-		NotFound(w, "role not found")
+		NotFound(w, "role")
 		return
 	}
 	if err := h.roles.DeleteRole(r.Context(), id, roleEvent(r, model.AuditRoleDelete, nil)); err != nil {
 		switch {
 		case errors.Is(err, repository.ErrRoleNotFound):
-			NotFound(w, "role not found")
+			NotFound(w, "role")
 		case errors.Is(err, repository.ErrRoleBuiltIn):
 			BadRequest(w, "built-in roles cannot be deleted")
 		case errors.Is(err, repository.ErrRoleInUse):

@@ -184,7 +184,7 @@ test.describe('User invitations', () => {
     await page.context().clearCookies()
     await login(page)
     const users = await (await page.request.get(`/api/v1/users?limit=100`)).json()
-    const created = users.data.data.find((u: { email: string }) => u.email === email)
+    const created = users.data.find((u: { email: string }) => u.email === email)
     expect(created).toBeTruthy()
     await page.request.delete(`/api/v1/users/${created.id}`)
   })

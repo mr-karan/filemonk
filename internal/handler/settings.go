@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -79,8 +80,7 @@ func (h *SettingsHandler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var body json.RawMessage
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		BadRequest(w, "invalid request body")
+	if !decodeJSON(w, r, &body) {
 		return
 	}
 	// refused is why the request is wrong, as opposed to why the save failed.
@@ -105,6 +105,10 @@ func (h *SettingsHandler) Update(w http.ResponseWriter, r *http.Request) {
 			Metadata:     metadata,
 		})
 	}); err != nil {
+		if badBody, ok := errors.AsType[*settingsBodyError](refused); ok {
+			writeDecodeError(w, badBody.error)
+			return
+		}
 		if refused != nil {
 			BadRequest(w, refused.Error())
 			return
@@ -117,14 +121,18 @@ func (h *SettingsHandler) Update(w http.ResponseWriter, r *http.Request) {
 	Success(w, h.settings.Get())
 }
 
+type settingsBodyError struct{ error }
+
 // applySettings changes only the settings that body names.
 func (h *SettingsHandler) applySettings(stored service.Settings, body json.RawMessage, user *model.User) (service.Settings, error) {
 	in := stored
 	in.AllowedFileExtensions = slices.Clone(stored.AllowedFileExtensions)
 	in.AllowedEmailDomains = slices.Clone(stored.AllowedEmailDomains)
 	in.RegistrationEmailDomains = slices.Clone(stored.RegistrationEmailDomains)
-	if err := json.Unmarshal(body, &in); err != nil {
-		return in, errors.New("invalid request body")
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&in); err != nil {
+		return in, &settingsBodyError{err}
 	}
 
 	if stored.PasswordLoginEnabled && !in.PasswordLoginEnabled {
@@ -166,8 +174,7 @@ func (h *SettingsHandler) ApplyFileTTL(w http.ResponseWriter, r *http.Request) {
 		MaxTTLDays         int `json:"max_ttl_days"`
 		PersonalMaxTTLDays int `json:"personal_max_ttl_days"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		BadRequest(w, "invalid request body")
+	if !decodeJSON(w, r, &in) {
 		return
 	}
 	settings := h.settings.Get()
@@ -191,7 +198,7 @@ func (h *SettingsHandler) ApplyFileTTL(w http.ResponseWriter, r *http.Request) {
 	if err := h.jobRunner.RunNow(ctx, repository.FileTTLBackfillJobID); err != nil {
 		slog.WarnContext(ctx, "file lifetime update will run on the next schedule", "error", err)
 	}
-	JSON(w, http.StatusAccepted, Response{Data: map[string]string{"job_id": repository.FileTTLBackfillJobID}})
+	Accepted(w, map[string]string{"job_id": repository.FileTTLBackfillJobID})
 }
 
 // System exposes only the bootstrap configuration redacted by service.SystemInfo.
@@ -206,7 +213,7 @@ func (h *SettingsHandler) ListStorage(w http.ResponseWriter, r *http.Request) {
 		InternalError(w, "failed to load storage locations")
 		return
 	}
-	Success(w, locations)
+	List(w, locations, nil)
 }
 
 func (h *SettingsHandler) CreateStorage(w http.ResponseWriter, r *http.Request) {
@@ -217,8 +224,7 @@ func (h *SettingsHandler) CreateStorage(w http.ResponseWriter, r *http.Request) 
 	}
 
 	var in service.StorageLocationInput
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		BadRequest(w, "invalid request body")
+	if !decodeJSON(w, r, &in) {
 		return
 	}
 
@@ -247,8 +253,7 @@ func (h *SettingsHandler) UpdateStorage(w http.ResponseWriter, r *http.Request) 
 	}
 
 	var in service.StorageLocationInput
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		BadRequest(w, "invalid request body")
+	if !decodeJSON(w, r, &in) {
 		return
 	}
 
@@ -277,8 +282,7 @@ func (h *SettingsHandler) UpdateStorageCredentials(w http.ResponseWriter, r *htt
 	}
 
 	var in service.StorageLocationInput
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		BadRequest(w, "invalid request body")
+	if !decodeJSON(w, r, &in) {
 		return
 	}
 
@@ -294,7 +298,7 @@ func (h *SettingsHandler) UpdateStorageCredentials(w http.ResponseWriter, r *htt
 func storageError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, repository.ErrStorageLocationNotFound):
-		NotFound(w, "storage location not found")
+		NotFound(w, "storage location")
 	case errors.Is(err, service.ErrStorageNotSaved):
 		slog.ErrorContext(r.Context(), "failed to save storage location", "error", err)
 		InternalError(w, "failed to save the storage location")

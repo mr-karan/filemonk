@@ -33,7 +33,7 @@ func (h *ConnectedAppHandler) List(w http.ResponseWriter, r *http.Request) {
 		InternalError(w, "failed to list connected apps")
 		return
 	}
-	Success(w, apps)
+	List(w, apps, nil)
 }
 
 func (h *ConnectedAppHandler) Disconnect(w http.ResponseWriter, r *http.Request) {
@@ -51,7 +51,7 @@ func (h *ConnectedAppHandler) Disconnect(w http.ResponseWriter, r *http.Request)
 		})
 	})
 	if errors.Is(err, repository.ErrConnectedAppNotFound) {
-		NotFound(w, "connected app not found")
+		NotFound(w, "connected app")
 		return
 	}
 	if err != nil {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"slices"
 
 	"github.com/google/uuid"
 
@@ -25,14 +26,27 @@ var (
 type GrantError struct {
 	Kind    error
 	Message string
+	// Missing names what ErrGrantMissing is about, such as user.
+	Missing string
 }
 
 func (e *GrantError) Error() string { return e.Message }
 func (e *GrantError) Unwrap() error { return e.Kind }
 
+func missingGrantTarget(thing, which string) *GrantError {
+	message := thing + " not found"
+	if which != "" {
+		message += ": " + which
+	}
+	return &GrantError{Kind: ErrGrantMissing, Message: message, Missing: thing}
+}
+
+// GrantSubject names a user by ID or Email, or a group by ID or Name.
 type GrantSubject struct {
-	Type model.ShareSubjectType `json:"type"`
-	ID   uuid.UUID              `json:"id"`
+	Type  model.ShareSubjectType `json:"type"`
+	ID    uuid.UUID              `json:"id"`
+	Email string                 `json:"email,omitempty"`
+	Name  string                 `json:"name,omitempty"`
 }
 
 type GrantRequest struct {
@@ -57,11 +71,11 @@ type ShareGrants struct {
 
 func (s *ShareGrants) Create(ctx context.Context, user *model.User, facts model.RequestFacts, project *model.Project, req GrantRequest) ([]*model.ShareGrant, error) {
 	if !req.ResourceType.IsValid() || req.ResourceID == uuid.Nil {
-		return nil, &GrantError{ErrGrantInvalid, "invalid resource"}
+		return nil, &GrantError{Kind: ErrGrantInvalid, Message: "invalid resource"}
 	}
 	role, err := ResolveRole(ctx, s.Roles, authorization.ScopeShare, req.RoleID, req.Role, "viewer")
 	if errors.Is(err, repository.ErrRoleNotFound) {
-		return nil, &GrantError{ErrGrantInvalid, "invalid role"}
+		return nil, &GrantError{Kind: ErrGrantInvalid, Message: "invalid role"}
 	}
 	if err != nil {
 		return nil, fmt.Errorf("resolve share role: %w", err)
@@ -71,10 +85,10 @@ func (s *ShareGrants) Create(ctx context.Context, user *model.User, facts model.
 		return nil, err
 	}
 	if !allowed {
-		return nil, &GrantError{ErrGrantDenied, "cannot grant permissions you do not have"}
+		return nil, &GrantError{Kind: ErrGrantDenied, Message: "cannot grant permissions you do not have"}
 	}
 	if len(req.Subjects) == 0 {
-		return nil, &GrantError{ErrGrantInvalid, "subjects are required"}
+		return nil, &GrantError{Kind: ErrGrantInvalid, Message: "subjects are required"}
 	}
 
 	metadata, err := s.Tree.ResourceAuditMetadata(ctx, project.ID, req.ResourceType, req.ResourceID)
@@ -82,7 +96,10 @@ func (s *ShareGrants) Create(ctx context.Context, user *model.User, facts model.
 		return nil, err
 	}
 	if metadata == nil {
-		return nil, &GrantError{ErrGrantMissing, "resource not found"}
+		return nil, missingGrantTarget("resource", "")
+	}
+	if req.Subjects, err = s.resolveSubjects(ctx, req.Subjects); err != nil {
+		return nil, err
 	}
 	labels, err := s.subjectLabels(ctx, req.Subjects)
 	if err != nil {
@@ -139,11 +156,55 @@ func (s *ShareGrants) Create(ctx context.Context, user *model.User, facts model.
 	return grants, nil
 }
 
+// resolveSubjects gives every subject its ID, and drops one that names the same
+// user or group again.
+func (s *ShareGrants) resolveSubjects(ctx context.Context, subjects []GrantSubject) ([]GrantSubject, error) {
+	resolved := make([]GrantSubject, 0, len(subjects))
+	for _, subject := range subjects {
+		isUser := subject.Type == model.ShareSubjectUser
+		if !isUser && subject.Type != model.ShareSubjectGroup {
+			return nil, &GrantError{Kind: ErrGrantInvalid, Message: "the type of a subject is user or group"}
+		}
+		if (subject.Email != "" && !isUser) || (subject.Name != "" && isUser) {
+			return nil, &GrantError{Kind: ErrGrantInvalid, Message: "use email for a user and name for a group"}
+		}
+		if label := subject.Email + subject.Name; label != "" {
+			if subject.ID != uuid.Nil {
+				return nil, &GrantError{Kind: ErrGrantInvalid, Message: "send id, or email or name, for a subject, not both"}
+			}
+			if isUser {
+				user, err := s.Users.GetByEmail(ctx, subject.Email)
+				if err != nil {
+					return nil, err
+				}
+				if user == nil {
+					return nil, missingGrantTarget("user", label)
+				}
+				subject.ID = user.ID
+			} else {
+				group, err := s.Groups.GetByName(ctx, subject.Name)
+				if err != nil {
+					return nil, err
+				}
+				if group == nil {
+					return nil, missingGrantTarget("group", label)
+				}
+				subject.ID = group.ID
+			}
+		}
+		subject = GrantSubject{Type: subject.Type, ID: subject.ID}
+		if !slices.Contains(resolved, subject) {
+			resolved = append(resolved, subject)
+		}
+	}
+	return resolved, nil
+}
+
 func (s *ShareGrants) subjectLabels(ctx context.Context, subjects []GrantSubject) (map[GrantSubject]string, error) {
 	var userIDs, groupIDs []uuid.UUID
 	for _, subject := range subjects {
 		if !subject.Type.IsValid() || subject.ID == uuid.Nil {
-			return nil, &GrantError{ErrGrantInvalid, "invalid subject"}
+			return nil, &GrantError{Kind: ErrGrantInvalid, Message: "invalid subject"}
 		}
 		if subject.Type == model.ShareSubjectUser {
 			userIDs = append(userIDs, subject.ID)
@@ -159,7 +220,7 @@ func (s *ShareGrants) subjectLabels(ctx context.Context, subjects []GrantSubject
 		}
 		for _, id := range userIDs {
 			if users[id] == nil {
-				return nil, &GrantError{ErrGrantMissing, "user not found: " + id.String()}
+				return nil, missingGrantTarget("user", id.String())
 			}
 			labels[GrantSubject{Type: model.ShareSubjectUser, ID: id}] = users[id].Email
 		}
@@ -171,7 +232,7 @@ func (s *ShareGrants) subjectLabels(ctx context.Context, subjects []GrantSubject
 		}
 		for _, id := range groupIDs {
 			if groups[id] == nil {
-				return nil, &GrantError{ErrGrantMissing, "group not found: " + id.String()}
+				return nil, missingGrantTarget("group", id.String())
 			}
 			labels[GrantSubject{Type: model.ShareSubjectGroup, ID: id}] = groups[id].Name
 		}
@@ -185,7 +246,7 @@ func (s *ShareGrants) Revoke(ctx context.Context, user *model.User, facts model.
 		return err
 	}
 	if grant == nil || grant.ProjectID != project.ID {
-		return &GrantError{ErrGrantMissing, "share grant not found"}
+		return missingGrantTarget("share grant", "")
 	}
 
 	metadata := model.JSONB{

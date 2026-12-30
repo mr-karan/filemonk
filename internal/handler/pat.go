@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -54,8 +53,7 @@ func (h *PersonalAccessTokenHandler) Create(w http.ResponseWriter, r *http.Reque
 
 func (h *PersonalAccessTokenHandler) mint(w http.ResponseWriter, r *http.Request, user *model.User) {
 	var req CreatePATRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		BadRequest(w, "invalid request body")
+	if !decodeJSON(w, r, &req) {
 		return
 	}
 
@@ -92,7 +90,7 @@ func (h *PersonalAccessTokenHandler) mint(w http.ResponseWriter, r *http.Request
 			return
 		}
 		if project == nil {
-			NotFound(w, "project not found")
+			NotFound(w, "project")
 			return
 		}
 
@@ -100,7 +98,7 @@ func (h *PersonalAccessTokenHandler) mint(w http.ResponseWriter, r *http.Request
 		principal.IsInstanceAdmin = false
 		err = h.authorizer.Require(r.Context(), principal, authorization.ActionProjectRead, authorization.ProjectResource(project.ID))
 		if authorization.IsDenied(err) {
-			NotFound(w, "project not found")
+			NotFound(w, "project")
 			return
 		}
 		if err != nil {
@@ -121,6 +119,38 @@ func (h *PersonalAccessTokenHandler) mint(w http.ResponseWriter, r *http.Request
 	Created(w, CreatePATResponse{Token: token, PAT: pat})
 }
 
+// WhoAmI describes the account and the token behind the request. Token is absent
+// for a browser session.
+type WhoAmI struct {
+	User  *model.User                `json:"user"`
+	Token *model.PersonalAccessToken `json:"token,omitempty"`
+}
+
+// WhoAmI also answers a token that is limited to one project, which cannot call
+// /users/me.
+func (h *PersonalAccessTokenHandler) WhoAmI(w http.ResponseWriter, r *http.Request) {
+	reply := WhoAmI{User: middleware.User(r.Context())}
+	if id, ok := middleware.TokenID(r.Context()); ok {
+		token, err := h.patRepo.GetByID(r.Context(), id)
+		if err != nil || token == nil {
+			InternalError(w, "failed to load token")
+			return
+		}
+		if token.ProjectID != nil && token.ProjectSlug == nil {
+			project, err := h.projects.GetByID(r.Context(), *token.ProjectID)
+			if err != nil {
+				InternalError(w, "failed to load project")
+				return
+			}
+			if project != nil {
+				token.ProjectSlug = &project.Slug
+			}
+		}
+		reply.Token = token
+	}
+	Success(w, reply)
+}
+
 func (h *PersonalAccessTokenHandler) List(w http.ResponseWriter, r *http.Request) {
 	h.list(w, r, middleware.User(r.Context()))
 }
@@ -137,7 +167,7 @@ func (h *PersonalAccessTokenHandler) list(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	Paginated(w, tokens, total, limit, offset)
+	List(w, tokens, &Page{Total: total, Limit: limit, Offset: offset})
 }
 
 func (h *PersonalAccessTokenHandler) Revoke(w http.ResponseWriter, r *http.Request) {
@@ -153,7 +183,7 @@ func (h *PersonalAccessTokenHandler) revoke(w http.ResponseWriter, r *http.Reque
 
 	if err := h.patRepo.Revoke(r.Context(), id, user.ID, tokenEvent(r, model.AuditTokenRevoke, user)); err != nil {
 		if errors.Is(err, repository.ErrPersonalAccessTokenNotFound) {
-			NotFound(w, "token not found")
+			NotFound(w, "token")
 			return
 		}
 		InternalError(w, "failed to revoke token")

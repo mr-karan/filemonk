@@ -479,6 +479,23 @@ func (q *Queries) RenewIncompleteUploadLease(ctx context.Context, arg RenewIncom
 	return result.RowsAffected(), nil
 }
 
+const setIncompleteUploadFolder = `-- name: SetIncompleteUploadFolder :execrows
+UPDATE incomplete_uploads SET folder_id = $1 WHERE id = $2
+`
+
+type SetIncompleteUploadFolderParams struct {
+	FolderID uuid.UUID `db:"folder_id" json:"folder_id"`
+	ID       uuid.UUID `db:"id" json:"id"`
+}
+
+func (q *Queries) SetIncompleteUploadFolder(ctx context.Context, arg SetIncompleteUploadFolderParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setIncompleteUploadFolder, arg.FolderID, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const uploadQuotaReservationExpired = `-- name: UploadQuotaReservationExpired :one
 SELECT updated_at <= statement_timestamp() - upload_quota_reservation_ttl()
 FROM incomplete_uploads WHERE id = $1

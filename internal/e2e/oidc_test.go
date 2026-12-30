@@ -294,8 +294,7 @@ func TestOIDCRegistrationCreatesAccountInAllowedDomain(t *testing.T) {
 	// Verify no project memberships.
 	projectsRR := env.Request(http.MethodGet, "/api/v1/projects", nil, env.GetToken(stored))
 	env.AssertStatus(projectsRR, http.StatusOK)
-	page := env.ParseResponse(projectsRR)["data"].(map[string]any)
-	if list := page["data"].([]any); len(list) != 0 {
+	if list := env.ParseResponse(projectsRR)["data"].([]any); len(list) != 0 {
 		t.Errorf("new user has %d projects, want 0", len(list))
 	}
 

@@ -50,7 +50,7 @@ test.describe('Admin group membership', () => {
       await page.goto('/admin/groups')
       const users = await page.request.get(`/api/v1/users/search?q=${encodeURIComponent(OUTSIDER.email)}&limit=10`)
       expect(users.ok(), await users.text()).toBeTruthy()
-      const user = (await users.json()).data.data.find(
+      const user = (await users.json()).data.find(
         (candidate: { email: string }) => candidate.email === OUTSIDER.email,
       )
       if (!user) throw new Error(`test user ${OUTSIDER.email} was not found`)

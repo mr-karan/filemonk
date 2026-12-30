@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"encoding/json"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
@@ -71,12 +70,8 @@ type SharedFolderItem struct {
 }
 
 type SharedListResponse struct {
-	Files       []*SharedFileItem   `json:"files"`
-	Folders     []*SharedFolderItem `json:"folders"`
-	FileTotal   int                 `json:"file_total"`
-	FolderTotal int                 `json:"folder_total"`
-	Limit       int                 `json:"limit"`
-	Offset      int                 `json:"offset"`
+	Files   []*SharedFileItem   `json:"files"`
+	Folders []*SharedFolderItem `json:"folders"`
 }
 
 func (h *SharedHandler) List(w http.ResponseWriter, r *http.Request) {
@@ -87,15 +82,16 @@ func (h *SharedHandler) List(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sharedFiles, fileTotal, err := h.shareRepo.ListSharedFiles(r.Context(), user.ID, limit, offset)
-	if err != nil {
-		InternalError(w, "failed to list shared files")
-		return
-	}
-
 	sharedFolders, folderTotal, err := h.shareRepo.ListSharedFolders(r.Context(), user.ID, limit, offset)
 	if err != nil {
 		InternalError(w, "failed to list shared folders")
+		return
+	}
+
+	// One page covers both lists, folders first, as in a folder listing.
+	sharedFiles, fileTotal, err := h.shareRepo.ListSharedFiles(r.Context(), user.ID, limit-len(sharedFolders), max(0, offset-folderTotal))
+	if err != nil {
+		InternalError(w, "failed to list shared files")
 		return
 	}
 
@@ -126,14 +122,8 @@ func (h *SharedHandler) List(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	Success(w, &SharedListResponse{
-		Files:       files,
-		Folders:     folders,
-		FileTotal:   fileTotal,
-		FolderTotal: folderTotal,
-		Limit:       limit,
-		Offset:      offset,
-	})
+	SuccessPage(w, &SharedListResponse{Files: files, Folders: folders},
+		&Page{Total: folderTotal + fileTotal, Limit: limit, Offset: offset})
 }
 
 func (h *SharedHandler) GetFolder(w http.ResponseWriter, r *http.Request) {
@@ -152,7 +142,7 @@ func (h *SharedHandler) GetFolder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	Success(w, folderContents(folder, contents, page))
+	SuccessPage(w, sharedContents(folder, contents), listedPage(contents, page))
 }
 
 func (h *SharedHandler) GetFile(w http.ResponseWriter, r *http.Request) {
@@ -207,7 +197,7 @@ func (h *SharedHandler) UploadFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	record, err := h.operations.Upload(r.Context(), actor, project, files.Upload{
+	record, _, err := h.operations.Upload(r.Context(), actor, project, files.Upload{
 		FolderID: folder.ID, Name: name, Size: header.Size, MimeType: header.Header.Get("Content-Type"), Body: part,
 	})
 	countUpload(r, "multipart", record, err)
@@ -229,8 +219,7 @@ func (h *SharedHandler) CreateFolder(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req CreateSharedFolderRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		BadRequest(w, "invalid request body")
+	if !decodeJSON(w, r, &req) {
 		return
 	}
 
@@ -256,8 +245,7 @@ func (h *SharedHandler) UpdateFile(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req UpdateSharedFileRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		BadRequest(w, "invalid request body")
+	if !decodeJSON(w, r, &req) {
 		return
 	}
 
@@ -299,8 +287,7 @@ func (h *SharedHandler) UpdateFolder(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req UpdateSharedFolderRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		BadRequest(w, "invalid request body")
+	if !decodeJSON(w, r, &req) {
 		return
 	}
 
@@ -342,7 +329,7 @@ func (h *SharedHandler) sharedFolder(w http.ResponseWriter, r *http.Request) (*m
 		return nil, nil, false
 	}
 	if folder == nil {
-		NotFound(w, "folder not found")
+		NotFound(w, "folder")
 		return nil, nil, false
 	}
 	project, err := h.projectRepo.GetByID(r.Context(), folder.ProjectID)
@@ -351,7 +338,7 @@ func (h *SharedHandler) sharedFolder(w http.ResponseWriter, r *http.Request) (*m
 		return nil, nil, false
 	}
 	if project == nil {
-		NotFound(w, "project not found")
+		NotFound(w, "project")
 		return nil, nil, false
 	}
 	return folder, project, true
@@ -369,7 +356,7 @@ func (h *SharedHandler) sharedFile(w http.ResponseWriter, r *http.Request) (*rep
 		return nil, false
 	}
 	if result == nil {
-		NotFound(w, "file not found")
+		NotFound(w, "file")
 		return nil, false
 	}
 	return result, true
@@ -377,7 +364,7 @@ func (h *SharedHandler) sharedFile(w http.ResponseWriter, r *http.Request) (*rep
 
 func writeSharedReadError(w http.ResponseWriter, err error, fallback string) {
 	if authorization.IsDenied(err) {
-		NotFound(w, "resource not found")
+		NotFound(w, "resource")
 		return
 	}
 	writeJSONFileError(w, err, fallback)

@@ -188,8 +188,7 @@ func TestServiceAccounts_List(t *testing.T) {
 	env.AssertStatus(rr, http.StatusOK)
 
 	resp := env.ParseResponse(rr)
-	paginatedData := resp["data"].(map[string]interface{})
-	accounts := paginatedData["data"].([]interface{})
+	accounts := resp["data"].([]interface{})
 	for _, value := range accounts {
 		account := value.(map[string]any)
 		id, _ := account["id"].(string)
@@ -252,14 +251,12 @@ func TestPAT_ListAndRevoke(t *testing.T) {
 	rr = env.Request("GET", "/api/v1/tokens", nil, token)
 	env.AssertStatus(rr, http.StatusOK)
 	var listed struct {
-		Data struct {
-			Data []model.PersonalAccessToken
-		}
+		Data []model.PersonalAccessToken
 	}
 	if err := json.Unmarshal(rr.Body.Bytes(), &listed); err != nil {
 		t.Fatalf("decode token list: %v", err)
 	}
-	if len(listed.Data.Data) != 1 || listed.Data.Data[0].ID.String() != patID || listed.Data.Data[0].Name != "Token 1" {
+	if len(listed.Data) != 1 || listed.Data[0].ID.String() != patID || listed.Data[0].Name != "Token 1" {
 		t.Fatalf("token list did not contain the created token %s: %s", patID, rr.Body.String())
 	}
 
@@ -461,7 +458,7 @@ func TestSharing_DeleteShare(t *testing.T) {
 	}
 
 	env.AssertStatus(env.Request(http.MethodGet, folderPath, nil, recipientToken), http.StatusNotFound)
-	if shares := listShares(t, env, recipientToken); len(shares.Folders) != 0 || shares.FolderTotal != 0 {
+	if shares := listShares(t, env, recipientToken); len(shares.Folders) != 0 {
 		t.Fatalf("revoked folder remains in the recipient's share list: %+v", shares)
 	}
 }

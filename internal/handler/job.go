@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"encoding/json"
 	"errors"
 	"net/http"
 
@@ -35,7 +34,7 @@ func (h *JobHandler) List(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	Success(w, jobsList)
+	List(w, jobsList, nil)
 }
 
 func (h *JobHandler) Get(w http.ResponseWriter, r *http.Request) {
@@ -47,7 +46,7 @@ func (h *JobHandler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if job == nil {
-		NotFound(w, "job not found")
+		NotFound(w, "job")
 		return
 	}
 
@@ -59,7 +58,7 @@ func (h *JobHandler) RunNow(w http.ResponseWriter, r *http.Request) {
 
 	if err := h.runner.RunNow(r.Context(), jobID); err != nil {
 		if errors.Is(err, jobs.ErrJobNotFound) {
-			NotFound(w, "job not found")
+			NotFound(w, "job")
 			return
 		}
 		InternalError(w, "failed to trigger job")
@@ -77,8 +76,7 @@ func (h *JobHandler) Update(w http.ResponseWriter, r *http.Request) {
 	jobID := chi.URLParam(r, "id")
 
 	var req UpdateJobRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		BadRequest(w, "invalid request body")
+	if !decodeJSON(w, r, &req) {
 		return
 	}
 
@@ -95,7 +93,7 @@ func (h *JobHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if job == nil {
-		NotFound(w, "job not found")
+		NotFound(w, "job")
 		return
 	}
 
@@ -116,5 +114,5 @@ func (h *JobHandler) ListRuns(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	Paginated(w, runs, total, limit, offset)
+	List(w, runs, &Page{Total: total, Limit: limit, Offset: offset})
 }

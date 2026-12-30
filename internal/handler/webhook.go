@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"encoding/json"
 	"errors"
 	"net/http"
 	"path"
@@ -11,6 +10,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
+	"github.com/mr-karan/filemonk/internal/httpx"
 	"github.com/mr-karan/filemonk/internal/middleware"
 	"github.com/mr-karan/filemonk/internal/model"
 	"github.com/mr-karan/filemonk/internal/repository"
@@ -43,7 +43,7 @@ func (h *WebhookHandler) RegisterRoutes(r chi.Router) {
 func (h *WebhookHandler) requireEnabled(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !h.webhooks.Enabled() {
-			NotFound(w, "webhooks are turned off on this server")
+			httpx.Fail(w, http.StatusNotFound, "webhooks_disabled", "webhooks are turned off on this server", nil)
 			return
 		}
 		next.ServeHTTP(w, r)
@@ -63,7 +63,7 @@ func (h *WebhookHandler) List(w http.ResponseWriter, r *http.Request) {
 		InternalError(w, "failed to list webhooks")
 		return
 	}
-	Success(w, endpoints)
+	List(w, endpoints, nil)
 }
 
 type CreateWebhookRequest struct {
@@ -73,8 +73,7 @@ type CreateWebhookRequest struct {
 
 func (h *WebhookHandler) Create(w http.ResponseWriter, r *http.Request) {
 	var req CreateWebhookRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		BadRequest(w, "invalid request body")
+	if !decodeJSON(w, r, &req) {
 		return
 	}
 	project := middleware.GetProjectFromContext(r.Context())
@@ -98,8 +97,7 @@ func (h *WebhookHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req UpdateWebhookRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		BadRequest(w, "invalid request body")
+	if !decodeJSON(w, r, &req) {
 		return
 	}
 	if req.URL == nil && req.EventTypes == nil && req.Enabled == nil {
@@ -186,7 +184,7 @@ func (h *WebhookHandler) Deliveries(w http.ResponseWriter, r *http.Request) {
 		webhookError(w, err, "failed to list webhook deliveries")
 		return
 	}
-	Paginated(w, deliveries, total, limit, offset)
+	List(w, deliveries, &Page{Total: total, Limit: limit, Offset: offset})
 }
 
 func (h *WebhookHandler) Retry(w http.ResponseWriter, r *http.Request) {
@@ -237,9 +235,9 @@ func webhookError(w http.ResponseWriter, err error, fallback string) {
 	case errors.As(err, &input):
 		BadRequest(w, input.Error())
 	case errors.Is(err, repository.ErrWebhookNotFound):
-		NotFound(w, "webhook not found")
+		NotFound(w, "webhook")
 	case errors.Is(err, repository.ErrWebhookDeliveryNotFound):
-		NotFound(w, "delivery not found")
+		NotFound(w, "delivery")
 	case errors.Is(err, service.ErrWebhookNoEncryptionKey):
 		Conflict(w, "this server has no encryption key to store the signing secret with; set settings.encryption_key first")
 	case errors.Is(err, repository.ErrWebhookLimit):

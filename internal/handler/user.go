@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -82,7 +81,7 @@ func (h *UserHandler) List(w http.ResponseWriter, r *http.Request) {
 	for i, user := range users {
 		results[i] = withUserStorage(user, stats[user.ID])
 	}
-	Paginated(w, results, total, limit, offset)
+	List(w, results, &Page{Total: total, Limit: limit, Offset: offset})
 }
 
 func (h *UserHandler) Search(w http.ResponseWriter, r *http.Request) {
@@ -105,7 +104,7 @@ func (h *UserHandler) Search(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	Paginated(w, users, total, limit, offset)
+	List(w, users, &Page{Total: total, Limit: limit, Offset: offset})
 }
 
 type CreateUserRequest struct {
@@ -134,8 +133,7 @@ type InviteResponse struct {
 // to an administrator.
 func (h *UserHandler) Create(w http.ResponseWriter, r *http.Request) {
 	var req CreateUserRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		BadRequest(w, "invalid request body")
+	if !decodeJSON(w, r, &req) {
 		return
 	}
 
@@ -215,7 +213,7 @@ func (h *UserHandler) Invite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if user == nil {
-		NotFound(w, "user not found")
+		NotFound(w, "user")
 		return
 	}
 
@@ -271,7 +269,7 @@ func (h *UserHandler) Invite(w http.ResponseWriter, r *http.Request) {
 		invite, token, err = h.userRepo.CreateInvite(ctx, user.ID, createdBy, inviteTTL, repository.PurposePasswordReset, event)
 	}
 	if errors.Is(err, repository.ErrUserNotFound) {
-		NotFound(w, "user not found")
+		NotFound(w, "user")
 		return
 	}
 	if err != nil {
@@ -307,7 +305,7 @@ func (h *UserHandler) UnlinkIdentity(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if user == nil || user.OIDCSubject == nil {
-		NotFound(w, "identity not found")
+		NotFound(w, "identity")
 		return
 	}
 
@@ -333,7 +331,7 @@ func (h *UserHandler) UnlinkIdentity(w http.ResponseWriter, r *http.Request) {
 		})
 	}); err != nil {
 		if errors.Is(err, repository.ErrUserNotFound) {
-			NotFound(w, "identity not found")
+			NotFound(w, "identity")
 			return
 		}
 		InternalError(w, "failed to unlink identity")
@@ -374,7 +372,7 @@ func (h *UserHandler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if user == nil {
-		NotFound(w, "user not found")
+		NotFound(w, "user")
 		return
 	}
 
@@ -382,10 +380,10 @@ func (h *UserHandler) Get(w http.ResponseWriter, r *http.Request) {
 }
 
 type UpdateUserRequest struct {
-	Name               *string              `json:"name,omitempty"`
-	IsAdmin            *bool                `json:"is_admin,omitempty"`
-	StorageQuotaBytes  nullableLimit[int64] `json:"storage_quota_bytes"`
-	PersonalQuotaBytes nullableLimit[int64] `json:"personal_quota_bytes"`
+	Name               *string         `json:"name,omitempty"`
+	IsAdmin            *bool           `json:"is_admin,omitempty"`
+	StorageQuotaBytes  nullable[int64] `json:"storage_quota_bytes"`
+	PersonalQuotaBytes nullable[int64] `json:"personal_quota_bytes"`
 }
 
 func (h *UserHandler) Update(w http.ResponseWriter, r *http.Request) {
@@ -397,8 +395,7 @@ func (h *UserHandler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req UpdateUserRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		BadRequest(w, "invalid request body")
+	if !decodeJSON(w, r, &req) {
 		return
 	}
 
@@ -408,7 +405,7 @@ func (h *UserHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if user == nil {
-		NotFound(w, "user not found")
+		NotFound(w, "user")
 		return
 	}
 
@@ -433,7 +430,7 @@ func (h *UserHandler) Update(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if errors.Is(err, repository.ErrUserNotFound) {
-			NotFound(w, "user not found")
+			NotFound(w, "user")
 			return
 		}
 		InternalError(w, "failed to update user")
@@ -547,7 +544,7 @@ func (h *UserHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if user == nil {
-		NotFound(w, "user not found")
+		NotFound(w, "user")
 		return
 	}
 	if err := h.userRepo.Delete(r.Context(), id, middleware.RequestFacts(r.Context()), userDeletionEvent(r)); err != nil {
@@ -556,7 +553,7 @@ func (h *UserHandler) Delete(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if errors.Is(err, repository.ErrUserNotFound) {
-			NotFound(w, "user not found")
+			NotFound(w, "user")
 			return
 		}
 		InternalError(w, "failed to delete user")
@@ -575,7 +572,10 @@ func (h *UserHandler) SetActivation(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Active *bool `json:"active"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Active == nil {
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if req.Active == nil {
 		BadRequest(w, "active is required")
 		return
 	}
@@ -589,7 +589,7 @@ func (h *UserHandler) SetActivation(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, repository.ErrLastInstanceAdmin), errors.Is(err, repository.ErrPendingApproval):
 		Conflict(w, err.Error())
 	case errors.Is(err, repository.ErrUserNotFound):
-		NotFound(w, "user not found")
+		NotFound(w, "user")
 	case err != nil:
 		InternalError(w, "failed to change account activation")
 	default:
@@ -608,8 +608,7 @@ type ApproveUsersRequest struct {
 // Approve lets sign-ups waiting for approval in, and adds them to groups.
 func (h *UserHandler) Approve(w http.ResponseWriter, r *http.Request) {
 	var req ApproveUsersRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		BadRequest(w, "invalid request body")
+	if !decodeJSON(w, r, &req) {
 		return
 	}
 	userIDs, groupIDs := uniqueIDs(req.UserIDs), uniqueIDs(req.GroupIDs)
@@ -633,7 +632,7 @@ func (h *UserHandler) Approve(w http.ResponseWriter, r *http.Request) {
 	for _, user := range users {
 		h.mail.SendApproved(user.ID)
 	}
-	Success(w, users)
+	List(w, users, nil)
 }
 
 type SetUserGroupsRequest struct {
@@ -648,7 +647,10 @@ func (h *UserHandler) SetGroups(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req SetUserGroupsRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.GroupIDs == nil {
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if req.GroupIDs == nil {
 		BadRequest(w, "group_ids is required")
 		return
 	}
@@ -656,7 +658,7 @@ func (h *UserHandler) SetGroups(w http.ResponseWriter, r *http.Request) {
 	err = h.userRepo.SetGroups(r.Context(), id, uniqueIDs(*req.GroupIDs), middleware.RequestFacts(r.Context()))
 	switch {
 	case errors.Is(err, repository.ErrUserNotFound):
-		NotFound(w, "user not found")
+		NotFound(w, "user")
 	case errors.Is(err, repository.ErrGroupNotFound):
 		BadRequest(w, "group not found")
 	case err != nil:

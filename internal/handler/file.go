@@ -1,8 +1,9 @@
 package handler
 
 import (
-	"encoding/json"
+	"context"
 	"net/http"
+	"path"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -33,6 +34,26 @@ func NewFileHandler(
 	}
 }
 
+// fileReply adds the file's path from the project root. Path is absent in
+// shared replies, and if the folder could not be read after a change that
+// already succeeded.
+type fileReply struct {
+	*model.File
+	Path string `json:"path,omitempty"`
+}
+
+func newFileReply(file *model.File, folderPath string) fileReply {
+	return fileReply{File: file, Path: path.Join(folderPath, file.Name)}
+}
+
+func (h *FileHandler) withPath(ctx context.Context, project *model.Project, file *model.File) fileReply {
+	folder, err := h.tree.GetProjectFolder(ctx, file.FolderID, project.ID)
+	if err != nil || folder == nil {
+		return fileReply{File: file}
+	}
+	return newFileReply(file, folder.Path)
+}
+
 func (h *FileHandler) Get(w http.ResponseWriter, r *http.Request) {
 	project := middleware.Project(r.Context())
 	file, ok := h.projectFile(w, r, project)
@@ -44,7 +65,7 @@ func (h *FileHandler) Get(w http.ResponseWriter, r *http.Request) {
 		writeJSONFileError(w, err, "failed to get file")
 		return
 	}
-	Success(w, file.File)
+	Success(w, newFileReply(file.File, file.FolderPath))
 }
 
 func (h *FileHandler) Activity(w http.ResponseWriter, r *http.Request) {
@@ -74,46 +95,21 @@ func (h *FileHandler) Activity(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	Paginated(w, logs, total, limit, offset)
+	List(w, logs, &Page{Total: total, Limit: limit, Offset: offset})
 }
 
 type UpdateFileRequest struct {
-	Name      *string     `json:"name,omitempty"`
-	FolderID  *uuid.UUID  `json:"folder_id,omitempty"`
-	Metadata  model.JSONB `json:"metadata,omitempty"`
-	TTLDays   *int        `json:"ttl_days,omitempty"`
-	ExpiresAt *time.Time  `json:"expires_at,omitempty"`
-	ClearTTL  bool        `json:"clear_ttl,omitempty"`
+	Name       *string     `json:"name,omitempty"`
+	FolderID   *uuid.UUID  `json:"folder_id,omitempty"`
+	FolderPath *string     `json:"folder_path,omitempty"`
+	Metadata   model.JSONB `json:"metadata,omitempty"`
+	TTLDays    *int        `json:"ttl_days,omitempty"`
+	ExpiresAt  *time.Time  `json:"expires_at,omitempty"`
+	ClearTTL   bool        `json:"clear_ttl,omitempty"`
 }
 
-type fileUpdateMode uint8
-
-const (
-	fileUpdateAll fileUpdateMode = iota
-	fileUpdateName
-	fileUpdateMove
-	fileUpdateMetadata
-)
-
-func (h *FileHandler) Rename(w http.ResponseWriter, r *http.Request) {
-	h.update(w, r, fileUpdateName)
-}
-
-func (h *FileHandler) Move(w http.ResponseWriter, r *http.Request) {
-	h.update(w, r, fileUpdateMove)
-}
-
-func (h *FileHandler) UpdateMetadata(w http.ResponseWriter, r *http.Request) {
-	h.update(w, r, fileUpdateMetadata)
-}
-
-// Update is the compatibility endpoint for clients that send one combined
-// update. Its route requires every update permission.
+// Update needs only the permissions for the fields that the request sends.
 func (h *FileHandler) Update(w http.ResponseWriter, r *http.Request) {
-	h.update(w, r, fileUpdateAll)
-}
-
-func (h *FileHandler) update(w http.ResponseWriter, r *http.Request, mode fileUpdateMode) {
 	project := middleware.Project(r.Context())
 	file, ok := h.projectFile(w, r, project)
 	if !ok {
@@ -121,40 +117,41 @@ func (h *FileHandler) update(w http.ResponseWriter, r *http.Request, mode fileUp
 	}
 
 	var req UpdateFileRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		BadRequest(w, "invalid request body")
+	if !decodeJSON(w, r, &req) {
 		return
 	}
-	if !validFileUpdateForMode(req, mode) {
-		BadRequest(w, "request fields do not match this update endpoint")
+	if req.FolderID != nil && req.FolderPath != nil {
+		conflictingParameters(w, "send folder_id or folder_path, not both")
 		return
+	}
+	actor, folderPath := requestActor(r, files.ProjectAccess), ""
+	if req.FolderPath != nil {
+		folder, err := h.operations.FindFolder(r.Context(), actor, project, *req.FolderPath)
+		if err != nil {
+			writeJSONFileError(w, err, "failed to get folder")
+			return
+		}
+		req.FolderID, folderPath = &folder.ID, folder.Path
 	}
 
-	updated, err := h.operations.ChangeFile(r.Context(), requestActor(r, files.ProjectAccess), project, file.File, repository.FileChanges{
-		Name: req.Name, FolderID: req.FolderID, Metadata: req.Metadata,
+	updated, err := h.operations.ChangeFileAt(r.Context(), actor, project, file.File, addressedParent(r, file), repository.FileChanges{
+		Name: req.Name, FolderID: req.FolderID, FolderPath: folderPath, Metadata: req.Metadata,
 		TTLDays: req.TTLDays, ExpiresAt: req.ExpiresAt, ClearTTL: req.ClearTTL,
 	})
 	if err != nil {
 		writeJSONFileError(w, err, "failed to update file")
 		return
 	}
-	Success(w, updated)
+	Success(w, h.withPath(r.Context(), project, updated))
 }
 
-func validFileUpdateForMode(req UpdateFileRequest, mode fileUpdateMode) bool {
-	hasExpiryChange := req.TTLDays != nil || req.ExpiresAt != nil || req.ClearTTL
-	switch mode {
-	case fileUpdateName:
-		return req.Name != nil && req.FolderID == nil && req.Metadata == nil && !hasExpiryChange
-	case fileUpdateMove:
-		return req.Name == nil && req.FolderID != nil && req.Metadata == nil && !hasExpiryChange
-	case fileUpdateMetadata:
-		return req.Name == nil && req.FolderID == nil && (req.Metadata != nil || hasExpiryChange)
-	case fileUpdateAll:
-		return req.Name != nil || req.FolderID != nil || req.Metadata != nil || hasExpiryChange
-	default:
-		return false
+// addressedParent is empty for a file named by ID, which may move while the
+// request runs.
+func addressedParent(r *http.Request, file *repository.FileWithPath) string {
+	if chi.URLParam(r, "id") != "" {
+		return ""
 	}
+	return file.FolderPath
 }
 
 // Delete moves a file to the trash. Its object stays available for restore until
@@ -166,7 +163,7 @@ func (h *FileHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.operations.TrashFile(r.Context(), requestActor(r, files.ProjectAccess), project, file.File); err != nil {
+	if err := h.operations.TrashFileAt(r.Context(), requestActor(r, files.ProjectAccess), project, file.File, addressedParent(r, file)); err != nil {
 		writeJSONFileError(w, err, "failed to delete file")
 		return
 	}
@@ -188,8 +185,23 @@ func (h *FileHandler) Download(w http.ResponseWriter, r *http.Request) {
 	serveDownload(w, r, file.File, download, apiDownload)
 }
 
+// projectFile finds the file by the ID in the URL, or by ?path= on a route
+// without one.
 func (h *FileHandler) projectFile(w http.ResponseWriter, r *http.Request, project *model.Project) (*repository.FileWithPath, bool) {
-	id, err := uuid.Parse(chi.URLParam(r, "id"))
+	rawID := chi.URLParam(r, "id")
+	if rawID == "" {
+		rawPath, ok := queryPath(w, r)
+		if !ok {
+			return nil, false
+		}
+		file, err := h.operations.FindFile(r.Context(), requestActor(r, files.ProjectAccess), project, rawPath)
+		if err != nil {
+			writeJSONFileError(w, err, "failed to get file")
+			return nil, false
+		}
+		return file, true
+	}
+	id, err := uuid.Parse(rawID)
 	if err != nil {
 		BadRequest(w, "invalid file ID")
 		return nil, false
@@ -200,20 +212,24 @@ func (h *FileHandler) projectFile(w http.ResponseWriter, r *http.Request, projec
 		return nil, false
 	}
 	if file == nil {
-		NotFound(w, "file not found")
+		NotFound(w, "file")
 		return nil, false
 	}
 	return file, true
 }
 
-type SearchHandler struct {
-	tree *repository.TreeStore
+type SearchResults struct {
+	Files   []fileReply     `json:"files"`
+	Folders []*model.Folder `json:"folders"`
 }
 
-func NewSearchHandler(tree *repository.TreeStore) *SearchHandler {
-	return &SearchHandler{
-		tree: tree,
-	}
+type SearchHandler struct {
+	tree       *repository.TreeStore
+	operations *files.Operations
+}
+
+func NewSearchHandler(operations *files.Operations, tree *repository.TreeStore) *SearchHandler {
+	return &SearchHandler{tree: tree, operations: operations}
 }
 
 // Uploaders lists the people with live files in the project. The search
@@ -226,7 +242,7 @@ func (h *SearchHandler) Uploaders(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	Success(w, uploaders)
+	List(w, uploaders, nil)
 }
 
 func (h *SearchHandler) Search(w http.ResponseWriter, r *http.Request) {
@@ -241,10 +257,39 @@ func (h *SearchHandler) Search(w http.ResponseWriter, r *http.Request) {
 		BadRequest(w, "provide a name query or search filter")
 		return
 	}
+	if query := r.URL.Query(); query.Has("folder_path") {
+		if filters.FolderID != nil {
+			conflictingParameters(w, "send folder_id or folder_path, not both")
+			return
+		}
+		folder, err := h.operations.FindFolder(r.Context(), requestActor(r, files.ProjectAccess), project, query.Get("folder_path"))
+		if err != nil {
+			writeJSONFileError(w, err, "failed to get folder")
+			return
+		}
+		filters.FolderID = &folder.ID
+	}
 	result, err := h.tree.SearchProject(r.Context(), project.ID, filters.SearchQuery)
 	if err != nil {
 		InternalError(w, "failed to search project")
 		return
 	}
-	Success(w, result)
+	folderIDs := make([]uuid.UUID, len(result.Files))
+	for i, file := range result.Files {
+		folderIDs[i] = file.FolderID
+	}
+	parents, err := h.tree.GetFolders(r.Context(), folderIDs)
+	if err != nil {
+		InternalError(w, "failed to search project")
+		return
+	}
+	found := SearchResults{Files: make([]fileReply, len(result.Files)), Folders: result.Folders}
+	for i, file := range result.Files {
+		if parent := parents[file.FolderID]; parent != nil {
+			found.Files[i] = newFileReply(file, parent.Path)
+		} else {
+			found.Files[i] = fileReply{File: file}
+		}
+	}
+	SuccessPage(w, found, &Page{Total: result.Total, Limit: filters.PageSize, Offset: filters.Offset})
 }

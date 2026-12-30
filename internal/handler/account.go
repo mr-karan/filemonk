@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -30,8 +29,7 @@ func (h *AuthHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 		Current string `json:"current_password"`
 		New     string `json:"new_password"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		BadRequest(w, "invalid request body")
+	if !decodeJSON(w, r, &req) {
 		return
 	}
 	if len(req.New) < auth.MinPasswordLength || len(req.New) > auth.MaxPasswordLength {
@@ -80,7 +78,10 @@ func (h *AuthHandler) SetEmailNotifications(w http.ResponseWriter, r *http.Reque
 	var req struct {
 		Enabled *bool `json:"enabled"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Enabled == nil {
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if req.Enabled == nil {
 		BadRequest(w, "enabled must be true or false")
 		return
 	}

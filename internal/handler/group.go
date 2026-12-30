@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"encoding/json"
 	"errors"
 	"net/http"
 
@@ -56,7 +55,7 @@ func (h *GroupHandler) List(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	Paginated(w, groups, total, limit, offset)
+	List(w, groups, &Page{Total: total, Limit: limit, Offset: offset})
 }
 
 func (h *GroupHandler) Get(w http.ResponseWriter, r *http.Request) {
@@ -73,7 +72,7 @@ func (h *GroupHandler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if group == nil {
-		NotFound(w, "group not found")
+		NotFound(w, "group")
 		return
 	}
 
@@ -89,8 +88,7 @@ func (h *GroupHandler) Create(w http.ResponseWriter, r *http.Request) {
 	user := middleware.GetUserFromContext(r.Context())
 
 	var req CreateGroupRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		BadRequest(w, "invalid request body")
+	if !decodeJSON(w, r, &req) {
 		return
 	}
 
@@ -142,8 +140,7 @@ func (h *GroupHandler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req UpdateGroupRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		BadRequest(w, "invalid request body")
+	if !decodeJSON(w, r, &req) {
 		return
 	}
 
@@ -153,7 +150,7 @@ func (h *GroupHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if group == nil {
-		NotFound(w, "group not found")
+		NotFound(w, "group")
 		return
 	}
 
@@ -166,7 +163,7 @@ func (h *GroupHandler) Update(w http.ResponseWriter, r *http.Request) {
 	group, err = h.groupRepo.Update(r.Context(), id, repository.GroupChanges{Name: req.Name, Description: req.Description}, teamUpdateEvent(r))
 	if err != nil {
 		if errors.Is(err, repository.ErrGroupNotFound) {
-			NotFound(w, "group not found")
+			NotFound(w, "group")
 			return
 		}
 		if isDuplicateError(err) {
@@ -227,8 +224,7 @@ func (h *GroupHandler) SetLimits(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req SetLimitsRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		BadRequest(w, "invalid request body")
+	if !decodeJSON(w, r, &req) {
 		return
 	}
 
@@ -251,7 +247,7 @@ func (h *GroupHandler) SetLimits(w http.ResponseWriter, r *http.Request) {
 	}, teamUpdateEvent(r))
 	if err != nil {
 		if errors.Is(err, repository.ErrGroupNotFound) {
-			NotFound(w, "group not found")
+			NotFound(w, "group")
 			return
 		}
 		InternalError(w, "failed to update team limits")
@@ -262,9 +258,10 @@ func (h *GroupHandler) SetLimits(w http.ResponseWriter, r *http.Request) {
 }
 
 type GrantProjectRequest struct {
-	ProjectID uuid.UUID  `json:"project_id"`
-	Role      model.Role `json:"role"`
-	RoleID    *uuid.UUID `json:"role_id,omitempty"`
+	ProjectID   uuid.UUID  `json:"project_id"`
+	ProjectSlug string     `json:"project_slug,omitempty"`
+	Role        model.Role `json:"role"`
+	RoleID      *uuid.UUID `json:"role_id,omitempty"`
 }
 
 // GrantProject gives a team a role over a project without making it the owner.
@@ -276,12 +273,11 @@ func (h *GroupHandler) GrantProject(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req GrantProjectRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		BadRequest(w, "invalid request body")
+	if !decodeJSON(w, r, &req) {
 		return
 	}
-	if req.ProjectID == uuid.Nil {
-		BadRequest(w, "project_id is required")
+	if (req.ProjectID == uuid.Nil) == (req.ProjectSlug == "") {
+		BadRequest(w, "send project_slug or project_id")
 		return
 	}
 	role, err := service.ResolveRole(r.Context(), h.roles, authorization.ScopeProject, req.RoleID, req.Role, "editor")
@@ -296,21 +292,26 @@ func (h *GroupHandler) GrantProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if group == nil {
-		NotFound(w, "group not found")
+		NotFound(w, "group")
 		return
 	}
 
-	project, err := h.projectRepo.GetByID(r.Context(), req.ProjectID)
+	var project *model.Project
+	if req.ProjectSlug != "" {
+		project, err = h.projectRepo.GetBySlug(r.Context(), req.ProjectSlug)
+	} else {
+		project, err = h.projectRepo.GetByID(r.Context(), req.ProjectID)
+	}
 	if err != nil {
 		InternalError(w, "failed to get project")
 		return
 	}
 	if project == nil || project.PersonalOwnerID != nil {
-		NotFound(w, "project not found")
+		NotFound(w, "project")
 		return
 	}
 
-	err = h.teamRepo.GrantAccessWithRoleID(r.Context(), groupID, req.ProjectID, role.ID, teamAccessEvent(r))
+	err = h.teamRepo.GrantAccessWithRoleID(r.Context(), groupID, project.ID, role.ID, teamAccessEvent(r))
 	if err != nil && !errors.Is(err, repository.ErrTeamAccessUnchanged) {
 		InternalError(w, "failed to grant team access")
 		return
@@ -355,7 +356,7 @@ func (h *GroupHandler) ListMembers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if group == nil {
-		NotFound(w, "group not found")
+		NotFound(w, "group")
 		return
 	}
 
@@ -365,11 +366,12 @@ func (h *GroupHandler) ListMembers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	Success(w, members)
+	List(w, members, nil)
 }
 
 type AddGroupMemberRequest struct {
 	UserID uuid.UUID `json:"user_id"`
+	Email  string    `json:"email,omitempty"`
 }
 
 func (h *GroupHandler) AddMember(w http.ResponseWriter, r *http.Request) {
@@ -381,13 +383,12 @@ func (h *GroupHandler) AddMember(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req AddGroupMemberRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		BadRequest(w, "invalid request body")
+	if !decodeJSON(w, r, &req) {
 		return
 	}
 
-	if req.UserID == uuid.Nil {
-		BadRequest(w, "user_id is required")
+	if (req.UserID == uuid.Nil) == (req.Email == "") {
+		BadRequest(w, "send email or user_id")
 		return
 	}
 
@@ -397,21 +398,26 @@ func (h *GroupHandler) AddMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if group == nil {
-		NotFound(w, "group not found")
+		NotFound(w, "group")
 		return
 	}
 
-	user, err := h.userRepo.GetByID(r.Context(), req.UserID)
+	var user *model.User
+	if req.Email != "" {
+		user, err = h.userRepo.GetByEmail(r.Context(), req.Email)
+	} else {
+		user, err = h.userRepo.GetByID(r.Context(), req.UserID)
+	}
 	if err != nil {
 		InternalError(w, "failed to get user")
 		return
 	}
 	if user == nil {
-		NotFound(w, "user not found")
+		NotFound(w, "user")
 		return
 	}
 
-	if err := h.groupRepo.AddMember(r.Context(), groupID, req.UserID, teamMemberEvent(r, model.AuditTeamMemberAdd)); err != nil {
+	if err := h.groupRepo.AddMember(r.Context(), groupID, user.ID, teamMemberEvent(r, model.AuditTeamMemberAdd)); err != nil {
 		if isDuplicateError(err) {
 			Conflict(w, "user already in group")
 			return

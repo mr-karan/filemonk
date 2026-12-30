@@ -62,13 +62,38 @@ func (h *UploadHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	clearTTL, ok := metadataBool(w, metadata, "clear_ttl")
+	if !ok {
+		return
+	}
+	createParents, ok := metadataBool(w, metadata, "create_parents")
+	if !ok {
+		return
+	}
+	var folderPath *string
+	if value, sent := metadata["folder_path"]; sent {
+		folderPath = &value
+	}
+	switch {
+	case clearTTL && metadata["ttl_days"] != "":
+		conflictingParameters(w, "send ttl_days or clear_ttl, not both")
+		return
+	case folderPath != nil && metadata["folder_id"] != "":
+		conflictingParameters(w, "send folder_id or folder_path, not both")
+		return
+	case createParents && folderPath == nil:
+		conflictingParameters(w, "create_parents needs folder_path")
+		return
+	}
+
 	mimeType := metadata["content_type"]
 	if mimeType == "" {
 		mimeType = metadata["filetype"]
 	}
 	session, plannedName, err := h.sessions.Start(ctx, actor, project, files.StartUploadSession{
 		Size: size, Filename: metadata["filename"], MimeType: mimeType, FolderID: metadata["folder_id"],
-		TTLDays: metadata["ttl_days"], ClearTTL: metadata["clear_ttl"] == "true",
+		FolderPath: folderPath, CreateParents: createParents,
+		TTLDays: metadata["ttl_days"], ClearTTL: clearTTL,
 		ConflictPolicy: model.UploadConflictPolicy(metadata["conflict_policy"]),
 		ReplaceFileID:  metadata["replace_file_id"], ExpectedRevisionID: metadata["expected_revision_id"],
 	})

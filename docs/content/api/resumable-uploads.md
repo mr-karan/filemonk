@@ -77,15 +77,21 @@ of `key value` pairs separated by commas, with each value in Base64.
 | Key | Meaning |
 |---|---|
 | `filename` | Required. FileMonk keeps only the last part of a path. |
-| `folder_id` | UUID of the destination folder. Omit it for the top of the project. |
+| `folder_path` | Destination folder, such as `Reports/2026`. Omit it for the top of the project. |
+| `create_parents` | `true` creates the folders of `folder_path` that are missing, up to 20. This needs `folder.create`. |
+| `folder_id` | UUID of the destination folder, instead of `folder_path` |
 | `content_type` | MIME type. `filetype` also works. The default is `application/octet-stream`. |
 | `ttl_days` | Lifetime of the file, in days |
 | `clear_ttl` | `true` keeps the file with no expiry, unless the instance sets a maximum |
 | `conflict_policy` | What to do when the name is taken. See [below](#when-the-name-is-taken). |
-| `replace_file_id`, `expected_revision_id` | The file to replace and its current version, for `replace` |
+| `expected_revision_id` | For `replace`: fail with `409` unless this is the current version |
+| `replace_file_id` | For `replace`: the UUID of the file, if you also want to be sure that the name still belongs to it |
 
 The server answers `201` with the session path in `Location`. A file of zero bytes
 is finished at this point.
+
+FileMonk looks up `folder_path` once, when you create the session. If someone moves that
+folder during the upload, the file goes to it in its new place.
 
 A session expires after 24 hours without new bytes. `Upload-Expires` holds the
 time. Checking the offset does not extend it.
@@ -121,7 +127,7 @@ answering `HEAD` for seven days, so a lost response never means a second upload.
 | `error` (default) | `409`, with `Upload-Conflict: filename_conflict` |
 | `skip` | `409`, with `Upload-Conflict: upload_skipped` |
 | `keep_both` | Stores the file under a free name such as `report (1).pdf` |
-| `replace` | Adds a [new version](../features/versions.md#replace-a-file-through-the-api) of the file you name. It also needs the delete permission. |
+| `replace` | Adds a [new version](../features/versions.md#replace-a-file-through-the-api) to the file with that name, or stores a new file if there is none. It also needs the delete permission. |
 
 The server checks the name when you create the session and again when the file is
 published, because another upload can take the name in between. `Upload-Filename`
@@ -137,7 +143,7 @@ send `HEAD` to try again, or send `DELETE` to discard it.
 |---|---|
 | `400` | Bad metadata, a folder in another project, or fewer bytes than declared |
 | `403` | No upload permission, or a read-only token |
-| `404` | The session expired, was cancelled, or belongs to someone else |
+| `404` | The session expired, was cancelled, or belongs to someone else. For a new session, the folder of `folder_path` does not exist |
 | `409` | Wrong offset, another writer, or a name conflict |
 | `412` | `Tus-Resumable` is missing or names another version |
 | `413` | The file is larger than the limit, or the chunk passes the end of the file |

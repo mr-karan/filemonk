@@ -4,18 +4,19 @@ import (
 	"context"
 	cryptoRand "crypto/rand"
 	"encoding/base64"
-	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
 	"maps"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"golang.org/x/crypto/bcrypt"
 
+	"github.com/mr-karan/filemonk/internal/authorization"
 	"github.com/mr-karan/filemonk/internal/files"
 	"github.com/mr-karan/filemonk/internal/listing"
 	"github.com/mr-karan/filemonk/internal/metrics"
@@ -40,6 +41,7 @@ type ShareHandler struct {
 	dropLimiter     *ratelimit.Limiter
 	renderContents  PublicContentsRenderer
 	unlock          ShareUnlock
+	baseURL         string
 }
 
 func NewShareHandler(
@@ -53,8 +55,10 @@ func NewShareHandler(
 	unlock ShareUnlock,
 	logger *slog.Logger,
 	mail *service.MailService,
+	baseURL string,
 ) *ShareHandler {
 	return &ShareHandler{
+		baseURL:         strings.TrimSuffix(baseURL, "/"),
 		mail:            mail,
 		shareRepo:       shareRepo,
 		tree:            tree,
@@ -100,7 +104,7 @@ func (h *ShareHandler) withPublicLink(mode service.PublicShareMode, next func(ht
 		}
 		if link == nil {
 			metrics.ShareAccess.WithLabelValues("not_found").Inc()
-			NotFound(w, "share link not found")
+			NotFound(w, "share link")
 			return
 		}
 		next(w, r, link)
@@ -119,6 +123,7 @@ func (h *ShareHandler) limitPasswordVerification(next http.Handler) http.Handler
 }
 
 type CreateShareRequest struct {
+	ResourcePath *string            `json:"resource_path,omitempty"`
 	ResourceType model.ResourceType `json:"resource_type"`
 	ResourceID   uuid.UUID          `json:"resource_id"`
 	Password     string             `json:"password,omitempty"`
@@ -139,9 +144,16 @@ func (h *ShareHandler) Create(w http.ResponseWriter, r *http.Request) {
 	user := middleware.User(r.Context())
 
 	var req CreateShareRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		BadRequest(w, "invalid request body")
+	if !decodeJSON(w, r, &req) {
 		return
+	}
+
+	if req.ResourcePath != nil {
+		var ok bool
+		req.ResourceType, req.ResourceID, ok = resourceAtPath(w, r, h.operations, project, *req.ResourcePath, req.ResourceType != "" || req.ResourceID != uuid.Nil)
+		if !ok {
+			return
+		}
 	}
 
 	cfg := h.settings.Get()
@@ -175,13 +187,23 @@ func (h *ShareHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	err := h.operations.AuthorizeNewLink(r.Context(), requestActor(r, files.ProjectAccess), project.ID, req.ResourceType, req.AllowUpload)
+	if authorization.IsDenied(err) {
+		Forbidden(w, "a link cannot give more access than you have")
+		return
+	}
+	if err != nil {
+		InternalError(w, "failed to create share link")
+		return
+	}
+
 	metadata, err := h.tree.ResourceAuditMetadata(r.Context(), project.ID, req.ResourceType, req.ResourceID)
 	if err != nil {
 		InternalError(w, "failed to get resource")
 		return
 	}
 	if metadata == nil {
-		NotFound(w, "resource not found")
+		NotFound(w, "resource")
 		return
 	}
 
@@ -229,6 +251,7 @@ func (h *ShareHandler) Create(w http.ResponseWriter, r *http.Request) {
 	}
 
 	share.HasPassword = share.PasswordHash != nil
+	share.URL = h.baseURL + "/s/" + share.Token
 	Created(w, share)
 }
 
@@ -237,7 +260,15 @@ func (h *ShareHandler) List(w http.ResponseWriter, r *http.Request) {
 
 	var shares []*model.ShareLink
 	var err error
-	if query := r.URL.Query(); query.Has("resource_type") || query.Has("resource_id") {
+	query := r.URL.Query()
+	byID := query.Has("resource_type") || query.Has("resource_id")
+	if query.Has("resource_path") {
+		resourceType, resourceID, ok := resourceAtPath(w, r, h.operations, project, query.Get("resource_path"), byID)
+		if !ok {
+			return
+		}
+		shares, err = h.shareRepo.ListByResource(r.Context(), project.ID, resourceType, resourceID)
+	} else if byID {
 		resourceType := model.ResourceType(query.Get("resource_type"))
 		resourceID, parseErr := uuid.Parse(query.Get("resource_id"))
 		if parseErr != nil || !resourceType.IsValid() {
@@ -253,7 +284,7 @@ func (h *ShareHandler) List(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	Success(w, shares)
+	List(w, shares, nil)
 }
 
 func (h *ShareHandler) Revoke(w http.ResponseWriter, r *http.Request) {
@@ -272,7 +303,7 @@ func (h *ShareHandler) Revoke(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if share == nil {
-		NotFound(w, "share link not found")
+		NotFound(w, "share link")
 		return
 	}
 
@@ -346,7 +377,7 @@ func (h *ShareHandler) accessLink(w http.ResponseWriter, r *http.Request, share 
 			return
 		}
 		if folder == nil {
-			NotFound(w, "folder not found")
+			NotFound(w, "folder")
 			return
 		}
 		response.Name = folder.Name
@@ -367,8 +398,7 @@ func (h *ShareHandler) verifyPassword(w http.ResponseWriter, r *http.Request, sh
 	}
 
 	var req VerifyPasswordRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		BadRequest(w, "invalid request body")
+	if !decodeJSON(w, r, &req) {
 		return
 	}
 
@@ -399,7 +429,7 @@ func (h *ShareHandler) downloadLink(w http.ResponseWriter, r *http.Request, shar
 		return
 	}
 	if result == nil {
-		NotFound(w, "file not found")
+		NotFound(w, "file")
 		return
 	}
 	h.serveSharedFile(w, r, share, result)
@@ -462,7 +492,14 @@ func (h *ShareHandler) listContents(w http.ResponseWriter, r *http.Request, shar
 		return
 	}
 
-	Success(w, folderContents(targetFolder, contents, page))
+	root := targetFolder
+	if targetFolder.ID != share.ResourceID {
+		if root, err = h.tree.GetFolder(r.Context(), share.ResourceID); err != nil || root == nil {
+			InternalError(w, "failed to get folder")
+			return
+		}
+	}
+	SuccessPage(w, linkContents(root.Path, targetFolder, contents), listedPage(contents, page))
 }
 
 func (h *ShareHandler) downloadFile(w http.ResponseWriter, r *http.Request, share *model.ShareLink) {
@@ -488,7 +525,7 @@ func (h *ShareHandler) downloadFile(w http.ResponseWriter, r *http.Request, shar
 		return
 	}
 	if result == nil {
-		NotFound(w, "file not found")
+		NotFound(w, "file")
 		return
 	}
 	h.serveSharedFile(w, r, share, result)
@@ -501,7 +538,7 @@ func (h *ShareHandler) readLinkedFile(w http.ResponseWriter, r *http.Request, sh
 		return nil, false
 	}
 	if result == nil {
-		NotFound(w, "file not found")
+		NotFound(w, "file")
 		return nil, false
 	}
 	if err := h.operations.ReadFile(r.Context(), linkActor(r, share), result.Project, result.File.ID); err != nil {
@@ -564,7 +601,7 @@ func (h *ShareHandler) resolveSharedFolder(w http.ResponseWriter, r *http.Reques
 		return nil, false
 	}
 	if folder == nil {
-		NotFound(w, "folder not found")
+		NotFound(w, "folder")
 		return nil, false
 	}
 	return folder, true

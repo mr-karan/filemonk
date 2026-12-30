@@ -184,7 +184,7 @@ func atFolder(path string, check authorization.FolderMutationCheck) authorizatio
 			return err
 		}
 		if current.Path != path {
-			return repository.ErrRevisionConflict
+			return ErrFolderMoved
 		}
 		return nil
 	}

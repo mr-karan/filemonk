@@ -73,7 +73,7 @@ func (o *Operations) Move(ctx context.Context, actor Actor, project *model.Proje
 			current, err := o.replaceFromFile(ctx, actor, project, file, dst, move.SourcePath, nil, &contentMove{source: file, destination: target, parentPath: source.Parent.Path, sourceActions: actions})
 			return TransferResult{Revision: current}, err
 		}
-		_, err = o.applyFileChanges(ctx, actor, project, file, changes, &move, role, actions)
+		_, err = o.applyFileChanges(ctx, actor, project, file, "", changes, &move, role, actions)
 		return TransferResult{Created: created}, err
 	}
 
@@ -97,7 +97,7 @@ func (o *Operations) Move(ctx context.Context, actor Actor, project *model.Proje
 	if err := o.checkMoveDestination(ctx, actor, project, dst, &move); err != nil {
 		return TransferResult{}, err
 	}
-	_, err = o.applyFolderChanges(ctx, actor, project, folder, changes, &move, role, actions)
+	_, err = o.applyFolderChanges(ctx, actor, project, folder, "", changes, &move, role, actions)
 	return TransferResult{Created: created}, err
 }
 
@@ -185,7 +185,7 @@ func (o *Operations) Copy(ctx context.Context, actor Actor, project *model.Proje
 		metadata["from"], metadata["to"] = sourcePath, metadata["path"]
 		return auditLog(actor, project, role, model.AuditFileCopy, authorization.FileResource(project.ID, file.ID), metadata)
 	}
-	if err := o.writeNew(ctx, project, file, atFolder(dst.Parent.Path, folderCheck(actor, authorization.ActionFileUpload)), nil, source.StorageKey, replacement, model.UploadConflictError, ttl, audit); err != nil {
+	if err := o.writeNew(ctx, project, file, atFolder(dst.Parent.Path, folderCheck(actor, authorization.ActionFileUpload)), nil, nil, source.StorageKey, replacement, model.UploadConflictError, ttl, audit); err != nil {
 		return TransferResult{}, err
 	}
 	return TransferResult{Created: created}, nil
